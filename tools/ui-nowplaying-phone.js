@@ -126,9 +126,13 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
   // A tablet keeps the player beside the open sheet, and switching speakers resets Up next and Lyrics scroll
   {
     const longQueue = Array.from({ length: 24 }, (_, i) => ({ id: i + 1, uri: `track:${i + 1}`, title: `Song ${i + 1}`, artist: 'Dr. Peacock, Sefa', duration_ms: 210000 }));
-    const zLinn = { ...zone, queue: longQueue, now_playing: { ...np, item: longQueue[0] } };
+    // Both speakers play unsynced lyrics so the 500 ms followLyrics timer on position_ms 61 s cannot race the post-switch
+    // scroll=0 check, and switching back to Study hits cached lyrics synchronously without an intermediate Loading render
+    // dropping keep.lyric (would restore 200 without sameZone).
+    const unsyncedLyrics = { synced: false, source: 'file', lines: lyrics.lines.map(({ text }) => ({ text })) };
+    const zLinn = { ...zone, queue: longQueue, now_playing: { ...np, item: longQueue[2] } };
     const zStudy = { ...zone, id: 'study', name: 'Study', output: 'upnp:study', queue: longQueue, now_playing: { ...np, item: { ...longQueue[1], id: 2, uri: 'track:2' } } };
-    const tabFixtures = { ...fixtures, '/zones': { body: [zLinn, zStudy] }, '/outputs': { body: [{ id: 'upnp:linn', name: 'Linn', kind: 'upnp', caps: { hw_volume: 'percent' } }, { id: 'upnp:study', name: 'Study', kind: 'upnp', caps: { hw_volume: 'percent' } }] }, '/zones/linn/queue': { body: longQueue }, '/zones/study/queue': { body: longQueue }, '/library/tracks/2/lyrics': { body: lyrics } };
+    const tabFixtures = { ...fixtures, '/zones': { body: [zLinn, zStudy] }, '/outputs': { body: [{ id: 'upnp:linn', name: 'Linn', kind: 'upnp', caps: { hw_volume: 'percent' } }, { id: 'upnp:study', name: 'Study', kind: 'upnp', caps: { hw_volume: 'percent' } }] }, '/zones/linn/queue': { body: longQueue }, '/zones/study/queue': { body: longQueue }, '/library/tracks/2/lyrics': { body: unsyncedLyrics }, '/library/tracks/3/lyrics': { body: unsyncedLyrics } };
     const { page, context } = await fx.create(browser, 1024, { fixtures: tabFixtures });
     await page.setViewportSize({ width: 1024, height: 768 });
     await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zLinn, zStudy] })); });
@@ -147,13 +151,20 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
     check(qScrolled > 0 && qAfterSwitch === 0, `1024: switching speakers with Up next open resets sheet scroll (${qScrolled} -> ${qAfterSwitch})`);
     await page.click('#nowplaying .np-sheet-tabs [data-npsheet="lyrics"]');
     await page.waitForSelector('#nowplaying .lyric-lines .lyric-line');
-    await page.$eval('#nowplaying .lyric-lines', (l) => { l.scrollTop = 200; });
-    const lyScrolled = await page.$eval('#nowplaying .lyric-lines', (l) => l.scrollTop);
     await page.click('#npzone');
     await page.waitForSelector('#zonepop:not([hidden]) [data-zone="linn"]');
     await page.click('#zonepop [data-zone="linn"]');
     await page.waitForFunction(() => document.querySelector('#nowplaying .np-zone-name')?.textContent?.trim() === 'Linn Klimax DS3:UPnP AV', null, { timeout: 5000 });
     await page.waitForSelector('#nowplaying .lyric-lines .lyric-line');
+    await page.$eval('#nowplaying .lyric-lines', (l) => { l.scrollTop = 200; });
+    const lyScrolled = await page.$eval('#nowplaying .lyric-lines', (l) => l.scrollTop);
+    await page.click('#npzone');
+    await page.waitForSelector('#zonepop:not([hidden]) [data-zone="study"]');
+    await page.click('#zonepop [data-zone="study"]');
+    await page.waitForFunction(() => document.querySelector('#nowplaying .np-zone-name')?.textContent?.trim() === 'Study', null, { timeout: 5000 });
+    await page.waitForSelector('#nowplaying .lyric-lines .lyric-line');
+    // Wait past renderLyrics()'s setTimeout(npRestore, 0) so a kept w.lyric (without sameZone) is applied before reading scrollTop.
+    await page.evaluate(() => new Promise((r) => setTimeout(() => requestAnimationFrame(r), 50)));
     const lyAfterSwitch = await page.$eval('#nowplaying .lyric-lines', (l) => l.scrollTop);
     check(lyScrolled > 0 && lyAfterSwitch === 0, `1024: switching speakers with Lyrics open resets lyrics scroll (${lyScrolled} -> ${lyAfterSwitch})`);
     await context.close();

@@ -324,6 +324,8 @@ const layout = (page) => page.evaluate(() => {
       await r3.page.evaluate(() => { history.pushState(null, '', '/album/lib-7'); dispatchEvent(new PopStateEvent('popstate', { state: null })); });
       for (let i = 0; i < 400 && getHits <= getCount0; i++) await sleep(20);
       holdItem = new Promise((res) => { itemHeld = res; });
+      // Clear any previous "Review saved" toast before releasing PUT/DELETE so until() waits for this save's handler.
+      await r3.page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
       putHeld(); holdPut = null;
       await until(r3.page, () => /Review saved/.test((document.querySelector('#toast') || {}).textContent || ''));
       holdGet = null;
@@ -343,9 +345,12 @@ const layout = (page) => page.evaluate(() => {
         notes: (document.querySelector('#notes') || {}).textContent || '',
         ta: (document.querySelector('#notestext') || {}).value || '',
       }));
+      await r3.page.evaluate(() => { const s = document.querySelector('#stars'); if (s) s.dataset.d2 = '1'; });
+      const getCountBeforeD2 = getHits;
       holdItem = null;
       itemHeld();
-      await sleep(150);
+      await r3.page.waitForSelector('#stars:not([data-d2])', { timeout: 5000 });
+      for (let i = 0; i < 100 && getHits <= getCountBeforeD2; i++) await sleep(20);
       check(got.btn === wantBtn && got.hasNotes === wantHasNotes && got.notes === nextNote.trim() && got.ta === nextNote.trim() && afterCancel.notes === nextNote.trim() && afterCancel.ta === nextNote.trim(), `older GET /reviews after ${label} keeps saved notes (${JSON.stringify({ got, afterCancel })})`);
     };
     await fx.go(r3.page, '/album/lib-7');
