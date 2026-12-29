@@ -2868,6 +2868,8 @@ html[data-shell="phone"] .list.queue :is([data-qi], .qmore) { position: relative
 .smartedit .toolbar > label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h); }
 .smartedit .input { max-width: 100%; min-width: 0; }
 .smrule { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); padding: var(--sp-2) 0; border-top: 1px solid var(--line); }
+.smrule-note { flex-basis: 100%; margin: 0; }
+.smunavail-note { margin: var(--sp-1) 0 0; }
 .smrule select.input, .smrule input.input, .smartedit p select.input, .smartedit .toolbar select.input, #smtags .input.sm { width: auto; padding: 5px var(--sp-2); font-size: var(--fs-sm); height: auto; }
 #smtags { align-items: center; margin-bottom: 0; }
 #smtags .ptag { display: inline-flex; align-items: center; margin-bottom: 0; font-size: var(--fs-sm); color: var(--fg); cursor: default; }

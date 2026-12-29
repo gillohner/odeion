@@ -4686,3 +4686,74 @@ async fn phone_searches_by_tags_ask_only_for_what_people_tagged() {
     }
     srv.abort();
 }
+
+#[tokio::test]
+async fn phone_sync_does_not_overwrite_non_object_prefs_or_smart_collections() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+
+    // Create a local smart collection on phone before remote becomes unreadable/newer format.
+    let (st1, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/smart",
+        Some(json!({ "name": "Keep Local", "tags": ["dub"], "reach": "me" })),
+    )
+    .await;
+    assert_eq!(st1, 201);
+
+    // Case 1: remote prefs.json is valid JSON but not an object (`[]`).
+    let arr_bytes = serde_json::to_vec(&json!(["newer-format"])).unwrap();
+    hs.store
+        .files
+        .lock()
+        .unwrap()
+        .insert(pm_pubky::homeserver::PREFS_PATH.to_string(), arr_bytes.clone());
+    let rep1 = data::sync(&p, &acct).await;
+    assert!(
+        rep1.error.is_some(),
+        "expected sync error for array prefs.json: {rep1:?}"
+    );
+    assert_eq!(
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .get(pm_pubky::homeserver::PREFS_PATH)
+            .unwrap(),
+        &arr_bytes,
+        "array prefs.json must never be overwritten"
+    );
+
+    // Case 2: remote prefs.json is an object with non-object `smart_collections`.
+    let non_obj_sc = serde_json::to_vec(&json!({
+        "version": 2,
+        "updated_at": 100,
+        "smart_collections": ["v2-format"]
+    }))
+    .unwrap();
+    hs.store
+        .files
+        .lock()
+        .unwrap()
+        .insert(pm_pubky::homeserver::PREFS_PATH.to_string(), non_obj_sc.clone());
+    let rep2 = data::sync(&p, &acct).await;
+    assert!(
+        rep2.error.is_some(),
+        "expected sync error for non-object smart_collections: {rep2:?}"
+    );
+    assert_eq!(
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .get(pm_pubky::homeserver::PREFS_PATH)
+            .unwrap(),
+        &non_obj_sc,
+        "non-object smart_collections must never be overwritten"
+    );
+
+    srv.abort();
+}

@@ -95,7 +95,7 @@ homeserver, so a node you add later has it too.
   from LRCLIB (lrclib.net). It is asked only when you open *Lyrics*, with the song's title,
   artist, album and length. What it found stays on the phone and shows without a network.
 
-Not in phone mode: your node's library, zones and smart collections, reviews and other services. Your node takes in what the phone wrote when it next syncs with your homeserver (when it
+Not in phone mode: your node's library and zones, reviews and other services (smart collections still sync with your homeserver, and rules that need your node's library or play history stay with the collection until opened on a node). Your node takes in what the phone wrote when it next syncs with your homeserver (when it
 starts, after a change of its own, or Save now in Your library). Each
 person who uses phone mode on the phone has their own folder in the app. A TIDAL song is fetched into the
 app's cache while it plays, and the cache keeps the last three.

@@ -493,8 +493,8 @@
         return;
       }
       const hasExisting = !queueEmpty(zid);
-      const canSaveCol = !isListener() && offers('collections');
-      const canSaveSmart = !isListener() && can('owner_music') && !!r.suggested_rules;
+      const canSaveCol = (can('collections') || can('owner_music')) && offers('collections');
+      const canSaveSmart = (can('collections') || can('owner_music')) && offers('collections') && !!r.suggested_rules;
       const waitingChoice = !sess.applied && hasExisting;
       const isQueueNote = /^(Queued|Playing|Added)\b/.test(sess.queueNote || '');
       const undoLabel = isQueueNote ? 'Undo' : 'Undo last queue change';

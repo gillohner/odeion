@@ -256,8 +256,8 @@ async fn a_listener_reaches_only_their_own_bookmark_routes() {
     let app = router(s.clone());
     // (Their own collections and tags are theirs too: tests/listener_collections.rs, personal_tags.rs)
     for (m, p) in [
-        ("GET", "/v1/smart"),
-        ("POST", "/v1/playlists/from-queue"),
+        ("GET", "/v1/radio/stations"),
+        ("POST", "/v1/playlists/import"),
         ("PUT", "/v1/collections"),
         ("GET", "/v1/me/listens"),
     ] {

@@ -2704,9 +2704,14 @@ async fn a_comment_is_a_note_with_the_song_as_parent() {
     );
 }
 
-/// A GET with a bearer token: its status, and its body as JSON when it is.
-async fn call_as(app: &axum::Router, uri: &str, token: &str) -> (StatusCode, serde_json::Value) {
+async fn call_as_method(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: &str,
+) -> (StatusCode, serde_json::Value) {
     let req = Request::builder()
+        .method(method)
         .uri(uri)
         .header("authorization", format!("Bearer {token}"))
         .body(Body::empty())
@@ -2715,6 +2720,11 @@ async fn call_as(app: &axum::Router, uri: &str, token: &str) -> (StatusCode, ser
     let status = resp.status();
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// A GET with a bearer token: its status, and its body as JSON when it is.
+async fn call_as(app: &axum::Router, uri: &str, token: &str) -> (StatusCode, serde_json::Value) {
+    call_as_method(app, "GET", uri, token).await
 }
 
 /// A node with a token, made by the node itself (`made`) or set in its config.
@@ -3204,4 +3214,168 @@ async fn a_sign_in_switch_ends_the_old_sessions_sync() {
     assert!(r.errors.is_empty(), "{:?}", r.errors);
     // A sync of the retired session, started later, writes nothing either
     assert!(matches!(sync_a.sync(&n.library).await, Err(SyncError::Replaced)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn owner_smart_collections_round_trip_and_delete_on_testnet() {
+    if !enabled() {
+        eprintln!("PM_TESTNET not set; skipping");
+        return;
+    }
+    let pubky = Pubky::testnet().unwrap();
+    let keypair = Keypair::random();
+    let signer = pubky.signer(keypair.clone());
+    let hs = PublicKey::try_from(TESTNET_HOMESERVER).unwrap();
+    signer.signup(&hs, None).await.unwrap();
+    let session_a = signer
+        .signin_blocking(ClientId::new("pm-api-test-smart-a").unwrap())
+        .await
+        .unwrap();
+    let homeserver = NodeHomeserver::from_pubky_on(pubky.clone(), pm_pubky::Network::Testnet);
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = node(dir.path(), "smart_a");
+    let sync_a = Arc::new(PubkySync::from_session(homeserver.clone(), session_a.clone()));
+    a.set_sync(Some(sync_a.clone()));
+    let app_a = router(a.clone());
+
+    let (st, created) = call(
+        &app_a,
+        "POST",
+        "/v1/smart",
+        Some(serde_json::json!({
+            "name": "Testnet Dub",
+            "reach": "me",
+            "tags": ["dub"],
+            "match": "any"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{created}");
+    let sc_id = created["id"].as_str().unwrap().to_string();
+
+    // Node B signs into the same owner identity and opens /v1/smart: pulls Testnet Dub via prefs.json.
+    let signer_b = pubky.signer(keypair.clone());
+    let session_b = signer_b
+        .signin_blocking(ClientId::new("pm-api-test-smart-b").unwrap())
+        .await
+        .unwrap();
+    let b = node(dir.path(), "smart_b");
+    let sync_b = Arc::new(PubkySync::from_session(homeserver.clone(), session_b));
+    b.set_sync(Some(sync_b.clone()));
+    let app_b = router(b.clone());
+
+    let (st, list_b) = call(&app_b, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list_b}");
+    assert_eq!(list_b[0]["id"], sc_id);
+    assert_eq!(list_b[0]["name"], "Testnet Dub");
+
+    // Node B deletes it -> tombstone in prefs.json removes it on Node A on next sync.
+    let (st, _) = call(&app_b, "DELETE", &format!("/v1/smart/{sc_id}"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, list_a) = call(&app_a, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list_a}");
+    assert!(list_a.as_array().unwrap().is_empty(), "{list_a}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn listener_smart_collections_round_trip_on_testnet() {
+    if !enabled() {
+        eprintln!("PM_TESTNET not set; skipping");
+        return;
+    }
+    let pubky = Pubky::testnet().unwrap();
+    let hs = PublicKey::try_from(TESTNET_HOMESERVER).unwrap();
+    let ann_keypair = Keypair::random();
+    let ann_signer = pubky.signer(ann_keypair.clone());
+    ann_signer.signup(&hs, None).await.unwrap();
+    let ann_z32 = ann_keypair.public_key().z32();
+
+    let connect_grant = |node_app: axum::Router, token: String| {
+        let signer = ann_signer.clone();
+        async move {
+            let (st, start) = call_as_method(&node_app, "POST", "/v1/me/homeserver/connect", &token).await;
+            assert_eq!(st, StatusCode::OK, "{start}");
+            let poll_id = start["id"].as_str().unwrap().to_string();
+            let auth_url = start["url"].as_str().unwrap().to_string();
+            let granted: pubky::Capabilities = pm_api::personal::PERSONAL_CAPABILITIES.parse().unwrap();
+            signer
+                .approve_auth_with_capabilities(&auth_url, &granted)
+                .await
+                .unwrap();
+            for _ in 0..80 {
+                let (stp, p) = call_as(
+                    &node_app,
+                    &format!("/v1/me/homeserver/connect/poll?id={poll_id}"),
+                    &token,
+                )
+                .await;
+                if stp == StatusCode::OK && p["state"] == "ok" {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            panic!("listener connect did not finish");
+        }
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir_a = dir.path().join("node_a");
+    let dir_b = dir.path().join("node_b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    let a = node_with_token(&dir_a, "list_a", "owner-a", false);
+    a.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            "people",
+            &serde_json::json!({"people": [{"key": ann_z32, "access": "music", "music_enabled": true, "added_at": 0}]})
+                .to_string(),
+        )
+        .unwrap();
+    let ann_tok_a = pm_api::accounts::mint(&a, &ann_z32).unwrap();
+    let app_a = router(a.clone());
+    connect_grant(app_a.clone(), ann_tok_a.clone()).await;
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1/smart")
+        .header("authorization", format!("Bearer {ann_tok_a}"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            serde_json::json!({
+                "name": "Listener Testnet Dub",
+                "reach": "me",
+                "tags": ["dub"],
+                "match": "any"
+            })
+            .to_string(),
+        ))
+        .unwrap();
+    let resp = app_a.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let created: serde_json::Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let sc_id = created["id"].as_str().unwrap().to_string();
+
+    // Second node with fresh database, Ann connects grant -> pulls Listener Testnet Dub from prefs.json.
+    let b = node_with_token(&dir_b, "list_b", "owner-b", false);
+    b.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            "people",
+            &serde_json::json!({"people": [{"key": ann_z32, "access": "music", "music_enabled": true, "added_at": 0}]})
+                .to_string(),
+        )
+        .unwrap();
+    let ann_tok_b = pm_api::accounts::mint(&b, &ann_z32).unwrap();
+    let app_b = router(b.clone());
+    connect_grant(app_b.clone(), ann_tok_b.clone()).await;
+
+    let (st, list_b) = call_as(&app_b, "/v1/smart", &ann_tok_b).await;
+    assert_eq!(st, StatusCode::OK, "{list_b}");
+    assert_eq!(list_b[0]["id"], sc_id);
+    assert_eq!(list_b[0]["name"], "Listener Testnet Dub");
 }

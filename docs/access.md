@@ -33,12 +33,12 @@ proxy that marks what it forwards (a forwarding header).
 | `library` | browse, search and play the shared library and the public catalogues | yes | yes | yes | |
 | `zone_list` | the list of zones (each caller sees the ones they may use) | yes | yes | yes | |
 | `zone_use` | a zone's queue, transport, volume, sleep timer | yes | on the zones the owner opened | every zone | |
-| `collections` | their bookmarks and collections, and the order they play in | yes | yes | yes | |
+| `collections` | their bookmarks, hand-made collections, smart collections, and the order they play in | yes | yes | yes | |
 | `own` | their own tags, preferences, devices, presence, problem reports, sign-ins on this node, making a collection public, AI assistant queries, tag proposals and library review | yes | yes | | |
 | `own_play` | play with their own streaming sign-ins | yes | yes | yes | |
 | `own_sign_in_state` | see their own streaming sign-ins, sign out of them | yes | yes | | |
 | `own_sign_in` | sign in to their own TIDAL, Qobuz or Spotify | yes | unless the node plays everyone through its own sign-ins | | |
-| `owner_music` | the owner's own tags, reviews, history, smart collections, Home, radio stations, podcasts, follows, imports | yes | | | |
+| `owner_music` | the owner's own reviews, history, Home, radio stations, podcasts, follows, imports | yes | | | |
 | `zone_manage` | add, remove and tune zones and speakers | yes | | | |
 | `zone_group` | see the speakers, group them into a zone and ungroup it | yes | | yes | |
 | `library_manage` | folders, scans, uploads, edits, hiding and deleting songs, identification, homeserver files | yes | | | |

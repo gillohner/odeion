@@ -240,8 +240,8 @@
       ...sumDecades.slice(0, 4).map((x) => ({ label: x.label, count: x.count, kind: 'decade', name: x.label })),
     ];
 
-    const canSaveCol = !isListener() && offers('collections');
-    const canSaveSmart = !isListener() && can('owner_music');
+    const canSaveCol = (can('collections') || can('owner_music')) && offers('collections');
+    const canSaveSmart = (can('collections') || can('owner_music')) && offers('collections');
 
     const groupCard = (g, idx) => {
       const tracks = Array.isArray(g.tracks) ? g.tracks : [];

@@ -36,6 +36,7 @@ pub mod pinakes;
 pub mod public_reads;
 pub mod records;
 pub mod schemas;
+pub mod smart_prefs;
 pub mod smart_rules;
 pub mod song_suggestions;
 pub mod tag_ranking;

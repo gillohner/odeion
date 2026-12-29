@@ -202,7 +202,7 @@ async fn a_listener_reads_the_library_but_not_the_owners_things() {
         &listener,
         "POST",
         "/v1/playlists/from-queue",
-        Some(serde_json::json!({"zone": "kitchen"})),
+        Some(serde_json::json!({"zone": "office"})),
     )
     .await;
     assert_eq!(st, StatusCode::FORBIDDEN);

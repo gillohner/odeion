@@ -62,9 +62,9 @@ pub enum Capability {
     OwnSignIn,
 
     // ---- the owner ----
-    /// The owner's own music data, which is not kept per person yet: tags, reviews, comments,
-    /// history, smart collections, Home, radio stations, podcasts, follows, imports, and browsing a
-    /// streaming service with the node's sign-ins.
+    /// The owner's own music data, which is not kept per person yet: reviews, comments, history,
+    /// Home, radio stations, podcasts, follows, imports, and browsing a streaming service with the
+    /// node's sign-ins.
     OwnerMusic,
     /// Add, remove and tune zones and speakers (outputs, DSP, crossfade).
     ZoneManage,
@@ -615,6 +615,18 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Post, "/collections/{id}/suggestions/dismiss"),
             (Get, "/playlists/{id}/suggestions"),
             (Post, "/playlists/{id}/suggestions/dismiss"),
+            (Post, "/playlists/from-queue"),
+            (Get, "/smart"),
+            (Post, "/smart"),
+            (Post, "/smart/preview"),
+            (Get, "/smart/{id}"),
+            (Put, "/smart/{id}"),
+            (Delete, "/smart/{id}"),
+            (Get, "/smart/{id}/tracks"),
+            (Post, "/smart/{id}/play"),
+            (Get, "/smart/{id}/suggestions"),
+            (Post, "/smart/{id}/suggestions/dismiss"),
+            (Post, "/smart/{id}/pin"),
             (Get, "/play-order"),
             (Put, "/play-order"),
         ],
@@ -736,7 +748,6 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Get, "/collections/{id}/play-from"),
             (Put, "/collections/{id}/order"),
             (Put, "/collections/{id}/items/{index}/source"),
-            (Post, "/playlists/from-queue"),
             (Post, "/playlists/import"),
             (Post, "/playlists/import/file"),
             (Post, "/import/roon"),
@@ -762,17 +773,6 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Get, "/home/layout"),
             (Put, "/home/layout"),
             (Put, "/discover/layout"),
-            (Get, "/smart"),
-            (Post, "/smart"),
-            (Post, "/smart/preview"),
-            (Get, "/smart/{id}"),
-            (Put, "/smart/{id}"),
-            (Delete, "/smart/{id}"),
-            (Get, "/smart/{id}/tracks"),
-            (Post, "/smart/{id}/play"),
-            (Get, "/smart/{id}/suggestions"),
-            (Post, "/smart/{id}/suggestions/dismiss"),
-            (Post, "/smart/{id}/pin"),
             (Get, "/home/{section}"),
             (Get, "/sources"),
             (Get, "/sources/{source}/search"),
@@ -1546,12 +1546,27 @@ mod tests {
                                         | (Verb::Post, "/ai/library-review/dismiss")
                                         | (Verb::Post, "/ai/library-review/not-this")
                                 );
+                                // Smart collections and saving the queue as a collection live on
+                                // each listener's own homeserver (`personal_smart.rs`,
+                                // `playlists.rs::from_queue`).
+                                let opened_smart = matches!(
+                                    *route,
+                                    "/playlists/from-queue"
+                                        | "/smart"
+                                        | "/smart/preview"
+                                        | "/smart/{id}"
+                                        | "/smart/{id}/tracks"
+                                        | "/smart/{id}/play"
+                                        | "/smart/{id}/pin"
+                                        | "/smart/{id}/suggestions"
+                                        | "/smart/{id}/suggestions/dismiss"
+                                );
                                 if closed {
                                     assert!(was.is_none() && now.is_some(), "listener: {ctx}");
                                 } else if sign_out {
                                     assert_eq!(was, Some(crate::accounts::NODE_SOURCES_ONLY), "{ctx}");
                                     assert_eq!(now, None, "listener: {ctx}");
-                                } else if opened_tags || opened_ai {
+                                } else if opened_tags || opened_ai || opened_smart {
                                     assert!(was.is_some() && now.is_none(), "listener opened: {ctx}");
                                 } else {
                                     assert_eq!(
