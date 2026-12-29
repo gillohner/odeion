@@ -1,0 +1,112 @@
+// An empty collection leads to the songs, as empty Bookmarks do: its "This collection is empty" box
+// says "Add songs from any ⋯ menu." and has Open Songs (Add music for an owner whose library has no
+// songs yet; nothing for a listener then). It no longer says "or import a file": an import always
+// makes a new collection. A collection with songs has no such box, and one whose songs are all on
+// this node only keeps its hidden Songs card without a button to reach.
+// Real UI in Chromium against fixtures (no node), 1280, 1024 and 768 px, plus a 412 px phone.
+//   node tools/ui-empty-collection-way-on.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs'); const path = require('node:path');
+const fx = require('./ui-fixture');
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '/tmp', 'empty-collection-way-on-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 12000) => { const end = Date.now() + ms; for (;;) { if (await fn()) return true; if (Date.now() > end) return false; await sleep(50); } };
+
+const local = { ...fx.track, id: 101, title: 'Unknown tape', mbid: null, canonical_uri: null };
+const pfOf = (tracks) => ({ order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, own_order: false,
+  items: tracks.map((t, k) => ({ index: k, uri: t.canonical_uri, title: t.title, artist: 'Sefa', track_id: t.id, plays_from: { service: 'library', label: 'Your library' }, sources: [] })) });
+const listOf = (id, tracks, localTracks) => {
+  const summary = { ...fx.summary, id, name: `List ${id}`, items: tracks.length + localTracks.length };
+  return { summary, fixtures: {
+    [`/playlists/${id}`]: { body: { summary, playlist: { ...summary, items: tracks.map((t) => ({ uri: t.canonical_uri })) }, tracks, entries: tracks.map((t) => ({ kind: 'track', uri: t.canonical_uri })), local_tracks: localTracks } },
+    [`/playlists/${id}/play-from`]: { body: pfOf(tracks) },
+  } };
+};
+const lists = [listOf('em', [], []), listOf('full', [fx.track], []), listOf('lo', [], [local])];
+const fixtures = Object.assign({ '/playlists': { body: lists.map((c) => c.summary) } }, ...lists.map((c) => c.fixtures));
+
+const look = () => {
+  const vis = (el) => !!el && el.getClientRects().length > 0;
+  const box = document.querySelector('#plsongs .empty');
+  const btns = box ? [...box.querySelectorAll('button')].filter(vis) : [];
+  const b = btns[0]; const r = b && b.getBoundingClientRect();
+  return {
+    shown: vis(box),
+    title: box ? (box.querySelector('h3') || {}).textContent || '' : '',
+    text: box ? (box.querySelector('p') || {}).textContent || '' : '',
+    buttons: btns.map((x) => x.textContent.trim()),
+    h: r ? r.height : 0,
+    inside: r ? r.left >= 0 && r.right <= innerWidth : true,
+    anyImport: /import a file/i.test(document.querySelector('#plsongs')?.innerText || ''),
+    overflow: document.documentElement.scrollWidth > innerWidth,
+  };
+};
+const opened = async (page, id) => { await fx.go(page, `/playlist/${id}`); return until(() => page.evaluate(() => !!document.querySelector('#plsongs') && !document.querySelector('#plsongs .skeleton'))); };
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const [width, phone] of [[1280, false], [1024, false], [768, false], [412, true]]) {
+      const dev = phone ? { mobile: true, touch: true } : {};
+      // 1. The owner with songs in the library: Open Songs, which opens Songs
+      {
+        const tag = `${width} owner`;
+        const { context, page, state } = await fx.create(browser, width, { role: 'owner', fixtures, tracks: [fx.track, fx.track2], collections: lists.map((c) => c.summary), ...dev });
+        check(await opened(page, 'em'), `${tag}: the empty collection is drawn`);
+        const s = await page.evaluate(look);
+        check(s.shown && s.title === 'This collection is empty', `${tag}: "This collection is empty" shows (${s.title})`);
+        check(s.text === 'Add songs from any ⋯ menu.', `${tag}: it says "Add songs from any ⋯ menu." (${s.text})`);
+        check(!s.anyImport, `${tag}: no "import a file" (an import makes a new collection)`);
+        check(s.buttons.length === 1 && s.buttons[0] === 'Open Songs', `${tag}: one button, Open Songs (${s.buttons.join(', ') || 'none'})`);
+        if (phone) check(s.h >= 44, `${tag}: Open Songs is at least 44 px tall (${s.h})`);
+        check(s.inside && !s.overflow, `${tag}: the button fits, no sideways scroll`);
+        await page.screenshot({ path: path.join(SHOTS, `${width}-owner-empty.png`), fullPage: true });
+        if (phone) await page.locator('#plsongs .empty button').tap();
+        else { await page.locator('#plsongs .empty button').focus(); await page.keyboard.press('Enter'); }
+        // (Songs' heading carries its count: "Songs" then "2")
+        const toSongs = await until(() => page.evaluate(() => location.pathname === '/tracks' && /^Songs\s*\d/.test(document.querySelector('#main .page-head h2')?.textContent || '')));
+        check(toSongs, `${tag}: ${phone ? 'a tap' : 'Enter'} on Open Songs opens Songs (${page.url()})`);
+        // A collection with songs, and one whose songs are all on this node only: no button to reach
+        check(await opened(page, 'full'), `${tag}: a collection with a song is drawn`);
+        const f = await page.evaluate(look);
+        check(!f.shown && !f.buttons.length, `${tag}: a collection with songs has no empty box`);
+        check(await opened(page, 'lo'), `${tag}: a node-only collection is drawn`);
+        await until(() => page.evaluate(() => !!document.querySelector('#pllocal')));
+        const l = await page.evaluate(look);
+        check(!l.shown && !l.buttons.length, `${tag}: a collection with songs on this node only shows no empty box or button`);
+        check(!state.errors.length, `${tag}: no page errors${state.errors.length ? ` (${state.errors.join('; ')})` : ''}`);
+        await context.close();
+      }
+      // 2. The owner with an empty library: Add music, which opens Add music
+      {
+        const tag = `${width} owner, no songs`;
+        const { context, page, state } = await fx.create(browser, width, { role: 'owner', fixtures, tracks: [], collections: lists.map((c) => c.summary), ...dev });
+        check(await opened(page, 'em'), `${tag}: the empty collection is drawn`);
+        const s = await page.evaluate(look);
+        check(s.buttons.length === 1 && s.buttons[0] === 'Add music', `${tag}: one button, Add music (${s.buttons.join(', ') || 'none'})`);
+        await page.locator('#plsongs .empty button').click();
+        // (Add music is on Your library, as from empty Bookmarks)
+        check(await until(() => page.evaluate(() => location.pathname === '/library' && /Your library/.test(document.querySelector('#main .page-head h2')?.textContent || ''))), `${tag}: Add music opens Your library (${page.url()})`);
+        check(!state.errors.length, `${tag}: no page errors${state.errors.length ? ` (${state.errors.join('; ')})` : ''}`);
+        await context.close();
+      }
+      // 3. A listener: Open Songs while the node has songs; nothing to press while it has none
+      for (const tracks of [[fx.track], []]) {
+        const tag = `${width} listener${tracks.length ? '' : ', no songs'}`;
+        const { context, page, state } = await fx.create(browser, width, { role: 'listener', token: 'fixture-listener', fixtures, tracks, collections: lists.map((c) => c.summary), ...dev });
+        check(await opened(page, 'em'), `${tag}: the empty collection is drawn`);
+        const s = await page.evaluate(look);
+        check(s.shown && s.text === 'Add songs from any ⋯ menu.', `${tag}: it says "Add songs from any ⋯ menu." (${s.text})`);
+        const want = tracks.length ? ['Open Songs'] : [];
+        check(JSON.stringify(s.buttons) === JSON.stringify(want), `${tag}: buttons ${JSON.stringify(want)} (${JSON.stringify(s.buttons)})`);
+        check(!state.errors.length, `${tag}: no page errors${state.errors.length ? ` (${state.errors.join('; ')})` : ''}`);
+        await context.close();
+      }
+    }
+  } finally { await browser.close(); }
+  console.log(failed ? `${failed} FAIL` : 'all ok');
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(2); });
