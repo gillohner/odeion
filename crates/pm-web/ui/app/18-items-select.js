@@ -988,7 +988,8 @@
       e.stopPropagation(); e.preventDefault();
       const t = all[Number(b.dataset.sfav)]; if (!t) return;
       const refs = removeFavRefsOf(t);
-      const ref = t.track_id != null ? { track_id: t.track_id } : (t.page || t.uri || (t.id ? uriOf('song', t.id) : null) ? { uri: t.page || t.uri || uriOf('song', t.id) } : refs[0]);
+      const addr = [t.page, t.uri, t.id ? uriOf('song', t.id) : null].find((v) => v && /^(?:https?|pubky):\/\//.test(v)) || null;
+      const ref = t.track_id != null ? { track_id: t.track_id } : (addr ? { uri: addr } : refs[0]);
       if (!refs.length && (!ref || (ref.uri == null && ref.track_id == null))) { toast('This song has no address to save yet'); return; }
       const on = !b.classList.contains('on');
       try {

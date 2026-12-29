@@ -29,10 +29,11 @@
       await new Promise((r) => setTimeout(r, 250));
     }
   };
+  const isValidSongAddr = (u) => typeof u === 'string' && (/^track:\d+$/.test(u) || /^(?:https?|pubky):\/\//.test(u));
   const songUriCandidates = (x) => {
     if (!x) return [];
     const seen = new Set(); const out = [];
-    const push = (u) => { if (u && typeof u === 'string' && !seen.has(u)) { seen.add(u); out.push(u); } };
+    const push = (u) => { if (isValidSongAddr(u) && !seen.has(u)) { seen.add(u); out.push(u); } };
     if (x.track_id != null) push(`track:${x.track_id}`);
     if (x.in_library && x.in_library.id != null) push(`track:${x.in_library.id}`);
     if (Array.isArray(x.entry_uris)) for (const u of x.entry_uris) push(u);
@@ -53,7 +54,7 @@
     if (faved.length > 1 || (merged && faved.length)) return faved;
     if (x.track_id != null) return [{ track_id: Number(x.track_id) }];
     if (faved.length) return faved;
-    const u = x.page || x.uri || (x.id && typeof uriOf === 'function' ? uriOf('song', x.id) : null);
+    const u = [x.page, x.uri, x.id && typeof uriOf === 'function' ? uriOf('song', x.id) : null].find((v) => v && /^(?:https?|pubky):\/\//.test(v));
     if (u) return [{ uri: u }];
     if (x.in_library && x.in_library.id != null) return [{ track_id: Number(x.in_library.id) }];
     return all.slice(0, 1);
@@ -67,8 +68,9 @@
     if (!refs.length) return null;
     const primary = x.track_id != null ? { track_id: Number(x.track_id) } : (x.in_library && x.in_library.id != null ? { track_id: Number(x.in_library.id) } : refs[0]);
     const taggable = refs.filter((r) => r.track_id != null || /^(?:https?|pubky):\/\//.test(r.uri || ''));
+    if (!taggable.length) return null;
     if (taggable.length > 1) return { ...primary, entries: taggable };
-    return taggable[0] || primary;
+    return taggable[0];
   };
   const menuSourcesOf = (x, extraAlso = []) => {
     if (!x) return [];
