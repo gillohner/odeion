@@ -335,6 +335,7 @@ const reachMetrics = (el) => {
     //    tight: too short for all of it. #tdsugg still keeps its 44 px (32 without its least height), and the
     //    outer dialog scrolls the few px that are missing. over: shorter still, all of the dialog scrolls.
     for (const cfg of [
+      { label: '360x740-zoom200-small', width: 360, height: 740, zoom: 2, smallSugg: true },
       { label: '360x640-zoom200', width: 360, height: 640, zoom: 2 },
       { label: '320x568-zoom200', width: 320, height: 568, zoom: 2 },
       { label: '360x360-kbd', width: 360, height: 360, zoom: 1 },
@@ -350,11 +351,13 @@ const reachMetrics = (el) => {
           },
         },
         '/tags/suggestions': {
-          body: {
-            mine: [{ label: 'chillout', count: 8 }, { label: 'deep', count: 5 }, { label: 'focus', count: 3 }],
-            following: [{ label: 'drone', by: [PID] }, { label: 'night', by: [PID] }],
-            genres: [{ label: 'electronic' }, { label: 'techno' }],
-          },
+          body: cfg.smallSugg
+            ? { ranked: [{ label: 'electronic' }, { label: 'late-night' }, { label: 'chillout' }] }
+            : {
+                mine: [{ label: 'chillout', count: 8 }, { label: 'deep', count: 5 }, { label: 'focus', count: 3 }],
+                following: [{ label: 'drone', by: [PID] }, { label: 'night', by: [PID] }],
+                genres: [{ label: 'electronic' }, { label: 'techno' }],
+              },
         },
       };
       const { context, page, state } = await fx.create(browser, cfg.width, {
@@ -370,8 +373,10 @@ const reachMetrics = (el) => {
         await page.locator('#imore').tap();
         await page.locator('.menu .pop-item').filter({ hasText: /^Tag…$/ }).tap();
         await page.waitForSelector('dialog.tagdialog #tdsugg [data-tsugg]');
-        await page.locator('#tdadd').tap();
-        await page.waitForFunction(() => /Enter a tag/i.test(document.querySelector('#tdmsg')?.textContent || ''));
+        if (!cfg.smallSugg) {
+          await page.locator('#tdadd').tap();
+          await page.waitForFunction(() => /Enter a tag/i.test(document.querySelector('#tdmsg')?.textContent || ''));
+        }
         await sleep(150);
         const m = await page.evaluate(() => {
           const d = document.querySelector('dialog.tagdialog');
@@ -382,6 +387,11 @@ const reachMetrics = (el) => {
           const msg = document.querySelector('#tdmsg').getBoundingClientRect();
           const body = document.querySelector('#tdbody');
           const br = body.getBoundingClientRect();
+          const bodyCs = getComputedStyle(body);
+          const bodyInnerH = br.height - parseFloat(bodyCs.paddingTop) - parseFloat(bodyCs.paddingBottom);
+          const bodyKidsH = body.lastElementChild
+            ? body.lastElementChild.getBoundingClientRect().bottom - body.firstElementChild.getBoundingClientRect().top
+            : 0;
           const sugg = document.querySelector('#tdsugg');
           const sr = sugg.getBoundingClientRect();
           const notice = document.querySelector('#tdnotice');
@@ -394,7 +404,9 @@ const reachMetrics = (el) => {
             addInView: add.top >= dr.top && add.bottom <= innerHeight + 0.5 && add.bottom <= dr.bottom + 0.5,
             msgInView: msg.top >= dr.top && msg.bottom <= innerHeight + 0.5 && msg.bottom <= dr.bottom + 0.5,
             bodyH: Math.round(br.height),
+            bodyFits: !body.firstElementChild || bodyInnerH >= bodyKidsH - 0.5,
             noticeH: Math.round(nr.height),
+            noticeScrolls: notice.scrollHeight > notice.clientHeight + 1,
             noticeFont: parseFloat(getComputedStyle(notice.firstElementChild || notice).fontSize) || 12,
             suggOverflowY: getComputedStyle(sugg).overflowY,
             suggScrolls: sugg.scrollHeight > sugg.clientHeight + 1,
@@ -408,8 +420,14 @@ const reachMetrics = (el) => {
           check(reached.every(Boolean), `${cfg.label}: #tdclose, #tdinput and #tdadd are reached by scrolling the dialog (${reached})`);
         }
         check(m.bodyH >= 52, `${cfg.label}: #tdbody keeps at least one tag chip row reachable (${m.bodyH} px)`);
-        check(m.noticeH >= Math.floor(m.noticeFont * 1.2), `${cfg.label}: #tdnotice stays at least one line tall (${m.noticeH} px, font=${m.noticeFont})`);
-        check((m.suggOverflowY === 'auto' || m.suggOverflowY === 'scroll') && m.suggScrolls && m.suggH >= 44, `${cfg.label}: #tdsugg scrolls internally with usable height (${m.suggOverflowY}, scrolls=${m.suggScrolls}, h=${m.suggH})`);
+        if (!cfg.over) check(m.bodyFits, `${cfg.label}: #tdbody keeps applied tags unclipped (${JSON.stringify(m)})`);
+        if (cfg.smallSugg) {
+          check(!m.noticeScrolls && !m.suggScrolls && m.suggH >= 44, `${cfg.label}: #tdnotice and #tdsugg stay unclipped when short suggestions fit (${JSON.stringify(m)})`);
+          await page.screenshot({ path: path.join(SHOTS, 'after-tagdlg-360x740-zoom200-small.png') });
+        } else {
+          check(m.noticeH >= Math.floor(m.noticeFont * 1.2), `${cfg.label}: #tdnotice stays at least one line tall (${m.noticeH} px, font=${m.noticeFont})`);
+          check((m.suggOverflowY === 'auto' || m.suggOverflowY === 'scroll') && m.suggScrolls && m.suggH >= 44, `${cfg.label}: #tdsugg scrolls internally with usable height (${m.suggOverflowY}, scrolls=${m.suggScrolls}, h=${m.suggH})`);
+        }
         check(!state.errors.length, `${cfg.label}: no page errors (${state.errors.join(' | ')})`);
       } finally { await context.close(); }
     }
