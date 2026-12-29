@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **When you reopen a newly resolved link whose *Also on* list was empty, Odeion asks Pinakes again shortly instead of waiting an hour,** so delayed matches on other services appear soon while links that stay without matches settle without repeated requests. Test: `crates/pm-api/src/pinakes_reader.rs`.
+
 ### 2026-12-28
 
 - **Homeserver listings and external service lookups cap each answer's size,** so an oversized answer stops cleanly instead of filling memory. Tests: `crates/pm-pubky/tests/list_bounds.rs`, `crates/pm-pubky/src/pinakes.rs`, `crates/pm-pubky/src/nexus.rs`, `crates/pm-sources/src/qobuz/mod.rs`, `crates/pm-sources/src/tidal/catalog.rs`, `crates/pm-sources/src/lrclib.rs`, `crates/pm-library/src/musicbrainz.rs`, `crates/pm-library/src/identify.rs`.
