@@ -32,10 +32,13 @@ const REC_4: &str = "11111111-1111-4111-8111-111111111104";
 struct StandIn {
     down: AtomicBool,
     stall_isrc: AtomicBool,
+    stall_qobuz_search_once: AtomicBool,
     tidal_isrc_calls: AtomicUsize,
     tidal_103_calls: AtomicUsize,
     qobuz_isrc_calls: AtomicUsize,
+    qobuz_search_calls: AtomicUsize,
     pinakes_calls: AtomicUsize,
+    lookup_uris: Mutex<Vec<String>>,
     tag_cards: Mutex<Vec<Value>>,
 }
 
@@ -167,6 +170,10 @@ async fn qobuz(
         .into_response();
     }
     if rest == "track/search" {
+        let nth = s.qobuz_search_calls.fetch_add(1, Ordering::SeqCst);
+        if s.stall_qobuz_search_once.load(Ordering::SeqCst) && nth == 0 {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
         let query = q.get("query").map(String::as_str).unwrap_or("");
         let items = if query == ISRC_SHARED || query.contains("Dawn") {
             vec![json!({
@@ -222,8 +229,14 @@ async fn pinakes_search(State(s): State<Arc<StandIn>>) -> Response {
     .into_response()
 }
 
-async fn pinakes_lookup(State(s): State<Arc<StandIn>>) -> Response {
+async fn pinakes_lookup(State(s): State<Arc<StandIn>>, Json(body): Json<Value>) -> Response {
     s.pinakes_calls.fetch_add(1, Ordering::SeqCst);
+    if let Some(arr) = body["uris"].as_array() {
+        let mut g = s.lookup_uris.lock().unwrap();
+        for u in arr.iter().filter_map(|v| v.as_str()) {
+            g.push(u.to_string());
+        }
+    }
     Json(json!([])).into_response()
 }
 
@@ -630,7 +643,7 @@ async fn phone_smart_tag_page_bookmarks_search_and_collections_follow_song_ident
         .await;
     assert_eq!(st, 200, "{pf}");
     assert_eq!(pf["items"][0]["plays_from"]["service"], "qobuz", "{pf}");
-    assert_eq!(pf["items"][0]["stream_uri"], "qobuz:track:551", "{pf}");
+    assert_eq!(pf["items"][0]["stream_uri"], "qobuz:track:201", "{pf}");
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
         fx.stand.pinakes_calls.load(Ordering::SeqCst),
@@ -874,4 +887,283 @@ async fn phone_multi_recording_isrc_and_chaining_stay_separate_and_slow_isrc_doe
         "reopened cache keeps exact 4-row grouping offline: {persisted_res}"
     );
     fx_reopen.phone.close();
+}
+
+#[tokio::test]
+async fn phone_smart_reach_privacy_cached_isrc_stall_ambig_cache_and_probe_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = Fx::new(dir).await;
+
+    // 1. Personal bookmarks on reach="all" AND personal merged_songs on reach="suggested"
+    // must NEVER send personal URIs to Pinakes card_for_uri.
+    let priv_bm = "https://tidal.com/track/887766";
+    let priv_pin = "https://tidal.com/track/998877";
+    let (st, _) = fx
+        .req("PUT", "/v1/favourites", Some(json!({ "uri": priv_bm })))
+        .await;
+    assert_eq!(st, 200);
+    let (st, _) = fx
+        .req(
+            "PUT",
+            "/v1/tags",
+            Some(json!({ "uri": priv_bm, "label": "ambient" })),
+        )
+        .await;
+    assert_eq!(st, 200);
+    fx.stand.pinakes_calls.store(0, Ordering::SeqCst);
+    fx.stand.lookup_uris.lock().unwrap().clear();
+    let (st, sc_all) = fx
+        .req(
+            "POST",
+            "/v1/smart",
+            Some(json!({
+                "name": "AllPrivBm",
+                "reach": "all",
+                "tags": ["unrelated"],
+                "rules": [{"field": "bookmark", "op": "is", "value": true}],
+                "pinned": [priv_pin]
+            })),
+        )
+        .await;
+    assert!(st == 200 || st == 201, "{sc_all}");
+    let all_id = sc_all["id"].as_str().unwrap().to_string();
+    let (st, _) = fx.req("GET", &format!("/v1/smart/{all_id}/tracks"), None).await;
+    assert_eq!(st, 200);
+    let (st, sc_sug) = fx
+        .req(
+            "POST",
+            "/v1/smart",
+            Some(json!({
+                "name": "SugPriv",
+                "reach": "suggested",
+                "tags": ["ambient"]
+            })),
+        )
+        .await;
+    assert!(st == 200 || st == 201, "{sc_sug}");
+    let sug_id = sc_sug["id"].as_str().unwrap().to_string();
+    let (st, _) = fx.req("GET", &format!("/v1/smart/{sug_id}/tracks"), None).await;
+    assert_eq!(st, 200);
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        fx.stand.pinakes_calls.load(Ordering::SeqCst),
+        0,
+        "personal bookmark/suggested URIs must never call Pinakes: {:?}",
+        *fx.stand.lookup_uris.lock().unwrap()
+    );
+
+    // 2. Cached ISRC + stalled Qobuz search-by-ISRC:
+    // First play-from hits bounded timeout, sets `identity_pending: true`, and spawns background retry;
+    // second poll gets cached Qobuz playable winner without waiting on upstream!
+    let (st, _) = fx
+        .req(
+            "PUT",
+            "/v1/play-order",
+            Some(json!({ "order": ["qobuz", "tidal"] })),
+        )
+        .await;
+    assert_eq!(st, 200);
+    let tidal_u = "https://tidal.com/track/101";
+    fx.req(
+        "POST",
+        "/v1/discover/describe",
+        Some(json!({ "uris": [tidal_u] })),
+    )
+    .await;
+    let (st, pl_cached) = fx
+        .req(
+            "POST",
+            "/v1/playlists",
+            Some(json!({ "name": "CachedIsrcStall", "uris": [tidal_u] })),
+        )
+        .await;
+    assert_eq!(st, 200, "{pl_cached}");
+    let pid_cached = pl_cached["summary"]["id"].as_str().unwrap().to_string();
+    fx.stand.qobuz_search_calls.store(0, Ordering::SeqCst);
+    fx.stand.stall_qobuz_search_once.store(true, Ordering::SeqCst);
+    let t0 = Instant::now();
+    let (st, pf1) = fx
+        .req("GET", &format!("/v1/playlists/{pid_cached}/play-from"), None)
+        .await;
+    assert_eq!(st, 200, "{pf1}");
+    assert!(
+        t0.elapsed() < Duration::from_secs(5),
+        "stalled Qobuz search-by-ISRC must stay within bounded budget ({:?})",
+        t0.elapsed()
+    );
+    assert_eq!(
+        pf1["identity_pending"], true,
+        "stalled Qobuz search-by-ISRC must report identity_pending: {pf1}"
+    );
+
+    // Poll until background retry succeeds on Qobuz call #2 and play-from resolves Qobuz 551 cleanly.
+    let mut pf2 = Value::Null;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let (st, v) = fx
+            .req("GET", &format!("/v1/playlists/{pid_cached}/play-from"), None)
+            .await;
+        assert_eq!(st, 200, "{v}");
+        pf2 = v;
+        if pf2["items"][0]["plays_from"]["service"] == "qobuz"
+            && !pf2["identity_pending"].as_bool().unwrap_or(false)
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        pf2["items"][0]["plays_from"]["service"], "qobuz",
+        "background retry resolved Qobuz winner after initial stall: {pf2}"
+    );
+    assert_eq!(pf2["items"][0]["stream_uri"], "qobuz:track:551", "{pf2}");
+    assert!(
+        !pf2["identity_pending"].as_bool().unwrap_or(false),
+        "settled play-from omits identity_pending: {pf2}"
+    );
+
+    // 3. Ambiguous Pinakes card persists across phone `IsrcCache` close + reopen and clears `mbid`.
+    let amb_uri = "https://tidal.com/track/999";
+    let amb_uri2 = "https://open.qobuz.com/track/888";
+    *fx.stand.tag_cards.lock().unwrap() = vec![
+        json!({
+            "id": "amb-card-1",
+            "uri": amb_uri,
+            "status": "ok",
+            "type": "MusicRecording",
+            "name": "Ambig Card",
+            "site": "TIDAL",
+            "mbid": REC_1,
+            "recordings": [REC_1, REC_2],
+            "isrc": ISRC_AMB_A
+        }),
+        json!({
+            "id": "amb-card-2",
+            "uri": amb_uri2,
+            "status": "ok",
+            "type": "MusicRecording",
+            "name": "Ambig Card Two",
+            "site": "Qobuz",
+            "mbid": REC_2,
+            "recordings": [REC_2, REC_3],
+            "isrc": ISRC_AMB_B
+        }),
+    ];
+    let (st, amb_res) = fx.req("GET", "/v1/home/tag?labels=ambcard", None).await;
+    assert_eq!(st, 200, "{amb_res}");
+    assert_eq!(
+        amb_res["items"].as_array().unwrap().len(),
+        2,
+        "ambiguous Pinakes cards must stay separate: {amb_res}"
+    );
+
+    // Also tag both locally so reopening `IsrcCache` offline still reads both entries and keeps them separate.
+    for u in [amb_uri, amb_uri2] {
+        let (st, _) = fx
+            .req("PUT", "/v1/tags", Some(json!({ "uri": u, "label": "ambtag" })))
+            .await;
+        assert_eq!(st, 200);
+    }
+    let (st, sc_amb_me) = fx
+        .req(
+            "POST",
+            "/v1/smart",
+            Some(json!({ "name": "AmbLocal", "reach": "me", "tags": ["ambtag"] })),
+        )
+        .await;
+    assert!(st == 200 || st == 201, "{sc_amb_me}");
+    let amb_me_sid = sc_amb_me["id"].as_str().unwrap().to_string();
+
+    // Close Phone and inspect persisted `isrc-cache.json`, then reopen offline to prove non-chaining persistence.
+    let dir_path = fx.phone.dir().to_path_buf();
+    fx.phone.close();
+    let cache_json: Value =
+        serde_json::from_slice(&std::fs::read(dir_path.join("isrc-cache.json")).unwrap()).unwrap();
+    let amb_entry = &cache_json["links"][amb_uri];
+    assert_eq!(
+        amb_entry["ambiguous"], true,
+        "ambiguous Pinakes card must persist ambiguous=true in isrc-cache.json: {amb_entry}"
+    );
+    assert!(
+        amb_entry.get("mbid").is_none_or(|v| v.is_null()),
+        "ambiguous Pinakes card must NOT persist card.mbid: {amb_entry}"
+    );
+    let reopen_dir = tempfile::tempdir().unwrap();
+    for name in ["data.json", "isrc-cache.json"] {
+        let p = dir_path.join(name);
+        if p.exists() {
+            std::fs::copy(&p, reopen_dir.path().join(name)).unwrap();
+        }
+    }
+    drop(fx);
+
+    let fx_reopen_amb = Fx::new(reopen_dir).await;
+    fx_reopen_amb.stand.down.store(true, Ordering::SeqCst);
+    let (st, amb_reopened) = fx_reopen_amb
+        .req("GET", &format!("/v1/smart/{amb_me_sid}/tracks"), None)
+        .await;
+    assert_eq!(st, 200, "{amb_reopened}");
+    assert_eq!(
+        amb_reopened["items"].as_array().unwrap().len(),
+        2,
+        "reopened IsrcCache preserves ambiguous card flag offline without merging: {amb_reopened}"
+    );
+    fx_reopen_amb.phone.close();
+    drop(fx_reopen_amb);
+
+    // 4. Missing audio file probe must NOT write a 7-day `song_isrc_checked_at` timestamp into `isrc-cache.json`.
+    let missing_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(missing_dir.path().join("music")).unwrap();
+    std::fs::write(
+        missing_dir.path().join("music/songs.json"),
+        serde_json::to_vec(&vec![pm_offline::phone::songs::Song {
+            id: 77,
+            file: "does-not-exist-77.flac".into(),
+            title: "Missing File".into(),
+            artists: vec!["Artist".into()],
+            album: None,
+            album_artist: None,
+            year: None,
+            track_no: None,
+            disc_no: None,
+            duration_ms: None,
+            container: "flac".into(),
+            format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+            bytes: 100,
+            cover: None,
+            canonical: None,
+        }])
+        .unwrap(),
+    )
+    .unwrap();
+    let fx_miss = Fx::new(missing_dir).await;
+    let (st, sc_m) = fx_miss
+        .req(
+            "POST",
+            "/v1/smart",
+            Some(json!({ "name": "ProbeCheck", "reach": "me", "tags": ["missing"] })),
+        )
+        .await;
+    assert!(st == 200 || st == 201, "{sc_m}");
+    let (st, _) = fx_miss
+        .req(
+            "GET",
+            &format!("/v1/smart/{}/tracks", sc_m["id"].as_str().unwrap()),
+            None,
+        )
+        .await;
+    assert_eq!(st, 200);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let miss_path = fx_miss.phone.dir().to_path_buf();
+    fx_miss.phone.close();
+    if miss_path.join("isrc-cache.json").exists() {
+        let miss_cache: Value =
+            serde_json::from_slice(&std::fs::read(miss_path.join("isrc-cache.json")).unwrap()).unwrap();
+        assert!(
+            miss_cache
+                .get("song_isrc_checked_at")
+                .and_then(|m| m.get("77"))
+                .is_none(),
+            "missing/unreadable audio file probe must not write 7-day song_isrc_checked_at: {miss_cache}"
+        );
+    }
 }

@@ -1549,10 +1549,16 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
 
     let mut pool = PhonePool::new();
     let mut extra_cands: Vec<Cand> = Vec::new();
-    let mut sched_uris: Vec<String> = Vec::new();
-    let mut record_sched = |u: &str| {
-        if u.starts_with("http") && !sched_uris.iter().any(|x| x == u) {
-            sched_uris.push(u.to_string());
+    let mut sched_public: Vec<String> = Vec::new();
+    let mut sched_private: Vec<String> = Vec::new();
+    let mut record_public = |u: &str| {
+        if u.starts_with("http") && !sched_public.iter().any(|x| x == u) {
+            sched_public.push(u.to_string());
+        }
+    };
+    let mut record_private = |u: &str| {
+        if u.starts_with("http") && !sched_private.iter().any(|x| x == u) {
+            sched_private.push(u.to_string());
         }
     };
 
@@ -1560,9 +1566,9 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         if super::suggested::enabled(l) {
             for m in super::suggested::merged_songs(p, l) {
                 for u in &m.entry_uris {
-                    record_sched(u);
+                    record_private(u);
                 }
-                record_sched(&m.primary_uri);
+                record_private(&m.primary_uri);
                 let (title, artist, image) = match m.song.is_none().then(|| m.kept_name(p)).flatten() {
                     Some((title, artist, image)) => (Some(title), artist, image),
                     None => (None, None, None),
@@ -1754,7 +1760,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             if pm_pubky::schemas::post_uri(&orig_uri).is_some() {
                 continue;
             }
-            record_sched(&orig_uri);
+            record_private(&orig_uri);
             let suggested_for_uri = || -> Vec<String> {
                 let cached_artists = l
                     .suggested_cache
@@ -2061,7 +2067,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         }
                         for card in song_cards {
                             let k = norm_url(&card.uri);
-                            record_sched(&card.uri);
+                            record_public(&card.uri);
                             let img_opt = card
                                 .image
                                 .as_deref()
@@ -2254,7 +2260,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             continue;
         }
         if !pool.contains_url(&nu) {
-            record_sched(u);
+            record_private(u);
             if let Some(s) = by_url.get(&nu) {
                 let sk = super::song_ids::keys_for_song(p, s);
                 pool.insert(
@@ -2583,8 +2589,13 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         });
     }
 
-    let allow_pinakes = rules.reach != "me";
-    let bg_links_pending = super::song_ids::schedule_links(p, sched_uris, allow_pinakes);
+    let public_norms: HashSet<String> = sched_public.iter().map(|u| norm_url(u)).collect();
+    sched_private.retain(|u| !public_norms.contains(&norm_url(u)));
+    let bg_public_pending =
+        !sched_public.is_empty() && super::song_ids::schedule_links(p, sched_public, true);
+    let bg_private_pending =
+        !sched_private.is_empty() && super::song_ids::schedule_links(p, sched_private, false);
+    let bg_links_pending = bg_public_pending || bg_private_pending;
     let bg_probes_pending = super::song_ids::schedule_song_probes(p, local_songs);
     let identity_pending = bg_links_pending || bg_probes_pending || has_bg_remaining;
     let order = super::stored_play_order(p.store.as_ref());

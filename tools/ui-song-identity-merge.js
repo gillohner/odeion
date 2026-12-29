@@ -25,6 +25,8 @@ async function runAt(browser, width, opts = {}) {
   const playlistsPosted = [];
   const libTrackGets = [];
   let smartFetch = 0;
+  let pfFetch = 0;
+  let shPfFetch = 0;
   let failTidalTagOnce = true;
 
   const mergedRow = {
@@ -170,6 +172,48 @@ async function runAt(browser, width, opts = {}) {
     if (p === '/playlists' && req.method() === 'GET') {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fixtures['/playlists'].body) });
     }
+    if (p === '/playlists/p1' && req.method() === 'GET') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        summary: { id: 'p1', name: 'Hand Mix', items: 1, updated_at: 100, visibility: 'private', synced: true },
+        playlist: { id: 'p1', name: 'Hand Mix', description: '', items: [{ uri: U_TIDAL }] },
+        entries: [{ kind: 'track', uri: U_TIDAL }],
+        tracks: [null],
+        local_tracks: [],
+      }) });
+    }
+    if (p === '/playlists/p1/play-from' && req.method() === 'GET') {
+      pfFetch += 1;
+      const pending = pfFetch === 1;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        order: { order: ['qobuz', 'tidal', 'library'], services: [{ id: 'qobuz', name: 'Qobuz', connected: true }, { id: 'tidal', name: 'TIDAL', connected: true }] },
+        own_order: false,
+        identity_pending: pending,
+        items: pending
+          ? [{ index: 0, uri: U_TIDAL, title: 'Dawn Song', artist: 'Same Artist', plays_from: null, reason: 'Finding sources…', sources: [] }]
+          : [{ index: 0, uri: U_TIDAL, title: 'Dawn Song', artist: 'Same Artist', album: 'Complete Album', duration_ms: 200000, stream_uri: 'qobuz:track:201', plays_from: mergedRow.plays_from, sources: mergedRow.sources }],
+      }) });
+    }
+    if (p === '/shared/zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o/playlists/0035WKVKQDHSM' && req.method() === 'GET') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        summary: { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o', id: '0035WKVKQDHSM', link: 'pubky://zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o/pub/social/v1/posts/0035WKVKQDHSM', name: 'Shared Pending', items: 1, updated_at: 100 },
+        entries: [{ kind: 'track', uri: U_TIDAL, track: { title: 'Dawn Song', artist: 'Same Artist', duration_ms: 200000 } }],
+        play_from: {
+          order: { order: ['qobuz', 'tidal'], services: [{ id: 'qobuz', name: 'Qobuz', connected: true }, { id: 'tidal', name: 'TIDAL', connected: true }] },
+          own_order: false,
+          identity_pending: true,
+          items: [{ index: 0, uri: U_TIDAL, title: 'Dawn Song', artist: 'Same Artist', plays_from: null, reason: 'Finding sources…', sources: [] }],
+        },
+      }) });
+    }
+    if (p === '/shared/zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o/playlists/0035WKVKQDHSM/play-from' && req.method() === 'GET') {
+      shPfFetch += 1;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        order: { order: ['qobuz', 'tidal'], services: [{ id: 'qobuz', name: 'Qobuz', connected: true }, { id: 'tidal', name: 'TIDAL', connected: true }] },
+        own_order: false,
+        identity_pending: false,
+        items: [{ index: 0, uri: U_TIDAL, title: 'Dawn Song', artist: 'Same Artist', album: 'Complete Album', duration_ms: 200000, stream_uri: 'qobuz:track:201', plays_from: mergedRow.plays_from, sources: mergedRow.sources }],
+      }) });
+    }
     if (p === '/playlists/p1/items' && req.method() === 'POST') {
       playlistsPosted.push(JSON.parse(req.postData() || '{}'));
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
@@ -291,6 +335,17 @@ async function runAt(browser, width, opts = {}) {
     }
     await page.waitForFunction(() => /couldn’t|failed|partially|of/i.test((document.querySelector('#toast') || {}).textContent || ''), null, { timeout: 4000 });
     assert.ok(favDeleted.includes(U_QOBUZ) && favDeleted.includes(U_TIDAL), `un-bookmark attempted every entry (${JSON.stringify(favDeleted)})`);
+
+    // 5. Playlist & shared play-from automatically poll when `identity_pending` is true!
+    await fx.go(page, '/playlist/p1');
+    await page.waitForSelector('#plsongs .srow');
+    await page.waitForFunction(() => /Qobuz/i.test((document.querySelector('#plsongs .srow .srcchip') || {}).getAttribute?.('title') || ''), null, { timeout: 6000 });
+    assert.ok(pfFetch >= 2, `playlist polled /play-from when identity_pending was true (fetches=${pfFetch})`);
+
+    await fx.go(page, '/shared/zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o/0035WKVKQDHSM');
+    await page.waitForSelector('#shsongs .srow');
+    await page.waitForFunction(() => /Qobuz/i.test((document.querySelector('#shsongs .srow .srcchip') || {}).getAttribute?.('title') || ''), null, { timeout: 6000 });
+    assert.ok(shPfFetch >= 1, `shared collection polled /play-from when identity_pending was true (fetches=${shPfFetch})`);
   } finally {
     await context.close();
   }

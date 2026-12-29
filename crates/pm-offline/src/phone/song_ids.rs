@@ -1012,6 +1012,7 @@ const LINK_FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(4
 const LINK_WAVE_LIMIT: usize = 12;
 const LINK_CONCURRENCY: usize = 4;
 const EMPTY_RESULT_TTL_SECS: i64 = 7 * 86_400;
+const ISRC_SEARCH_EMPTY_TTL_SECS: i64 = 300;
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -1076,6 +1077,9 @@ struct IsrcCacheInner {
     dirty: std::sync::atomic::AtomicBool,
     flush_scheduled: std::sync::atomic::AtomicBool,
     io_lock: std::sync::Mutex<()>,
+    isrc_svc_empty: std::sync::Mutex<HashMap<(String, String), i64>>,
+    isrc_svc_inflight: std::sync::Mutex<HashSet<(String, String)>>,
+    isrc_svc_cooldown: std::sync::Mutex<HashMap<(String, String), std::time::Instant>>,
 }
 
 impl Drop for IsrcCacheInner {
@@ -1148,6 +1152,9 @@ impl IsrcCache {
                 dirty: std::sync::atomic::AtomicBool::new(false),
                 flush_scheduled: std::sync::atomic::AtomicBool::new(false),
                 io_lock: std::sync::Mutex::new(()),
+                isrc_svc_empty: std::sync::Mutex::new(HashMap::new()),
+                isrc_svc_inflight: std::sync::Mutex::new(HashSet::new()),
+                isrc_svc_cooldown: std::sync::Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -1458,10 +1465,147 @@ impl IsrcCache {
                     }
                 }
             }
+            if mod_any {
+                self.inner
+                    .isrc_svc_empty
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+            }
             mod_any
         };
         if changed {
             self.mark_dirty();
+        }
+    }
+
+    pub(crate) fn cached_service_hit_by_isrc(
+        &self,
+        isrc: &str,
+        svc: &str,
+    ) -> Option<(String, String, CachedLinkEntry)> {
+        let norm_i = pm_pubky::song_identity::validated_isrc(isrc)?;
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        for (url, entry) in &st.links {
+            if entry.isrc.as_deref() != Some(norm_i.as_str()) || entry.meta.title.is_none() {
+                continue;
+            }
+            let Some((link_svc, "track", sid)) = item::service_item_of_url(url) else {
+                continue;
+            };
+            if link_svc == svc {
+                return Some((url.clone(), sid, entry.clone()));
+            }
+        }
+        None
+    }
+
+    pub(crate) fn record_isrc_search_empty(&self, isrc: &str, svc: &str) {
+        let Some(norm_i) = pm_pubky::song_identity::validated_isrc(isrc) else {
+            return;
+        };
+        self.inner
+            .isrc_svc_empty
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((norm_i, svc.to_string()), pm_sources::now_unix());
+    }
+
+    pub(crate) fn clear_isrc_search_empty(&self, isrc: &str, svc: &str) {
+        let Some(norm_i) = pm_pubky::song_identity::validated_isrc(isrc) else {
+            return;
+        };
+        let key = (norm_i, svc.to_string());
+        self.inner
+            .isrc_svc_empty
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+        self.inner
+            .isrc_svc_cooldown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+    }
+
+    pub(crate) fn is_isrc_search_empty(&self, isrc: &str, svc: &str) -> bool {
+        let Some(norm_i) = pm_pubky::song_identity::validated_isrc(isrc) else {
+            return false;
+        };
+        let now = pm_sources::now_unix();
+        let key = (norm_i, svc.to_string());
+        let mut empty = self
+            .inner
+            .isrc_svc_empty
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(&at) = empty.get(&key) {
+            if now.saturating_sub(at) < ISRC_SEARCH_EMPTY_TTL_SECS {
+                return true;
+            }
+            empty.remove(&key);
+        }
+        false
+    }
+
+    pub(crate) fn is_isrc_search_inflight(&self, isrc: &str, svc: &str) -> bool {
+        let Some(norm_i) = pm_pubky::song_identity::validated_isrc(isrc) else {
+            return false;
+        };
+        self.inner
+            .isrc_svc_inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&(norm_i, svc.to_string()))
+    }
+
+    pub(crate) fn is_isrc_search_in_cooldown(&self, isrc: &str, svc: &str) -> bool {
+        let Some(norm_i) = pm_pubky::song_identity::validated_isrc(isrc) else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        let mut cd = self
+            .inner
+            .isrc_svc_cooldown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cd.retain(|_, until| *until > now);
+        cd.contains_key(&(norm_i, svc.to_string()))
+    }
+
+    pub(crate) fn try_start_isrc_search(&self, isrc: &str, svc: &str) -> bool {
+        let Some(norm_i) = pm_pubky::song_identity::validated_isrc(isrc) else {
+            return false;
+        };
+        if self.is_isrc_search_in_cooldown(&norm_i, svc) {
+            return false;
+        }
+        self.inner
+            .isrc_svc_inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((norm_i, svc.to_string()))
+    }
+
+    pub(crate) fn finish_isrc_search(&self, isrc: &str, svc: &str, ok: bool) {
+        let Some(norm_i) = pm_pubky::song_identity::validated_isrc(isrc) else {
+            return;
+        };
+        let key = (norm_i, svc.to_string());
+        self.inner
+            .isrc_svc_inflight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&key);
+        let mut cd = self
+            .inner
+            .isrc_svc_cooldown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if ok {
+            cd.remove(&key);
+        } else {
+            cd.insert(key, std::time::Instant::now() + LINK_RETRY_COOLDOWN);
         }
     }
 }
@@ -1566,13 +1710,18 @@ pub(crate) fn schedule_song_probes(p: &Arc<Phone>, songs: Vec<super::songs::Song
     tokio::task::spawn_blocking(move || {
         for (pk, s) in work {
             let path = p.songs.path_of(&s);
-            let found = pm_library::tags::probe_and_read(&path)
+            let probe_res = pm_library::tags::probe_and_read(&path);
+            let readable_ok = probe_res.is_ok();
+            let found = probe_res
                 .ok()
                 .and_then(|(_, tags)| tags.isrc.map(|i| i.to_string()))
                 .and_then(|raw| pm_pubky::song_identity::validated_isrc(&raw));
-            let ok = found.is_some() || path.exists();
-            p.isrc_cache.record_song_probe(s.id, found);
-            finish_link(&pk, ok);
+            // Only cache a 7-day negative entry after actually reading the file; missing or
+            // unreadable files use the short retry cooldown on `finish_link`.
+            if readable_ok {
+                p.isrc_cache.record_song_probe(s.id, found);
+            }
+            finish_link(&pk, readable_ok);
         }
     });
     true

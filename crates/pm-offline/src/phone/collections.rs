@@ -750,6 +750,16 @@ async fn resolve_isrc_for_collection_item(p: &Arc<Phone>, uri: &str, allow_pinak
                     }),
                 );
                 let (keys, _) = pm_pubky::song_identity::card_keys(uri, Some(&card), &[], |_| Vec::new());
+                if keys.isrcs.is_empty() {
+                    p.isrc_cache.save_link_with(
+                        uri,
+                        None,
+                        None,
+                        None,
+                        pm_pubky::song_identity::card_is_multi_recording(&card),
+                        true,
+                    );
+                }
                 return keys.isrcs.into_iter().next();
             }
         }
@@ -757,107 +767,109 @@ async fn resolve_isrc_for_collection_item(p: &Arc<Phone>, uri: &str, allow_pinak
     None
 }
 
-async fn search_qobuz_by_isrc(p: &Arc<Phone>, isrc: &str) -> Option<(String, pm_model::SourceMeta)> {
-    let (app, sess) = qobuz::ready(p).ok()?;
-    let list = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
+enum IsrcSearchOutcome {
+    Found(String, Box<pm_model::SourceMeta>),
+    Empty,
+    Unfinished,
+}
+
+fn source_meta_for_service_track(
+    svc: &str,
+    sid: &str,
+    url: String,
+    meta: &super::song_ids::CachedLinkMeta,
+) -> pm_model::SourceMeta {
+    let label = item::label(svc);
+    pm_model::SourceMeta {
+        service: svc.into(),
+        name: label.into(),
+        url: Some(url),
+        label: label.into(),
+        mode: "full".into(),
+        available: true,
+        stream_uri: item::playable_uri(svc, "track", sid).or_else(|| Some(format!("{svc}:track:{sid}"))),
+        track_id: None,
+        title: meta.title.clone(),
+        artist: meta.artist.clone(),
+        album: meta.album.clone(),
+        album_id: meta.album_id.clone(),
+        image: meta.image.clone(),
+        duration_ms: meta.duration_ms,
+        year: None,
+    }
+}
+
+async fn search_qobuz_by_isrc(p: &Arc<Phone>, isrc: &str, timeout: std::time::Duration) -> IsrcSearchOutcome {
+    let Ok((app, sess)) = qobuz::ready(p) else {
+        return IsrcSearchOutcome::Empty;
+    };
+    let list = match tokio::time::timeout(
+        timeout,
         pm_sources::qobuz::tracks_by_isrc(&p.http, &app, &sess.token, isrc),
     )
     .await
-    .ok()?
-    .ok()?;
-    let it = list.into_iter().next()?;
-    let (_, "track", sid) = item::service_item_of_url(&it.url)? else {
-        return None;
+    {
+        Ok(Ok(list)) => list,
+        Ok(Err(_)) | Err(_) => return IsrcSearchOutcome::Unfinished,
     };
-    let album: Option<String> = None;
-    let album_id: Option<String> = None;
-    let image = it.image.clone();
-    let artist = it.creator.clone();
-    let duration_ms = it.duration_ms;
-    p.isrc_cache.save_link(
-        &it.url,
-        Some(isrc),
-        None,
-        Some(&super::song_ids::CachedLinkMeta {
-            title: Some(it.title.clone()),
-            artist: artist.clone(),
-            album: album.clone(),
-            album_id: album_id.clone(),
-            image: image.clone(),
-            duration_ms,
-        }),
-    );
-    Some((
-        sid.clone(),
-        pm_model::SourceMeta {
-            service: "qobuz".into(),
-            name: "Qobuz".into(),
-            url: Some(it.url),
-            label: "Qobuz".into(),
-            mode: "full".into(),
-            available: true,
-            stream_uri: Some(format!("qobuz:track:{sid}")),
-            track_id: None,
-            title: Some(it.title),
-            artist,
-            album,
-            album_id,
-            image,
-            duration_ms,
-            year: None,
-        },
-    ))
+    let Some(it) = list.into_iter().next() else {
+        p.isrc_cache.record_isrc_search_empty(isrc, "qobuz");
+        return IsrcSearchOutcome::Empty;
+    };
+    let Some((_, "track", sid)) = item::service_item_of_url(&it.url) else {
+        p.isrc_cache.record_isrc_search_empty(isrc, "qobuz");
+        return IsrcSearchOutcome::Empty;
+    };
+    let meta = super::song_ids::CachedLinkMeta {
+        title: Some(it.title),
+        artist: it.creator,
+        album: None,
+        album_id: None,
+        image: it.image,
+        duration_ms: it.duration_ms,
+    };
+    p.isrc_cache.save_link(&it.url, Some(isrc), None, Some(&meta));
+    p.isrc_cache.clear_isrc_search_empty(isrc, "qobuz");
+    let sm = source_meta_for_service_track("qobuz", &sid, it.url, &meta);
+    IsrcSearchOutcome::Found(sid, Box::new(sm))
 }
 
-async fn search_tidal_by_isrc(p: &Arc<Phone>, isrc: &str) -> Option<(String, pm_model::SourceMeta)> {
-    let sess = tidal::session(p).await.ok()?;
-    let list = tokio::time::timeout(
-        std::time::Duration::from_secs(3),
+async fn search_tidal_by_isrc(p: &Arc<Phone>, isrc: &str, timeout: std::time::Duration) -> IsrcSearchOutcome {
+    let Ok(sess) = tidal::session(p).await else {
+        return IsrcSearchOutcome::Unfinished;
+    };
+    let list = match tokio::time::timeout(
+        timeout,
         pm_sources::tidal::catalog::search(&p.http, &p.tidal.v1_base, &sess, isrc, 5),
     )
     .await
-    .ok()?
-    .ok()?;
-    let hit = list
-        .into_iter()
-        .find(|h| h.isrc.as_deref().is_some_and(|i| i.eq_ignore_ascii_case(isrc)))?;
-    let (_, "track", sid) = item::service_item_of_url(&hit.url)? else {
-        return None;
+    {
+        Ok(Ok(list)) => list,
+        Ok(Err(_)) | Err(_) => return IsrcSearchOutcome::Unfinished,
     };
-    p.isrc_cache.save_link(
-        &hit.url,
-        Some(isrc),
-        None,
-        Some(&super::song_ids::CachedLinkMeta {
-            title: Some(hit.title.clone()),
-            artist: hit.creator.clone(),
-            album: None,
-            album_id: None,
-            image: hit.image.clone(),
-            duration_ms: hit.duration_ms,
-        }),
-    );
-    Some((
-        sid.clone(),
-        pm_model::SourceMeta {
-            service: "tidal".into(),
-            name: "TIDAL".into(),
-            url: Some(hit.url),
-            label: "TIDAL".into(),
-            mode: "full".into(),
-            available: true,
-            stream_uri: Some(format!("tidal:track:{sid}")),
-            track_id: None,
-            title: Some(hit.title),
-            artist: hit.creator,
-            album: None,
-            album_id: None,
-            image: hit.image,
-            duration_ms: hit.duration_ms,
-            year: None,
-        },
-    ))
+    let Some(hit) = list
+        .into_iter()
+        .find(|h| h.isrc.as_deref().is_some_and(|i| i.eq_ignore_ascii_case(isrc)))
+    else {
+        p.isrc_cache.record_isrc_search_empty(isrc, "tidal");
+        return IsrcSearchOutcome::Empty;
+    };
+    let Some((_, "track", sid)) = item::service_item_of_url(&hit.url) else {
+        p.isrc_cache.record_isrc_search_empty(isrc, "tidal");
+        return IsrcSearchOutcome::Empty;
+    };
+    let meta = super::song_ids::CachedLinkMeta {
+        title: Some(hit.title),
+        artist: hit.creator,
+        album: None,
+        album_id: None,
+        image: hit.image,
+        duration_ms: hit.duration_ms,
+    };
+    p.isrc_cache.save_link(&hit.url, Some(isrc), None, Some(&meta));
+    p.isrc_cache.clear_isrc_search_empty(isrc, "tidal");
+    let sm = source_meta_for_service_track("tidal", &sid, hit.url, &meta);
+    IsrcSearchOutcome::Found(sid, Box::new(sm))
 }
 
 async fn resolve_uri_isrc_pair(p: Arc<Phone>, uri: String, allow_pinakes: bool) -> (String, Option<String>) {
@@ -869,13 +881,72 @@ async fn search_isrc_pair(
     p: Arc<Phone>,
     isrc: String,
     svc_is_qobuz: bool,
-) -> ((String, bool), Option<(String, pm_model::SourceMeta)>) {
-    let hit = if svc_is_qobuz {
-        search_qobuz_by_isrc(&p, &isrc).await
+    timeout: std::time::Duration,
+) -> ((String, bool), IsrcSearchOutcome) {
+    let outcome = if svc_is_qobuz {
+        search_qobuz_by_isrc(&p, &isrc, timeout).await
     } else {
-        search_tidal_by_isrc(&p, &isrc).await
+        search_tidal_by_isrc(&p, &isrc, timeout).await
     };
-    ((isrc, svc_is_qobuz), hit)
+    ((isrc, svc_is_qobuz), outcome)
+}
+
+fn schedule_isrc_searches(p: &Arc<Phone>, unfinished: Vec<(String, bool)>) -> bool {
+    use futures_util::StreamExt;
+    const BG_SEARCH_LIMIT: usize = 16;
+    const BG_SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+    let mut work: Vec<(String, bool)> = Vec::new();
+    let mut seen: std::collections::HashSet<(String, bool)> = std::collections::HashSet::new();
+    let mut any_inflight = false;
+
+    for (raw_i, svc_is_qobuz) in unfinished {
+        let Some(norm_i) = pm_pubky::song_identity::validated_isrc(&raw_i) else {
+            continue;
+        };
+        if !seen.insert((norm_i.clone(), svc_is_qobuz)) {
+            continue;
+        }
+        let svc = if svc_is_qobuz { "qobuz" } else { "tidal" };
+        if !p.is_source_active(svc)
+            || p.isrc_cache.cached_service_hit_by_isrc(&norm_i, svc).is_some()
+            || p.isrc_cache.is_isrc_search_empty(&norm_i, svc)
+        {
+            continue;
+        }
+        if p.isrc_cache.is_isrc_search_inflight(&norm_i, svc) {
+            any_inflight = true;
+            continue;
+        }
+        if p.isrc_cache.is_isrc_search_in_cooldown(&norm_i, svc) {
+            continue;
+        }
+        if work.len() < BG_SEARCH_LIMIT && p.isrc_cache.try_start_isrc_search(&norm_i, svc) {
+            work.push((norm_i, svc_is_qobuz));
+        }
+    }
+
+    if work.is_empty() {
+        return any_inflight;
+    }
+
+    let p = p.clone();
+    tokio::spawn(async move {
+        let p_ref = &p;
+        futures_util::stream::iter(work)
+            .for_each_concurrent(4, |(isrc, svc_is_qobuz)| async move {
+                let svc = if svc_is_qobuz { "qobuz" } else { "tidal" };
+                let out = if svc_is_qobuz {
+                    search_qobuz_by_isrc(p_ref, &isrc, BG_SEARCH_TIMEOUT).await
+                } else {
+                    search_tidal_by_isrc(p_ref, &isrc, BG_SEARCH_TIMEOUT).await
+                };
+                let ok = !matches!(out, IsrcSearchOutcome::Unfinished);
+                p_ref.isrc_cache.finish_isrc_search(&isrc, svc, ok);
+            })
+            .await;
+    });
+    true
 }
 
 async fn play_from_resolved(p: &Arc<Phone>, items: &[PlaylistItem], allow_pinakes: bool) -> Value {
@@ -961,8 +1032,10 @@ async fn play_from_resolved(p: &Arc<Phone>, items: &[PlaylistItem], allow_pinake
         deferred_uris.extend(to_resolve);
     }
 
+    let mut isrc_svc_cache: HashMap<(String, bool), Option<(String, pm_model::SourceMeta)>> = HashMap::new();
     let mut search_pairs: Vec<(String, bool)> = Vec::new();
     let mut search_seen: std::collections::HashSet<(String, bool)> = std::collections::HashSet::new();
+    let mut unfinished_searches: Vec<(String, bool)> = Vec::new();
     let mut item_isrcs: Vec<Option<String>> = Vec::with_capacity(items.len());
     for (idx, it) in items.iter().enumerate() {
         let isrc = resolved_isrc_map
@@ -981,10 +1054,21 @@ async fn play_from_resolved(p: &Arc<Phone>, items: &[PlaylistItem], allow_pinake
                     };
                     if let Some(t_qobuz) = target {
                         if search_seen.insert((i.clone(), t_qobuz)) {
-                            if search_pairs.len() < MAX_ISRC_LOOKUPS {
+                            if let Some((url, sid, entry)) =
+                                p.isrc_cache.cached_service_hit_by_isrc(i, svc_name)
+                            {
+                                let sm = source_meta_for_service_track(svc_name, &sid, url, &entry.meta);
+                                isrc_svc_cache.insert((i.clone(), t_qobuz), Some((sid, sm)));
+                            } else if p.isrc_cache.is_isrc_search_empty(i, svc_name) {
+                                isrc_svc_cache.insert((i.clone(), t_qobuz), None);
+                            } else if p.isrc_cache.is_isrc_search_inflight(i, svc_name) {
+                                unfinished_searches.push((i.clone(), t_qobuz));
+                            } else if p.isrc_cache.is_isrc_search_in_cooldown(i, svc_name) {
+                                isrc_svc_cache.insert((i.clone(), t_qobuz), None);
+                            } else if search_pairs.len() < MAX_ISRC_LOOKUPS {
                                 search_pairs.push((i.clone(), t_qobuz));
-                            } else if it.uri.starts_with("http") {
-                                deferred_uris.push(it.uri.clone());
+                            } else {
+                                unfinished_searches.push((i.clone(), t_qobuz));
                             }
                         }
                     }
@@ -994,25 +1078,47 @@ async fn play_from_resolved(p: &Arc<Phone>, items: &[PlaylistItem], allow_pinake
         item_isrcs.push(isrc);
     }
 
-    let mut isrc_svc_cache: HashMap<(String, bool), Option<(String, pm_model::SourceMeta)>> = HashMap::new();
     let rem_search = deadline.saturating_duration_since(tokio::time::Instant::now());
     if !search_pairs.is_empty() && !rem_search.is_zero() {
-        if let Ok(results) = tokio::time::timeout(rem_search, async {
-            futures_util::stream::iter(search_pairs)
-                .map(|(isrc, svc_is_qobuz)| search_isrc_pair(p.clone(), isrc, svc_is_qobuz))
+        let completed: Arc<std::sync::Mutex<HashMap<(String, bool), IsrcSearchOutcome>>> =
+            Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let per_call_timeout = std::time::Duration::from_secs(3);
+        let _ = tokio::time::timeout(rem_search, async {
+            let completed_ref = &completed;
+            futures_util::stream::iter(search_pairs.clone())
+                .map(|(isrc, svc_is_qobuz)| search_isrc_pair(p.clone(), isrc, svc_is_qobuz, per_call_timeout))
                 .buffer_unordered(6)
-                .collect::<Vec<_>>()
-                .await
+                .for_each(|(k, v)| async move {
+                    completed_ref
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(k, v);
+                })
+                .await;
         })
-        .await
-        {
-            for (k, v) in results {
-                isrc_svc_cache.insert(k, v);
+        .await;
+        let mut map = completed.lock().unwrap_or_else(|e| e.into_inner());
+        for pair in search_pairs {
+            match map.remove(&pair) {
+                Some(IsrcSearchOutcome::Found(sid, sm)) => {
+                    isrc_svc_cache.insert(pair, Some((sid, *sm)));
+                }
+                Some(IsrcSearchOutcome::Empty) => {
+                    isrc_svc_cache.insert(pair, None);
+                }
+                Some(IsrcSearchOutcome::Unfinished) | None => {
+                    unfinished_searches.push(pair);
+                }
             }
         }
+    } else {
+        unfinished_searches.extend(search_pairs);
     }
 
     if super::song_ids::schedule_links(p, deferred_uris, allow_pinakes) {
+        pending = true;
+    }
+    if schedule_isrc_searches(p, unfinished_searches) {
         pending = true;
     }
 

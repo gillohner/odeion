@@ -549,17 +549,15 @@ pub(crate) fn schedule_missing(s: &Arc<NodeState>, uris: Vec<String>, allow_pina
                     let lib = s_ref.library.lock().expect("library poisoned");
                     if let Some(card) = found_card.as_ref() {
                         save_card_identity(&lib, &raw, card, found_meta.as_ref());
-                        if let Some(i) = &found_isrc {
-                            save_link_identity_with(
-                                &lib,
-                                &raw,
-                                Some(i),
-                                None,
-                                found_meta.as_ref(),
-                                pm_pubky::song_identity::card_is_multi_recording(card),
-                                false,
-                            );
-                        }
+                        save_link_identity_with(
+                            &lib,
+                            &raw,
+                            found_isrc.as_deref(),
+                            None,
+                            found_meta.as_ref(),
+                            pm_pubky::song_identity::card_is_multi_recording(card),
+                            found_isrc.is_none(),
+                        );
                     } else {
                         save_link_identity_with(
                             &lib,

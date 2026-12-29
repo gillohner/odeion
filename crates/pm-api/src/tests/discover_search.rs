@@ -7657,11 +7657,95 @@ async fn node_song_identity_bookmarks_winner_groups_listener_tags_and_ambig_pina
         3,
         "library winner group keeps all 3 URIs: {bm_lib}"
     );
+    // Deletion after library-winner group clears ALL 3 bookmarks in both insertion orders.
+    for u in &lib_grp {
+        let enc: String = url::form_urlencoded::byte_serialize(u.as_bytes()).collect();
+        let path = format!("/v1/bookmarks?uri={enc}");
+        let (dst, _, _) = send_as(&app, "DELETE", &path, Some("s3cret"), &[], None).await;
+        assert_eq!(dst, StatusCode::OK, "delete {u}");
+    }
+    let (st, bm_empty1, _) = send_as(&app, "GET", "/v1/bookmarks?merge=1", Some("s3cret"), &[], None).await;
+    assert_eq!(st, StatusCode::OK, "{bm_empty1}");
+    assert!(bm_empty1["tracks"].as_array().unwrap().is_empty(), "{bm_empty1}");
+    assert!(bm_empty1["other"].as_array().unwrap().is_empty(), "{bm_empty1}");
+    assert!(bm_empty1["uris"].as_array().unwrap().is_empty(), "{bm_empty1}");
 
-    // Finding #5 & #6: Call /v1/home/tag as Owner vs Listener:
-    // - Owner sees `"ownerprivate"` tag; Listener sees NO owner tag!
+    // Reverse insertion order (`qobuz` first, `mb` last) with library winner -> group still deletes cleanly.
+    {
+        let lib = s.library.lock().unwrap();
+        lib.add_bookmark("bm3", u_qobuz, 1).unwrap();
+        lib.add_bookmark("bm2", u_tidal, 2).unwrap();
+        lib.add_bookmark("bm1", &u_mb, 3).unwrap();
+    }
+    let (st, bm_lib_rev, _) = send_as(&app, "GET", "/v1/bookmarks?merge=1", Some("s3cret"), &[], None).await;
+    assert_eq!(st, StatusCode::OK, "{bm_lib_rev}");
+    assert_eq!(bm_lib_rev["tracks"].as_array().unwrap().len(), 1, "{bm_lib_rev}");
+    let lib_grp_rev: Vec<String> =
+        serde_json::from_value(bm_lib_rev["groups"][format!("track:{lib_track_id}")].clone()).unwrap();
+    assert_eq!(lib_grp_rev.len(), 3, "{bm_lib_rev}");
+    for u in &lib_grp_rev {
+        let enc: String = url::form_urlencoded::byte_serialize(u.as_bytes()).collect();
+        let path = format!("/v1/bookmarks?uri={enc}");
+        let (dst, _, _) = send_as(&app, "DELETE", &path, Some("s3cret"), &[], None).await;
+        assert_eq!(dst, StatusCode::OK, "delete {u}");
+    }
+    let (st, bm_empty2, _) = send_as(&app, "GET", "/v1/bookmarks?merge=1", Some("s3cret"), &[], None).await;
+    assert_eq!(st, StatusCode::OK, "{bm_empty2}");
+    assert!(bm_empty2["tracks"].as_array().unwrap().is_empty(), "{bm_empty2}");
+    assert!(bm_empty2["uris"].as_array().unwrap().is_empty(), "{bm_empty2}");
+
+    // Finding #5 & #6: Call /v1/home/tag as Owner vs Listener A vs Listener B:
+    // - Owner sees ONLY `"ownerprivate"`; Listener A sees ONLY `"listenertaga"`; Listener B sees ONLY `"listenerbtag"`.
     // - Multi-recording Pinakes cards (`999` with `[R1,R2]`, `888` with `[R2,R3]`) persist `id.ambig.link.*`
     //   and NEVER persist `R1` or `R2` into `mbid.of.link.*` or falsely coalesce!
+    let listener_b = "obepfp8fisyiqpskbmxsmpub47gxb7xdsh5x9ut9qrb97gcq9phy";
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            "people",
+            &serde_json::json!({
+                "people": [
+                    {"key": listener_key, "access": "music", "music_enabled": true, "added_at": 1},
+                    {"key": listener_b, "access": "music", "music_enabled": true, "added_at": 2}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let now = pm_library::db::now_unix();
+        lib.set_setting(
+            &format!("person.{listener_key}.tags"),
+            &serde_json::json!({
+                "items": [{"id": "la1", "uri": "https://tidal.com/track/999", "label": "listenertaga", "created_at": now, "pending": false}],
+                "pending_deletes": [],
+                "not_music": [],
+                "skipped_posts": {},
+                "rechecked_collections": true,
+                "rechecked_skipped": true,
+                "read_at": now,
+                "unread": false
+            })
+            .to_string(),
+        )
+        .unwrap();
+        lib.set_setting(
+            &format!("person.{listener_b}.tags"),
+            &serde_json::json!({
+                "items": [{"id": "lb1", "uri": "https://tidal.com/track/999", "label": "listenerbtag", "created_at": now, "pending": false}],
+                "pending_deletes": [],
+                "not_music": [],
+                "skipped_posts": {},
+                "rechecked_collections": true,
+                "rechecked_skipped": true,
+                "read_at": now,
+                "unread": false
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    let l_b_tok = accounts::mint(&s, listener_b).unwrap();
+
     let (st, owner_tag_pg, _) =
         send_as(&app, "GET", "/v1/home/tag?labels=rock", Some("s3cret"), &[], None).await;
     assert_eq!(st, StatusCode::OK, "{owner_tag_pg}");
@@ -7676,11 +7760,10 @@ async fn node_song_identity_bookmarks_winner_groups_listener_tags_and_ambig_pina
         .iter()
         .find(|it| it["uri"] == "https://tidal.com/track/999")
         .unwrap_or_else(|| panic!("missing 999 in owner_tag_pg: {owner_tag_pg}"));
-    assert!(
-        card999_owner["tags"]
-            .as_array()
-            .is_some_and(|t| t.iter().any(|x| x == "ownerprivate")),
-        "owner sees owner tag: {card999_owner}"
+    assert_eq!(
+        card999_owner["tags"],
+        serde_json::json!(["ownerprivate"]),
+        "owner sees only owner tag: {card999_owner}"
     );
 
     let (st, listener_tag_pg, _) =
@@ -7692,9 +7775,25 @@ async fn node_song_identity_bookmarks_winner_groups_listener_tags_and_ambig_pina
         .iter()
         .find(|it| it["uri"] == "https://tidal.com/track/999")
         .unwrap_or_else(|| panic!("missing 999 in listener_tag_pg: {listener_tag_pg}"));
-    assert!(
-        card999_listener["tags"].as_array().is_none_or(|t| t.is_empty()),
-        "listener tag page must NOT expose owner tags: {card999_listener}"
+    assert_eq!(
+        card999_listener["tags"],
+        serde_json::json!(["listenertaga"]),
+        "listener A sees only own tag, never owner's or listener B's: {card999_listener}"
+    );
+
+    let (st, listener_b_tag_pg, _) =
+        send_as(&app, "GET", "/v1/home/tag?labels=rock", Some(&l_b_tok), &[], None).await;
+    assert_eq!(st, StatusCode::OK, "{listener_b_tag_pg}");
+    let card999_b = listener_b_tag_pg["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["uri"] == "https://tidal.com/track/999")
+        .unwrap_or_else(|| panic!("missing 999 in listener_b_tag_pg: {listener_b_tag_pg}"));
+    assert_eq!(
+        card999_b["tags"],
+        serde_json::json!(["listenerbtag"]),
+        "listener B sees only own tag, never owner's or listener A's: {card999_b}"
     );
 
     {
@@ -7718,4 +7817,174 @@ async fn node_song_identity_bookmarks_winner_groups_listener_tags_and_ambig_pina
             "keys_for_entry must ignore ambiguous card MBID even with MB down: {keys999:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn node_song_identity_smart_all_reach_privacy_and_pinakes_no_isrc_negative_cache() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let lookup_uris = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let lookup_uris2 = lookup_uris.clone();
+    const R_CARD: &str = "41111111-1111-4111-8111-111111111101";
+
+    let mock = Router::new()
+        .route(
+            "/v1/search",
+            get(
+                |Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                    let items = if q.get("tags").is_some_and(|t| t == "pub") {
+                        vec![serde_json::json!({
+                            "id": "pub-no-isrc",
+                            "uri": "https://tidal.com/track/77777",
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Public Card Without ISRC",
+                            "artist": "Open Artist",
+                            "site": "TIDAL",
+                            "also_on": []
+                        })]
+                    } else {
+                        Vec::new()
+                    };
+                    Json(serde_json::json!({
+                        "items": items,
+                        "facets": { "tags": [] }
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/v1/resources/lookup",
+            axum::routing::post({
+                let log = lookup_uris2.clone();
+                move |Json(body): Json<serde_json::Value>| {
+                    let log = log.clone();
+                    async move {
+                        let uris: Vec<String> = body["uris"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect();
+                        let mut cards = Vec::new();
+                        {
+                            let mut g = log.lock().unwrap();
+                            for u in &uris {
+                                g.push(u.clone());
+                                if u == "https://tidal.com/track/77777" {
+                                    cards.push(serde_json::json!({
+                                        "id": "pub-no-isrc",
+                                        "uri": u,
+                                        "status": "ok",
+                                        "type": "MusicRecording",
+                                        "name": "Public Card Without ISRC",
+                                        "artist": "Open Artist",
+                                        "mbid": R_CARD,
+                                        "site": "TIDAL",
+                                        "also_on": []
+                                    }));
+                                }
+                            }
+                        }
+                        Json(serde_json::Value::Array(cards))
+                    }
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        pinakes_base: base.clone(),
+        nexus_base: format!("{base}/nexus"),
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), None, pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    *s.mb_base.write().unwrap() = format!("{base}/ws/2");
+
+    let secret_bm = "https://tidal.com/track/887766";
+    let secret_tag = "https://tidal.com/track/887755";
+    {
+        let lib = s.library.lock().unwrap();
+        lib.add_bookmark("priv1", secret_bm, 1).unwrap();
+        lib.add_tag("priv2", secret_tag, "privtag", 2).unwrap();
+    }
+    let app = router(s.clone());
+
+    // 1. Even with reach="all", personal bookmarks and personal tags must NEVER be sent to Pinakes card_for_uri.
+    let (st, bm_tracks) = call(
+        &app,
+        "POST",
+        "/v1/smart/preview",
+        Some(serde_json::json!({
+            "name": "AllPrivBm",
+            "reach": "all",
+            "tags": ["unrelated"],
+            "rules": [{"field": "bookmark", "op": "is", "value": true}]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{bm_tracks}");
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    let asked = lookup_uris.lock().unwrap().clone();
+    assert!(
+        !asked.iter().any(|u| u.contains("887766") || u.contains("887755")),
+        "personal bookmark/tag URIs must never reach Pinakes lookup even on reach=all: {asked:?}"
+    );
+
+    // 2. Public network card on reach="all" whose Pinakes card returns no ISRC must record
+    // `id.no_isrc_at.*`, settle `identity_pending == false`, and NOT repeat `/v1/resources/lookup`.
+    lookup_uris.lock().unwrap().clear();
+    let pub_preview = serde_json::json!({"name": "AllPubCard", "reach": "all", "tags": ["pub"]});
+    let mut final_res = serde_json::Value::Null;
+    for _ in 0..30 {
+        let (st, v) = call(&app, "POST", "/v1/smart/preview", Some(pub_preview.clone())).await;
+        assert_eq!(st, StatusCode::OK, "{v}");
+        final_res = v;
+        if !final_res["identity_pending"].as_bool().unwrap_or(false) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    }
+    assert!(
+        !final_res["identity_pending"].as_bool().unwrap_or(false),
+        "valid Pinakes card without ISRC must settle identity_pending=false: {final_res}"
+    );
+    {
+        let lib = s.library.lock().unwrap();
+        assert!(
+            lib.get_setting("id.no_isrc_at.https://tidal.com/track/77777")
+                .unwrap()
+                .is_some(),
+            "id.no_isrc_at.* must be persisted for Pinakes card lacking ISRC"
+        );
+    }
+    let count_after_first = lookup_uris
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|u| u.as_str() == "https://tidal.com/track/77777")
+        .count();
+    assert!(count_after_first >= 1, "{:?}", *lookup_uris.lock().unwrap());
+    for _ in 0..3 {
+        let (st, poll) = call(&app, "POST", "/v1/smart/preview", Some(pub_preview.clone())).await;
+        assert_eq!(st, StatusCode::OK, "{poll}");
+        assert!(
+            !poll["identity_pending"].as_bool().unwrap_or(false),
+            "subsequent opens must stay non-pending: {poll}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    }
+    let count_after_polls = lookup_uris
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|u| u.as_str() == "https://tidal.com/track/77777")
+        .count();
+    assert_eq!(
+        count_after_polls, count_after_first,
+        "valid Pinakes card without ISRC must not repeat card_for_uri on subsequent polls"
+    );
 }

@@ -2539,37 +2539,39 @@ async fn evaluate_pool(
     };
 
     let mut ident_env = IdentityEnv::default();
-    let mut schedule_uris: Vec<String> = Vec::new();
+    let mut public_uris: Vec<String> = Vec::new();
+    let mut private_uris: Vec<String> = Vec::new();
     {
         let lib = s.library.lock().expect("library poisoned");
-        let mut all_uris: Vec<String> = Vec::new();
+        let mut net_raw: Vec<String> = Vec::new();
+        for net in &network {
+            if is_song_kind(&net.kind) {
+                net_raw.push(net.uri.clone());
+                if let Some(p) = &net.page {
+                    net_raw.push(p.clone());
+                }
+            }
+        }
+        let mut priv_raw: Vec<String> = Vec::new();
         for tr in &tag_rows {
             if !url_is_non_song(&tr.uri) && tr.uri.starts_with("http") {
-                all_uris.push(tr.uri.clone());
+                priv_raw.push(tr.uri.clone());
             }
         }
         for br in &bookmark_rows {
             if !url_is_non_song(&br.uri) && br.uri.starts_with("http") {
-                all_uris.push(br.uri.clone());
-            }
-        }
-        for net in &network {
-            if is_song_kind(&net.kind) {
-                all_uris.push(net.uri.clone());
-                if let Some(p) = &net.page {
-                    all_uris.push(p.clone());
-                }
+                priv_raw.push(br.uri.clone());
             }
         }
         for u in &r.pinned {
             if u.starts_with("http") {
-                all_uris.push(u.clone());
+                priv_raw.push(u.clone());
             }
         }
         for (src, hit) in &saved {
             let url = saved_hit_url(src, hit);
             if !url.is_empty() {
-                all_uris.push(url);
+                priv_raw.push(url);
             }
             if let Some(isrc) = &hit.isrc {
                 let norm = norm_isrc(isrc);
@@ -2580,26 +2582,43 @@ async fn evaluate_pool(
         }
         for (wm, _) in &suggested_wanted {
             if wm.uri.starts_with("http") {
-                all_uris.push(wm.uri.clone());
+                priv_raw.push(wm.uri.clone());
             }
         }
-        for u in all_uris {
-            let nu = norm_url(&u);
+        let mut record_ident = |u: &str| {
+            let nu = norm_url(u);
             if !ident_env.identities.contains_key(&nu) {
-                let ident = crate::song_identity::cached_link_identity(&lib, &u);
+                let ident = crate::song_identity::cached_link_identity(&lib, u);
                 if let Some(i) = &ident.isrc {
                     if crate::song_identity::is_multi_recording_isrc(&lib, i) {
                         ident_env.multi_isrcs.insert(i.clone());
                     }
                 }
-                ident_env.identities.insert(nu, ident);
+                ident_env.identities.insert(nu.clone(), ident);
             }
-            if !schedule_uris.contains(&u) {
-                schedule_uris.push(u);
+            nu
+        };
+        let mut public_seen: HashSet<String> = HashSet::new();
+        for u in net_raw {
+            let nu = record_ident(&u);
+            if public_seen.insert(nu) && !public_uris.contains(&u) {
+                public_uris.push(u);
+            }
+        }
+        let mut private_seen: HashSet<String> = HashSet::new();
+        for u in priv_raw {
+            let nu = record_ident(&u);
+            // Keep Pinakes disabled for personal URIs that were not already returned as public cards.
+            if !public_seen.contains(&nu) && private_seen.insert(nu) && !private_uris.contains(&u) {
+                private_uris.push(u);
             }
         }
     }
-    let identity_pending = crate::song_identity::schedule_missing(s, schedule_uris, r.reach != "me");
+    let public_pending =
+        !public_uris.is_empty() && crate::song_identity::schedule_missing(s, public_uris, true);
+    let private_pending =
+        !private_uris.is_empty() && crate::song_identity::schedule_missing(s, private_uris, false);
+    let identity_pending = public_pending || private_pending;
 
     let (lib_group_anns, svc_group_entries) =
         if (r.tag_albums || r.tag_artists) && !want_tags.is_empty() && r.reach != "suggested" {
