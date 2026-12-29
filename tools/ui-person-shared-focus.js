@@ -489,6 +489,27 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         const lateDoneFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
         check(lateDoneFocus !== 'shtag', `${tag}: late #shtag onDone after watchAct stopped does not steal focus back (${lateDoneFocus})`);
 
+        // Late onDone after early dialog close WITHOUT outside click: focus returned to #shtag when the dialog closed,
+        // so the delayed refresh must restore focus to the replacement #shtag instead of leaving it on body.
+        shTagPutDone = false;
+        shTagsRefreshCount = 0;
+        let relPutB; shTagPutGate = new Promise((res) => { relPutB = res; });
+        const seenPutB = new Promise((res) => { shTagPutSeen = res; });
+        await page.focus('#shtag');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog.tagdialog #tdinput');
+        await page.fill('dialog.tagdialog #tdinput', 'calm');
+        await page.click('dialog.tagdialog #tdadd');
+        await Promise.race([seenPutB, sleep(5000).then(() => { throw new Error('PUT /tags B not sent'); })]);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.waitForFunction(() => document.activeElement?.id === 'shtag', null, { timeout: 3000 });
+        shTagPutGate = null; shTagPutSeen = null;
+        relPutB();
+        await page.waitForSelector('#shtags [data-shtag-open="calm"]', { timeout: 5000 });
+        const lateKeepFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+        check(lateKeepFocus === 'shtag', `${tag}: late #shtag onDone without outside click keeps focus on #shtag (${lateKeepFocus})`);
+
         // Out-of-order post-dialog GET /tags reads: slow GET #1 must not overwrite newer GET #2 tags
         shTagPutDone = false;
         shTagsRefreshCount = 0;

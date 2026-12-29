@@ -803,9 +803,10 @@
                   const readSeq = ++shTagsSeq;
                   doneWait = api('GET', `/tags?uri=${encodeURIComponent(sp.summary.link)}`).then((res) => {
                     if (live() && res && readSeq === shTagsSeq) {
+                      const hadBtn = document.activeElement === $('#shtag', box);
                       shTags = res.tags || [];
                       drawShTags();
-                      if (was && active && !act.acted() && lostFocus()) {
+                      if ((hadBtn || (was && active && !act.acted())) && lostFocus()) {
                         const nt = $('#shtag', box);
                         if (nt) nt.focus({ preventScroll: true });
                       }
