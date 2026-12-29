@@ -320,7 +320,7 @@ async fn push(sync: &crate::sync::PubkySync, p: &Prefs) -> bool {
 }
 
 /// One change of the owner's preferences at a time, so two writes can't land out of order.
-fn owner_lock() -> &'static tokio::sync::Mutex<()> {
+pub(crate) fn owner_lock() -> &'static tokio::sync::Mutex<()> {
     static L: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
     L.get_or_init(|| tokio::sync::Mutex::new(()))
 }
@@ -345,10 +345,20 @@ async fn settle_owner(s: &NodeState, c: &Caller) -> Result<(Prefs, &'static str)
             return Ok((local, "node"));
         }
     };
+    let rv_opt = r
+        .as_ref()
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|e| ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let smart_push = if let Some(ref rv) = rv_opt {
+        crate::smart::merge_owner_from_remote_prefs(s, rv)?
+    } else {
+        crate::smart::owner_has_pending_prefs(s)?
+    };
     let theirs_newer = r
         .as_ref()
         .is_some_and(|r| r != &local && r.updated_at >= local.updated_at);
-    let settled = match (r, unsaved) {
+    let settled = match (r.clone(), unsaved) {
         // Changed elsewhere meanwhile, and changed here unsaved: ours on top of theirs
         (Some(r), Some(patch)) if theirs_newer => {
             let mut p = r.clone();
@@ -356,29 +366,85 @@ async fn settle_owner(s: &NodeState, c: &Caller) -> Result<(Prefs, &'static str)
                 .map_err(|e| ApiError::bad_request(format!("unsaved preferences: {e}")))?;
             apply(&mut p, change)?;
             p.updated_at = now_ms().max(r.updated_at + 1);
+            crate::smart::apply_owner_smart_to_prefs(s, &mut p, Some(&r))?;
             store_local(s, c, &p)?;
             p
         }
-        // Changed elsewhere, nothing unsaved here: theirs
-        (Some(r), None) if theirs_newer => {
+        // Changed elsewhere, nothing unsaved here: theirs (unless node also has pending smart changes)
+        (Some(r), None) if theirs_newer && !smart_push => {
             store_local(s, c, &r)?;
             return Ok((r, "homeserver"));
         }
+        (Some(r), None) if theirs_newer => {
+            let mut p = r.clone();
+            p.updated_at = now_ms().max(r.updated_at + 1);
+            crate::smart::apply_owner_smart_to_prefs(s, &mut p, Some(&r))?;
+            store_local(s, c, &p)?;
+            p
+        }
         // Ours is newer, the homeserver has none, or ours wasn't saved there
         (r, unsaved) => {
-            let behind = unsaved.is_some() || r.as_ref() != Some(&local);
-            if !behind || (local.updated_at == 0 && unsaved.is_none()) {
-                return Ok((local, "homeserver"));
+            let mut p = local.clone();
+            let had_remote_smart = r
+                .as_ref()
+                .and_then(|rem| rem.extra.get("smart_collections"))
+                .is_some();
+            let p_differs_remote_smart = had_remote_smart
+                && r.as_ref().and_then(|rem| rem.extra.get("smart_collections"))
+                    != p.extra.get("smart_collections");
+            let behind = unsaved.is_some() || r.as_ref() != Some(&p) || smart_push || p_differs_remote_smart;
+            if !behind || (p.updated_at == 0 && unsaved.is_none() && !smart_push && !p_differs_remote_smart) {
+                return Ok((p, "homeserver"));
             }
-            local
+            crate::smart::apply_owner_smart_to_prefs(s, &mut p, r.as_ref())?;
+            if p.updated_at == 0 {
+                let rem_at = r.as_ref().map(|x| x.updated_at).unwrap_or(0);
+                p.updated_at = now_ms().max(rem_at + 1);
+            }
+            p
         }
     };
+    let mut settled = settled;
+    crate::smart::apply_owner_smart_to_prefs(s, &mut settled, r.as_ref())?;
     if push(&sync, &settled).await {
+        store_local(s, c, &settled)?;
         clear_pending(s);
+        crate::smart::mark_owner_smart_synced(s, &settled)?;
         Ok((settled, "homeserver"))
     } else {
         Ok((settled, "node"))
     }
+}
+
+/// Settle owner `prefs.json` and smart collections when signed in (no-op if not signed in, and
+/// keeps pending changes locally if the homeserver cannot be reached).
+pub(crate) async fn settle_owner_if_signed_in(s: &NodeState) {
+    let _one = owner_lock().lock().await;
+    if s.sync_handle().is_none() {
+        return;
+    }
+    let owner = Caller {
+        role: Role::Owner,
+        key: None,
+    };
+    let _ = settle_owner(s, &owner).await;
+    crate::smart::retry_gone_feeds(s).await;
+}
+
+/// Owner prefs copy from `Library` for [`crate::sync`], without a [`NodeState`].
+pub(crate) fn load_owner_lib(lib: &pm_library::Library) -> Prefs {
+    lib.get_setting(OWNER_KEY)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Record the owner's settled `prefs.json` in `Library` after [`crate::sync`] pushes smart edits.
+pub(crate) fn store_owner_from_sync_lib(lib: &pm_library::Library, p: &Prefs) -> Result<(), ApiError> {
+    let raw = serde_json::to_string(p).expect("prefs serialize");
+    lib.set_setting(OWNER_KEY, &raw)?;
+    Ok(())
 }
 
 /// `GET /v1/me/prefs`: the caller's preferences, each with the value that applies.

@@ -3199,3 +3199,65 @@ async fn a_sign_in_switch_ends_the_old_sessions_sync() {
     // A sync of the retired session, started later, writes nothing either
     assert!(matches!(sync_a.sync(&n.library).await, Err(SyncError::Replaced)));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn owner_smart_collections_round_trip_and_delete_on_testnet() {
+    if !enabled() {
+        eprintln!("PM_TESTNET not set; skipping");
+        return;
+    }
+    let pubky = Pubky::testnet().unwrap();
+    let keypair = Keypair::random();
+    let signer = pubky.signer(keypair.clone());
+    let hs = PublicKey::try_from(TESTNET_HOMESERVER).unwrap();
+    signer.signup(&hs, None).await.unwrap();
+    let session_a = signer
+        .signin_blocking(ClientId::new("pm-api-test-smart-a").unwrap())
+        .await
+        .unwrap();
+    let homeserver = NodeHomeserver::from_pubky_on(pubky.clone(), pm_pubky::Network::Testnet);
+
+    let dir = tempfile::tempdir().unwrap();
+    let a = node(dir.path(), "smart_a");
+    let sync_a = Arc::new(PubkySync::from_session(homeserver.clone(), session_a.clone()));
+    a.set_sync(Some(sync_a.clone()));
+    let app_a = router(a.clone());
+
+    let (st, created) = call(
+        &app_a,
+        "POST",
+        "/v1/smart",
+        Some(serde_json::json!({
+            "name": "Testnet Dub",
+            "reach": "me",
+            "tags": ["dub"],
+            "match": "any"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{created}");
+    let sc_id = created["id"].as_str().unwrap().to_string();
+
+    // Node B signs into the same owner identity and opens /v1/smart: pulls Testnet Dub via prefs.json.
+    let signer_b = pubky.signer(keypair.clone());
+    let session_b = signer_b
+        .signin_blocking(ClientId::new("pm-api-test-smart-b").unwrap())
+        .await
+        .unwrap();
+    let b = node(dir.path(), "smart_b");
+    let sync_b = Arc::new(PubkySync::from_session(homeserver.clone(), session_b));
+    b.set_sync(Some(sync_b.clone()));
+    let app_b = router(b.clone());
+
+    let (st, list_b) = call(&app_b, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list_b}");
+    assert_eq!(list_b[0]["id"], sc_id);
+    assert_eq!(list_b[0]["name"], "Testnet Dub");
+
+    // Node B deletes it -> tombstone in prefs.json removes it on Node A on next sync.
+    let (st, _) = call(&app_b, "DELETE", &format!("/v1/smart/{sc_id}"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, list_a) = call(&app_a, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list_a}");
+    assert!(list_a.as_array().unwrap().is_empty(), "{list_a}");
+}

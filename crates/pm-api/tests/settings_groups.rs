@@ -584,26 +584,28 @@ async fn an_own_app_replaced_by_a_restore_is_still_the_admins() {
     assert_eq!(s.tidal.read().unwrap().creds.client_id, "next-id");
 }
 
-#[tokio::test]
 #[allow(deprecated)]
-async fn prefs_rewrite_keeps_smart_collections_when_remote_is_newer_and_exposes_overwrite_when_local_is_newer(
-) {
+mod mem_hs_support {
     use axum::extract::{Request, State};
-    use axum::http::Method;
+    use axum::http::{Method, StatusCode};
     use axum::response::{IntoResponse, Response};
     use pm_api::sync::PubkySync;
-    use pm_pubky::homeserver::{NodeHomeserver, LOGIN_CAPABILITIES, PREFS_PATH};
+    use pm_api::NodeState;
+    use pm_pubky::homeserver::{NodeHomeserver, LOGIN_CAPABILITIES};
     use pubky::pkarr::dns::rdata::SVCB;
     use pubky::pkarr::{Cache, InMemoryCache, SignedPacket};
     use pubky::{Keypair, Pubky, PubkyHttpClient};
+    use serde_json::json;
     use std::collections::HashMap;
     use std::num::NonZeroUsize;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
-    struct MemHs {
-        owner: String,
-        session: Vec<u8>,
-        files: Mutex<HashMap<String, Vec<u8>>>,
+    pub struct MemHs {
+        pub owner: String,
+        pub session: Vec<u8>,
+        pub files: Mutex<HashMap<String, Vec<u8>>>,
+        pub down: AtomicBool,
     }
 
     async fn hs_handler(State(hs): State<Arc<MemHs>>, req: Request) -> Response {
@@ -618,7 +620,17 @@ async fn prefs_rewrite_keeps_smart_collections_when_remote_is_newer_and_exposes_
         if path == "/session" {
             return hs.session.clone().into_response();
         }
+        if hs.down.load(Ordering::SeqCst) {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
         match *req.method() {
+            Method::HEAD => {
+                if hs.files.lock().unwrap().contains_key(&path) {
+                    StatusCode::OK.into_response()
+                } else {
+                    StatusCode::NOT_FOUND.into_response()
+                }
+            }
             Method::GET => hs
                 .files
                 .lock()
@@ -643,80 +655,113 @@ async fn prefs_rewrite_keeps_smart_collections_when_remote_is_newer_and_exposes_
         }
     }
 
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-    let owner = Keypair::random();
-    let hs_key = Keypair::random();
-    let hs = Arc::new(MemHs {
-        owner: owner.public_key().z32(),
-        session: pubky::CookieSessionRecord::new(
-            &owner.public_key(),
-            LOGIN_CAPABILITIES.parse().unwrap(),
-            None,
+    pub struct MemHsHarness {
+        pub hs: Arc<MemHs>,
+        pub server: axum_server::Handle<std::net::SocketAddr>,
+        pub port: u16,
+        pub owner_keypair: Keypair,
+        pub hs_key: Keypair,
+        pub ca_pem: String,
+    }
+
+    pub async fn start_mem_hs() -> MemHsHarness {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let owner = Keypair::random();
+        let hs_key = Keypair::random();
+        let hs = Arc::new(MemHs {
+            owner: owner.public_key().z32(),
+            session: pubky::CookieSessionRecord::new(
+                &owner.public_key(),
+                LOGIN_CAPABILITIES.parse().unwrap(),
+                None,
+            )
+            .serialize(),
+            files: Default::default(),
+            down: AtomicBool::new(false),
+        });
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let ca_pem = cert.cert.pem();
+        let tls = axum_server::tls_rustls::RustlsConfig::from_pem(
+            ca_pem.as_bytes().to_vec(),
+            cert.signing_key.serialize_pem().into_bytes(),
         )
-        .serialize(),
-        files: Default::default(),
-    });
-    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
-    let tls = axum_server::tls_rustls::RustlsConfig::from_pem(
-        cert.cert.pem().into_bytes(),
-        cert.signing_key.serialize_pem().into_bytes(),
-    )
-    .await
-    .unwrap();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let server = axum_server::Handle::new();
-    let handle = server.clone();
-    let app_hs = axum::Router::new().fallback(hs_handler).with_state(hs.clone());
-    tokio::spawn(async move {
-        axum_server::from_tcp_rustls(listener, tls)
+        .await
+        .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = axum_server::Handle::new();
+        let handle = server.clone();
+        let app_hs = axum::Router::new().fallback(hs_handler).with_state(hs.clone());
+        tokio::spawn(async move {
+            axum_server::from_tcp_rustls(listener, tls)
+                .unwrap()
+                .handle(handle)
+                .serve(app_hs.into_make_service())
+                .await
+                .unwrap();
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), server.listening())
+            .await
             .unwrap()
-            .handle(handle)
-            .serve(app_hs.into_make_service())
+            .unwrap();
+        MemHsHarness {
+            hs,
+            server,
+            port,
+            owner_keypair: owner,
+            hs_key,
+            ca_pem,
+        }
+    }
+
+    pub async fn make_sync(h: &MemHsHarness) -> Arc<PubkySync> {
+        let cache = Arc::new(InMemoryCache::new(NonZeroUsize::new(2).unwrap()));
+        let mut target = SVCB::new(1, "localhost".try_into().unwrap());
+        target.set_port(h.port);
+        let hs_packet = SignedPacket::builder()
+            .https(".".try_into().unwrap(), target, 3600)
+            .sign(&h.hs_key)
+            .unwrap();
+        let user_packet = SignedPacket::builder()
+            .https(
+                "_pubky".try_into().unwrap(),
+                SVCB::new(0, h.hs_key.public_key().z32().as_str().try_into().unwrap()),
+                3600,
+            )
+            .sign(&h.owner_keypair)
+            .unwrap();
+        cache.put(&hs_packet.public_key().into(), &hs_packet);
+        cache.put(&user_packet.public_key().into(), &user_packet);
+        let mut builder = PubkyHttpClient::builder();
+        builder.pkarr(|b| b.no_default_network().bootstrap(&["127.0.0.1:1"]).cache(cache));
+        builder.add_root_certificates_pem(h.ca_pem.as_bytes()).unwrap();
+        let pubky = Pubky::with_client(builder.build().unwrap());
+        let session = pubky
+            .restore_session(&format!("{}:prefs-test-cookie", h.hs.owner))
             .await
             .unwrap();
-    });
-    tokio::time::timeout(std::time::Duration::from_secs(5), server.listening())
-        .await
-        .unwrap()
-        .unwrap();
+        Arc::new(PubkySync::from_session(
+            NodeHomeserver::from_pubky(pubky),
+            session,
+        ))
+    }
 
-    let cache = Arc::new(InMemoryCache::new(NonZeroUsize::new(2).unwrap()));
-    let mut target = SVCB::new(1, "localhost".try_into().unwrap());
-    target.set_port(port);
-    let hs_packet = SignedPacket::builder()
-        .https(".".try_into().unwrap(), target, 3600)
-        .sign(&hs_key)
-        .unwrap();
-    let user_packet = SignedPacket::builder()
-        .https(
-            "_pubky".try_into().unwrap(),
-            SVCB::new(0, hs_key.public_key().z32().as_str().try_into().unwrap()),
-            3600,
-        )
-        .sign(&owner)
-        .unwrap();
-    cache.put(&hs_packet.public_key().into(), &hs_packet);
-    cache.put(&user_packet.public_key().into(), &user_packet);
-    let mut builder = PubkyHttpClient::builder();
-    builder.pkarr(|b| b.no_default_network().bootstrap(&["127.0.0.1:1"]).cache(cache));
-    builder
-        .add_root_certificates_pem(cert.cert.pem().as_bytes())
-        .unwrap();
-    let pubky = Pubky::with_client(builder.build().unwrap());
-    let session = pubky
-        .restore_session(&format!("{}:prefs-test-cookie", hs.owner))
-        .await
-        .unwrap();
-    let sync = Arc::new(PubkySync::from_session(
-        NodeHomeserver::from_pubky(pubky),
-        session,
-    ));
+    pub async fn attach(h: &MemHsHarness, s: &Arc<NodeState>) -> Arc<PubkySync> {
+        let sync = make_sync(h).await;
+        s.set_sync(Some(sync.clone()));
+        sync
+    }
+}
 
+#[tokio::test]
+async fn prefs_rewrite_keeps_smart_collections_regardless_of_updated_at_order() {
+    use pm_pubky::homeserver::PREFS_PATH;
+
+    let h = mem_hs_support::start_mem_hs().await;
     let dir = tempfile::tempdir().unwrap();
     let s = node(dir.path());
-    s.set_sync(Some(sync));
+    mem_hs_support::attach(&h, &s).await;
     let app = router(s.clone());
 
     // 1. Homeserver prefs.json written by phone mode (has smart_collections, newer than node's local default).
@@ -730,7 +775,7 @@ async fn prefs_rewrite_keeps_smart_collections_when_remote_is_newer_and_exposes_
             "updated_at": 4_000_000
         }
     });
-    hs.files.lock().unwrap().insert(
+    h.hs.files.lock().unwrap().insert(
         PREFS_PATH.to_string(),
         serde_json::to_vec(&json!({
             "version": 1,
@@ -752,7 +797,7 @@ async fn prefs_rewrite_keeps_smart_collections_when_remote_is_newer_and_exposes_
     .await;
     assert_eq!(st, StatusCode::OK, "{p}");
     assert_eq!(p["saved_on"], "homeserver", "{p}");
-    let after1: Value = serde_json::from_slice(hs.files.lock().unwrap().get(PREFS_PATH).unwrap()).unwrap();
+    let after1: Value = serde_json::from_slice(h.hs.files.lock().unwrap().get(PREFS_PATH).unwrap()).unwrap();
     assert_eq!(after1["quality"]["tidal"], "max");
     assert_eq!(
         after1["smart_collections"], remote_smart,
@@ -760,8 +805,8 @@ async fn prefs_rewrite_keeps_smart_collections_when_remote_is_newer_and_exposes_
     );
 
     // 2. When the node's local prefs has a newer updated_at (e.g. offline edit or ahead clock) and
-    //    the phone later adds another smart_collection with an older top-level updated_at, the node's
-    //    current settle_owner overwrites prefs.json whole and wipes smart_collections unless merged.
+    //    the phone later adds another smart_collection with an older top-level updated_at, the node
+    //    merges smart_collections via pm_pubky::smart_prefs rather than wiping them.
     let local_ahead_at = after1["updated_at"].as_u64().unwrap() + 100_000;
     {
         let lib = s.library.lock().unwrap();
@@ -771,7 +816,7 @@ async fn prefs_rewrite_keeps_smart_collections_when_remote_is_newer_and_exposes_
         lib.set_setting("me.prefs", &cur.to_string()).unwrap();
     }
     let phone_wrote_at = local_ahead_at - 50_000;
-    hs.files.lock().unwrap().insert(
+    h.hs.files.lock().unwrap().insert(
         PREFS_PATH.to_string(),
         serde_json::to_vec(&json!({
             "version": 1,
@@ -783,11 +828,320 @@ async fn prefs_rewrite_keeps_smart_collections_when_remote_is_newer_and_exposes_
     );
     let (st, _) = call(&app, OWNER, "GET", "/v1/me/prefs", None).await;
     assert_eq!(st, StatusCode::OK);
-    let after2: Value = serde_json::from_slice(hs.files.lock().unwrap().get(PREFS_PATH).unwrap()).unwrap();
-    assert!(
-        after2.get("smart_collections").is_none(),
-        "before shared merge, local-newer prefs overwrites remote smart_collections: {after2}"
+    let after2: Value = serde_json::from_slice(h.hs.files.lock().unwrap().get(PREFS_PATH).unwrap()).unwrap();
+    assert_eq!(
+        after2["smart_collections"], remote_smart,
+        "local-newer prefs preserves remote smart_collections via shared merge: {after2}"
     );
 
-    server.shutdown();
+    h.server.shutdown();
+}
+
+#[tokio::test]
+async fn owner_smart_collections_sync_clean_feeds_migrate_legacy_and_survive_offline() {
+    use pm_pubky::homeserver::PREFS_PATH;
+    use std::sync::atomic::Ordering;
+
+    let h = mem_hs_support::start_mem_hs().await;
+
+    // Legacy Node A: already has old `smart.legacy1` and `smart.legacy2` (no `updated_at`), and
+    // another `smart.legacy_sug` (reach = suggested) before upgrading.
+    let dir_a = tempfile::tempdir().unwrap();
+    let s_a = node(dir_a.path());
+    {
+        let lib = s_a.library.lock().unwrap();
+        lib.set_setting(
+            "smart.legacy1",
+            &json!({
+                "id": "legacy1",
+                "name": "Legacy One",
+                "reach": "me",
+                "tags": ["ambient"],
+                "match": "any"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        lib.set_setting(
+            "smart.legacy2",
+            &json!({
+                "id": "legacy2",
+                "name": "Legacy Two Old",
+                "reach": "me",
+                "tags": ["dub"],
+                "match": "any"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        lib.set_setting(
+            "smart.legacy_sug",
+            &json!({
+                "id": "legacy_sug",
+                "name": "Local Suggested",
+                "reach": "suggested",
+                "tags": ["jazz"],
+                "match": "any"
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    // Remote prefs.json already has a phone edit for `legacy2`, a phone collection `sc_phone`, and
+    // an unknown future entry `future_v9`.
+    let phone_ts = pm_pubky::ids::now_micros() + 1_000_000;
+    h.hs.files.lock().unwrap().insert(
+        PREFS_PATH.to_string(),
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "updated_at": 10_000,
+            "smart_collections": {
+                "legacy2": {
+                    "id": "legacy2",
+                    "name": "Phone Edited Legacy Two",
+                    "reach": "me",
+                    "tags": ["dub", "techno"],
+                    "match": "any",
+                    "updated_at": phone_ts
+                },
+                "sc_phone": {
+                    "id": "sc_phone",
+                    "name": "From Phone",
+                    "reach": "me",
+                    "tags": ["house"],
+                    "match": "any",
+                    "updated_at": phone_ts
+                },
+                "future_v9": {
+                    "future": true,
+                    "v": 9
+                }
+            }
+        }))
+        .unwrap(),
+    );
+
+    let sync_a = mem_hs_support::attach(&h, &s_a).await;
+    let app_a = router(s_a.clone());
+
+    // 1. Opening smart collections adopts legacy1/legacy2 (ts 1), lets Phone's newer legacy2 win,
+    // uploads legacy1, keeps legacy_sug local-only, and keeps future_v9 byte-for-byte.
+    let (st, list_a) = call(&app_a, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list_a}");
+    let items_a = list_a.as_array().unwrap();
+    let by_id = |id: &str| items_a.iter().find(|x| x["id"] == id).cloned();
+    assert_eq!(by_id("legacy1").unwrap()["name"], "Legacy One");
+    assert_eq!(by_id("legacy2").unwrap()["name"], "Phone Edited Legacy Two");
+    assert_eq!(by_id("sc_phone").unwrap()["name"], "From Phone");
+    assert_eq!(by_id("legacy_sug").unwrap()["reach"], "suggested");
+
+    let remote_after_1: Value =
+        serde_json::from_slice(h.hs.files.lock().unwrap().get(PREFS_PATH).unwrap()).unwrap();
+    let sc1 = remote_after_1["smart_collections"].as_object().unwrap();
+    assert_eq!(sc1["legacy1"]["name"], "Legacy One");
+    assert_eq!(sc1["legacy2"]["name"], "Phone Edited Legacy Two");
+    assert_eq!(sc1["sc_phone"]["name"], "From Phone");
+    assert_eq!(sc1["future_v9"], json!({ "future": true, "v": 9 }));
+    assert!(
+        !sc1.contains_key("legacy_sug"),
+        "suggested smart collection stays off prefs.json: {remote_after_1}"
+    );
+
+    // 2. Node A creates a network smart collection (`wot`), verifies feed written and settings.json
+    // carries `smart.<id>` compatibility copy for older nodes, while suggested stays out of both.
+    let (st, net_sc) = call(
+        &app_a,
+        OWNER,
+        "POST",
+        "/v1/smart",
+        Some(json!({
+            "name": "Wot Dub",
+            "reach": "wot",
+            "tags": ["dub"],
+            "match": "any"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{net_sc}");
+    let net_id = net_sc["id"].as_str().unwrap().to_string();
+    let feed_id = net_sc["feed"]["id"].as_str().unwrap().to_string();
+    let feed_path =
+        h.hs.files
+            .lock()
+            .unwrap()
+            .keys()
+            .find(|k| k.starts_with("/priv/music/v1/feeds/") && k.contains(&feed_id))
+            .cloned()
+            .unwrap_or_else(|| {
+                panic!(
+                    "feed written for {feed_id}; keys: {:?}",
+                    h.hs.files.lock().unwrap().keys().collect::<Vec<_>>()
+                )
+            });
+
+    sync_a.backup_settings(&s_a).await.unwrap();
+    let settings_bytes =
+        h.hs.files
+            .lock()
+            .unwrap()
+            .get("/priv/pubky.music/settings.json")
+            .unwrap()
+            .clone();
+    let settings_json: Value = serde_json::from_slice(&settings_bytes).unwrap();
+    assert!(
+        settings_json["settings"].get(format!("smart.{net_id}")).is_some(),
+        "older-node settings copy still keeps synced smart collection"
+    );
+    assert!(
+        settings_json["settings"].get("smart.legacy_sug").is_none(),
+        "suggested smart collection stays off settings.json"
+    );
+
+    // 3. Node A pins a song and switches legacy1 `me -> suggested` -> tombstone goes to prefs.json,
+    // and then switching `suggested -> me` later re-shares it past the tombstone.
+    let pin_uri = "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111";
+    let (st, pinned) = call(
+        &app_a,
+        OWNER,
+        "POST",
+        &format!("/v1/smart/{net_id}/pin"),
+        Some(json!({ "uri": pin_uri })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pinned}");
+    assert_eq!(pinned["pinned"][0], pin_uri);
+
+    let (st, sug_upd) = call(
+        &app_a,
+        OWNER,
+        "PUT",
+        "/v1/smart/legacy1",
+        Some(
+            json!({ "name": "Legacy One Local", "reach": "suggested", "tags": ["ambient"], "match": "any" }),
+        ),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{sug_upd}");
+    let remote_after_sug: Value =
+        serde_json::from_slice(h.hs.files.lock().unwrap().get(PREFS_PATH).unwrap()).unwrap();
+    assert!(
+        remote_after_sug["smart_collections"]["legacy1"]
+            .get("deleted_at")
+            .is_some(),
+        "switching to suggested tombstones prefs.json: {remote_after_sug}"
+    );
+
+    let (st, reshared) = call(
+        &app_a,
+        OWNER,
+        "PUT",
+        "/v1/smart/legacy1",
+        Some(json!({ "name": "Legacy One Back", "reach": "me", "tags": ["ambient"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{reshared}");
+    let remote_after_reshare: Value =
+        serde_json::from_slice(h.hs.files.lock().unwrap().get(PREFS_PATH).unwrap()).unwrap();
+    assert_eq!(
+        remote_after_reshare["smart_collections"]["legacy1"]["name"],
+        "Legacy One Back"
+    );
+    assert!(remote_after_reshare["smart_collections"]["legacy1"]
+        .get("deleted_at")
+        .is_none());
+
+    // 4. Remote phone deletes `net_sc`: next Node A list drops `net_sc` AND deletes its remote feed.
+    {
+        let mut guard = h.hs.files.lock().unwrap();
+        let mut prefs: Value = serde_json::from_slice(guard.get(PREFS_PATH).unwrap()).unwrap();
+        let net_at = prefs["smart_collections"][&net_id]["updated_at"]
+            .as_i64()
+            .unwrap();
+        prefs["smart_collections"][&net_id] = json!({ "deleted_at": net_at + 1000 });
+        prefs["updated_at"] = json!(prefs["updated_at"].as_u64().unwrap() + 100);
+        guard.insert(PREFS_PATH.to_string(), serde_json::to_vec(&prefs).unwrap());
+    }
+    let (st, list_after_del) = call(&app_a, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list_after_del}");
+    assert!(
+        !list_after_del
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["id"] == net_id),
+        "remotely tombstoned smart collection is removed from node"
+    );
+    assert!(
+        !h.hs.files.lock().unwrap().contains_key(&feed_path),
+        "feed removed after remote tombstone"
+    );
+
+    // 5. Restoring/taking in stale `settings.json` containing deleted `smart.<net_id>` NEVER resurrects it.
+    h.hs.files
+        .lock()
+        .unwrap()
+        .insert("/priv/pubky.music/settings.json".to_string(), settings_bytes);
+    sync_a.restore_settings(&s_a, false).await.unwrap();
+    let (st, list_after_restore) = call(&app_a, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        !list_after_restore
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["id"] == net_id),
+        "deleted smart collection never resurrects from stale settings.json"
+    );
+
+    // 6. Homeserver down during local create & delete: succeeds locally and uploads once back online.
+    h.hs.down.store(true, Ordering::SeqCst);
+    let (st, off_sc) = call(
+        &app_a,
+        OWNER,
+        "POST",
+        "/v1/smart",
+        Some(json!({ "name": "Offline Mix", "reach": "me", "tags": ["soul"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{off_sc}");
+    let off_id = off_sc["id"].as_str().unwrap().to_string();
+    let (st, del_resp) = call(&app_a, OWNER, "DELETE", "/v1/smart/sc_phone", None).await;
+    assert_eq!(st, StatusCode::OK, "{del_resp}");
+
+    // Bring homeserver back; second node B sees Offline Mix and tombstone for sc_phone after A syncs.
+    h.hs.down.store(false, Ordering::SeqCst);
+    let (st, _) = call(&app_a, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    let dir_b = tempfile::tempdir().unwrap();
+    let s_b = node(dir_b.path());
+    mem_hs_support::attach(&h, &s_b).await;
+    let app_b = router(s_b.clone());
+    let (st, list_b) = call(&app_b, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list_b}");
+    let ids_b: Vec<&str> = list_b
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|x| x["id"].as_str())
+        .collect();
+    assert!(
+        ids_b.contains(&off_id.as_str()),
+        "offline create uploaded: {ids_b:?}"
+    );
+    assert!(
+        !ids_b.contains(&"sc_phone"),
+        "offline delete stayed deleted: {ids_b:?}"
+    );
+    assert!(
+        !ids_b.contains(&net_id.as_str()),
+        "remote delete stayed deleted: {ids_b:?}"
+    );
+    assert!(
+        !ids_b.contains(&"legacy_sug"),
+        "suggested never leaked to B: {ids_b:?}"
+    );
+
+    h.server.shutdown();
 }
