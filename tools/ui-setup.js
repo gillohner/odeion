@@ -291,9 +291,9 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
     // A badge in a button (a tile) is decoration with the words at the end of the button's name; elsewhere it is named itself
     const badge = async (sel) => p.$eval(sel, (el) => { const b = el.querySelector('.src-badge.cover'); if (!b) return null; const cs = getComputedStyle(b); const art = b.closest('.art, .thumbwrap'); const ab = art.getBoundingClientRect(); const bb = b.getBoundingClientRect(); const btn = b.closest('button'); const sr = btn && btn.querySelector('.sr-only'); return { label: b.getAttribute('aria-label') || (sr ? sr.textContent.replace(/^, from /, 'From ') : null), role: b.getAttribute('role'), hidden: b.getAttribute('aria-hidden') === 'true', color: cs.color, bg: cs.backgroundColor, ring: cs.boxShadow, absolute: cs.position === 'absolute', inside: bb.left >= ab.left && bb.bottom <= ab.bottom + 0.5 && bb.left - ab.left < ab.width / 3 && ab.bottom - bb.bottom < ab.height / 3, square: Math.abs(ab.width - ab.height) < 1.5 }; }).catch(() => null);
     await p.goto(BASE + '/artist/tidal-77');
-    await p.waitForSelector('#ialbums [data-tile="1"]');
-    const t0 = await badge('#ialbums [data-tile="0"]'); const t1 = await badge('#ialbums [data-tile="1"]');
-    check(!(await p.$('#ialbums #yearinj, #ialbums [data-tile="2"] b')) && /<img id="yearinj"/.test(await p.textContent('#ialbums [data-tile="2"] .a')), 'a tile\'s year from a service is text, never markup');
+    await p.waitForSelector('#ialbums [data-rel="other"] [data-tile="1"]');
+    const t0 = await badge('#ialbums [data-rel="other"] [data-tile="0"]'); const t1 = await badge('#ialbums [data-rel="mine"] [data-tile="0"]');
+    check(!(await p.$('#ialbums #yearinj, #ialbums [data-rel="other"] [data-tile="1"] b')) && /<img id="yearinj"/.test(await p.textContent('#ialbums [data-rel="other"] [data-tile="1"] .a')), 'a tile\'s year from a service is text, never markup');
     check(t0 && t0.label === 'From TIDAL' && t0.hidden && !t0.role, `a TIDAL album tile says where it is from, at the end of its name, the badge itself decoration (${t0 && t0.label})`);
     check(t1 && t1.label === 'From your library', `a library album tile too (${t1 && t1.label})`);
     check(t0 && t0.absolute && t0.inside && t0.square, 'in the cover’s bottom corner, over it (the cover stays square)');
