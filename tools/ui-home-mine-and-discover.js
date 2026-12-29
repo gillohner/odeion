@@ -609,6 +609,73 @@ function checkRowGaps(res, label) {
       check(state.errors.length === 0, '412px node Discover needcontact + failLine: zero page errors');
       await context.close();
     }
+    // Slow Home GET /playlists must not overwrite a newer collection list kept by askPlaylists()
+    {
+      const fixtures = buildNodeFixtures({ role: 'owner' });
+      fixtures['/library/home'].body.forgotten = [fx.track];
+      const oldList = [{ id: 'c-old', name: 'Old Collection', items: 1, tracks_only: true, covers: [] }];
+      const newList = [
+        { id: 'c-new', name: 'Fresh Collection', items: 1, tracks_only: true, covers: [] },
+        ...oldList,
+      ];
+      let releaseHomePls = null;
+      let plGets = 0;
+      let created = false;
+      const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track], fixtures });
+      await stubArt(context);
+      await page.route('**/v1/playlists', async (route, req) => {
+        if (req.method() === 'POST') {
+          created = true;
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ summary: newList[0] }),
+          });
+        }
+        if (req.method() !== 'GET') return route.fallback();
+        plGets += 1;
+        if (plGets === 2) {
+          await new Promise((res) => { releaseHomePls = res; });
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(oldList) });
+        }
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(created ? newList : oldList) });
+      });
+      await page.route('**/v1/playlists/c-new/items', (route) => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ summary: newList[0] }),
+      }));
+      try {
+        await fx.go(page, '/collections');
+        await page.waitForSelector('[data-pl="c-old"]', { timeout: 5000 });
+        await page.click('.nav-item[data-view="home"]');
+        await page.waitForSelector('#h-forgotten [data-smore]', { timeout: 5000 });
+        const waitPls = Date.now() + 5000;
+        while (!releaseHomePls) {
+          if (Date.now() > waitPls) throw new Error('Home GET /playlists was not sent');
+          await sleep(20);
+        }
+        await page.locator('#h-forgotten .srow').first().hover();
+        await page.click('#h-forgotten [data-smore="0"]', { force: true });
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection…' }).click();
+        await page.waitForSelector('dialog[open] [data-ppnew]', { timeout: 5000 });
+        await page.fill('dialog[open] #ppq', 'Fresh Collection');
+        await page.click('dialog[open] [data-ppnew]');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 5000 });
+        await sleep(100);
+        releaseHomePls();
+        await sleep(150);
+        const homeCols = await page.locator('#h-collections').innerText();
+        check(homeCols.includes('Fresh Collection'), `slow Home /playlists shows Fresh Collection on Home (${homeCols.replace(/\s+/g, ' ').trim()})`);
+        await page.locator('#h-forgotten .srow').first().hover();
+        await page.click('#h-forgotten [data-smore="0"]', { force: true });
+        await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection…' }).click();
+        await page.waitForSelector('dialog[open] .picker', { timeout: 5000 });
+        const pickerText = await page.locator('dialog[open]').innerText();
+        check(pickerText.includes('Fresh Collection'), `slow Home /playlists does not overwrite newer state.playlists (${pickerText.replace(/\s+/g, ' ').trim()})`);
+        check(state.errors.length === 0, `slow Home /playlists: zero page errors (${state.errors.join(' | ')})`);
+      } finally { await context.close(); }
+    }
   } finally {
     await browser.close();
   }

@@ -71,11 +71,11 @@
 
           // Collections row
           if (visible.includes('collections')) {
-            rowChecks.push(api('GET', '/playlists').then((pls) => {
-              state.playlists = pls || [];
+            rowChecks.push(askPlaylists().then(() => {
+              const pls = state.playlists || [];
               const el = $('#h-collections .hbody', main);
               if (!el || !here()) return;
-              const list = (pls || []).slice(0, 12);
+              const list = pls.slice(0, 12);
               homeCount('collections', list.length);
               if (!list.length) { el.parentElement.remove(); return; }
               const plCard = (p) => {
@@ -315,6 +315,8 @@
           const place = again ? keepPlace() : null;
           // (drawn again: the other services' rows stay as they are until their new ones come)
           const oldOther = again ? $('#favother', main) : null; const favMine = state.favDraw = (state.favDraw || 0) + 1;
+          let retryNow = null; let pendingFavOther = null;
+          const retryAfterPending = f.other.length > 0 && !(offers('discover') && f.other.length <= 50);
           // (Play songs and Shuffle, as an album's or a collection's Play and Shuffle; Shuffle from two songs)
           main.innerHTML = pageHead('Bookmarks', favCount, (favTotal > 12 ? filterBox('Filter bookmarks') : '') + (f.tracks.length ? `<button class="btn primary" id="favplay">${icon('play')} Play songs</button>` : '') + (f.tracks.length > 1 ? `<button class="btn" id="favshuffle">${icon('shuffle')} Shuffle</button>` : ''))
             + hsNote
@@ -324,7 +326,19 @@
             + (f.tracks.length ? `<section class="section" id="favsongs"><div class="section-head"><h3>Songs</h3></div>${trackRows(f.tracks, { key: 'fav', libGen })}</section>` : '')
             + (f.other.length ? `<section class="section" id="favothersec"><div class="section-head"><h3>From other services</h3></div><div id="favother"><div class="skeleton" style="height:56px"></div></div></section>` : '');
           lists.fav = f.tracks; bindTrackRows(main, lists); // (its rows work while the rest is still coming)
-          if (oldOther) { const nb = $('#favother', main); if (nb) nb.replaceWith(oldOther); }
+          if (oldOther) {
+            const nb = $('#favother', main);
+            if (nb) nb.replaceWith(oldOther);
+            // Keep a kept Try again button wired to the new draw's refresh/retry while oldOther is on screen.
+            const oldRetry = $('[data-favretry]', oldOther);
+            if (oldRetry) {
+              oldRetry.onclick = async () => {
+                if (state.view !== 'favourites' || state.favDraw !== favMine) return;
+                if (pendingFavOther) await pendingFavOther.catch(() => {});
+                if ((oldRetry.isConnected || retryAfterPending) && state.view === 'favourites' && state.favDraw === favMine && retryNow) return retryNow();
+              };
+            }
+          }
           const hc = $('[data-hsconnect]', main); if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) render(); };
           const fp = $('#favplay'); const fsh = $('#favshuffle');
           const fEl = $('#filter', main);
@@ -420,12 +434,17 @@
             const syncBannerAndOnline = (box) => {
               const fb = $('#favfailbox', box);
               if (fb) {
+                const hadRetry = fb.contains(document.activeElement);
                 const prevH = fb.offsetHeight;
                 fb.innerHTML = favFailHtml(items);
                 const delta = fb.offsetHeight - prevH;
                 if (delta && main.scrollTop > 0) main.scrollTop += delta;
                 const rb = $('[data-favretry]', fb);
                 if (rb) rb.onclick = () => retryFailed();
+                if (hadRetry && lostFocus()) {
+                  if (rb) rb.focus({ preventScroll: true });
+                  else focusFavFallback(['#favother [data-dmore]', '#favother [data-dplay]']);
+                }
               }
               const hasFail = items.some((it) => it && !it.title && it.error && !it.gone);
               if (hasFail && !state.favOnline) {
@@ -460,8 +479,11 @@
                   // Replace inner contents & attributes on the focused row so keyboard focus does not drop during progressive updates.
                   oldEl.className = nextEl.className;
                   oldEl.innerHTML = nextEl.innerHTML;
-                  if (fSel) { const btn = $(fSel, oldEl); if (btn) btn.focus({ preventScroll: true }); }
-                  else if (document.activeElement !== oldEl) oldEl.focus({ preventScroll: true });
+                  if (fSel) {
+                    const btn = $(fSel, oldEl) || $('[data-dmore], [data-dplay]', oldEl);
+                    if (btn) btn.focus({ preventScroll: true });
+                    else focusFavFallback(['#favother [data-dmore]', '#favother [data-dplay]', '#favother [data-favretry]']);
+                  } else if (document.activeElement !== oldEl) oldEl.focus({ preventScroll: true });
                   otherEls[idx] = [oldEl, favFilterText(items[idx])];
                 } else {
                   oldEl.replaceWith(nextEl);
@@ -615,19 +637,25 @@
                 } else {
                   await runBatchLoop();
                 }
-                if (hadRetryFocus && !act.acted() && aliveFav() && lostFocus()) {
-                  focusFavFallback(['#favother [data-favretry]', '#favother [data-dmore]', '#favother [data-dplay]']);
+                const bx = aliveFav();
+                if (hadRetryFocus && !act.acted() && bx) {
+                  const rb = $('[data-favretry]', bx);
+                  if (rb && (lostFocus() || bx.contains(document.activeElement))) rb.focus({ preventScroll: true });
+                  else if (lostFocus()) focusFavFallback(['#favother [data-dmore]', '#favother [data-dplay]']);
                 }
               } finally {
                 act.stop();
               }
             };
 
+            retryNow = retryFailed;
+
             if (offers('discover') && f.other.length <= 50) {
-              state.favOther = describe(f.other).then((got) => {
+              pendingFavOther = state.favOther = describe(f.other).then((got) => {
                 const box = aliveFav(); if (!box) return;
                 items = got;
                 const hadBox = box.contains(document.activeElement);
+                const hadRetry = hadBox && !!document.activeElement?.hasAttribute('data-favretry');
                 const back = hadBox ? keepPlace() : null;
                 box.innerHTML = `<div id="favfailbox"></div>${discoverRows(items)}`;
                 bindDiscoverRows(items, box);
@@ -636,17 +664,18 @@
                 applyFilter();
                 syncBannerAndOnline(box);
                 if (back) back();
-                if (hadBox && lostFocus()) focusFavFallback(['#favother [data-dmore]', '#favother [data-dplay]']);
+                if (hadBox && lostFocus()) focusFavFallback(hadRetry ? ['#favother [data-favretry]', '#favother [data-dmore]', '#favother [data-dplay]'] : ['#favother [data-dmore]', '#favother [data-dplay]', '#favother [data-favretry]']);
               });
             } else {
               const cachedChunks = [];
               for (let i = 0; i < f.other.length; i += 500) {
                 cachedChunks.push(describe(f.other.slice(i, i + 500), { cachedOnly: true }));
               }
-              state.favOther = Promise.all(cachedChunks).then((parts) => {
+              pendingFavOther = state.favOther = Promise.all(cachedChunks).then((parts) => {
                 const box = aliveFav(); if (!box) return;
                 items = parts.flat().map((it) => (it && !it.title && !it.gone && !it.error ? { ...it, loading: true } : it));
                 const hadBox = box.contains(document.activeElement);
+                const hadRetry = hadBox && !!document.activeElement?.hasAttribute('data-favretry');
                 const back = hadBox ? keepPlace() : null;
                 box.innerHTML = `<div id="favfailbox"></div>${discoverRows(items)}`;
                 bindDiscoverRows(items, box);
@@ -655,7 +684,7 @@
                 applyFilter();
                 syncBannerAndOnline(box);
                 if (back) back();
-                if (hadBox && lostFocus()) focusFavFallback(['#favother [data-dmore]', '#favother [data-dplay]']);
+                if (hadBox && lostFocus()) focusFavFallback(hadRetry ? ['#favother [data-favretry]', '#favother [data-dmore]', '#favother [data-dplay]'] : ['#favother [data-dmore]', '#favother [data-dplay]', '#favother [data-favretry]']);
                 runBatchLoop();
               });
             }
