@@ -423,20 +423,21 @@ async function measureBtnReach(page, sel) {
           { kind: 'person', id: PID, title: 'Ada Lovelace', subtitle: 'Curator', sources: ['pubky'] },
           { kind: 'person', id: `${PID.slice(0, -1)}a`, title: 'Ada Two', subtitle: 'Curator', sources: ['pubky'] },
         ],
+        // (a person's links: wrapped .chips of plain .chip; Bookmarks' artists are rows now)
         fixtures: {
-          '/favourites': {
+          [`/profiles/${PID}`]: {
             body: {
-              uris: [], tracks: [], albums: [], other: [],
-              artists: Array.from({ length: 10 }, (_, k) => ({ id: k + 1, name: `Artist ${k + 1} Long Name` })),
+              ...personFixtures[`/profiles/${PID}`].body,
+              links: Array.from({ length: 10 }, (_, k) => ({ title: `Link ${k + 1} Long Name`, url: `https://example.com/link-${k + 1}` })),
             },
           },
         },
       });
       try {
-        await fx.go(page, '/favourites');
-        await page.waitForSelector('#favartists .chip');
+        await fx.go(page, `/person/${PID}`);
+        await page.waitForSelector('.hero.person .chips .chip');
         const chipInset = await page.evaluate(() => {
-          const c = document.querySelector('#favartists .chip');
+          const c = document.querySelector('.hero.person .chips .chip');
           const b = getComputedStyle(c, '::before');
           return { top: b.top, right: b.right, bottom: b.bottom, left: b.left };
         });
@@ -447,9 +448,11 @@ async function measureBtnReach(page, sel) {
           const tops = [...new Set(list.map((x) => Math.round(x.top)))].sort((a, b) => a - b);
           return { rows: tops.length, reach: Math.min(...list.map((x) => x.bottom - x.top)), over: Math.max(...tops.slice(1).map((t, i) => Math.max(...list.filter((x) => Math.round(x.top) === tops[i]).map((x) => x.bottom)) - t)) };
         }, sel);
-        const rows = await reachOf('#favartists .chip');
+        const rows = await reachOf('.hero.person .chips .chip');
         check(rows.rows >= 2 && rows.reach >= 44 && rows.over <= 0.5, `768-touch chips on ${rows.rows} rows: at least 44 px to tap, no row reaches into the next (${JSON.stringify(rows)})`);
-        // Library's own sections above it, on two lines on a narrower tablet
+        // Library's own sections (Bookmarks' tab row), on two lines on a narrower tablet
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('.main > .libnav .chip');
         await page.setViewportSize({ width: 620, height: 900 });
         await page.addStyleTag({ content: '.main > .libnav { max-width: 400px; }' }); // (two lines in any font)
         await page.waitForFunction(() => new Set([...document.querySelectorAll('.main > .libnav .chip')].map((c) => Math.round(c.getBoundingClientRect().top))).size >= 2, null, { timeout: 5000 }).catch(() => {});
