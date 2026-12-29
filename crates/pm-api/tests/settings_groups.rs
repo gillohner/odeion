@@ -1778,3 +1778,300 @@ async fn in_flight_prefs_settle_does_not_leak_to_new_owner_on_account_switch() {
     h_a.server.shutdown();
     h_b.server.shutdown();
 }
+
+#[tokio::test]
+async fn in_flight_delete_and_downgrade_keep_collection_feed_and_empty_gone_queue_on_account_switch() {
+    let h_a = mem_hs_support::start_mem_hs().await;
+    let h_b = mem_hs_support::start_mem_hs().await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = node(dir.path());
+    let app = router(s.clone());
+
+    // Owner A creates two network smart collections (`wot`), each with its own feed on A's homeserver.
+    let _sync_a = mem_hs_support::attach(&h_a, &s).await;
+    let (st1, c1) = call(
+        &app,
+        OWNER,
+        "POST",
+        "/v1/smart",
+        Some(json!({ "name": "A Feed Delete", "reach": "wot", "tags": ["dub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st1, StatusCode::OK, "{c1}");
+    let id1 = c1["id"].as_str().unwrap().to_string();
+    let feed1_id = c1["feed"]["id"].as_str().unwrap().to_string();
+    let feed1_path = h_a
+        .hs
+        .files
+        .lock()
+        .unwrap()
+        .keys()
+        .find(|k| k.starts_with("/priv/music/v1/feeds/") && k.contains(&feed1_id))
+        .cloned()
+        .expect("feed1 written on A's homeserver");
+
+    let (st2, c2) = call(
+        &app,
+        OWNER,
+        "POST",
+        "/v1/smart",
+        Some(json!({ "name": "A Feed Downgrade", "reach": "wot", "tags": ["jazz"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::OK, "{c2}");
+    let id2 = c2["id"].as_str().unwrap().to_string();
+    let feed2_id = c2["feed"]["id"].as_str().unwrap().to_string();
+    let feed2_path = h_a
+        .hs
+        .files
+        .lock()
+        .unwrap()
+        .keys()
+        .find(|k| k.starts_with("/priv/music/v1/feeds/") && k.contains(&feed2_id))
+        .cloned()
+        .expect("feed2 written on A's homeserver");
+
+    // 1. Hold DELETE /v1/smart/{id1} before the local save, switch to B, release -> 409.
+    let (reached_del, release_del) =
+        pm_api::test_hooks::arm(&format!("smart.delete_before_save:{}", h_a.hs.owner));
+    let app_del = app.clone();
+    let id1_req = id1.clone();
+    let del_task =
+        tokio::spawn(
+            async move { call(&app_del, OWNER, "DELETE", &format!("/v1/smart/{id1_req}"), None).await },
+        );
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached_del)
+        .await
+        .expect("smart.delete_before_save reached")
+        .expect("reached_del channel");
+
+    let _sync_b = mem_hs_support::attach(&h_b, &s).await;
+    let _ = release_del.send(());
+
+    let (st_del, resp_del) = del_task.await.unwrap();
+    assert_eq!(
+        st_del,
+        StatusCode::CONFLICT,
+        "aborted DELETE after switch to B must return 409: {resp_del}"
+    );
+    assert!(
+        s.library
+            .lock()
+            .unwrap()
+            .get_setting(&format!("smart_feeds.gone.{}", h_a.hs.owner))
+            .unwrap()
+            .is_none(),
+        "aborted DELETE must leave A's gone queue empty"
+    );
+
+    // Switch back to A and verify c1 + feed1 are intact and gone queue is still empty.
+    let sync_a2 = mem_hs_support::attach(&h_a, &s).await;
+    let (st_list1, list1) = call(&app, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(st_list1, StatusCode::OK, "{list1}");
+    let item1 = list1
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == id1)
+        .unwrap_or_else(|| panic!("collection {id1} missing after aborted DELETE: {list1}"));
+    assert_eq!(item1["feed"]["id"], feed1_id, "{item1}");
+    assert!(
+        h_a.hs.files.lock().unwrap().contains_key(&feed1_path),
+        "feed1 must remain on A's homeserver after aborted DELETE"
+    );
+    assert!(
+        s.library
+            .lock()
+            .unwrap()
+            .get_setting(&format!("smart_feeds.gone.{}", h_a.hs.owner))
+            .unwrap()
+            .is_none(),
+        "A's gone queue must remain empty after returning to A"
+    );
+
+    // 2. Hold PUT /v1/smart/{id2} (wot -> me) before the local save, switch to B, release -> 409.
+    let (reached_down, release_down) = pm_api::test_hooks::arm(&format!("smart.sync_feed:{}", h_a.hs.owner));
+    let app_down = app.clone();
+    let id2_req = id2.clone();
+    let down_task = tokio::spawn(async move {
+        call(
+            &app_down,
+            OWNER,
+            "PUT",
+            &format!("/v1/smart/{id2_req}"),
+            Some(json!({ "name": "A Feed Downgrade", "reach": "me", "tags": ["jazz"], "match": "any" })),
+        )
+        .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached_down)
+        .await
+        .expect("smart.sync_feed reached for downgrade")
+        .expect("reached_down channel");
+
+    let _sync_b2 = mem_hs_support::attach(&h_b, &s).await;
+    let _ = release_down.send(());
+
+    let (st_down, resp_down) = down_task.await.unwrap();
+    assert_eq!(
+        st_down,
+        StatusCode::CONFLICT,
+        "aborted network->me PUT after switch to B must return 409: {resp_down}"
+    );
+    assert!(
+        s.library
+            .lock()
+            .unwrap()
+            .get_setting(&format!("smart_feeds.gone.{}", h_a.hs.owner))
+            .unwrap()
+            .is_none(),
+        "aborted network->me PUT must leave A's gone queue empty"
+    );
+
+    // Switch back to A, run sync + list, and verify both c2 and feed2 are still intact.
+    let sync_a3 = mem_hs_support::attach(&h_a, &s).await;
+    let _ = sync_a2;
+    sync_a3.sync(&s.library).await.unwrap();
+    let (st_list2, list2) = call(&app, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(st_list2, StatusCode::OK, "{list2}");
+    let item2 = list2
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == id2)
+        .unwrap_or_else(|| panic!("collection {id2} missing after aborted downgrade: {list2}"));
+    assert_eq!(item2["reach"], "wot", "{item2}");
+    assert_eq!(item2["feed"]["id"], feed2_id, "{item2}");
+    assert!(
+        h_a.hs.files.lock().unwrap().contains_key(&feed2_path),
+        "feed2 must remain on A's homeserver after aborted downgrade"
+    );
+    assert!(
+        s.library
+            .lock()
+            .unwrap()
+            .get_setting(&format!("smart_feeds.gone.{}", h_a.hs.owner))
+            .unwrap()
+            .is_none(),
+        "A's gone queue must still be empty"
+    );
+
+    h_a.server.shutdown();
+    h_b.server.shutdown();
+}
+
+#[tokio::test]
+async fn signed_out_in_flight_prefs_put_aborts_after_other_owner_sign_in_and_out_while_unconfigured_node_saves(
+) {
+    use pm_pubky::homeserver::PREFS_PATH;
+
+    // 1. A node that has never had a Pubky account must still save preferences locally.
+    let fresh_dir = tempfile::tempdir().unwrap();
+    let s_fresh = node(fresh_dir.path());
+    let app_fresh = router(s_fresh.clone());
+    let (st_fresh, res_fresh) = call(
+        &app_fresh,
+        OWNER,
+        "PUT",
+        "/v1/me/prefs",
+        Some(json!({ "quality": { "tidal": "max" } })),
+    )
+    .await;
+    assert_eq!(
+        st_fresh,
+        StatusCode::OK,
+        "unconfigured node must save: {res_fresh}"
+    );
+    assert_eq!(res_fresh["saved_on"], "node", "{res_fresh}");
+    assert_eq!(res_fresh["quality"]["tidal"]["value"], "max", "{res_fresh}");
+
+    // 2. Signed out with A last: PUT held between settle and store, B signs in and out, release -> 409.
+    let h_a = mem_hs_support::start_mem_hs().await;
+    let h_b = mem_hs_support::start_mem_hs().await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = node(dir.path());
+    let app = router(s.clone());
+
+    let _sync_a = mem_hs_support::attach(&h_a, &s).await;
+    let (st_a, _) = call(
+        &app,
+        OWNER,
+        "PUT",
+        "/v1/me/prefs",
+        Some(json!({ "quality": { "tidal": "high" } })),
+    )
+    .await;
+    assert_eq!(st_a, StatusCode::OK);
+
+    let _sync_b = mem_hs_support::attach(&h_b, &s).await;
+    let (st_b, _) = call(
+        &app,
+        OWNER,
+        "PUT",
+        "/v1/me/prefs",
+        Some(json!({ "quality": { "qobuz": "cd" } })),
+    )
+    .await;
+    assert_eq!(st_b, StatusCode::OK);
+
+    // Switch back to A, then sign out so A is the last owner while signed out.
+    let _sync_a2 = mem_hs_support::attach(&h_a, &s).await;
+    s.set_sync(None);
+
+    let (reached, release) = pm_api::test_hooks::arm(&format!("prefs.put_before_store:{}", h_a.hs.owner));
+    let app_put = app.clone();
+    let put_task = tokio::spawn(async move {
+        call(
+            &app_put,
+            OWNER,
+            "PUT",
+            "/v1/me/prefs",
+            Some(json!({ "appearance": { "colour_from": "art" } })),
+        )
+        .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached)
+        .await
+        .expect("prefs.put_before_store reached")
+        .expect("reached channel");
+
+    // While A's signed-out PUT is paused between settle and store, B signs in and signs out again.
+    let _sync_b2 = mem_hs_support::attach(&h_b, &s).await;
+    s.set_sync(None);
+    let _ = release.send(());
+
+    let (st_put, resp_put) = put_task.await.unwrap();
+    assert_eq!(
+        st_put,
+        StatusCode::CONFLICT,
+        "signed-out PUT from A after B signed in and out must return 409: {resp_put}"
+    );
+
+    // B's settings (while signed out and after B signs back in) must remain untouched.
+    let (st_b_out, view_b_out) = call(&app, OWNER, "GET", "/v1/me/prefs", None).await;
+    assert_eq!(st_b_out, StatusCode::OK, "{view_b_out}");
+    assert_eq!(view_b_out["quality"].get("tidal"), None, "{view_b_out}");
+    assert_eq!(view_b_out["quality"]["qobuz"]["value"], "cd", "{view_b_out}");
+    assert_eq!(
+        view_b_out["appearance"]["colour_from"]["value"], "source",
+        "{view_b_out}"
+    );
+
+    let _sync_b3 = mem_hs_support::attach(&h_b, &s).await;
+    let (st_b_in, view_b_in) = call(&app, OWNER, "GET", "/v1/me/prefs", None).await;
+    assert_eq!(st_b_in, StatusCode::OK, "{view_b_in}");
+    assert_eq!(view_b_in["quality"].get("tidal"), None, "{view_b_in}");
+    assert_eq!(view_b_in["quality"]["qobuz"]["value"], "cd", "{view_b_in}");
+    assert_eq!(
+        view_b_in["appearance"]["colour_from"]["value"], "source",
+        "{view_b_in}"
+    );
+    let b_prefs: Value =
+        serde_json::from_slice(h_b.hs.files.lock().unwrap().get(PREFS_PATH).unwrap()).unwrap();
+    assert!(b_prefs["quality"].get("tidal").is_none(), "{b_prefs}");
+    assert!(b_prefs["appearance"].get("colour_from").is_none(), "{b_prefs}");
+
+    h_a.server.shutdown();
+    h_b.server.shutdown();
+}

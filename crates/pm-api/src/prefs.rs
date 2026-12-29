@@ -324,18 +324,54 @@ fn store_local(s: &NodeState, c: &Caller, p: &Prefs) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn verify_owner_sync_locked(
-    s: &NodeState,
-    expected: Option<&Arc<crate::sync::PubkySync>>,
-) -> Result<(), ApiError> {
-    let identity = s.sync.lock().expect("sync lock");
-    match (expected, identity.as_ref()) {
-        (Some(orig), Some(cur)) if !orig.is_retired() && Arc::ptr_eq(orig, cur) => Ok(()),
-        (None, None) => Ok(()),
-        _ => Err(ApiError::new(
-            axum::http::StatusCode::CONFLICT,
-            "Pubky owner account changed meanwhile",
-        )),
+#[derive(Clone)]
+struct OwnerContext {
+    owner: Option<String>,
+    sync: Option<Arc<crate::sync::PubkySync>>,
+}
+
+impl OwnerContext {
+    fn capture(s: &NodeState) -> Self {
+        let lib = s.library.lock().expect("library poisoned");
+        let sync = s.sync.lock().expect("sync lock").clone();
+        let owner = Self::current_owner_locked(s, &lib, sync.as_ref());
+        Self { owner, sync }
+    }
+
+    fn for_sync(sync: &Arc<crate::sync::PubkySync>) -> Self {
+        Self {
+            owner: Some(crate::sync::raw_key(sync.z32()).to_string()),
+            sync: Some(sync.clone()),
+        }
+    }
+
+    fn current_owner_locked(
+        s: &NodeState,
+        lib: &pm_library::Library,
+        sync: Option<&Arc<crate::sync::PubkySync>>,
+    ) -> Option<String> {
+        if let Some(h) = sync {
+            return Some(crate::sync::raw_key(h.z32()).to_string());
+        }
+        if let Some(k) = s.test_owner_z32() {
+            return Some(crate::sync::raw_key(&k).to_string());
+        }
+        lib.get_setting(crate::sync::OWNER_Z32_KEY)
+            .ok()
+            .flatten()
+            .map(|k| crate::sync::raw_key(&k).to_string())
+    }
+
+    fn verify_locked(&self, s: &NodeState, lib: &pm_library::Library) -> Result<(), ApiError> {
+        let identity = s.sync.lock().expect("sync lock");
+        match (&self.sync, identity.as_ref()) {
+            (Some(orig), Some(cur)) if !orig.is_retired() && Arc::ptr_eq(orig, cur) => Ok(()),
+            (None, None) if Self::current_owner_locked(s, lib, None) == self.owner => Ok(()),
+            _ => Err(ApiError::new(
+                axum::http::StatusCode::CONFLICT,
+                "Pubky owner account changed meanwhile",
+            )),
+        }
     }
 }
 
@@ -358,16 +394,11 @@ fn pending_locked(lib: &pm_library::Library) -> Result<Option<Value>, ApiError> 
     Ok(Some(val))
 }
 
-/// The owner's changes made on this node that aren't on their homeserver yet, as one `PUT` body
-/// (later changes merged over earlier ones). Kept so they can be put on top of a newer copy
-/// another node wrote meanwhile, rather than one copy replacing the other whole.
-fn pending_checked(s: &NodeState) -> Result<Option<Value>, ApiError> {
-    let active_owner = s.active_owner_z32();
-    let lib = s.library.lock().expect("library poisoned");
-    if let Some(ref owner) = active_owner {
-        switch_active_owner_storage_lib(&lib, owner)?;
+fn pending_locked_for(lib: &pm_library::Library, owner: Option<&str>) -> Result<Option<Value>, ApiError> {
+    if let Some(o) = owner {
+        switch_active_owner_storage_lib(lib, o)?;
     }
-    pending_locked(&lib)
+    pending_locked(lib)
 }
 
 /// Merge `more` over `into`: objects member by member, anything else replaces (a `null` stays a
@@ -388,14 +419,24 @@ fn merge(into: &mut Value, more: &Value) {
     }
 }
 
-fn add_pending_locked(lib: &pm_library::Library, change: &Value) -> Result<(), ApiError> {
-    let mut all = pending_locked(lib)?.unwrap_or_else(|| Value::Object(Map::new()));
+fn add_pending_locked(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+    change: &Value,
+) -> Result<(), ApiError> {
+    let mut all = pending_locked_for(lib, owner)?.unwrap_or_else(|| Value::Object(Map::new()));
     merge(&mut all, change);
     lib.set_setting(OWNER_PENDING_KEY, &all.to_string())?;
     Ok(())
 }
 
-fn clear_pending_locked(lib: &pm_library::Library) {
+fn clear_pending_locked(lib: &pm_library::Library, owner: Option<&str>) {
+    if let Some(o) = owner {
+        if let Err(e) = switch_active_owner_storage_lib(lib, o) {
+            tracing::warn!("preferences: the note of unsaved changes stays: {}", e.message);
+            return;
+        }
+    }
     if let Err(e) = lib.delete_setting(OWNER_PENDING_KEY) {
         tracing::warn!("preferences: the note of unsaved changes stays: {e}");
     }
@@ -433,37 +474,37 @@ pub(crate) fn owner_lock() -> &'static tokio::sync::Mutex<()> {
 }
 
 /// The owner's preferences, settled between the node and the homeserver for the captured owner
-/// session (`expected_sync`). Returns an error without modifying local state if the owner account
-/// changed while awaiting the homeserver.
+/// context (`bound`). Returns an error without modifying local state if the owner account changed
+/// while awaiting the homeserver.
 async fn settle_owner_for(
     s: &NodeState,
     c: &Caller,
-    expected_sync: Option<&Arc<crate::sync::PubkySync>>,
+    bound: &OwnerContext,
 ) -> Result<(Prefs, &'static str), ApiError> {
-    let Some(sync) = expected_sync else {
+    let Some(sync) = bound.sync.as_ref() else {
         let lib = s.library.lock().expect("library poisoned");
-        verify_owner_sync_locked(s, None)?;
-        let active_owner = s
-            .test_owner_z32()
-            .or_else(|| lib.get_setting(crate::sync::OWNER_Z32_KEY).ok().flatten());
-        let local = load_owner_checked_lib(&lib, active_owner.as_deref())?;
+        bound.verify_locked(s, &lib)?;
+        let local = load_owner_checked_lib(&lib, bound.owner.as_deref())?;
         let _ = c;
         return Ok((local, "node"));
     };
-    let owner_key = crate::sync::raw_key(sync.z32()).to_string();
+    let owner_key = bound
+        .owner
+        .clone()
+        .unwrap_or_else(|| crate::sync::raw_key(sync.z32()).to_string());
     let (local, unsaved) = {
         let lib = s.library.lock().expect("library poisoned");
-        verify_owner_sync_locked(s, Some(sync))?;
+        bound.verify_locked(s, &lib)?;
         (
             load_owner_checked_lib(&lib, Some(&owner_key))?,
-            pending_locked(&lib)?,
+            pending_locked_for(&lib, Some(&owner_key))?,
         )
     };
     let r = match remote(sync).await {
         Ok(r) => r,
         Err(e) => {
-            let _lib = s.library.lock().expect("library poisoned");
-            verify_owner_sync_locked(s, Some(sync))?;
+            let lib = s.library.lock().expect("library poisoned");
+            bound.verify_locked(s, &lib)?;
             tracing::warn!("preferences: answering from the node's copy: {e}");
             return Ok((local, "node"));
         }
@@ -482,7 +523,7 @@ async fn settle_owner_for(
 
     let plan = {
         let lib = s.library.lock().expect("library poisoned");
-        verify_owner_sync_locked(s, Some(sync))?;
+        bound.verify_locked(s, &lib)?;
         let smart_push = if let Some(ref rv) = rv_opt {
             match crate::smart::merge_owner_from_remote_prefs_for_lib(&lib, Some(&owner_key), rv) {
                 Ok(push_needed) => push_needed,
@@ -589,10 +630,10 @@ async fn settle_owner_for(
 
     let pushed = push(sync, &settled).await;
     let lib = s.library.lock().expect("library poisoned");
-    verify_owner_sync_locked(s, Some(sync))?;
+    bound.verify_locked(s, &lib)?;
     if pushed {
         store_owner_from_sync_lib(&lib, Some(&owner_key), &settled)?;
-        clear_pending_locked(&lib);
+        clear_pending_locked(&lib, Some(&owner_key));
         crate::smart::mark_owner_smart_synced_for_lib(&lib, Some(&owner_key), &settled)?;
         Ok((settled, "homeserver"))
     } else {
@@ -608,11 +649,12 @@ pub(crate) async fn settle_owner_if_signed_in_for(s: &NodeState, sync: &Arc<crat
     if sync.is_retired() {
         return;
     }
+    let bound = OwnerContext::for_sync(sync);
     let owner = Caller {
         role: Role::Owner,
         key: None,
     };
-    let _ = settle_owner_for(s, &owner, Some(sync)).await;
+    let _ = settle_owner_for(s, &owner, &bound).await;
     crate::smart::retry_gone_feeds_for(s, Some(sync)).await;
 }
 
@@ -658,17 +700,24 @@ pub(crate) async fn get(
     if matches!(c.role, Role::Owner | Role::App) {
         // A change is being saved: answer from the node's copy rather than wait for it
         let Ok(_one) = owner_lock().try_lock() else {
-            let local = load_checked(&s, &c)?;
-            let pending_none = pending_checked(&s)?.is_none();
-            let saved_on = if s.sync_handle().is_some() && pending_none {
+            let bound = OwnerContext::capture(&s);
+            let (local, pending_none) = {
+                let lib = s.library.lock().expect("library poisoned");
+                bound.verify_locked(&s, &lib)?;
+                (
+                    load_owner_checked_lib(&lib, bound.owner.as_deref())?,
+                    pending_locked_for(&lib, bound.owner.as_deref())?.is_none(),
+                )
+            };
+            let saved_on = if bound.sync.is_some() && pending_none {
                 "homeserver"
             } else {
                 "node"
             };
             return Ok(Json(view(&s, &local, saved_on)));
         };
-        let expected_sync = s.sync_handle();
-        let (p, saved_on) = settle_owner_for(&s, &c, expected_sync.as_ref()).await?;
+        let bound = OwnerContext::capture(&s);
+        let (p, saved_on) = settle_owner_for(&s, &c, &bound).await?;
         return Ok(Json(view(&s, &p, saved_on)));
     }
     Ok(Json(view(&s, &load_checked(&s, &c)?, "node")))
@@ -758,29 +807,28 @@ pub(crate) async fn put(
         return Ok(Json(view(&s, &p, "node")));
     }
     let _one = owner_lock().lock().await;
-    let expected_sync = s.sync_handle();
+    let bound = OwnerContext::capture(&s);
     // The change goes on top of the settled copy, so a change made on another node meanwhile isn't
     // written over; it is noted as unsaved until the homeserver has it (also before the node is
     // signed in with Pubky, so a newer copy found then doesn't replace it whole)
-    let (mut p, settled_on) = settle_owner_for(&s, &c, expected_sync.as_ref()).await?;
+    let (mut p, settled_on) = settle_owner_for(&s, &c, &bound).await?;
+    crate::test_hooks::pause(|| format!("prefs.put_before_store:{}", bound.owner.as_deref().unwrap_or("")))
+        .await;
     apply(&mut p, u)?;
     p.updated_at = now_ms().max(p.updated_at + 1);
     {
         let lib = s.library.lock().expect("library poisoned");
-        verify_owner_sync_locked(&s, expected_sync.as_ref())?;
-        let owner_key = expected_sync
-            .as_ref()
-            .map(|h| crate::sync::raw_key(h.z32()).to_string());
-        store_owner_from_sync_lib(&lib, owner_key.as_deref(), &p)?;
-        add_pending_locked(&lib, &raw)?;
+        bound.verify_locked(&s, &lib)?;
+        store_owner_from_sync_lib(&lib, bound.owner.as_deref(), &p)?;
+        add_pending_locked(&lib, bound.owner.as_deref(), &raw)?;
     }
-    let Some(sync) = expected_sync else {
+    let Some(ref sync) = bound.sync else {
         return Ok(Json(view(&s, &p, "node")));
     };
-    let saved_on = if settled_on == "homeserver" && !sync.is_retired() && push(&sync, &p).await {
+    let saved_on = if settled_on == "homeserver" && !sync.is_retired() && push(sync, &p).await {
         let lib = s.library.lock().expect("library poisoned");
-        if verify_owner_sync_locked(&s, Some(&sync)).is_ok() {
-            clear_pending_locked(&lib);
+        if bound.verify_locked(&s, &lib).is_ok() {
+            clear_pending_locked(&lib, bound.owner.as_deref());
         }
         "homeserver"
     } else {
