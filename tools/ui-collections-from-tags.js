@@ -376,6 +376,31 @@ const TAGGED_COL = {
       const saveDisarms = await page.waitForFunction(() => /save refused/.test(document.querySelector('#toast')?.textContent || '') && document.querySelector('#smdel')?.getAttribute('aria-disabled') !== 'true' && { armed: !!document.querySelector('#smdel').dataset.armed, words: document.querySelector('#smdel').textContent.trim(), saveCls: document.querySelector('#smsave')?.className || '', saveAria: document.querySelector('#smsave')?.getAttribute('aria-disabled') }, null, { timeout: 8000 }).then((h) => h.jsonValue(), () => null);
       await page.evaluate(() => { window.setTimeout = window.__st; });
       check(saveDisarms && !saveDisarms.armed && saveDisarms.words === 'Delete' && !saveDisarms.saveCls.includes('is-spinning') && !saveDisarms.saveCls.includes('is-busy') && saveDisarms.saveAria === null, `${at}: Save takes Really delete? back and unlocks after redraw (${JSON.stringify(saveDisarms)})`);
+      // Redrawn within 150 ms of pressing Save: spinner timer uses remaining time (< 150 ms), not a fresh 150 ms
+      const letPutFast = holdNext();
+      const fastDelay = await page.evaluate(async () => {
+        const t0 = Date.now();
+        document.querySelector('#smsave').click();
+        await new Promise((r) => setTimeout(r, 50));
+        const elapsed = Date.now() - t0;
+        const delays = [];
+        const orig = window.setTimeout;
+        window.setTimeout = (fn, ms, ...rest) => {
+          delays.push(ms);
+          return orig(fn, ms, ...rest);
+        };
+        try {
+          document.querySelector('#smadd').click();
+        } finally {
+          window.setTimeout = orig;
+        }
+        const b = document.querySelector('#smsave');
+        return { elapsed, delays, busy: b?.getAttribute('aria-disabled') === 'true' };
+      });
+      check(fastDelay.busy && fastDelay.elapsed < 150 && fastDelay.delays.some((ms) => typeof ms === 'number' && ms < 130),
+        `${at}: redrawn #smsave keeps remaining <150ms spin budget (${JSON.stringify(fastDelay)})`);
+      await letPutFast();
+      await page.waitForFunction(() => document.querySelector('#smsave')?.getAttribute('aria-disabled') !== 'true', null, { timeout: 5000 });
       putFails = false;
       // A seed chosen: the same places for the focus as a tag
       await page.route('**/v1/library/search?**', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ artists: [{ id: 11, name: 'Sefa' }], albums: [], genres: [], tracks: [] }) }));

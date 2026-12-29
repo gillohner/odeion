@@ -1300,8 +1300,7 @@
               const j = pw.song == null ? -1 : plPlaceOf(d.playlist.items.map((it) => it.uri), pw.song, pw.copy);
               const wb = pw.song == null ? $(pw.sel, main) : j < 0 ? null : $(`#plsongs [data-srow="${j}"] ${pw.sel}`.trim(), main);
               if (wb && !BUSY.has(wb)) {
-                busy(wb, () => pw.p.catch(() => {}), { type: 'redrawn' });
-                if (Date.now() - pw.at >= 150) wb.classList.add('is-spinning');
+                busy(wb, () => pw.p.catch(() => {}), { type: 'redrawn', at: pw.at });
               }
             }
           }
@@ -1662,8 +1661,7 @@
               if (!btn) return;
               const activeRetry = state.plSyncRetry && state.plSyncRetry.id === plId && state.plSyncRetry.gen === syncGen ? state.plSyncRetry : null;
               if (activeRetry && !BUSY.has(btn)) {
-                busy(btn, () => activeRetry.p.catch(() => {}), { type: 'redrawn' });
-                if (Date.now() - activeRetry.at >= 150) btn.classList.add('is-spinning');
+                busy(btn, () => activeRetry.p.catch(() => {}), { type: 'redrawn', at: activeRetry.at });
               }
               btn.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
               btn.onclick = () => {

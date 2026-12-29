@@ -950,7 +950,7 @@
         const stopAct = wa ? () => wa.stop() : null;
         let done;
         const p = new Promise((res) => { done = res; });
-        const job = { song, label: clean, form: true, sugg: true, sel: (root) => tagSuggsOf(root, clean), p, ev: { type: 'saving' } };
+        const job = { song, label: clean, form: true, sugg: true, sel: (root) => tagSuggsOf(root, clean), p, at: Date.now(), ev: { type: 'saving' } };
         npTagJobs.set(jobKey, job); setFormBusy(true, btn); reapplyBusyJobs(sugBox, npTagJobs, (j) => j.song === song && j.sugg);
         try {
           await saveNpTag(clean, had ? { focus: wasBtn ? { kind: 'btn' } : { kind: 'input', sel }, acted: () => wa.acted(), stopAct } : {});
