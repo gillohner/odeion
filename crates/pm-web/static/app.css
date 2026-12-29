@@ -274,6 +274,10 @@ html[data-shell="phone"] body.np-open .connbar.embed-left:not(.low) { left: 16px
    instead of past the end of the document, which made the whole document scrollable on Search */
 /* (--connbar-room: the phone's connection bar and an open YouTube/TIDAL panel over the page's foot, see placeConnbar) */
 .main { position: relative; flex: 1; overflow: auto; padding: var(--sp-5) var(--sp-5) calc(var(--sp-6) + var(--connbar-room, 0px)); scroll-behavior: smooth; }
+/* Android WebView (swangle) can leave stale/repeated tiles across scrolled views and theme switches
+   unless phone-mode scroll and card/list containers get their own paint layer and opaque background */
+html[data-shell="phone"] .main { background: var(--bg); }
+html[data-shell="phone"] :is(.main, .zone-card, .set-nav, .set-rows, .list, .tracks, .card) { transform: translateZ(0); }
 /* A control reached by Tab (or a part scrolled to) stops a little inside the page's edge, so its whole
    focus ring shows; on a page with the compact header (stickyhead) it stops below that header */
 /* (and over the phone's low connection bar and an open YouTube/TIDAL panel: --connbar-room) */
@@ -1571,7 +1575,7 @@ html:not([data-shell="phone"]) .main > .page-head.shead + .sbar > .scopechips { 
    tiles lift under the pointer and give under the finger; a focus ring fades in; sheets, menus and
    dialogs rise in; the mini player cross-fades on a track change. */
 .main.view-in { animation: viewin var(--dur-base) var(--ease) both; }
-@keyframes viewin { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes viewin { from { opacity: 0; translate: 0 6px; } to { opacity: 1; translate: none; } }
 .main.view-in :is(.grid, .list, .tracks) > :nth-child(-n+12) { animation: fadein var(--dur-base) var(--ease) both; animation-delay: calc(var(--stagger, 0) * var(--dur-step)); }
 .main.view-in :is(.grid, .list, .tracks) > :nth-child(2) { --stagger: 1; }
 .main.view-in :is(.grid, .list, .tracks) > :nth-child(3) { --stagger: 2; }
