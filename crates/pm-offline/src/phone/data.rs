@@ -772,6 +772,19 @@ fn bookmark_url(p: &Phone, it: &Item) -> Result<String, SourceError> {
     uri_of(p, it).and_then(|u| canonical(&u)).map(|u| u.to_url())
 }
 
+/// Collapse bookmark entries by [`bookmark_key`], keeping the newest timestamp per canonical key.
+fn fold_bookmarks(entries: impl IntoIterator<Item = (String, i64)>) -> BTreeMap<String, i64> {
+    let mut normalized: BTreeMap<String, i64> = BTreeMap::new();
+    for (raw, at) in entries {
+        let key = bookmark_key(&raw).into_owned();
+        normalized
+            .entry(key)
+            .and_modify(|cur| *cur = (*cur).max(at))
+            .or_insert(at);
+    }
+    normalized
+}
+
 /// `GET /v1/favourites`: the Bookmarks (the node's shape; on a phone they are links, no library,
 /// plus `track:<id>` aliases in `uris` for local songs matching any normalized bookmark).
 pub(crate) async fn bookmarks(State(p): State<Arc<Phone>>) -> Response {
@@ -779,14 +792,7 @@ pub(crate) async fn bookmarks(State(p): State<Arc<Phone>>) -> Response {
         Ok(l) => l,
         Err(e) => return super::err(axum::http::StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
-    let mut normalized: BTreeMap<String, i64> = BTreeMap::new();
-    for (raw, at) in &l.bookmarks {
-        let key = bookmark_key(raw).into_owned();
-        normalized
-            .entry(key)
-            .and_modify(|cur| *cur = (*cur).max(*at))
-            .or_insert(*at);
-    }
+    let normalized = fold_bookmarks(l.bookmarks.iter().map(|(k, v)| (k.clone(), *v)));
     let mut urls: Vec<(String, i64)> = normalized.into_iter().collect();
     urls.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let mut posts: Vec<String> = Vec::new();
@@ -2208,6 +2214,114 @@ pub struct Report {
     pub error: Option<String>,
 }
 
+fn apply_bookmark_snapshot(
+    l: &mut Local,
+    bm_list: Vec<(String, String, i64)>,
+    complete: bool,
+    known_home: bool,
+    not_known_yet: bool,
+) -> bool {
+    let mut requeue = false;
+    let pending_rm: HashSet<String> = l
+        .pending
+        .iter()
+        .filter_map(|op| match op {
+            Pending::Bookmark { url, on: false, .. } => Some(bookmark_key(url).into_owned()),
+            _ => None,
+        })
+        .collect();
+    let pending_all: HashSet<String> = l
+        .pending
+        .iter()
+        .filter_map(|op| match op {
+            Pending::Bookmark { url, .. } => Some(bookmark_key(url).into_owned()),
+            _ => None,
+        })
+        .collect();
+    let listed_urls: HashSet<String> = bm_list
+        .iter()
+        .map(|(_, u, _)| bookmark_key(u).into_owned())
+        .collect();
+    let listed_files: HashSet<String> = bm_list
+        .iter()
+        .map(|(path, _, _)| path.rsplit('/').next().unwrap_or(path).to_string())
+        .collect();
+    if complete && known_home {
+        l.known = bm_list
+            .iter()
+            .map(|(path, uri, bm_at)| {
+                let file = path.rsplit('/').next().unwrap_or(path);
+                (file.to_string(), (uri.clone(), *bm_at))
+            })
+            .collect();
+        let mut b = fold_bookmarks(bm_list.into_iter().map(|(_, uri, bm_at)| (uri, bm_at)));
+        for op in &l.pending {
+            if let Pending::Bookmark { url, on, at: op_at } = op {
+                let canon = bookmark_key(url).into_owned();
+                b.retain(|k, _| bookmark_key(k).as_ref() != canon);
+                if *on {
+                    b.insert(canon, *op_at);
+                }
+            }
+        }
+        l.bookmarks = b;
+    } else {
+        if complete && not_known_yet {
+            l.known.retain(|file, _| listed_files.contains(file));
+        }
+        for (path, uri, bm_at) in bm_list {
+            let file = path.rsplit('/').next().unwrap_or(&path);
+            l.known.insert(file.to_string(), (uri.clone(), bm_at));
+            let canon = bookmark_key(&uri).into_owned();
+            if !pending_rm.contains(&canon) {
+                let mut at = bm_at;
+                let aliases: Vec<String> = l
+                    .bookmarks
+                    .keys()
+                    .filter(|k| *k == &canon || bookmark_key(k).as_ref() == canon)
+                    .cloned()
+                    .collect();
+                for alias in aliases {
+                    if let Some(prev_at) = l.bookmarks.remove(&alias) {
+                        at = at.max(prev_at);
+                    }
+                }
+                l.bookmarks.insert(canon, at);
+            }
+        }
+        if complete && not_known_yet {
+            let missing_bm = fold_bookmarks(
+                l.bookmarks
+                    .iter()
+                    .filter(|(u, _)| {
+                        let canon = bookmark_key(u).into_owned();
+                        !listed_urls.contains(&canon) && !pending_all.contains(&canon)
+                    })
+                    .map(|(u, t)| (u.clone(), *t)),
+            );
+            for (url, bm_at) in missing_bm {
+                let aliases: Vec<String> = l
+                    .bookmarks
+                    .keys()
+                    .filter(|k| *k == &url || bookmark_key(k).as_ref() == url)
+                    .cloned()
+                    .collect();
+                for alias in aliases {
+                    l.bookmarks.remove(&alias);
+                }
+                l.bookmarks.insert(url.clone(), bm_at);
+                l.pending.push(Pending::Bookmark {
+                    url,
+                    on: true,
+                    at: bm_at,
+                });
+                requeue = true;
+            }
+        }
+    }
+    requeue
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum HomeCheck {
     Known { require_bm_for_tags: bool },
@@ -2359,84 +2473,14 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
     let mut bm_complete = false;
     if let Some((bm_list, complete)) = bm_snap {
         let applied = change(p, |l| {
-            let pending_rm: HashSet<String> = l
-                .pending
-                .iter()
-                .filter_map(|op| match op {
-                    Pending::Bookmark { url, on: false, .. } => Some(bookmark_key(url).into_owned()),
-                    _ => None,
-                })
-                .collect();
-            let pending_all: HashSet<String> = l
-                .pending
-                .iter()
-                .filter_map(|op| match op {
-                    Pending::Bookmark { url, .. } => Some(bookmark_key(url).into_owned()),
-                    _ => None,
-                })
-                .collect();
-            let listed_urls: HashSet<String> = bm_list
-                .iter()
-                .map(|(_, u, _)| bookmark_key(u).into_owned())
-                .collect();
-            let listed_files: HashSet<String> = bm_list
-                .iter()
-                .map(|(path, _, _)| path.rsplit('/').next().unwrap_or(path).to_string())
-                .collect();
-            let believe = complete && matches!(home_check, HomeCheck::Known { .. });
-            if believe {
-                l.known = bm_list
-                    .iter()
-                    .map(|(path, uri, bm_at)| {
-                        let file = path.rsplit('/').next().unwrap_or(path);
-                        (file.to_string(), (uri.clone(), *bm_at))
-                    })
-                    .collect();
-                let mut b: BTreeMap<String, i64> =
-                    bm_list.into_iter().map(|(_, uri, bm_at)| (uri, bm_at)).collect();
-                for op in &l.pending {
-                    if let Pending::Bookmark { url, on, at: op_at } = op {
-                        let canon = bookmark_key(url).into_owned();
-                        b.retain(|k, _| bookmark_key(k).as_ref() != canon);
-                        if *on {
-                            b.insert(url.clone(), *op_at);
-                        }
-                    }
-                }
-                l.bookmarks = b;
-            } else {
-                if complete && matches!(home_check, HomeCheck::NotKnownYet { .. }) {
-                    l.known.retain(|file, _| listed_files.contains(file));
-                }
-                for (path, uri, bm_at) in bm_list {
-                    let file = path.rsplit('/').next().unwrap_or(&path);
-                    l.known.insert(file.to_string(), (uri.clone(), bm_at));
-                    let canon = bookmark_key(&uri).into_owned();
-                    if !pending_rm.contains(&canon)
-                        && !l.bookmarks.keys().any(|k| bookmark_key(k).as_ref() == canon)
-                    {
-                        l.bookmarks.insert(uri, bm_at);
-                    }
-                }
-                if complete && matches!(home_check, HomeCheck::NotKnownYet { .. }) {
-                    let missing_bm: Vec<(String, i64)> = l
-                        .bookmarks
-                        .iter()
-                        .filter(|(u, _)| {
-                            let canon = bookmark_key(u).into_owned();
-                            !listed_urls.contains(&canon) && !pending_all.contains(&canon)
-                        })
-                        .map(|(u, t)| (u.clone(), *t))
-                        .collect();
-                    for (url, bm_at) in missing_bm {
-                        l.pending.push(Pending::Bookmark {
-                            url,
-                            on: true,
-                            at: bm_at,
-                        });
-                        requeue = true;
-                    }
-                }
+            if apply_bookmark_snapshot(
+                l,
+                bm_list,
+                complete,
+                matches!(home_check, HomeCheck::Known { .. }),
+                matches!(home_check, HomeCheck::NotKnownYet { .. }),
+            ) {
+                requeue = true;
             }
         });
         bm_complete = complete && applied.is_ok();
@@ -3829,6 +3873,184 @@ mod tests {
             )),
             "legacy alias homeserver path must also be queued for deletion"
         );
+        p.close();
+    }
+
+    #[tokio::test]
+    async fn believe_sync_and_post_normalization_prevent_alias_reintroduction() {
+        let dir = tempfile::tempdir().unwrap();
+        let mb_raw = "http://www.musicbrainz.org/recording/11111111-1111-4111-8111-111111111111";
+        let mb_norm = "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111";
+        let key = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let post_raw = format!("pubky{key}/pub/social/v1/posts/0033SCZXVEPNG");
+        let post_norm = format!("pubky://{key}/pub/social/v1/posts/0033SCZXVEPNG");
+
+        std::fs::create_dir_all(dir.path().join("music")).unwrap();
+        let mb_song = super::super::songs::Song {
+            id: 1,
+            file: "1.flac".into(),
+            title: "MB Song".into(),
+            artists: vec!["Artist".into()],
+            album: None,
+            album_artist: None,
+            year: None,
+            track_no: None,
+            disc_no: None,
+            duration_ms: Some(10_000),
+            container: "flac".into(),
+            format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+            bytes: 100,
+            cover: None,
+            canonical: Some(mb_norm.into()),
+        };
+        std::fs::write(
+            dir.path().join("music/songs.json"),
+            serde_json::to_vec(&vec![mb_song]).unwrap(),
+        )
+        .unwrap();
+
+        let p = Phone::open(super::super::Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "test".into(),
+            pubky: Some(key.into()),
+            tidal: Default::default(),
+        })
+        .unwrap();
+        change(&p, |l| {
+            l.bookmarks.insert(mb_raw.into(), 100);
+            l.bookmarks.insert(post_raw.clone(), 150);
+            l.known.insert("legacy_mb.json".into(), (mb_raw.into(), 100));
+        })
+        .unwrap();
+
+        // GET /v1/favourites normalizes legacy post aliases as well as MB/ISRC links.
+        let favs = body(bookmarks(State(p.clone())).await).await;
+        assert_eq!(favs["posts"], json!([post_norm]));
+        let uris: Vec<&str> = favs["uris"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(
+            !uris.contains(&post_raw.as_str()),
+            "raw post alias leaked: {uris:?}"
+        );
+
+        // Simulate re-adding mb_norm locally, then write_pending clearing pending ops after writing it.
+        let r = add(
+            State(p.clone()),
+            Json(Item {
+                track_id: Some(1),
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert_eq!(r.status(), axum::http::StatusCode::OK);
+        change(&p, |l| l.pending.clear()).unwrap();
+
+        // A `believe` homeserver sync reads both legacy_mb.json (from l.known) and new_mb.json.
+        // It must keep ONLY normalized mb_norm (newest timestamp 200) in l.bookmarks while preserving
+        // legacy_mb.json in l.known so later deletes still clean both remote files.
+        let mut snap = load(&p).unwrap();
+        let req = apply_bookmark_snapshot(
+            &mut snap,
+            vec![
+                (
+                    "/priv/social/v1/bookmarks/legacy_mb.json".into(),
+                    mb_raw.into(),
+                    100,
+                ),
+                (
+                    "/priv/social/v1/bookmarks/new_mb.json".into(),
+                    mb_norm.into(),
+                    200,
+                ),
+                (
+                    "/priv/social/v1/bookmarks/post_bm.json".into(),
+                    post_raw.clone(),
+                    150,
+                ),
+            ],
+            true,
+            true,
+            false,
+        );
+        assert!(!req);
+        assert!(
+            !snap.bookmarks.contains_key(mb_raw),
+            "believe sync reintroduced legacy alias in l.bookmarks: {:?}",
+            snap.bookmarks
+        );
+        assert_eq!(snap.bookmarks.get(mb_norm), Some(&200));
+        assert!(
+            !snap.bookmarks.contains_key(&post_raw),
+            "believe sync kept raw post alias in l.bookmarks: {:?}",
+            snap.bookmarks
+        );
+        assert_eq!(snap.bookmarks.get(&post_norm), Some(&150));
+        assert!(snap.known.contains_key("legacy_mb.json"));
+
+        // Persist `believe` state (preserving legacy_mb.json in l.known) and verify DELETE still
+        // queues BOTH canonical and legacy remote paths.
+        change(&p, |l| {
+            l.bookmarks = snap.bookmarks.clone();
+            l.known = snap.known.clone();
+            l.pending = snap.pending.clone();
+        })
+        .unwrap();
+        let del = remove(
+            State(p.clone()),
+            Query(Item {
+                track_id: Some(1),
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert_eq!(del.status(), axum::http::StatusCode::OK);
+        let final_local = load(&p).unwrap();
+        assert!(!final_local.bookmarks.contains_key(mb_norm));
+        assert!(!final_local.bookmarks.contains_key(mb_raw));
+        let del_pending: Vec<String> = final_local
+            .pending
+            .iter()
+            .filter_map(|op| match op {
+                Pending::Bookmark { url, on: false, .. } => Some(url.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(del_pending, vec![mb_norm.to_string(), mb_raw.to_string()]);
+
+        // A subsequent NotKnownYet sync against an empty new home queues only one normalized op per song.
+        snap.bookmarks
+            .insert("http://musicbrainz.org/isrc/US-RC1-76-07839".into(), 50);
+        let req2 = apply_bookmark_snapshot(&mut snap, Vec::new(), true, false, true);
+        assert!(req2);
+        let queued_mb: Vec<&str> = snap
+            .pending
+            .iter()
+            .filter_map(|op| match op {
+                Pending::Bookmark { url, on: true, .. } if bookmark_key(url).as_ref() == mb_norm => {
+                    Some(url.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(queued_mb, vec![mb_norm]);
+        let queued_isrc: Vec<&str> = snap
+            .pending
+            .iter()
+            .filter_map(|op| match op {
+                Pending::Bookmark { url, on: true, .. }
+                    if bookmark_key(url).as_ref() == "https://musicbrainz.org/isrc/USRC17607839" =>
+                {
+                    Some(url.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(queued_isrc, vec!["https://musicbrainz.org/isrc/USRC17607839"]);
         p.close();
     }
 }
