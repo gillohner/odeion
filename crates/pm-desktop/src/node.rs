@@ -4,8 +4,11 @@ use crate::settings::Settings;
 use serde::Deserialize;
 use std::time::Duration;
 
-/// Small node answers: `/v1/info`, `/v1/auth/pubky/*`, error bodies, and this device's outputs.
+/// Small node answers: `/v1/info`, `/v1/auth/pubky/start`, error bodies, and this device's outputs.
 pub(crate) const SMALL_MAX: usize = 256 << 10;
+/// `GET /v1/auth/pubky/poll`: `"denied"` answers may inline an `approver` avatar up to 256 KiB raw
+/// (~349 KiB base64 in `pm-api/src/profiles.rs`).
+pub(crate) const SIGN_IN_POLL_MAX: usize = 1 << 20;
 /// `GET /v1/outputs`: all outputs on the node.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) const OUTPUTS_MAX: usize = 1 << 20;
@@ -369,7 +372,7 @@ pub async fn poll_sign_in(s: &Settings, started: &SignInStarted) -> Result<Optio
     if !resp.status().is_success() {
         return Ok(None);
     }
-    let Ok(st) = read_json::<SignInStatus>(resp, SMALL_MAX).await else {
+    let Ok(st) = read_json::<SignInStatus>(resp, SIGN_IN_POLL_MAX).await else {
         return Ok(None);
     };
     accepted(&st, started, &s.account)
@@ -778,12 +781,13 @@ mod tests {
             .unwrap_err();
         assert!(err.contains("longer than"), "{err}");
 
+        let poll_pad = "a".repeat(SIGN_IN_POLL_MAX + 1024);
         let poll_body = serde_json::json!({
             "status": "ok",
             "token": "pmo_t",
             "user": OLGA,
             "role": "owner",
-            "pad": pad,
+            "pad": poll_pad,
         })
         .to_string()
         .into_bytes();
@@ -949,5 +953,23 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert!(matches!(probe_err, ProbeError::NeedsSignIn), "{probe_err:?}");
+    }
+
+    #[tokio::test]
+    async fn poll_sign_in_accepts_denied_with_max_inline_avatar() {
+        let avatar = format!("data:image/png;base64,{}", "A".repeat(350_000));
+        let denied = serde_json::json!({
+            "status": "denied",
+            "user": ANNA,
+            "approver": { "id": ANNA, "name": "Anna", "avatar": avatar },
+        })
+        .to_string()
+        .into_bytes();
+        let (u, _) = spawn_once("200 OK", "Content-Type: application/json\r\n".into(), denied);
+        let err = tokio::time::timeout(TEST_TIMEOUT, poll_sign_in(&Settings::new(&u, ""), &olgas()))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(err.contains("Anna"), "{err}");
     }
 }
