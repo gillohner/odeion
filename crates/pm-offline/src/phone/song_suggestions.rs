@@ -927,6 +927,7 @@ mod phone_song_suggestions_tests {
                     pub_head: None,
                     base: None,
                     pub_retry: false,
+                    local_sources: Default::default(),
                 },
             );
             l.smart.insert(

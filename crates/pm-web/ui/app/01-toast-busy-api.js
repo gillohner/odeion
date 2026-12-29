@@ -270,7 +270,7 @@
       return null;
     }
     toast.next = null; clearTimeout(toast.nextT);
-    toast.keep = kind === 'error' || action ? performance.now() + 2500 : 0;
+    toast.keep = kind === 'error' || kind === 'warn' || action ? performance.now() + 2500 : 0;
     // (an error interrupts a screen reader, as the errors written into the page do; the rest wait their turn)
     t.setAttribute('role', kind === 'error' ? 'alert' : 'status'); t.setAttribute('aria-live', kind === 'error' ? 'assertive' : 'polite');
     t.textContent = msg;
@@ -285,7 +285,7 @@
     clearTimeout(toast.h);
     // (a toast with an action waits while the pointer or the focus is on it: it goes 4 s after both left)
     // (a 'wait' toast stays until the next toast replaces it: the answer's, or its error)
-    const stay = kind === 'error' ? 6000 : action ? 8000 : 3800;
+    const stay = kind === 'error' || kind === 'warn' ? 6000 : action ? 8000 : 3800;
     const arm = (ms) => { clearTimeout(toast.h); toast.h = setTimeout(hide, ms); };
     if (kind !== 'wait') arm(stay);
     unhook();
@@ -436,7 +436,7 @@
   // Errors in people's words: what happened and what to do, in one line. The node's own wording
   // passes through; raw service answers ("…answered 403 Forbidden: …") are translated, and the raw
   // text stays on the error as `raw` (UX review: wording leaks internals).
-  const SVC_WORDS = { tidal: 'TIDAL', qobuz: 'Qobuz', soundcloud: 'SoundCloud', bandcamp: 'Bandcamp', spotify: 'Spotify', deezer: 'Deezer', jamendo: 'Jamendo', subsonic: 'Subsonic', jellyfin: 'Jellyfin', archive: 'The Internet Archive', audius: 'Audius', radio: 'The radio directory', pubky: 'Your homeserver', homeserver: 'Your homeserver', pinakes: 'Pinakes', listenbrainz: 'ListenBrainz', lastfm: 'Last.fm', youtube: 'YouTube' };
+  const SVC_WORDS = { tidal: 'TIDAL', qobuz: 'Qobuz', soundcloud: 'SoundCloud', bandcamp: 'Bandcamp', spotify: 'Spotify', deezer: 'Deezer', jamendo: 'Jamendo', subsonic: 'Subsonic', jellyfin: 'Jellyfin', plex: 'Plex', archive: 'The Internet Archive', audius: 'Audius', radio: 'The radio directory', pubky: 'Your homeserver', homeserver: 'Your homeserver', pinakes: 'Pinakes', listenbrainz: 'ListenBrainz', lastfm: 'Last.fm', youtube: 'YouTube' };
   const SVC_LEAD = { 'last.fm': 'lastfm', 'internet archive': 'archive', 'the internet archive': 'archive', 'youtube search': 'youtube', youtube: 'youtube', 'radio directory': 'radio', 'the radio directory': 'radio', 'your subsonic server': 'subsonic' };
   const NO_SVC_SETTINGS = new Set(['pubky', 'homeserver', 'pinakes', 'listenbrainz', 'lastfm', 'radio', 'archive', 'audius']);
   const isBusyError = (raw) => /answered 429|\b429\b|rate.?limit|too many|\bis busy\b/i.test(String(raw || ''));

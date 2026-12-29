@@ -617,6 +617,7 @@
   // A source's state for its tab's dot: connected, not set up, an error, or switched off.
   const srcState = (x) => {
     if (!x.enabled) return { cls: 'off', label: 'Turned off', long: 'Turned off.' };
+    if (x.network_untrusted || x.status === 'network_untrusted') return { cls: 'warn', label: 'Network check', long: 'Plain http:// server paused until you confirm this is your network.' };
     const st = String(x.status || '');
     if (st === 'ready' || /^signed in\b/.test(st)) return { cls: 'ok', label: 'Connected', long: st === 'signed in' ? 'Signed in.' : st === 'ready' ? 'Ready.' : st.charAt(0).toUpperCase() + st.slice(1) + '.' };
     if (st === 'previews') return { cls: 'ok', label: 'Connected', long: '30-second previews, no account needed.' };

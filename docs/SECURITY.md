@@ -85,6 +85,8 @@ the encrypted sign-ins are described in [VAULT.md](../crates/pm-appdata/VAULT.md
   ([ADR 0016](adr/0016-many-people-one-node.md)).
 - **macOS and Windows builds have no Apple or Windows certificate**, so the system warns at the first install. The app's own
   updates are signed.
+- **Plain `http://` personal servers on Android identify networks via `LinkProperties` without location permission.** Two networks
+  with identical subnet, gateway, and DNS configuration can look the same when roaming.
 
 ## Not a problem
 

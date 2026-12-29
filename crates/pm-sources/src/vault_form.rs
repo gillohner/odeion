@@ -81,7 +81,16 @@ pub fn hash(m: &Map<String, Value>) -> String {
 /// `username`, `user`, Jamendo's `name`, Bandcamp's `fan.fan_id`), looking into a `session` too.
 pub fn account(travels: &Map<String, Value>) -> Option<String> {
     fn find(o: &Map<String, Value>) -> Option<String> {
-        for k in ["user_id", "id", "username", "user", "name"] {
+        for k in [
+            "user_id",
+            "id",
+            "username",
+            "user_name",
+            "user",
+            "name",
+            "machine_id",
+            "url",
+        ] {
             match o.get(k) {
                 Some(Value::String(v)) if !v.is_empty() => return Some(v.clone()),
                 Some(Value::Number(n)) => return Some(n.to_string()),
@@ -309,4 +318,22 @@ pub const TIDAL_FULL: Form = Form {
 pub const QOBUZ: Form = Form {
     service: "qobuz",
     carry: &[members("qobuz.unofficial", &["session"])],
+};
+
+/// OpenSubsonic / Subsonic: address, user and password in `opensubsonic.server`.
+pub const SUBSONIC: Form = Form {
+    service: "subsonic",
+    carry: &[whole("opensubsonic.server")],
+};
+
+/// Jellyfin / Emby: address, user, device id and access token in `jellyfin.server`.
+pub const JELLYFIN: Form = Form {
+    service: "jellyfin",
+    carry: &[whole("jellyfin.server")],
+};
+
+/// Plex: address, server metadata and token in `plex.server`.
+pub const PLEX: Form = Form {
+    service: "plex",
+    carry: &[whole("plex.server")],
 };

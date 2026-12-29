@@ -1008,6 +1008,7 @@ impl StreamingService for Tidal {
                 url: tidal_url("track", tid),
                 tracks: vec![track],
                 library_album_id: None,
+                ..Default::default()
             });
         }
         let Some(aid) = id.strip_prefix("album:") else {
@@ -1094,6 +1095,7 @@ impl StreamingService for Tidal {
             url: tidal_url("album", aid),
             tracks,
             library_album_id,
+            ..Default::default()
         })
     }
 }
@@ -1876,6 +1878,12 @@ pub struct ImportReport {
     /// (TASK-pinakes-social-ux.md B4).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub kept: usize,
+    /// Entries beyond the per-import limit that were omitted.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted: usize,
+    /// True when entries past the per-import limit were omitted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playlist: Option<PlaylistDetail>,
 }

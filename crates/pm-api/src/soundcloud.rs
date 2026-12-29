@@ -539,6 +539,7 @@ fn set_item(p: &Value, tracks: &[Value]) -> Option<SourceItem> {
             .filter_map(|(i, t)| source_track(t, i as u32 + 1))
             .collect(),
         library_album_id: None,
+        ..Default::default()
     })
 }
 
@@ -562,6 +563,7 @@ fn track_item(t: &Value) -> Option<SourceItem> {
         url: h.url.clone(),
         tracks: source_track(t, 1).into_iter().collect(),
         library_album_id: None,
+        ..Default::default()
     })
 }
 

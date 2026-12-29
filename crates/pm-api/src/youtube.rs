@@ -303,6 +303,7 @@ impl StreamingService for YouTube {
                 ..Default::default()
             }],
             library_album_id: None,
+            ..Default::default()
         })
     }
 }
