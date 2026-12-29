@@ -164,7 +164,10 @@ const measureBtn = (page, sel) => page.evaluate((q) => {
   const last = lines[lines.length - 1] || pr;
   let maxLineGap = 0;
   for (let i = 1; i < lines.length; i++) maxLineGap = Math.max(maxLineGap, Math.round(lines[i].top - lines[i - 1].bottom));
-  return { h: Math.round(r.height * 10) / 10, sameLine: last.top < r.bottom && last.bottom > r.top, gap: Math.round(r.top - last.bottom), lines: lines.length, maxLineGap, leftSkew: Math.round(r.left - first.left), shell: document.documentElement.dataset.shell || '', before: getComputedStyle(b, '::before').content };
+  const cs = getComputedStyle(b);
+  const alpha = (c) => { const m = /^rgba?\([^,]+,[^,]+,[^,]+(?:,\s*([\d.]+))?\)/.exec(c || ''); return m ? (m[1] === undefined ? 1 : Number(m[1])) : 0; };
+  const hasPill = parseFloat(cs.borderTopWidth) >= 1 && cs.borderTopStyle !== 'none' && alpha(cs.borderTopColor) > 0 && alpha(cs.backgroundColor) > 0;
+  return { h: Math.round(r.height * 10) / 10, sameLine: last.top < r.bottom && last.bottom > r.top, gap: Math.round(r.top - last.bottom), lines: lines.length, maxLineGap, leftSkew: Math.round(r.left - first.left), shell: document.documentElement.dataset.shell || '', before: getComputedStyle(b, '::before').content, hasPill };
 }, sel);
 
 const checkBtnLayout = (page, width, sel, what, oneLine, stacked = false) => measureBtn(page, sel).then((m) => {
@@ -176,7 +179,10 @@ const checkBtnLayout = (page, width, sel, what, oneLine, stacked = false) => mea
   }
   else check(m.h < 44, `${at}: ${what} keeps its desktop size (${m.h} px)`);
   if (oneLine) check(m.sameLine, `${at}: ${what} is on one line with its words`);
-  else if (phone && stacked) check(!m.sameLine && m.gap >= 8 && (m.lines < 2 || m.maxLineGap <= 6) && m.leftSkew <= 2, `${at}: ${what} stacks cleanly beneath evenly spaced text (sameLine=${m.sameLine}, gap=${m.gap}, lines=${m.lines}, maxLineGap=${m.maxLineGap}, leftSkew=${m.leftSkew})`);
+  else if (phone && stacked) {
+    check(!m.sameLine && m.gap >= 8 && (m.lines < 2 || m.maxLineGap <= 6) && m.leftSkew <= 2, `${at}: ${what} stacks cleanly beneath evenly spaced text (sameLine=${m.sameLine}, gap=${m.gap}, lines=${m.lines}, maxLineGap=${m.maxLineGap}, leftSkew=${m.leftSkew})`);
+    check(m.hasPill, `${at}: ${what} shows a visible button pill instead of floating ghost text on a phone`);
+  }
   else check(m.sameLine || m.gap >= 2, `${at}: ${what} is beside its words or under them, not touching (${m.sameLine ? 'beside' : `${m.gap} px under`})`);
 });
 
@@ -408,6 +414,11 @@ const checkBtnLayout = (page, width, sel, what, oneLine, stacked = false) => mea
         await page.locator('#hsnote #ytagain').waitFor({ timeout: 8000 }).catch(() => {});
         await checkBtnLayout(page, width, '#hsnote #ytagain', "Your tags' Look again", false, true);
         await page.locator('#hsnote').screenshot({ path: path.join(SHOTS, `your-tags-hsnote-${width}.png`) }).catch(() => {});
+        await page.route('**/v1/ai/library-review*', (r) => r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Could not inspect library because the review service returned an error.' }) }));
+        await fx.go(page, '/ideas');
+        await page.locator('#ideas-retry').waitFor({ timeout: 8000 }).catch(() => {});
+        await checkBtnLayout(page, width, '#ideas-retry', "Library ideas' Try again", false, true);
+        await page.locator('#ideas-body .notice').screenshot({ path: path.join(SHOTS, `ideas-retry-${width}.png`) }).catch(() => {});
         await fx.go(page, '/song/lib-1');
         await page.locator('#imore').waitFor({ timeout: 8000 }).catch(() => {});
         await page.click('#imore');

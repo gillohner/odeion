@@ -479,7 +479,8 @@ html[data-shell="phone"] .dialog.tagdialog[open]:has(> #tdsugg:not(:empty)) > #t
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdnotice { flex: 0 2 auto; min-height: 0; overflow-y: auto; }
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdnotice:not(:empty) { min-height: 2.1em; }
 html[data-shell="phone"] .dialog.tagdialog[open]:has(> #tdsugg:not(:empty)) > #tdnotice:not(:empty) { max-height: 16vh; max-height: 16dvh; }
-html[data-shell="phone"] .dialog.tagdialog[open] > #tdsugg { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+/* flex-basis 0 lets #tdsugg take only remaining scrollable space instead of shrinking #tdbody and #tdnotice */
+html[data-shell="phone"] .dialog.tagdialog[open] > #tdsugg { flex: 1 1 0; min-height: 0; overflow-y: auto; }
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdsugg:not(:empty) { min-height: 44px; }
 html[data-shell="phone"] .dialog.tagdialog[open] > :is(#tdbody, #tdsugg):not(:empty) { padding: var(--sp-1); margin-inline: calc(-1 * var(--sp-1)); scroll-padding-block: var(--sp-1); }
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdbody .chips { margin-bottom: 0; }
@@ -752,6 +753,11 @@ html[data-shell="phone"] :is(.card.small, .notice, p):not([hidden], .hfail, .src
 html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry):not([hidden]):has(> .btn.sm):not(:has(> p)) { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2h); }
 html[data-shell="phone"] :is(.card.small, .notice, p):not([hidden], .hfail, .srcmine-status, .copytotals):has(> .btn:is(.lineact, .again)):not(:has(> p)) > .btn,
 html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry):not([hidden]):has(> .btn.sm):not(:has(> p)) > .btn { margin: 0; }
+/* Stacked ghost actions in phone prose/notices keep the standard pill surface & border so their 44 px box does not float as indented plain text */
+html[data-shell="phone"] :is(.card.small, .notice, p):not([hidden], .hfail, .srcmine-status, .copytotals):has(> .btn:is(.lineact, .again)):not(:has(> p)) > .btn.sm.ghost,
+html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry):not([hidden]):has(> .btn.sm):not(:has(> p)) > .btn.sm.ghost { background: var(--surface-2); border-color: var(--line-strong); color: var(--fg); }
+html[data-shell="phone"] :is(.card.small, .notice, p):not([hidden], .hfail, .srcmine-status, .copytotals):has(> .btn:is(.lineact, .again)):not(:has(> p)) > .btn.sm.ghost:hover,
+html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry):not([hidden]):has(> .btn.sm):not(:has(> p)) > .btn.sm.ghost:hover { background: var(--surface-3); }
 /* The Android app on an old System WebView (index.html's script): only CSS such a WebView knows, so no
    gap, inset or :is() here */
 .webview-note { margin: var(--sp-3) var(--sp-4) 0; font-size: var(--fs-sm); }
