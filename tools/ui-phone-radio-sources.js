@@ -166,16 +166,15 @@ const baseSources = () => [
     });
 
     await context.route(/\/v1\/podcasts\/new(\?|$)/, async (route) => {
+      const eps = subscribed
+        ? [
+            { id: EP2_ID, title: 'Episode 2: Filter Sweeps', url: 'https://podcast.example/ep2.mp3', duration_ms: 600000, published: 1792000000, feed_id: 'feed1', feed_title: 'Synth Stories', position_ms: ep2PosMs, played: ep2Played },
+            { id: EP1_ID, title: 'Episode 1: Oscillators', url: 'https://podcast.example/ep1.mp3', duration_ms: 420000, published: 1791900000, feed_id: 'feed1', feed_title: 'Synth Stories', position_ms: 0, played: false },
+          ].filter((e) => !e.played)
+        : [];
       return route.fulfill({
         contentType: 'application/json',
-        body: JSON.stringify({
-          episodes: subscribed
-            ? [
-                { id: EP2_ID, title: 'Episode 2: Filter Sweeps', url: 'https://podcast.example/ep2.mp3', duration_ms: 600000, published: 1792000000, feed_id: 'feed1', feed_title: 'Synth Stories', position_ms: ep2PosMs, played: ep2Played },
-                { id: EP1_ID, title: 'Episode 1: Oscillators', url: 'https://podcast.example/ep1.mp3', duration_ms: 420000, published: 1791900000, feed_id: 'feed1', feed_title: 'Synth Stories', position_ms: 0, played: false },
-              ]
-            : [],
-        }),
+        body: JSON.stringify({ episodes: eps }),
       });
     });
 
@@ -308,7 +307,7 @@ const baseSources = () => [
     await page.fill('#podurl', 'https://podcast.example/synth.xml');
     await page.click('#podaddbtn');
     await until(() => page.evaluate(() => /Synth Stories/.test(document.querySelector('#srcpodcasts')?.textContent || '')));
-    await until(() => page.evaluate(() => /Resume 1:35/.test(document.querySelector('#srcpodcasts')?.textContent || '')));
+    await until(() => page.evaluate(() => /1:35 of 10:00/.test(document.querySelector('#srcpodcasts')?.textContent || '')));
     await page.screenshot({ path: path.join(SHOTS, 'pr2-settings-podcasts-412.png') });
     const podSettingsOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     check(podSettingsOverflow <= 0, `Settings › Podcasts fits 412 px (overflow=${podSettingsOverflow})`);
@@ -457,7 +456,7 @@ const baseSources = () => [
         detail: { url: window.__natUrl, transport: 'paused', position_ms: 145000, duration_ms: 600000, ended: 0, advanced: 0, missed_seeks: 0 },
       }));
     });
-    const natReported = await until(() => progressCalls.some((c) => c.id === EP2_ID && c.position_ms >= 145000), 2500);
+    const natReported = await until(() => progressCalls.some((c) => c.id === EP1_ID && c.position_ms >= 145000), 2500);
     check(!!natReported, `Native player (natOn) reports podcast pause progress (${JSON.stringify(progressCalls)})`);
 
     // Play Show A (2 episodes), advance to episode 2 (index 1) at 8 min, then Play Show B (2 episodes):

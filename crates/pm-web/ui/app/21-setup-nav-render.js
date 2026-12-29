@@ -743,7 +743,8 @@
     }
     const subs = (subsRes.value && subsRes.value.subscriptions) || [];
     if (opts.onSubs) opts.onSubs(subs);
-    const eps = (newsRes.status === 'fulfilled' && newsRes.value && (newsRes.value.episodes || newsRes.value.items)) || [];
+    const rawEps = (newsRes.status === 'fulfilled' && newsRes.value && (newsRes.value.episodes || newsRes.value.items)) || [];
+    const eps = rawEps.filter((ep) => !ep.played);
     const newErr = newsRes.status === 'rejected' ? newsRes.reason : null;
     const thumb = (title, img) => `<span class="thumbwrap">${rowMono(title)}${img ? `<img class="thumb" src="${esc(imgSrc(img))}" alt="" loading="lazy" data-err="remove">` : ''}</span>`;
     const epItem = (ep) => {
@@ -760,7 +761,7 @@
       };
     };
     const redraw = () => (isSettings ? mountPodcastsHub(box, opts) : render());
-    const formHtml = `<form class="set-group" id="podaddform"><div class="set-rows"><div class="set-row set-block"><div class="set-label"><div class="set-name">Subscribe by RSS feed</div><p class="set-help">Paste any podcast RSS or Atom feed address, or search for shows.</p></div><div class="set-body"><div class="toolbar"><input class="input" type="url" name="feed" id="podurl" placeholder="https://example.com/feed.xml" autocomplete="off" spellcheck="false" required aria-label="Podcast RSS feed address"><button class="btn primary" id="podaddbtn" type="submit">${icon('plus')} Subscribe</button>${subs.length ? `<button class="btn" id="podrefbtn" type="button">${icon('scan')} Refresh</button>` : ''}${!isSettings ? `<button class="btn" id="podfindbtn" type="button">${icon('search')} Find podcasts</button>` : ''}</div></div></div></div></form>`;
+    const formHtml = `<form class="set-group" id="podaddform"><div class="set-rows"><div class="set-row set-block"><div class="set-label"><div class="set-name">Subscribe by RSS feed</div><p class="set-help">Paste any podcast RSS or Atom feed address, or search for shows.</p></div><div class="set-body"><div class="toolbar"><input class="input" type="url" name="feed" id="podurl" placeholder="https://example.com/feed.xml" autocomplete="off" spellcheck="false" required aria-label="Podcast RSS feed address"><button class="btn primary" id="podaddbtn" type="submit">${icon('plus')} Subscribe</button>${subs.length ? '<button class="btn" id="podrefbtn" type="button">Refresh</button>' : ''}${!isSettings ? `<button class="btn" id="podfindbtn" type="button">${icon('search')} Find podcasts</button>` : ''}</div></div></div></div></form>`;
     const subsHtml = `<section class="section" id="podsubs"><div class="section-head"><h3>Subscribed shows${subs.length ? `<span class="count">${esc(fmtCount(subs.length))}</span>` : ''}</h3></div>${subs.length ? `<div class="list">${subs.map((f) => { const n = f.episodes ?? f.episode_count ?? 0; const u = f.unplayed ?? f.unplayed_count ?? 0; return `<div class="list-row clickable" data-pod-feed="${esc(f.id)}" tabindex="0" role="button" aria-label="${esc(f.title)}">${thumb(f.title, f.image)}<div class="grow"><div class="name">${esc(f.title)}</div><div class="sub">${esc([f.author, countOf(n, 'episodes'), u ? `${u} unplayed` : ''].filter(Boolean).join(' · '))}</div></div><button type="button" class="btn ghost sm" data-podunsub="${esc(f.id)}" aria-label="Unsubscribe ${esc(f.title)}">Unsubscribe</button>${icon('chevron', 'ic right')}</div>`; }).join('')}</div>` : emptyState('radio', 'No podcasts yet', 'Paste an RSS feed address above, or search Podcasts to subscribe.')}</section>`;
     const newBody = newErr
       ? failedHtml(newErr, 'podnewretry')
@@ -768,15 +769,17 @@
         ? `<div class="list">${eps.map((ep, i) => {
           const showName = ep.feed_title || ep.show_title || '';
           const pub = typeof ep.published === 'number' ? new Date(ep.published * 1000).toLocaleDateString() : '';
-          const meta = [showName, pub, ep.duration_ms ? fmt(ep.duration_ms) : ''].filter(Boolean).join(' · ');
-          const badge = ep.played
-            ? ' <span class="pill ok">Played</span>'
-            : ep.position_ms > 5000
-              ? ` <button type="button" class="btn sm" data-pod-play="${i}" title="Resume from ${fmt(ep.position_ms)}" aria-label="Resume ${esc(ep.title)} at ${fmt(ep.position_ms)}">Resume ${fmt(ep.position_ms)}</button>`
-              : '';
-          return `<div class="list-row clickable" data-podeprow="${i}" tabindex="0" role="button">${thumb(showName || ep.title, ep.image)}<div class="grow"><div class="name pod-title"><span class="pod-epname">${esc(ep.title)}</span>${badge}</div><div class="sub">${esc(meta)}</div></div><button type="button" class="icon-btn" data-pod-play="${i}" title="${ep.position_ms > 5000 && !ep.played ? 'Resume' : 'Play'}" aria-label="${esc((ep.position_ms > 5000 && !ep.played ? 'Resume ' : 'Play ') + ep.title)}">${icon('play')}</button><button type="button" class="icon-btn ${ep.played ? 'on' : ''}" data-pod-mark="${i}" title="${ep.played ? 'Mark unplayed' : 'Mark played'}" aria-label="${esc((ep.played ? 'Mark unplayed: ' : 'Mark played: ') + ep.title)}">${icon('check')}</button><button type="button" class="icon-btn" aria-haspopup="menu" aria-expanded="false" data-podmore="${i}" title="More" aria-label="More options for ${esc(ep.title)}">${icon('more')}</button></div>`;
+          const canResume = ep.position_ms > 5000 && !ep.played;
+          const timeText = canResume
+            ? (ep.duration_ms ? `${fmt(ep.position_ms)} of ${fmt(ep.duration_ms)}` : `at ${fmt(ep.position_ms)}`)
+            : (ep.duration_ms ? fmt(ep.duration_ms) : '');
+          const meta = [showName, pub, timeText].filter(Boolean).join(' · ');
+          const badge = ep.played ? ' <span class="pill ok">Played</span>' : '';
+          const playTitle = canResume ? `Resume from ${fmt(ep.position_ms)}` : 'Play';
+          const playLabel = canResume ? `Resume ${ep.title} at ${fmt(ep.position_ms)}` : `Play ${ep.title}`;
+          return `<div class="list-row clickable" data-podeprow="${i}" tabindex="0" role="button">${thumb(showName || ep.title, ep.image)}<div class="grow"><div class="name pod-title"><span class="pod-epname">${esc(ep.title)}</span>${badge}</div><div class="sub">${esc(meta)}</div></div><button type="button" class="icon-btn" data-pod-play="${i}" title="${esc(playTitle)}" aria-label="${esc(playLabel)}">${icon('play')}</button><button type="button" class="icon-btn ${ep.played ? 'on' : ''}" data-pod-mark="${i}" title="${ep.played ? 'Mark unplayed' : 'Mark played'}" aria-label="${esc((ep.played ? 'Mark unplayed: ' : 'Mark played: ') + ep.title)}">${icon('check')}</button><button type="button" class="icon-btn" aria-haspopup="menu" aria-expanded="false" data-podmore="${i}" title="More" aria-label="More options for ${esc(ep.title)}">${icon('more')}</button></div>`;
         }).join('')}</div>`
-        : '<p class="muted small">No recent episodes across your subscriptions yet. Refresh checks your feeds for new episodes.</p>';
+        : '<p class="muted small">No unplayed episodes across your subscriptions yet. Refresh checks your feeds for new episodes.</p>';
     const newHtml = (subs.length || eps.length || newErr)
       ? `<section class="section" id="podnew"><div class="section-head"><h3>New episodes${eps.length ? `<span class="count">${esc(fmtCount(eps.length))}</span>` : ''}</h3></div>${newBody}</section>`
       : '';

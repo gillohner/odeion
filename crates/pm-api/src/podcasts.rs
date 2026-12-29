@@ -1329,7 +1329,20 @@ mod tests {
         let ditem = crate::discover::card_item(&acc, &lib, &c);
         assert_eq!(ditem.feed_url.as_deref(), Some("https://feeds.example/show.xml"));
 
-        // Turning Podcasts off suppresses in-app show links on both Search and Discover.
+        let rd: pm_pubky::pinakes::ResourceDetail = serde_json::from_value(serde_json::json!({
+            "id": "p1",
+            "status": "ok",
+            "uri": "https://podcasts.apple.com/us/podcast/show/id1",
+            "type": "PodcastSeries",
+            "name": "Feed Show",
+            "site": "Apple Podcasts",
+            "also_on": [{"uri": "https://feeds.example/show.xml", "site": "RSS"}]
+        }))
+        .unwrap();
+        let (det, _) = crate::discover::detail_item(&s, &rd);
+        assert_eq!(det.feed_url.as_deref(), Some("https://feeds.example/show.xml"));
+
+        // Turning Podcasts off suppresses in-app show links on Search, Discover cards, and Discover detail items.
         s.set_source_enabled("podcasts", false).unwrap();
         let off_hit = crate::search::card_hit_with(&c, false).unwrap();
         assert_eq!(off_hit.feed_url, None);
@@ -1337,6 +1350,8 @@ mod tests {
         let acc_off = crate::discover::service_access(&s);
         let ditem_off = crate::discover::card_item(&acc_off, &lib, &c);
         assert_eq!(ditem_off.feed_url, None);
+        let (det_off, _) = crate::discover::detail_item(&s, &rd);
+        assert_eq!(det_off.feed_url, None);
     }
 
     async fn route_call_headers(

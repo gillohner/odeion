@@ -2319,7 +2319,10 @@ fn page(
 
 /// The item of a full card: library matches by MBID, ISRC and UPC, every
 /// link of the group, and where it plays from.
-fn detail_item(s: &NodeState, r: &pm_pubky::pinakes::ResourceDetail) -> (DiscoverItem, Option<i64>) {
+pub(crate) fn detail_item(
+    s: &NodeState,
+    r: &pm_pubky::pinakes::ResourceDetail,
+) -> (DiscoverItem, Option<i64>) {
     let facts = r.facts();
     let acc = service_access(s);
     let lib = s.library.lock().expect("library poisoned");
@@ -2354,7 +2357,7 @@ fn detail_item(s: &NodeState, r: &pm_pubky::pinakes::ResourceDetail) -> (Discove
                 .and_then(|t| t.album.as_ref().and_then(|a| a.id))
         });
     let kind = kind_of(&r.card);
-    let feed_url = if kind == "podcast" {
+    let feed_url = if kind == "podcast" && !turned_off(&acc, crate::podcasts::SOURCE_ID) {
         let also: Vec<(&str, bool)> = r
             .also_on()
             .iter()

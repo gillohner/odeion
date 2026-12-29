@@ -4508,3 +4508,24 @@ html[data-shell="phone"] .ideas-missing-row .btn { min-height: 44px; }
 .track .title.pod-title { padding: 0; margin: 0 0 var(--sp-1); }
 .track .pod-title + .by { padding: 0; margin: 0; }
 .pod-epname { min-width: 0; overflow-wrap: anywhere; }
+.track:has(> .main-col > .pod-title) .by { white-space: normal; overflow: visible; text-overflow: clip; }
+:is(#podpage, #srcpodcasts) > .section + .section { margin-top: 28px; }
+.pod-sub-wrap { display: contents; }
+html[data-shell="phone"] #main .artist-hero.pod-hero { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: var(--sp-1) var(--sp-4); align-items: start; container: ahero / inline-size; }
+html[data-shell="phone"] #main .artist-hero.pod-hero > .portrait { width: 112px; height: 112px; grid-column: 1; grid-row: 1; align-self: start; font-size: var(--fs-3xl); }
+html[data-shell="phone"] #main .artist-hero.pod-hero > .grow,
+html[data-shell="phone"] #main .artist-hero.pod-hero > .grow > .page-head { display: contents; }
+html[data-shell="phone"] #main .artist-hero.pod-hero > .grow > .page-head > div:not(.actions) { grid-column: 2; grid-row: 1; min-width: 0; align-self: center; }
+html[data-shell="phone"] #main .artist-hero.pod-hero h1 { font-size: var(--fs-xl); line-height: 1.2; overflow-wrap: anywhere; margin: var(--sp-1) 0 0; }
+html[data-shell="phone"] #main .artist-hero.pod-hero .eyebrow { font-size: var(--fs-2xs); }
+html[data-shell="phone"] #main .artist-hero.pod-hero .muted { font-size: var(--fs-md); margin-top: var(--sp-1); }
+html[data-shell="phone"] #main .artist-hero.pod-hero > .grow > .page-head > .actions,
+html[data-shell="phone"] #main .artist-hero.pod-hero > .grow > .bio { grid-column: 1 / -1; }
+html[data-shell="phone"] #main .artist-hero.pod-hero > .grow > .page-head > .actions { margin-top: var(--sp-3); }
+html[data-shell="phone"] #main .artist-hero.pod-hero > .grow > .bio { margin-top: var(--sp-2); }
+html[data-shell="phone"] #main .artist-hero.pod-hero .pod-sub-wrap { order: 5; flex: 1 0 100%; display: flex; }
+html[data-shell="phone"] #main .artist-hero.pod-hero #podsub { min-height: 44px; }
+@container ahero (width < 26ch) {
+  html[data-shell="phone"] #main .artist-hero.pod-hero > .portrait { width: 96px; height: 96px; grid-column: 1 / -1; grid-row: 1; font-size: var(--fs-2xl); }
+  html[data-shell="phone"] #main .artist-hero.pod-hero > .grow > .page-head > div:not(.actions) { grid-column: 1 / -1; grid-row: 2; }
+}

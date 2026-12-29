@@ -215,7 +215,7 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
           author: stateObj.author,
           image: IMG,
           episodes: 2,
-          unplayed: stateObj.ep1Played ? 1 : 2,
+          unplayed: [stateObj.ep1Played, stateObj.ep2Played].filter((p) => !p).length,
           refreshed: 1792000000,
         }),
       });
@@ -228,21 +228,22 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
       contentType: 'application/json',
       body: JSON.stringify({
         subscriptions: stateObj.subscribed
-          ? [{ id: 'feed1', url: SHOW_FEED, title: stateObj.showTitle, author: stateObj.author, image: IMG, episodes: 2, unplayed: stateObj.ep1Played ? 1 : 2, refreshed: 1792000000 }]
+          ? [{ id: 'feed1', url: SHOW_FEED, title: stateObj.showTitle, author: stateObj.author, image: IMG, episodes: 2, unplayed: [stateObj.ep1Played, stateObj.ep2Played].filter((p) => !p).length, refreshed: 1792000000 }]
           : [],
       }),
     });
   });
 
   await context.route(/\/v1\/podcasts\/new(\?.*)?$/, async (route) => {
+    const allEps = [
+      { id: EP2_ID, title: 'Episode 2: Tape Loops', url: epUrl(EP2_ID), duration_ms: 120000, published: 1792000000, feed_id: 'feed1', feed_title: stateObj.showTitle, image: IMG, position_ms: stateObj.ep2PosMs, played: stateObj.ep2Played },
+      { id: EP1_ID, title: 'Episode 1: Bias Tones', url: epUrl(EP1_ID), duration_ms: 120000, published: 1791900000, feed_id: 'feed1', feed_title: stateObj.showTitle, image: IMG, position_ms: 0, played: stateObj.ep1Played },
+    ];
     return route.fulfill({
       contentType: 'application/json',
       body: JSON.stringify({
         episodes: stateObj.subscribed
-          ? [
-              { id: EP2_ID, title: 'Episode 2: Tape Loops', url: epUrl(EP2_ID), duration_ms: 120000, published: 1792000000, feed_id: 'feed1', feed_title: stateObj.showTitle, image: IMG, position_ms: stateObj.ep2PosMs, played: stateObj.ep2Played },
-              { id: EP1_ID, title: 'Episode 1: Bias Tones', url: epUrl(EP1_ID), duration_ms: 120000, published: 1791900000, feed_id: 'feed1', feed_title: stateObj.showTitle, image: IMG, position_ms: 0, played: stateObj.ep1Played },
-            ]
+          ? (stateObj.includePlayedInNew ? allEps : allEps.filter((e) => !e.played))
           : [],
       }),
     });
@@ -475,18 +476,55 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
 
       // Open Library > Podcasts via chip
       await page.click('.libnav [data-libnav="podcasts"]');
-      await until(() => page.evaluate(() => /Analog Hours/.test(document.body.innerText) && /Episode 2: Tape Loops/.test(document.body.innerText)), 'Library > Podcasts content');
-      await until(() => page.evaluate(() => /Resume 0:45/.test(document.body.innerText)), 'Library > Podcasts Resume badge');
-      const hubResumeVisible = await page.evaluate(() => {
-        const b = [...document.querySelectorAll('#podnew button')].find((el) => /Resume 0:45/.test(el.textContent || ''));
-        if (!b) return false;
-        const r = b.getBoundingClientRect();
-        const p = b.parentElement.getBoundingClientRect();
-        return r.width > 0 && r.height > 0 && r.right <= p.right + 1 && r.right <= window.innerWidth;
+      await until(() => page.evaluate(() => /Analog Hours/.test(document.body.innerText) && /Episode 2: Tape Loops/.test(document.body.innerText) && !!document.querySelector('#podnew [data-podeprow]')), 'Library > Podcasts content');
+      const hubCheck = await page.evaluate(() => {
+        const subs = document.querySelector('#podsubs');
+        const news = document.querySelector('#podnew');
+        const form = document.querySelector('#podaddform');
+        const ref = document.querySelector('#podrefbtn');
+        const subMeta = subs?.querySelector('.sub')?.textContent || '';
+        const newCount = news?.querySelector('.section-head .count')?.textContent?.trim() || '';
+        const epRows = [...(news?.querySelectorAll('[data-podeprow]') || [])];
+        const firstSub = epRows[0]?.querySelector('.sub');
+        const subRect = firstSub && firstSub.getBoundingClientRect();
+        const resumePill = [...(news?.querySelectorAll('.name button, .name .btn') || [])].some((el) => /Resume/i.test(el.textContent || ''));
+        return {
+          gapFormSubs: subs && form ? Math.round(subs.getBoundingClientRect().top - form.getBoundingClientRect().bottom) : -1,
+          gapSubsNew: news && subs ? Math.round(news.getBoundingClientRect().top - subs.getBoundingClientRect().bottom) : -1,
+          subMeta,
+          newCount,
+          epCount: epRows.length,
+          hasResumeText: /0:45 of 2:00/.test(firstSub?.textContent || ''),
+          resumeVisible: !!(subRect && subRect.width > 0 && subRect.right <= window.innerWidth),
+          resumePill,
+          refUsesScan: !!ref?.querySelector('use[href="#i-scan"]'),
+          refText: ref?.textContent?.trim() || '',
+        };
       });
-      assert.equal(hubResumeVisible, true, `${width}px: Library > Podcasts Resume badge not clipped`);
+      assert.ok(hubCheck.gapSubsNew >= 24, `${width}px: New episodes has spacing above it like other sections (got ${hubCheck.gapSubsNew}px, form->subs=${hubCheck.gapFormSubs}px)`);
+      assert.match(hubCheck.subMeta, /1 unplayed/, `${width}px: show says 1 unplayed`);
+      assert.equal(hubCheck.newCount, '1', `${width}px: New episodes count matches 1 unplayed (got ${hubCheck.newCount})`);
+      assert.equal(hubCheck.epCount, 1, `${width}px: New episodes lists only the 1 unplayed episode`);
+      assert.equal(hubCheck.resumePill, false, `${width}px: no Resume pill button crowding row title`);
+      assert.ok(hubCheck.hasResumeText && hubCheck.resumeVisible, `${width}px: resume time "0:45 of 2:00" visible in subtitle`);
+      assert.equal(hubCheck.refUsesScan, false, `${width}px: Refresh does not use scan-frame icon`);
+      assert.equal(hubCheck.refText, 'Refresh', `${width}px: Refresh button labelled Refresh`);
       await fx.cleanCopy(page);
       await page.screenshot({ path: path.join(SHOTS, `library-podcasts-${width}.png`) });
+
+      // Even if a backend returns a played episode in /v1/podcasts/new, Library > Podcasts keeps New episodes aligned with unplayed.
+      st.includePlayedInNew = true;
+      await fx.go(page, '/podcasts');
+      await until(() => page.evaluate(() => !!document.querySelector('#podnew [data-podeprow]')), 'Library > Podcasts reload with played filter check');
+      const filteredNewCount = await page.evaluate(() => ({
+        count: document.querySelector('#podnew .section-head .count')?.textContent?.trim() || '',
+        rows: document.querySelectorAll('#podnew [data-podeprow]').length,
+        hasEp1: /Episode 1: Bias Tones/.test(document.querySelector('#podnew')?.textContent || ''),
+      }));
+      assert.equal(filteredNewCount.count, '1', `${width}px: New episodes heading count excludes played episodes`);
+      assert.equal(filteredNewCount.rows, 1, `${width}px: New episodes rows exclude played episodes`);
+      assert.equal(filteredNewCount.hasEp1, false, `${width}px: played episode omitted from New episodes`);
+      st.includePlayedInNew = false;
 
       if (mobile) {
         await page.locator('[data-podmore="0"]').click();
@@ -511,11 +549,12 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
       await until(() => page.evaluate(() => /Analog Hours/.test(document.querySelector('#main h1')?.textContent || '') && !!document.querySelector('#podsub')), 'Show page from Discover tile');
       assert.ok(new URL(page.url()).pathname.startsWith('/podcast/'), `${width}px: route is /podcast/...`);
 
-      // 3. Show page features: cover, description, Subscribed toggle, episode length, date, Played + Resume badges.
+      // 3. Show page features: singular Podcast eyebrow, action row without lone ⋯, cover, description, Subscribed toggle, episode length, date, Played + calm 0:45 of 2:00.
       const showCheck = await page.evaluate(() => {
-        const rb = [...document.querySelectorAll('.src-tracks button')].find((el) => /Resume 0:45/.test(el.textContent || ''));
-        const rr = rb && rb.getBoundingClientRect();
-        const rp = rb && rb.parentElement.getBoundingClientRect();
+        const eyebrow = document.querySelector('.artist-hero .eyebrow');
+        const byFirst = document.querySelector('.src-tracks > .track .by');
+        const br = byFirst && byFirst.getBoundingClientRect();
+        const resumePill = [...document.querySelectorAll('.src-tracks .title button, .src-tracks .title .btn')].some((el) => /Resume/i.test(el.textContent || ''));
         const tracks = [...document.querySelectorAll('.src-tracks > .track')];
         const rowsDisjoint = tracks.every((tr, idx) => {
           const b = tr.getBoundingClientRect();
@@ -523,20 +562,46 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
           const nextOk = idx + 1 >= tracks.length || b.bottom <= tracks[idx + 1].getBoundingClientRect().top + 1;
           return kidsOk && nextOk;
         });
+        const actEls = [...document.querySelectorAll('#main .artist-hero .actions button')].filter((e) => getComputedStyle(e).display !== 'none');
+        const actRects = actEls.map((e) => {
+          const b = e.getBoundingClientRect();
+          return { id: e.id, mid: b.top + b.height / 2, top: b.top, right: b.right, w: b.width, h: b.height };
+        });
+        const playRow = actRects.filter((x) => ['aplay', 'ashuffle', 'aheart', 'amenu'].includes(x.id));
+        const rowMids = playRow.map((x) => x.mid);
+        const menuRect = actRects.find((x) => x.id === 'amenu');
         return {
+          eyebrow: eyebrow?.textContent?.trim() || '',
+          eyebrowUpper: eyebrow ? getComputedStyle(eyebrow).textTransform === 'uppercase' : false,
           bio: document.querySelector('.artist-hero .bio')?.textContent || '',
           subText: document.querySelector('#podsub')?.textContent?.trim() || '',
           played: /played/i.test(document.querySelector('.src-tracks')?.textContent || ''),
-          resumeVisible: !!(rb && rr.width > 0 && rr.right <= rp.right + 1 && rr.right <= window.innerWidth),
+          resumeInBy: /0:45 of 2:00/.test(byFirst?.textContent || ''),
+          resumeVisible: !!(br && br.width > 0 && br.right <= window.innerWidth),
+          resumePill,
           rowsDisjoint,
           len: /2:00/.test(document.body.innerText),
           date: /2026/.test(document.querySelector('.src-tracks')?.textContent || ''),
           hasCover: !!document.querySelector('.artist-hero .portrait img'),
+          actRects,
+          playRowOneLine: playRow.length === 4 && Math.max(...rowMids) - Math.min(...rowMids) <= 2,
+          menuNotAlone: !!menuRect && actRects.filter((x) => Math.abs((x.mid) - menuRect.mid) <= 4).length >= 2,
+          allTargets44: actRects.every((x) => x.w >= 44 && x.h >= 44),
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
         };
       });
+      assert.equal(showCheck.eyebrow, 'Podcast', `${width}px: eyebrow is singular Podcast (got ${showCheck.eyebrow})`);
+      assert.equal(showCheck.eyebrowUpper, true, `${width}px: eyebrow styled uppercase`);
       assert.ok(showCheck.bio.includes('tape loops'), `${width}px: show bio present`);
       assert.equal(showCheck.subText, 'Subscribed', `${width}px: Subscribed toggle shown`);
-      assert.ok(showCheck.played && showCheck.resumeVisible && showCheck.rowsDisjoint && showCheck.len && showCheck.date && showCheck.hasCover, `${width}px: show metadata & badges visible/unclipped: ${JSON.stringify(showCheck)}`);
+      assert.equal(showCheck.resumePill, false, `${width}px: no Resume pill button crowding show episode title`);
+      assert.ok(showCheck.played && showCheck.resumeInBy && showCheck.resumeVisible && showCheck.rowsDisjoint && showCheck.len && showCheck.date && showCheck.hasCover, `${width}px: show metadata & resume time visible/unclipped: ${JSON.stringify(showCheck)}`);
+      assert.ok(showCheck.menuNotAlone, `${width}px: ⋯ button is not alone on its own line (${JSON.stringify(showCheck.actRects)})`);
+      assert.ok(showCheck.overflow <= 0, `${width}px: no sideways overflow (${showCheck.overflow})`);
+      if (mobile) {
+        assert.ok(showCheck.playRowOneLine, `${width}px: Play, Shuffle, Bookmark, ⋯ share one row (${JSON.stringify(showCheck.actRects)})`);
+        assert.ok(showCheck.allTargets44, `${width}px: all show action buttons >= 44px (${JSON.stringify(showCheck.actRects)})`);
+      }
       await fx.cleanCopy(page);
       await page.screenshot({ path: path.join(SHOTS, `show-page-${width}.png`) });
 
@@ -645,7 +710,7 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
       zones: [{ id: 'z1', name: 'Kitchen', volume: 50, transport: 'stopped', queue: [] }],
     });
     await fx.go(lpage, '/podcasts');
-    await until(() => lpage.evaluate(() => /Listener Cast/.test(document.body.innerText) && /Resume 1:05/.test(document.body.innerText)), 'Listener > Library > Podcasts');
+    await until(() => lpage.evaluate(() => /Listener Cast/.test(document.body.innerText) && /1:05 of 2:00/.test(document.body.innerText)), 'Listener > Library > Podcasts');
     assert.equal(await lpage.locator('.libnav [data-libnav="home"]').count(), 0, 'Listener has no Home chip in Library');
     assert.equal(await lpage.locator('.libnav [data-libnav="podcasts"]').count(), 1, 'Listener has Podcasts chip in Library');
 
@@ -853,6 +918,73 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
 
     assert.deepEqual(nfstate.errors, [], 'Native player: zero page errors');
     await nctx.close();
+
+    // 9. Phone 360 px and enlarged text (130%, 150%, 200%) + 412 px at 200% on Show page:
+    //    Play, Shuffle, Bookmark, ⋯ stay on one row with ⋯ flush right, Subscribed >= 44 px, no sideways scroll.
+    const zoomed = await chromium.launch({
+      args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'],
+    });
+    try {
+      for (const [zw, k] of [[360, 1], [360, 1.3], [360, 1.5], [360, 2], [412, 2]]) {
+        const zState = {
+          showTitle: 'Analog Hours',
+          author: 'Mina Reid',
+          description: 'Weekly conversations on tape loops, modular patching, and field recording.',
+          subscribed: true,
+          ep2PosMs: 45000,
+          ep2Played: false,
+          ep1Played: true,
+          subscribeCalls: [],
+          refreshCalls: 0,
+          progressCalls: [],
+          showRequests: [],
+          zoneCalls: [],
+          zoneState: null,
+        };
+        const { context: zctx, page: zpage, state: zf } = await fx.create(zoomed, zw, {
+          mobile: true,
+          touch: true,
+          zone: 'browser',
+        });
+        await setupPodcastRoutes(zctx, zState, { phone: true, listener: false });
+        await fx.go(zpage, `/podcast/${encodeURIComponent(SHOW_ID)}`);
+        await until(() => zpage.locator('#podsub').isVisible(), `${zw}px ${Math.round(k * 100)}%: show page ready`);
+        if (k > 1) {
+          await zpage.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(k * 100)}%; text-size-adjust: ${Math.round(k * 100)}%; }` });
+          await sleep(200);
+        }
+        const zr = await zpage.evaluate(() => {
+          const allBtns = [...document.querySelectorAll('#main .artist-hero .actions button')].filter((e) => getComputedStyle(e).display !== 'none');
+          const playRow = allBtns.filter((e) => ['aplay', 'ashuffle', 'aheart', 'amenu'].includes(e.id)).map((e) => {
+            const b = e.getBoundingClientRect();
+            return { id: e.id, mid: b.top + b.height / 2, right: b.right, w: b.width, h: b.height };
+          });
+          const all = allBtns.map((e) => {
+            const b = e.getBoundingClientRect();
+            return { id: e.id, w: b.width, h: b.height };
+          });
+          return {
+            playRow,
+            all,
+            font: parseFloat(getComputedStyle(document.querySelector('#aplay')).fontSize),
+            over: document.documentElement.scrollWidth - window.innerWidth,
+            inner: window.innerWidth,
+          };
+        });
+        const tag = `${zw}px ${Math.round(k * 100)}%`;
+        if (k > 1) assert.ok(zr.font > 14 * (1 + (k - 1) / 2), `${tag}: enlarged font took effect (${zr.font}px)`);
+        const mids = zr.playRow.map((x) => x.mid);
+        assert.ok(zr.playRow.length === 4 && Math.max(...mids) - Math.min(...mids) <= 2, `${tag}: Play, Shuffle, Bookmark, ⋯ on one row (${JSON.stringify(zr.playRow)})`);
+        const amenu = zr.playRow.find((x) => x.id === 'amenu');
+        assert.ok(amenu && Math.abs(amenu.right - (zr.inner - 14)) <= 2, `${tag}: ⋯ flush at right edge (${amenu && Math.round(amenu.right)} vs ${zr.inner - 14})`);
+        assert.ok(zr.all.every((x) => x.w >= 44 && x.h >= 44), `${tag}: all action buttons >= 44px (${JSON.stringify(zr.all)})`);
+        assert.ok(zr.over <= 0, `${tag}: no sideways scroll (${zr.over})`);
+        assert.deepEqual(zf.errors, [], `${tag}: zero page errors`);
+        await zctx.close();
+      }
+    } finally {
+      await zoomed.close();
+    }
 
     console.log('ui-podcasts: all checks passed');
   } finally {
