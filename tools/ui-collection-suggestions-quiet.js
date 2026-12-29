@@ -328,6 +328,45 @@ const waitForSocket = async (getSocket, ms = 5000) => {
         } finally { await context.close(); }
       }
 
+      // 2c. Try again from keyboard answered with 0 items keeps focus inside #plsuggest (never BODY)
+      {
+        const at = `${at0} fail=500 -> empty`;
+        let phase = 'fail';
+        const tracks = makeTracks(14);
+        const { context, page, state } = await fx.create(browser, width, {
+          mobile,
+          tracks,
+          collections: [makeDetail(14).summary],
+          fixtures: {
+            '/playlists/c1': { body: makeDetail(14) },
+            '/playlists/c1/play-from': { body: makePf(14) },
+          },
+        });
+        await page.route('**/v1/playlists/c1/suggestions*', async (route) => {
+          if (phase === 'ok') {
+            return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [], total: 0, offset: 0, has_more: false }) });
+          }
+          return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Failed 500' }) });
+        });
+        try {
+          await fx.go(page, '/playlist/c1');
+          await page.waitForSelector('#plsuggest #sgsretry', { timeout: 10000 });
+          await page.focus('#sgsretry');
+          await fx.landed(page, /\/v1\/playlists\/c1\/suggestions/, () => {
+            phase = 'ok';
+            return page.keyboard.press('Enter');
+          });
+          await page.waitForFunction(() => /No suggested songs/.test(document.querySelector('#plsuggest')?.textContent || ''), null, { timeout: 10000 });
+          const focusInside = await page.evaluate(() => {
+            const a = document.activeElement;
+            const sec = document.querySelector('#plsuggest');
+            return { tag: a?.tagName || '', inside: !!(sec && a && sec.contains(a)) };
+          });
+          check(focusInside.inside && focusInside.tag !== 'BODY', `${at}: Try again answered with 0 items keeps focus in #plsuggest (${JSON.stringify(focusInside)})`);
+          check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ') || 'none'})`);
+        } finally { await context.close(); }
+      }
+
       // 3. Failed, then library_changed on socket with next answer held: keeps failed line and same height
       {
         const at = `${at0} failed + library_changed held`;
@@ -886,6 +925,180 @@ const waitForSocket = async (getSocket, ms = 5000) => {
           });
           check(!midNames.includes('Suggested Tune 1') && !after.names.includes('Suggested Tune 1') && !after.sawPinned, `${at}: pinned song never shows again (mid=${midNames.length}, final=${after.names.length}, sawPinned=${after.sawPinned})`);
           check((await overflowX(page)) <= 0, `${at}: no sideways scroll`);
+          check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ') || 'none'})`);
+        } finally { await context.close(); }
+      }
+
+      // 11. Dismissing (Not this) and Pinning (+) drop earlier in-flight suggestions reads while write is in flight,
+      //     and a failed dismiss while Show others was in flight keeps offset at 0
+      {
+        const at = `${at0} smart dismiss+pin drop stale suggestions read`;
+        let sugHold = null;
+        let nextHold = null;
+        let disHold = null;
+        let pinHold = null;
+        let disFail = false;
+        const holdQueue = [];
+        const askedOffsets = [];
+        const smDismissed = new Set();
+        const smPinned = [];
+        const tracks = makeTracks(14);
+        const { context, page, state } = await fx.create(browser, width, { mobile, tracks });
+        await page.route('**/v1/smart/sm-1/tracks', (route) => route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            playlist: { id: 'sm-1', name: 'Evening Smart', reach: 'me', tags: ['ambient'], pinned: smPinned, rules: [], matches: 'all', sort: 'random', limit: 100 },
+            matched: 14 + smPinned.length,
+            tracks,
+            items: [
+              ...tracks.map((t) => ({ uri: t.canonical_uri, track: t, track_id: t.id, plays_from: { service: 'library', label: 'Your library' }, sources: [] })),
+              ...smPinned.map((u, k) => ({ uri: u, title: `Suggested Tune ${k + 2}`, artist: `Artist ${k + 2}`, plays_from: { service: 'library', label: 'Your library' }, sources: [] })),
+            ],
+          }),
+        }));
+        await page.route('**/v1/smart/sm-1/suggestions*', async (route) => {
+          const u = new URL(route.request().url());
+          if (u.pathname.endsWith('/dismiss')) return route.fallback();
+          const off = Number(u.searchParams.get('offset') || 0);
+          askedOffsets.push(off);
+          const dismissedAtReq = new Set(smDismissed);
+          const pinnedAtReq = new Set(smPinned);
+          const h = holdQueue.shift() || null;
+          if (h) await h.wait;
+          const res = makeSugs(off);
+          res.items = res.items.filter((x) => !dismissedAtReq.has(x.uri) && !pinnedAtReq.has(x.uri));
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(res) });
+        });
+        await page.route('**/v1/smart/sm-1/suggestions/dismiss', async (route) => {
+          if (disHold) await disHold.wait;
+          if (disFail) return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Dismiss refused' }) });
+          const b = JSON.parse(route.request().postData() || '{}');
+          if (b.uri) smDismissed.add(b.uri);
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ dismissed: b.uri }) });
+        });
+        await page.route('**/v1/smart/sm-1/pin', async (route) => {
+          if (pinHold) await pinHold.wait;
+          const b = JSON.parse(route.request().postData() || '{}');
+          if (b.uri && !smPinned.includes(b.uri)) smPinned.push(b.uri);
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'sm-1', pinned: smPinned }) });
+        });
+        try {
+          await fx.go(page, '/smart/sm-1');
+          await page.waitForFunction(() => document.querySelectorAll('#smsuggest .srow').length === 10, null, { timeout: 10000 });
+          sugHold = fx.held();
+          holdQueue.push(sugHold);
+          const reqOld = page.waitForRequest((r) => /\/v1\/smart\/sm-1\/suggestions$/.test(new URL(r.url()).pathname), { timeout: 10000 });
+          await page.click('#smsuggest [data-sgno="9"]');
+          await reqOld;
+
+          disHold = fx.held();
+          nextHold = fx.held();
+          holdQueue.push(nextHold);
+          const disReq = page.waitForRequest((r) => new URL(r.url()).pathname === '/v1/smart/sm-1/suggestions/dismiss', { timeout: 10000 });
+          await page.click('#smsuggest [data-sgno="0"]');
+          await disReq;
+          await page.evaluate(() => {
+            const b = document.querySelector('#smsuggest [data-sgno="0"]');
+            if (b) b.dataset.before = '1';
+          });
+
+          await fx.landed(page, /\/v1\/smart\/sm-1\/suggestions/, () => sugHold.go());
+          const whileDismissing = await page.evaluate(() => {
+            const b = document.querySelector('#smsuggest [data-sgno="0"]');
+            return { keptDom: !!(b && b.dataset.before === '1'), busy: b?.getAttribute('aria-disabled') === 'true', rows: document.querySelectorAll('#smsuggest .srow').length };
+          });
+          check(whileDismissing.keptDom && whileDismissing.busy && whileDismissing.rows === 9, `${at}: stale read dropped while dismiss is in flight (${JSON.stringify(whileDismissing)})`);
+
+          const disRes = page.waitForResponse((r) => new URL(r.url()).pathname === '/v1/smart/sm-1/suggestions/dismiss', { timeout: 10000 });
+          const reqNew = page.waitForRequest((r) => /\/v1\/smart\/sm-1\/suggestions$/.test(new URL(r.url()).pathname), { timeout: 10000 });
+          disHold.go();
+          disHold = null;
+          await disRes;
+          await reqNew;
+          await fx.landed(page, /\/v1\/smart\/sm-1\/suggestions/, () => nextHold.go());
+          const sawDismissed = await page.evaluate(() => [...document.querySelectorAll('#smsuggest .srow .name')].some((n) => n.textContent.trim() === 'Suggested Tune 1'));
+          check(!sawDismissed, `${at}: dismissed song stays gone after next read`);
+
+          // Failed dismiss while Show others (offset=10) is in flight resets want so next dismiss reloads offset=0
+          const othersHold = fx.held();
+          holdQueue.push(othersHold);
+          const reqOthers10 = page.waitForRequest((r) => /\/v1\/smart\/sm-1\/suggestions$/.test(new URL(r.url()).pathname) && new URL(r.url()).searchParams.get('offset') === '10', { timeout: 10000 });
+          await page.click('#smsuggest #sgsothers');
+          await reqOthers10;
+          disFail = true;
+          await fx.landed(page, /\/v1\/smart\/sm-1\/suggestions\/dismiss/, () => page.click('#smsuggest [data-sgno="7"]'));
+          othersHold.go();
+          disFail = false;
+          await fx.landed(page, /\/v1\/smart\/sm-1\/suggestions/, () => page.click('#smsuggest [data-sgno="7"]'));
+          check(askedOffsets[askedOffsets.length - 1] === 0, `${at}: failed dismiss after Show others keeps offset 0 (${askedOffsets.join(',')})`);
+
+          // Same stale-read protection while POST /pin (+) is in flight
+          pinHold = fx.held();
+          sugHold = fx.held();
+          holdQueue.push(sugHold);
+          const reqBeforePin = page.waitForRequest((r) => /\/v1\/smart\/sm-1\/suggestions$/.test(new URL(r.url()).pathname), { timeout: 10000 });
+          await page.click('#smsuggest [data-sgno="6"]');
+          await reqBeforePin;
+          const pinReq = page.waitForRequest((r) => new URL(r.url()).pathname === '/v1/smart/sm-1/pin', { timeout: 10000 });
+          await page.click('#smsuggest [data-sgadd="0"]');
+          await pinReq;
+          await page.evaluate(() => {
+            const b = document.querySelector('#smsuggest [data-sgadd="0"]');
+            if (b) b.dataset.before = '1';
+          });
+          await fx.landed(page, /\/v1\/smart\/sm-1\/suggestions/, () => sugHold.go());
+          const whilePinning = await page.evaluate(() => {
+            const b = document.querySelector('#smsuggest [data-sgadd="0"]');
+            return { keptDom: !!(b && b.dataset.before === '1'), busy: b?.getAttribute('aria-disabled') === 'true' };
+          });
+          check(whilePinning.keptDom && whilePinning.busy, `${at}: stale read dropped while pin is in flight (${JSON.stringify(whilePinning)})`);
+          pinHold.go();
+          await page.waitForFunction(() => document.querySelectorAll('#smsongs .srow').length === 15, null, { timeout: 10000 });
+          check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ') || 'none'})`);
+        } finally { await context.close(); }
+      }
+
+      // 12. Dismissing the last suggestion on offset > 0 wraps back to offset 0 instead of showing empty
+      {
+        const at = `${at0} dismiss last on offset>0 wraps to 0`;
+        const dismissed = new Set();
+        const askedOffsets = [];
+        const tracks = makeTracks(14);
+        const { context, page, state } = await fx.create(browser, width, {
+          mobile,
+          tracks,
+          collections: [makeDetail(14).summary],
+          fixtures: {
+            '/playlists/c1': { body: makeDetail(14) },
+            '/playlists/c1/play-from': { body: makePf(14) },
+          },
+        });
+        await page.route('**/v1/playlists/c1/suggestions*', async (route) => {
+          const u = new URL(route.request().url());
+          const off = Number(u.searchParams.get('offset') || 0);
+          askedOffsets.push(off);
+          const all = makeSugs(0, 11, 11, false).items.filter((x) => !dismissed.has(x.uri));
+          const slice = all.slice(off, off + 10);
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ items: slice, total: all.length, offset: off, has_more: off + slice.length < all.length, next_offset: off + slice.length }),
+          });
+        });
+        await page.route('**/v1/playlists/c1/suggestions/dismiss', async (route) => {
+          const b = JSON.parse(route.request().postData() || '{}');
+          if (b.uri) dismissed.add(b.uri);
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ dismissed: b.uri }) });
+        });
+        try {
+          await fx.go(page, '/playlist/c1');
+          await page.waitForSelector('#plsuggest #sgsothers', { timeout: 10000 });
+          await page.click('#plsuggest #sgsothers');
+          await page.waitForFunction(() => document.querySelectorAll('#plsuggest .srow').length === 1 && /Suggested Tune 11/.test(document.querySelector('#plsuggest .srow .name')?.textContent || ''), null, { timeout: 10000 });
+          await fx.landed(page, /\/v1\/playlists\/c1\/suggestions/, () => page.click('#plsuggest [data-sgno="0"]'));
+          const wrapRows = await page.evaluate(() => document.querySelectorAll('#plsuggest .srow').length);
+          check(askedOffsets[askedOffsets.length - 1] === 0 && wrapRows === 10, `${at}: wrapped back to offset 0 with 10 rows (${askedOffsets.join(',')}; rows=${wrapRows})`);
           check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ') || 'none'})`);
         } finally { await context.close(); }
       }

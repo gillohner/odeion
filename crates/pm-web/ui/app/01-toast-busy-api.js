@@ -377,9 +377,10 @@
       // from a ⋯: it is waiting on your choice, not the node; it turns again if work goes on after the
       // dialog. A dialog it sits in, or one open before the press, doesn't count. Taken off the page,
       // it is no longer looked at.)
+      const delay = ev && ev.type === 'redrawn' && ev.at != null ? Math.max(0, 150 - (Date.now() - ev.at)) : 150;
       const spin = () => { if (!el.isConnected) return; el.classList.toggle('is-spinning', !$$('dialog[open]').some((d) => !d.contains(el) && !dialogsBefore.includes(d))); mark.spin = setTimeout(spin, 150); };
-      mark.spin = setTimeout(spin, 150);
       BUSY.set(el, mark);
+      if (delay === 0) spin(); else mark.spin = setTimeout(spin, delay);
     }
     mark.n++;
     const done = () => {
