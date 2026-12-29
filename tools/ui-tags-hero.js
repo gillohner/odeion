@@ -244,9 +244,15 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       await chip('song', 'frenchcore').waitFor();
       assert.equal(await group('song').locator('.tag-skel').count(), 0);
       assert.equal(await chip('song', 'constructor').count(), 1);
-      // An add on its way when Pubky answers: the input stays as it is (no second send), and after a
-      // refusal it is back, enabled, with what was typed. The other group's half-typed tag stays too,
-      // whichever input is the one being sent
+      // An add on its way when Pubky answers: the input stays read-only and keeps focus (no second send),
+      // and after a refusal it is editable again with what was typed. The other group's half-typed tag stays
+      // too, whichever input is the one being sent
+      const inputState = (scope) => group(scope).locator('input[data-htag-add]').evaluate((el) => ({
+        dis: el.disabled,
+        ro: el.readOnly,
+        busy: el.getAttribute('aria-busy'),
+        focused: document.activeElement === el,
+      }));
       let releaseDiscover; pubHold = new Promise((r) => { releaseDiscover = r; });
       let releasePut; putHold = new Promise((r) => { releasePut = r; }); failPut = CANON;
       await go('/song/tidal-a'); await chip('song', 'mine-first').waitFor();
@@ -256,15 +262,15 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       const held = group('song').locator('input[data-htag-add]');
       const before = tries.length;
       await held.fill('slowtag'); await held.press('Enter'); await sleep(200);
-      assert.ok(await held.isDisabled(), 'sending');
+      assert.deepEqual(await inputState('song'), { dis: false, ro: true, busy: 'true', focused: true }, 'sending keeps focus and marks read-only');
       releaseDiscover(); pubHold = null; await sleep(400);
-      assert.ok(await group('song').locator('input[data-htag-add]').isDisabled(), 'still sending after Pubky answered');
+      assert.deepEqual(await inputState('song'), { dis: false, ro: true, busy: 'true', focused: true }, 'still read-only and focused after Pubky answered');
       assert.equal(await group('link').locator('input[data-htag-add]').inputValue(), 'linkdraft', 'the other group keeps what was typed');
       await group('song').locator('input[data-htag-add]').press('Enter'); await sleep(200);
       releasePut(); putHold = null; await sleep(500);
       assert.deepEqual(tries.slice(before), [{ m: 'PUT', k: CANON, label: 'slowtag' }], 'one send only');
       const back = group('song').locator('input[data-htag-add]');
-      assert.ok(!(await back.isDisabled()), 'enabled again after the refusal');
+      assert.deepEqual(await inputState('song'), { dis: false, ro: false, busy: null, focused: true }, 'editable again after the refusal with focus kept');
       assert.equal(await back.inputValue(), 'slowtag');
       assert.equal(await group('link').locator('input[data-htag-add]').inputValue(), 'linkdraft', 'and the other group’s draft is still there');
       // The mirror: the second group's add on its way (the link's), the first group's half typed
@@ -278,12 +284,12 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       const before2 = tries.length;
       await held2.fill('slowlink'); await held2.press('Enter'); await sleep(200);
       releaseDiscover2(); pubHold = null; await sleep(400);
-      assert.ok(await group('link').locator('input[data-htag-add]').isDisabled(), 'the second group’s add is still on its way after Pubky answered');
+      assert.deepEqual(await inputState('link'), { dis: false, ro: true, busy: 'true', focused: true }, 'the second group’s add stays read-only and focused after Pubky answered');
       assert.equal(await group('song').locator('input[data-htag-add]').inputValue(), 'songdraft');
       await group('link').locator('input[data-htag-add]').press('Enter'); await sleep(200);
       releasePut2(); putHold = null; await sleep(500);
       assert.deepEqual(tries.slice(before2), [{ m: 'PUT', k: LINK, label: 'slowlink' }], 'one send only, the second group too');
-      assert.ok(!(await group('link').locator('input[data-htag-add]').isDisabled()));
+      assert.deepEqual(await inputState('link'), { dis: false, ro: false, busy: null, focused: true }, 'editable again with focus kept, second group too');
       assert.equal(await group('link').locator('input[data-htag-add]').inputValue(), 'slowlink');
       assert.equal(await group('song').locator('input[data-htag-add]').inputValue(), 'songdraft');
       failPut = null;

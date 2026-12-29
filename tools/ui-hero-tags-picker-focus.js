@@ -139,7 +139,7 @@ const tidalSong = () => ({
       const typing = await page.evaluate(() => {
         const inp = document.querySelector('input[data-htag-add="song"]');
         inp.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true }));
-        return inp.isConnected && !inp.disabled;
+        return inp.isConnected && !inp.disabled && !inp.readOnly;
       });
       await page.waitForTimeout(150);
       check(typing && puts === 0, `${at}: hero add ignores IME Enter (keyCode 229) (${puts} sent)`);
@@ -289,13 +289,13 @@ const tidalSong = () => ({
       await page.keyboard.press('Enter');
       await page.fill('input[data-htag-add="song"]', 'retryme');
       await page.keyboard.press('Enter');
-      await page.waitForFunction(() => document.querySelector('input[data-htag-add="song"]')?.disabled);
+      await page.waitForFunction(() => document.querySelector('input[data-htag-add="song"]')?.readOnly);
       // Earlier DELETE completes and runs render(), replacing #htags so original inp is disconnected
       await page.evaluate(() => { window.__oldInp = document.querySelector('input[data-htag-add="song"]'); });
       delGate.go(); delGate = null;
       await page.waitForFunction(() => window.__oldInp && !window.__oldInp.isConnected && !document.querySelector('input[data-htag-add="song"]'), null, { timeout: 3000 });
       putGate.go(); putGate = null;
-      await page.waitForFunction(() => document.querySelector('input[data-htag-add="song"]')?.disabled === false, null, { timeout: 3000 }).catch(() => {});
+      await page.waitForFunction(() => document.querySelector('input[data-htag-add="song"]')?.readOnly === false, null, { timeout: 3000 }).catch(() => {});
       const draftCheck = await page.evaluate(() => {
         const inp = document.querySelector('input[data-htag-add="song"]');
         return { fresh: !!inp && inp !== window.__oldInp, val: inp ? inp.value : null, focused: !!inp && document.activeElement === inp };
@@ -307,7 +307,7 @@ const tidalSong = () => ({
       putStatus = 500; const sentBefore = puts;
       await page.focus('input[data-htag-add="song"]');
       await page.keyboard.down('Enter');
-      await page.waitForFunction(() => document.querySelector('input[data-htag-add="song"]')?.disabled === false && document.activeElement?.dataset?.htagAdd === 'song', null, { timeout: 3000 }).catch(() => {});
+      await page.waitForFunction(() => document.querySelector('input[data-htag-add="song"]')?.readOnly === false && document.activeElement?.dataset?.htagAdd === 'song', null, { timeout: 3000 }).catch(() => {});
       await page.waitForTimeout(100);
       await page.keyboard.down('Enter');
       await page.waitForTimeout(100);
@@ -316,10 +316,10 @@ const tidalSong = () => ({
       putGate = gate(); putStatus = 500;
       await page.focus('input[data-htag-add="song"]');
       await page.keyboard.press('Enter');
-      await page.waitForFunction(() => document.querySelector('input[data-htag-add="song"]')?.disabled);
+      await page.waitForFunction(() => document.querySelector('input[data-htag-add="song"]')?.readOnly);
       await page.click('#notesbtn');
       putGate.go(); putGate = null;
-      await page.waitForFunction(() => document.querySelector('input[data-htag-add="song"]')?.disabled === false, null, { timeout: 3000 }).catch(() => {});
+      await page.waitForFunction(() => document.querySelector('input[data-htag-add="song"]')?.readOnly === false, null, { timeout: 3000 }).catch(() => {});
       a = await active();
       check(a !== 'BODY' && a.id === 'notestext', `${at}: failed add respects user click on #notesbtn (${JSON.stringify(a)})`);
       await page.click('#notescancel');

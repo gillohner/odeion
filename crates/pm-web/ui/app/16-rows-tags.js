@@ -700,7 +700,7 @@
       }
       const at = document.activeElement;
       const tr = trackHeroFocus(from && suggEl.contains(from) ? from : (suggEl.contains(at) ? at : inp), ht.page);
-      if (!fromSugg) { inp.disabled = true; if (inp.value.trim()) heroDrafts.set(dk, label); heroSending.add(jobKey); }
+      if (!fromSugg) { inp.readOnly = true; inp.setAttribute('aria-busy', 'true'); inp.classList.add('is-busy'); if (inp.value.trim()) heroDrafts.set(dk, label); heroSending.add(jobKey); }
       const sel = `[data-tsugg="${CSS.escape(label)}" i]`;
       const tok = {};
       const out = trackBusyJob(heroTagJobs, jobKey, sel, ev, async () => {
@@ -719,11 +719,11 @@
           if (!fromSugg) heroSending.delete(jobKey);
           toast(er.message, 'error');
           if (suggEl.isConnected) {
-            if (!fromSugg) inp.disabled = false;
+            if (!fromSugg) { inp.readOnly = false; inp.removeAttribute('aria-busy'); inp.classList.remove('is-busy'); }
             if (!fromSugg && tr.active() && lostFocus()) inp.focus({ preventScroll: true });
             tr.clear();
             if (ht.later && !hasHeroJob(dk)) { ht.later = false; drawHeroTags(ht); }
-            else if (!inp.value.trim() && !inp.disabled && !hasHeroJob(dk) && document.activeElement !== inp && !suggEl.contains(document.activeElement)) close();
+            else if (!inp.value.trim() && !inp.readOnly && !hasHeroJob(dk) && document.activeElement !== inp && !suggEl.contains(document.activeElement)) close();
           } else {
             // The page was drawn again meanwhile (the other group's tag landed): what was typed comes back there
             // (a redraw this page held won't come now)
@@ -743,10 +743,10 @@
     };
     inp.onkeydown = async (e) => {
       if (escKey(e)) { e.preventDefault(); e.stopPropagation(); close(); b.focus(); return; }
-      if (e.key !== 'Enter' || e.repeat || e.isComposing || e.keyCode === 229 || inp.disabled) return; // (held down, it would send a refused tag again and again)
+      if (e.key !== 'Enter' || e.repeat || e.isComposing || e.keyCode === 229 || inp.readOnly) return; // (held down or saving, it would send a refused tag again and again)
       await submitLabel(inp.value.trim());
     };
-    inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.disabled && !hasHeroJob(dk) && !pickingSugg && document.activeElement !== inp && !suggEl.contains(document.activeElement)) close(); pickingSugg = false; }, 220);
+    inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.readOnly && !hasHeroJob(dk) && !pickingSugg && document.activeElement !== inp && !suggEl.contains(document.activeElement)) close(); pickingSugg = false; }, 220);
     suggEl.onkeydown = (e) => { if (!escKey(e)) return; e.preventDefault(); e.stopPropagation(); close(); b.focus(); };
     suggEl.addEventListener('focusout', inp.onblur);
     const own = (g.own || []).map((t) => t.label);
@@ -981,7 +981,7 @@
     // redraw waits for its answer
     heroNow = ht;
     const typing = $$('input[data-htag-add]', box);
-    if (typing.some((t) => t.disabled || hasHeroJob(`${ht.page}|${t.dataset.htagAdd}`))) { ht.later = true; return ht.held || (ht.held = new Promise((res) => { ht.release = res; })); }
+    if (typing.some((t) => t.readOnly || hasHeroJob(`${ht.page}|${t.dataset.htagAdd}`))) { ht.later = true; return ht.held || (ht.held = new Promise((res) => { ht.release = res; })); }
     const ae = document.activeElement;
     const open = new Map(typing.map((t) => {
       const sc = t.dataset.htagAdd;
