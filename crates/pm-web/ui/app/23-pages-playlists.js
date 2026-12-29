@@ -659,7 +659,7 @@
           const shHasSongs = (sp.entries || []).some((e) => !e || (e.kind !== 'link' && e.kind !== 'post'));
           let shPfDone = !phoneMode() || !shHasSongs;
           const chip = (t) => t.unavailable ? `<span class="chip srcchip none" title="${esc(t.unavailable)}">${icon('close')}<span>Unavailable</span></span>` : t.plays ? `<span class="chip srcchip${t.pinned ? ' pinned' : ''}" title="${esc(t.plays.label)}${t.pinned ? ' · the author’s pick' : ''}">${svcBadge(t.plays.service)}<span>${esc(srcName(t.plays.service))}</span>${t.pinned ? icon('pin') : ''}</span>` : '';
-          const byAuthor = /^[a-z0-9]{52}$/.test(a.user || '') ? `<a class="lnk" id="shauthor" href="/person/${esc(a.user)}" title="Open profile">${authorKey(a.user, 'code')}</a>` : `<code>${esc(shortKey(a.user))}</code>`;
+          const byAuthor = /^[a-z0-9]{52}$/.test(a.user || '') ? `<a class="lnk" id="shauthor" href="/person/${esc(a.user)}" title="Open profile">${authorKey(a.user)}</a>` : `<code>${esc(shortKey(a.user))}</code>`;
           const shTagsP = canTag() && sp.summary.link ? api('GET', `/tags?uri=${encodeURIComponent(sp.summary.link)}`).catch(() => null) : Promise.resolve(null);
           const shPlayTitle = (curSongs, songCount, pending) => (curSongs.some((t) => !t.unavailable && !t.card) || pending ? '' : `disabled title="${songCount ? 'None of these songs is on your services' : 'Nothing to play yet'}"`);
           let shPfP = Promise.resolve(null);

@@ -687,8 +687,8 @@ html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) h1 { font-size: var(--fs-xl); line-height: 1.2; overflow-wrap: anywhere; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .sub { font-size: var(--fs-md); }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .eyebrow { font-size: var(--fs-2xs); }
-/* (the author's short key goes on in a second line with large text; cut off, it can't be told from another) */
-html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .eyebrow code { white-space: normal; overflow-wrap: anywhere; }
+/* (the author's name or short key goes on in a second line with large text; cut off, it can't be told from another) */
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .eyebrow :is(code, #shauthor > span) { white-space: normal; overflow-wrap: anywhere; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) { container: shhero / inline-size; }
 /* Smart collections and Person pages (phones): match the compact 112 px hero used on collections
    and item pages so primary actions and the first rows appear on the first screen. */
@@ -1912,10 +1912,12 @@ html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) .icon-btn:acti
 @media (prefers-reduced-motion: reduce) { .nudge { animation: none; outline: 2px solid var(--accent); } }
 a.btn { text-decoration: none; }
 .sharelink { font-size: var(--fs-xs); padding: var(--sp-1) var(--sp-2); border-radius: var(--r-sm); background: var(--surface-2); border: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
-.eyebrow code { text-transform: none; letter-spacing: 0; display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
-/* (the underline is the key's own: it is a box of its own, which takes none from the link around it) */
-#shauthor:hover code { color: var(--fg); text-decoration: underline; }
-html[data-shell="phone"] #shauthor code { min-width: 0; text-decoration: underline; }
+/* (a shared collection's author is a person: their name in plain type, not a key's code box;
+   the short key stands in the same way until their profile is read) */
+.eyebrow :is(code, #shauthor > span) { text-transform: none; letter-spacing: 0; display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
+/* (the underline is the name's own: it is a box of its own, which takes none from the link around it) */
+#shauthor:hover > span { color: var(--fg); text-decoration: underline; }
+html[data-shell="phone"] #shauthor > span { min-width: 0; text-decoration: underline; }
 html[data-shell="phone"] .hero .eyebrow:has(#shauthor) { margin-bottom: var(--sp-4); }
 html[data-shell="phone"] #shauthor { position: relative; display: inline-flex; align-items: center; min-width: 36px; max-width: 100%; }
 html[data-shell="phone"] #shauthor::before { content: ''; position: absolute; left: -4px; right: -4px; top: calc(50% - 22px); height: 44px; }
