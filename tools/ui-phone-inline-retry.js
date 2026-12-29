@@ -147,36 +147,53 @@ const base = {
   '/discover/explore/new': { body: { section: 'new', items: [] } },
 };
 
+const measureBtn = (page, sel) => page.evaluate((q) => {
+  const b = document.querySelector(q); if (!b) return null;
+  const p = b.parentElement; const r = b.getBoundingClientRect(); const pr = p.getBoundingClientRect();
+  const words = [...p.childNodes].filter((n) => n !== b && n.textContent.trim());
+  const range = document.createRange(); if (words.length) { range.setStartBefore(words[0]); range.setEndAfter(words[words.length - 1]); }
+  const rects = words.length ? [...range.getClientRects()].filter((x) => x.width && x.height) : [pr];
+  const lines = [];
+  for (const x of rects) {
+    const cur = lines.find((l) => Math.abs(l.top - x.top) < 6);
+    if (cur) { cur.top = Math.min(cur.top, x.top); cur.bottom = Math.max(cur.bottom, x.bottom); cur.left = Math.min(cur.left, x.left); }
+    else lines.push({ top: x.top, bottom: x.bottom, left: x.left });
+  }
+  lines.sort((a, b2) => a.top - b2.top);
+  const first = lines[0] || pr;
+  const last = lines[lines.length - 1] || pr;
+  let maxLineGap = 0;
+  for (let i = 1; i < lines.length; i++) maxLineGap = Math.max(maxLineGap, Math.round(lines[i].top - lines[i - 1].bottom));
+  return { h: Math.round(r.height * 10) / 10, sameLine: last.top < r.bottom && last.bottom > r.top, gap: Math.round(r.top - last.bottom), lines: lines.length, maxLineGap, leftSkew: Math.round(r.left - first.left), shell: document.documentElement.dataset.shell || '', before: getComputedStyle(b, '::before').content };
+}, sel);
+
+const checkBtnLayout = (page, width, sel, what, oneLine, stacked = false) => measureBtn(page, sel).then((m) => {
+  const at = `${width}px`; const phone = width < 600;
+  if (!m) { check(false, `${at}: ${what} is drawn`); return; }
+  if (phone) {
+    check(m.h >= 44, `${at}: ${what} is a 44 px target on a phone (${m.h} px, shell ${m.shell})`);
+    if (!oneLine) check(m.before === 'none', `${at}: ${what} drops extra ::before touch reach on a phone (${m.before})`);
+  }
+  else check(m.h < 44, `${at}: ${what} keeps its desktop size (${m.h} px)`);
+  if (oneLine) check(m.sameLine, `${at}: ${what} is on one line with its words`);
+  else if (phone && stacked) check(!m.sameLine && m.gap >= 8 && (m.lines < 2 || m.maxLineGap <= 6) && m.leftSkew <= 2, `${at}: ${what} stacks cleanly beneath evenly spaced text (sameLine=${m.sameLine}, gap=${m.gap}, lines=${m.lines}, maxLineGap=${m.maxLineGap}, leftSkew=${m.leftSkew})`);
+  else check(m.sameLine || m.gap >= 2, `${at}: ${what} is beside its words or under them, not touching (${m.sameLine ? 'beside' : `${m.gap} px under`})`);
+});
+
 (async () => {
   const browser = await chromium.launch();
   try {
     for (const width of [360, 412, 1280]) {
       const phone = width < 600; const at = `${width}px`;
       const { context, page } = await fx.create(browser, width, { mobile: phone, fixtures: { ...base, '/library/home': BUSY, '/discover/explore/trending-songs': WHY, '/comments': UNREAD } });
-      // the button's height, and whether its words and it share one line (the line is as tall as it)
-      const measure = (sel) => page.evaluate((q) => {
-        const b = document.querySelector(q); if (!b) return null;
-        const p = b.parentElement; const r = b.getBoundingClientRect(); const pr = p.getBoundingClientRect();
-        const words = [...p.childNodes].filter((n) => n !== b && n.textContent.trim());
-        const range = document.createRange(); if (words.length) { range.setStartBefore(words[0]); range.setEndAfter(words[words.length - 1]); }
-        const rects = words.length ? [...range.getClientRects()].filter((x) => x.width && x.height) : [pr];
-        const lines = [];
-        for (const x of rects) {
-          const cur = lines.find((l) => Math.abs(l.top - x.top) < 6);
-          if (cur) { cur.top = Math.min(cur.top, x.top); cur.bottom = Math.max(cur.bottom, x.bottom); cur.left = Math.min(cur.left, x.left); }
-          else lines.push({ top: x.top, bottom: x.bottom, left: x.left });
-        }
-        lines.sort((a, b2) => a.top - b2.top);
-        const first = lines[0] || pr;
-        const last = lines[lines.length - 1] || pr;
-        let maxLineGap = 0;
-        for (let i = 1; i < lines.length; i++) maxLineGap = Math.max(maxLineGap, Math.round(lines[i].top - lines[i - 1].bottom));
-        return { h: Math.round(r.height * 10) / 10, sameLine: last.top < r.bottom && last.bottom > r.top, gap: Math.round(r.top - last.bottom), lines: lines.length, maxLineGap, leftSkew: Math.round(r.left - first.left), shell: document.documentElement.dataset.shell || '' };
-      }, sel);
       // (oneLine: its words and it on one line, as a Home row is; stacked: phone wrapped prose above a separated button; else beside or under, not touching)
+      const measure = (sel) => measureBtn(page, sel);
       const look = (m, what, oneLine, stacked = false) => {
         if (!m) { check(false, `${at}: ${what} is drawn`); return; }
-        if (phone) check(m.h >= 44, `${at}: ${what} is a 44 px target on a phone (${m.h} px, shell ${m.shell})`);
+        if (phone) {
+          check(m.h >= 44, `${at}: ${what} is a 44 px target on a phone (${m.h} px, shell ${m.shell})`);
+          if (!oneLine) check(m.before === 'none', `${at}: ${what} drops extra ::before touch reach on a phone (${m.before})`);
+        }
         else check(m.h < 44, `${at}: ${what} keeps its desktop size (${m.h} px)`);
         if (oneLine) check(m.sameLine, `${at}: ${what} is on one line with its words`);
         else if (phone && stacked) check(!m.sameLine && m.gap >= 8 && (m.lines < 2 || m.maxLineGap <= 6) && m.leftSkew <= 2, `${at}: ${what} stacks cleanly beneath evenly spaced text (sameLine=${m.sameLine}, gap=${m.gap}, lines=${m.lines}, maxLineGap=${m.maxLineGap}, leftSkew=${m.leftSkew})`);
@@ -358,6 +375,63 @@ const base = {
         const retryFocus = await page.evaluate(() => document.activeElement === document.querySelector('#main #irelretry'));
         check(retryFocus, `${label}: 502 reached via pager moves focus to #irelretry`);
         await page.unroute('**/v1/item/artist/tidal-paged*', badHandler);
+      } finally { await context.close(); }
+    }
+    // Your tags (#hsnote #ytagain) and Now playing > More > Tags (.np-pubky [data-hsconnect])
+    // stack their 44 px phone buttons beneath wrapped prose instead of stretching a line.
+    const npQueue = [{ id: 1, track_id: 1, uri: 'track:1', title: fx.track.title, artist: 'Sefa, Dr. Peacock', album: 'Journey', duration_ms: 240000 }];
+    const npPlaying = { item: npQueue[0], index: 0, position_ms: 12000, duration_ms: 240000, format: { codec: 'FLAC', lossless: true, service: 'library', preview: false } };
+    const npZone = { id: 'linn', name: 'Kitchen', output: 'upnp:linn', transport: 'playing', queue: npQueue, queue_index: 0, queue_version: 1, repeat: 'off', radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: { percent: 20, muted: false }, now_playing: npPlaying };
+    for (const width of [360, 412, 1280]) {
+      const phone = width < 600;
+      const hsFixtures = {
+        ...base,
+        '/zones': { body: [npZone] },
+        '/outputs': { body: [{ id: 'upnp:linn', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+        '/zones/linn/queue': { body: npQueue },
+      };
+      const { context, page } = await fx.create(browser, width, { mobile: phone, zone: 'linn', fixtures: hsFixtures });
+      try {
+        await context.routeWebSocket(/\/v1\/events/, (ws) => {
+          ws.onMessage((msg) => { try { const j = JSON.parse(msg); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch {} });
+          ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [npZone] }));
+        });
+        let npLost = false;
+        await page.route(/\/v1\/tags(\?|$)/, (route) => {
+          const u = new URL(route.request().url());
+          if (u.searchParams.has('include_pending')) {
+            return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: [{ label: 'ambient', count: 2, pending: 1 }], homeserver: { connected: true, stale: true, pending: 1, lost: false } }) });
+          }
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: fx.SONG, tags: [], homeserver: { connected: false, stale: false, pending: 0, lost: npLost } }) });
+        });
+        await fx.go(page, '/tags');
+        await page.locator('#hsnote #ytagain').waitFor({ timeout: 8000 }).catch(() => {});
+        await checkBtnLayout(page, width, '#hsnote #ytagain', "Your tags' Look again", false, true);
+        await page.locator('#hsnote').screenshot({ path: path.join(SHOTS, `your-tags-hsnote-${width}.png`) }).catch(() => {});
+        await fx.go(page, '/song/lib-1');
+        await page.locator('#imore').waitFor({ timeout: 8000 }).catch(() => {});
+        await page.click('#imore');
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: /^Tag…$/ }).click();
+        await page.locator('.tagdialog [data-tdconnect]').waitFor({ timeout: 8000 }).catch(() => {});
+        await checkBtnLayout(page, width, '.tagdialog [data-tdconnect]', "Tag dialog's Connect", false, true);
+        await page.locator('.tagdialog').screenshot({ path: path.join(SHOTS, `tagdlg-tdconnect-${width}.png`) }).catch(() => {});
+        await page.click('.tagdialog #tdclose');
+        await page.waitForFunction(() => !document.querySelector('dialog.tagdialog'), null, { timeout: 5000 }).catch(() => {});
+        await page.click('#np .np-art');
+        await page.waitForSelector('#nowplaying:not([hidden])', { timeout: 8000 }).catch(() => {});
+        await page.click(phone ? '.np-dock [data-npsheet="more"]' : '.np-sheet-tabs [data-npsheet="tags"]');
+        await page.locator('.np-pubky [data-hsconnect]').waitFor({ timeout: 8000 }).catch(() => {});
+        await page.locator('.np-pubky [data-hsconnect]').scrollIntoViewIfNeeded().catch(() => {});
+        await checkBtnLayout(page, width, '.np-pubky [data-hsconnect]', "Now playing's Connect", false, true);
+        await page.locator('.np-pubky').screenshot({ path: path.join(SHOTS, `np-hsconnect-${width}.png`) }).catch(() => {});
+        if (phone) {
+          npLost = true;
+          await page.click('.np-sheet-tabs [data-npsheet="lyrics"]');
+          await page.click('.np-sheet-tabs [data-npsheet="more"]');
+          await page.waitForFunction(() => /Approve again/.test(document.querySelector('.np-pubky [data-hsconnect]')?.textContent || ''), null, { timeout: 8000 }).catch(() => {});
+          await page.locator('.np-pubky [data-hsconnect]').scrollIntoViewIfNeeded().catch(() => {});
+          await checkBtnLayout(page, width, '.np-pubky [data-hsconnect]', "Now playing's Approve again", false, true);
+        }
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }

@@ -51,9 +51,9 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
           // 1. Choosing a file: the button says Importing… until the node answers, and takes no other file.
           hold();
           if (labCount) await page.focus(pl.input);
-          await page.locator(pl.input).setInputFiles(FILE);
-          await sleep(300);
           const busyLook = (q) => page.evaluate((x) => { const i = document.querySelector(x); const b = i && (i.closest('label') || (x === '#plimport' ? document.querySelector('#plnew') : null)); const o = document.querySelector(x === '#plimport' ? '#plimportout' : '#libplout'); return { hasBtn: !!b, text: b ? b.textContent.trim() : '', busy: b ? b.getAttribute('aria-busy') : null, off: i ? i.getAttribute('aria-disabled') : null, spin: b ? b.classList.contains('is-spinning') : false, focus: document.activeElement === i, said: o ? o.textContent : '' }; }, q);
+          await page.locator(pl.input).setInputFiles(FILE);
+          await until(async () => { const m = await busyLook(pl.input); return !!(m && m.hasBtn && /^Importing…$/.test(m.text) && m.busy === 'true' && m.off === 'true' && m.spin); }, 5000);
           const mid = await busyLook(pl.input);
           check(mid && mid.hasBtn && /^Importing…$/.test(mid.text) && mid.busy === 'true' && mid.off === 'true' && mid.spin, `${tag}: while it imports the button says "${mid && mid.text}" (busy ${mid && mid.busy}, aria-disabled ${mid && mid.off}, spinner ${mid && mid.spin})`);
           check(mid && mid.said === 'Importing trip.m3u…' && (!labCount || mid.focus), `${tag}: screen reader hears "${mid && mid.said}"${labCount ? ` and keyboard stays (${mid && mid.focus})` : ''}`);

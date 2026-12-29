@@ -5,7 +5,7 @@
 //     answered anything, at phone and desktop widths, and the first page takes its place;
 //   * /info, /me and /zones are asked for together (each used to wait for the one before: three
 //     round trips before the first page was asked for);
-//   * the first page is drawn after about two round trips, not four;
+//   * the first page is drawn about two round trips after the answers are let go, not four;
 //   * logged out, only the first read is made and Log in shows;
 //   * a slow start says so in words ("Loading…" for a screen reader, "Still loading…" after 2 s);
 //   * a kept token the node no longer takes reloads the page once, not once per refusal;
@@ -26,19 +26,24 @@ const until = async (fn, ms = 7000) => { const t0 = Date.now(); for (;;) { const
 (async () => {
   const browser = await chromium.launch();
   for (const width of [390, 1280]) {
-    const { context, page, state } = await fx.create(browser, width, { delay: DELAY, mobile: width < 600 });
-    const t0 = Date.now();
+    // Every answer waits until the loader has been looked at, then takes DELAY. Timing the look from before the
+    // page opened raced the page's own load on a busy runner (769 ms to load, answers at 700).
+    const hold = fx.held();
+    const { context, page, state } = await fx.create(browser, width, { delay: () => hold.wait.then(() => sleep(DELAY)), mobile: width < 600 });
+    const answered = [];
+    page.on('response', (r) => { const p = new URL(r.url()).pathname; if (p.startsWith('/v1/')) answered.push(p); });
     await fx.go(page, '/tracks');
-    // (the page has loaded; no answer can have come yet)
-    const at = Date.now() - t0;
     const boot = await page.evaluate(() => { const m = document.getElementById('main'); const k = m.firstElementChild; const r = k ? k.getBoundingClientRect() : null; return { cls: k ? k.className : '', busy: k ? k.getAttribute('aria-busy') : null, shapes: m.querySelectorAll('.skeleton').length, h: r ? r.height : 0, w: r ? r.width : 0 }; });
-    check(at < DELAY && /\bnavskel\b/.test(boot.cls) && boot.busy === 'true' && boot.shapes >= 3 && boot.h > 100 && boot.w > 200, `${width}px: the loader is on the page before the node's first answer (${at} ms in; ${boot.shapes} shapes, ${Math.round(boot.w)} × ${Math.round(boot.h)})`);
+    const early = [...answered];
+    check(!early.length && /\bnavskel\b/.test(boot.cls) && boot.busy === 'true' && boot.shapes >= 3 && boot.h > 100 && boot.w > 200, `${width}px: the loader is on the page before the node's first answer (answers in: ${early.join(' ') || 'none'}; ${boot.shapes} shapes, ${Math.round(boot.w)} × ${Math.round(boot.h)})`);
     await page.screenshot({ path: path.join(SHOTS, `boot-${width}.png`) });
+    const t0 = Date.now();
+    hold.go();
     const drawn = await until(() => page.evaluate(() => !!document.querySelector('#main .track')));
     const took = Date.now() - t0;
     const info = first(state, '/info'); const me = first(state, '/me'); const zones = first(state, '/zones');
     check(!!(info && me && zones) && Math.abs(me.at - info.at) < DELAY / 2 && Math.abs(zones.at - info.at) < DELAY / 2, `${width}px: /info, /me and /zones are asked for together (${me && info ? me.at - info.at : '?'} and ${zones && info ? zones.at - info.at : '?'} ms after /info; each answer takes ${DELAY})`);
-    check(drawn && took < DELAY * 3.5, `${width}px: the first page is drawn after about two round trips (${took} ms; three and a page's own were ${DELAY * 4})`);
+    check(drawn && took < DELAY * 3.5, `${width}px: the first page is drawn about two round trips after the answers are let go (${took} ms; three and a page's own were ${DELAY * 4})`);
     check(await page.evaluate(() => !document.getElementById('bootskel')), `${width}px: the page took the loader's place`);
     check(!state.errors.length, `${width}px: no page error (${state.errors.join(' | ') || 'none'})`);
     await context.close();

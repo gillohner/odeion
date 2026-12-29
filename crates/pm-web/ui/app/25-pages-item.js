@@ -342,13 +342,15 @@
             const cl = $('#icollections-slot, #icollections', main);
             if (cl) {
               const ic = ex.collections;
-              const nameOf = (c) => c.name || `Collection by ${shortKey(c.author)}`;
+              const nameOf = (c) => c.name || `Collection by ${authorName(c.author)}`;
+              const nameHtml = (c) => (c.name ? esc(c.name) : `Collection by ${authorKey(c.author)}`);
               const collKey = (c) => `${c.author || ''}/${c.id || ''}`;
               const html = ic && ic.count && ic.items.length
-                ? `<section class="section" id="icollections"><div class="section-head"><h3>In collections</h3><span class="muted small">${fmtCount(ic.count)} public ${ic.count === 1 ? 'collection' : 'collections'} on Pubky</span></div><div class="list compact">${ic.items.map((c, k) => `<div class="list-row clickable" data-icoll="${k}" data-icoll-key="${esc(collKey(c))}" tabindex="0" role="link"><div class="avatar" style="background:hsl(${hue(nameOf(c))} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${c.mine && isOwner() ? `<span class="icoll-name">${esc(nameOf(c))}</span> <span class="pill ok">Yours</span>` : esc(nameOf(c))}</div><div class="sub">${c.mine && isOwner() ? 'your collection' : `by <span class="nowrap">${esc(shortKey(c.author))}</span>`}</div></div>${icon('chevron', 'ic right')}</div>`).join('')}</div>${ic.count > ic.items.length ? `<p class="muted small icoll-more">and ${fmtCount(ic.count - ic.items.length)} more</p>` : ''}</section>`
+                ? `<section class="section" id="icollections"><div class="section-head"><h3>In collections</h3><span class="muted small">${fmtCount(ic.count)} public ${ic.count === 1 ? 'collection' : 'collections'} on Pubky</span></div><div class="list compact">${ic.items.map((c, k) => `<div class="list-row clickable" data-icoll="${k}" data-icoll-key="${esc(collKey(c))}" tabindex="0" role="link"><div class="avatar" style="background:hsl(${hue(nameOf(c))} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${c.mine && isOwner() ? `<span class="icoll-name">${nameHtml(c)}</span> <span class="pill ok">Yours</span>` : nameHtml(c)}</div><div class="sub">${c.mine && isOwner() ? 'your collection' : `by <span class="nowrap">${authorKey(c.author)}</span>`}</div></div>${icon('chevron', 'ic right')}</div>`).join('')}</div>${ic.count > ic.items.length ? `<p class="muted small icoll-more">and ${fmtCount(ic.count - ic.items.length)} more</p>` : ''}</section>`
                 : '';
               replaceExtra(cl, 'icollections', html, () => {
                 $$('[data-icoll]', main).forEach((r) => r.onclick = () => { const c = ic.items[Number(r.dataset.icoll)]; setView('shared', { user: c.author, id: c.id }); });
+                fillAuthorNames($('#icollections', main));
               }, (a) => {
                 const r = a.closest('[data-icoll]'); if (!r) return null;
                 const key = r.dataset.icollKey; const idx = Number(r.dataset.icoll);
