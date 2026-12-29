@@ -383,16 +383,50 @@
     if (!set.size) return false;
     return itemAllIds(it).some((x) => set.has(x));
   };
+  let layoutFocus = null;
+  const setLayoutFocus = (view, kind, key, had) => {
+    if (layoutFocus && layoutFocus.act) layoutFocus.act.stop();
+    layoutFocus = had ? { gen: navGen, view, kind, key: key ?? null, act: watchAct(true) } : null;
+  };
+  const applyLayoutFocus = (root, view, btnPrefix, editBtnId, onlyEditBtn = false) => {
+    const f = layoutFocus;
+    if (!f) return;
+    if (f.gen !== navGen || f.view !== view) { if (f.act) f.act.stop(); layoutFocus = null; return; }
+    if (onlyEditBtn && f.kind !== 'editBtn') return;
+    if (f.act && f.act.acted()) { f.act.stop(); layoutFocus = null; return; }
+    if (!lostFocus()) { if (f.act) f.act.stop(); layoutFocus = null; return; }
+    const escKey = f.key != null ? CSS.escape(String(f.key)) : null;
+    const showInput = escKey ? $(`[data-${btnPrefix}show="${escKey}"]`, root) : null;
+    const row = showInput ? showInput.closest('.list-row') : null;
+    const pick = (...cands) => cands.find((el) => el && !el.disabled && el.getClientRects().length);
+    let to = null;
+    if (f.kind === 'editBtn') {
+      to = $(`#${editBtnId}`, main);
+    } else if (f.kind === 'done') {
+      to = $(`#${btnPrefix}done`, root);
+    } else if (f.kind === 'show') {
+      to = (row && $(`[data-${btnPrefix}show="${escKey}"]`, row)) || $(`#${btnPrefix}done`, root);
+    } else if (f.kind === 'up' || f.kind === 'down') {
+      const opp = f.kind === 'up' ? 'down' : 'up';
+      to = row
+        ? pick($(`[data-${btnPrefix}${f.kind}]`, row), $(`[data-${btnPrefix}${opp}]`, row), $(`[data-${btnPrefix}show]`, row), $(`#${btnPrefix}done`, root))
+        : $(`#${btnPrefix}done`, root);
+    }
+    if (to) to.focus({ preventScroll: true });
+    if (f.act) f.act.stop();
+    layoutFocus = null;
+  };
   const renderLayoutEditor = (id, title, ordered, defs, lay, btnPrefix) => {
     const rowOf = (k) => defs.find(([x]) => x === k);
     const showRow = (k) => !(lay.hidden || []).includes(k);
     return `<section class="section homeedit" id="${id}"><div class="section-head"><h3>${esc(title)}</h3><button class="btn sm primary" id="${btnPrefix}done">Done</button></div><div class="list compact">${ordered.map((k, i) => `<div class="list-row"><label class="grow"><input type="checkbox" data-${btnPrefix}show="${k}" ${showRow(k) ? 'checked' : ''}> ${esc(rowOf(k)[1])}</label><button class="icon-btn" data-${btnPrefix}up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="Move ${esc(rowOf(k)[1])} up">${icon('chevron', 'ic up')}</button><button class="icon-btn" data-${btnPrefix}down="${i}" ${i === ordered.length - 1 ? 'disabled' : ''} aria-label="Move ${esc(rowOf(k)[1])} down">${icon('chevron')}</button></div>`).join('')}</div></section>`;
   };
-  const wireLayoutEditor = (main, { view, defs, ordered, lay, btnPrefix, stateKey, savedKey, editKey, prefKey, preserveForeign = false }) => {
+  const wireLayoutEditor = (root, { id, view, defs, ordered, lay, btnPrefix, editBtnId, stateKey, savedKey, editKey, prefKey, preserveForeign = false }) => {
     const saveLayout = (next) => {
       if (!state[savedKey]) state[savedKey] = state[stateKey];
       state[stateKey] = next;
       state.prefsLayouts = null;
+      const gen = navGen;
       render();
       const send = preserveForeign ? mergeForeignLayoutIds(defs, state[savedKey] || lay, next) : next;
       const pendKey = `${prefKey}Pending`;
@@ -409,21 +443,49 @@
             state[savedKey] = (p[prefKey] && p[prefKey].value) || body;
           } catch (e) {
             toast(e.message, 'error');
-            if (!state[pendKey]) { state[stateKey] = state[savedKey]; if (state.view === view) render(); }
+            if (!state[pendKey]) {
+              state[stateKey] = state[savedKey];
+              if (state.view === view) {
+                if (gen === navGen) {
+                  const curEdit = $(`#${id}`, main);
+                  const ae = document.activeElement;
+                  if (curEdit && curEdit.contains(ae)) {
+                    const row = ae.closest('.list-row');
+                    const showEl = row && $(`[data-${btnPrefix}show]`, row);
+                    const key = showEl ? showEl.dataset[`${btnPrefix}show`] : null;
+                    const kind = ae.id === `${btnPrefix}done` ? 'done'
+                      : ae.dataset[`${btnPrefix}show`] ? 'show'
+                        : ae.dataset[`${btnPrefix}up`] != null ? 'up'
+                          : ae.dataset[`${btnPrefix}down`] != null ? 'down' : null;
+                    if (kind) setLayoutFocus(view, kind, key, true);
+                  } else if (ae && ae.id === editBtnId) {
+                    setLayoutFocus(view, 'editBtn', null, true);
+                  }
+                }
+                render();
+              }
+            }
           }
         }
         state[savKey] = null;
       })();
     };
-    const dn = $(`#${btnPrefix}done`, main); if (dn) dn.onclick = () => { state[editKey] = false; render(); };
-    $$(`[data-${btnPrefix}show]`, main).forEach((c) => c.onchange = () => {
+    const dn = $(`#${btnPrefix}done`, root); if (dn) dn.onclick = () => { setLayoutFocus(view, 'editBtn', null, document.activeElement === dn); state[editKey] = false; render(); };
+    $$(`[data-${btnPrefix}show]`, root).forEach((c) => c.onchange = () => {
+      const key = c.dataset[`${btnPrefix}show`];
+      setLayoutFocus(view, 'show', key, document.activeElement === c);
       const hidden = new Set(lay.hidden || []);
-      if (c.checked) hidden.delete(c.dataset[`${btnPrefix}show`]); else hidden.add(c.dataset[`${btnPrefix}show`]);
+      if (c.checked) hidden.delete(key); else hidden.add(key);
       saveLayout({ order: ordered, hidden: [...hidden] });
     });
-    const move = (i, d) => { const o = [...ordered]; const [x] = o.splice(i, 1); o.splice(i + d, 0, x); saveLayout({ order: o, hidden: lay.hidden || [] }); };
-    $$(`[data-${btnPrefix}up]`, main).forEach((b) => b.onclick = () => move(Number(b.dataset[`${btnPrefix}up`]), -1));
-    $$(`[data-${btnPrefix}down]`, main).forEach((b) => b.onclick = () => move(Number(b.dataset[`${btnPrefix}down`]), 1));
+    const move = (i, d, btn) => {
+      setLayoutFocus(view, d < 0 ? 'up' : 'down', ordered[i], document.activeElement === btn);
+      const o = [...ordered]; const [x] = o.splice(i, 1); o.splice(i + d, 0, x);
+      saveLayout({ order: o, hidden: lay.hidden || [] });
+    };
+    $$(`[data-${btnPrefix}up]`, root).forEach((b) => b.onclick = () => move(Number(b.dataset[`${btnPrefix}up`]), -1, b));
+    $$(`[data-${btnPrefix}down]`, root).forEach((b) => b.onclick = () => move(Number(b.dataset[`${btnPrefix}down`]), 1, b));
+    applyLayoutFocus(root, view, btnPrefix, editBtnId);
   };
   const renderDiscover = async (box, api, ordered, lay, editOpen) => {
     if (!box) return;
@@ -444,7 +506,7 @@
     };
     const editHtml = editOpen ? renderLayoutEditor('ex-edit', 'Rows on Discover', ordered, defs, lay, 'd') : '';
     box.innerHTML = editHtml + visible.map(secHtml).join('');
-    if (editOpen) wireLayoutEditor(box, { view: 'search', defs, ordered, lay, btnPrefix: 'd', stateKey: 'discoverLayout', savedKey: 'discoverSaved', editKey: 'discoverEdit', prefKey: 'discover_layout', preserveForeign: true });
+    if (editOpen) wireLayoutEditor(box, { id: 'ex-edit', view: 'search', defs, ordered, lay, btnPrefix: 'd', editBtnId: 'dedit', stateKey: 'discoverLayout', savedKey: 'discoverSaved', editKey: 'discoverEdit', prefKey: 'discover_layout', preserveForeign: true });
     $$('[data-win]', box).forEach((b) => b.onclick = () => { state.discoverWindow = b.dataset.win; state.homeWindow = b.dataset.win; render(); });
     $$('[data-seeall]', box).forEach((b) => b.onclick = () => setView('home-section', { section: b.dataset.seeall, window: win, from: 'search' }));
 

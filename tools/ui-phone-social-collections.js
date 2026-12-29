@@ -2,7 +2,7 @@
 //   1. Person page: Copy the whole key (.icon-btn.sm) keeps its 28 px look while reaching >= 44 px
 //      to tap on phones (both touch screens and Layout > Phone), without overlapping other buttons;
 //      desktop keeps its compact 28 px hit box.
-//   2. Shared collection: the author's short Pubky key (.eyebrow code) stays on one line at 320 px. Where it
+//   2. Shared collection: the author's name or short Pubky key (#shauthor > span) stays on one line at 320 px. Where it
 //      has no room (200% Android text zoom) it goes on in a second line of its own box, never cut off.
 //   3. Item page "In collections" (#icollections): a long collection name truncates with an ellipsis
 //      while keeping the "Yours" pill inside the row and viewport, the author's short key stays on
@@ -84,7 +84,7 @@ const fixtures = {
 
 // How the author's key in a shared collection's header is drawn: its box, its lines, and whether some of it is cut off or runs out
 const authorKey = (page, words) => page.evaluate((w) => {
-  const c = document.querySelector('.eyebrow code');
+  const c = document.querySelector('.eyebrow :is(code, #shauthor > span)');
   if (w) c.textContent = w;
   const range = document.createRange(); range.selectNodeContents(c);
   return {
@@ -463,7 +463,7 @@ async function checkSharedAndItem(browser, width, zoom, label, mobile = true) {
   try {
     if (mobile) await page.setViewportSize({ width, height: 780 });
     await fx.go(page, `/shared/${PK2}/${SHID}`);
-    await page.waitForSelector('.eyebrow code');
+    await page.waitForSelector('.eyebrow :is(code, #shauthor > span)');
     if (zoom > 1) { await textZoom(page, zoom); await sleep(250); }
     const whole = (k) => k.rects === 1 && !k.cut && !k.overflow && k.right <= k.heroRight + 0.5;
     const eb = await authorKey(page);

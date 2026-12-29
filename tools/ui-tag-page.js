@@ -521,6 +521,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
           const hitH = rb.height - (hasBefore ? parseFloat(b.top || 0) + parseFloat(b.bottom || 0) : 0);
           return {
             wide: document.documentElement.scrollWidth - innerWidth,
+            mainWide: document.getElementById('main').scrollWidth - document.getElementById('main').clientWidth,
             growW: Math.round(grow.getBoundingClientRect().width),
             growBottom: Math.round(grow.getBoundingClientRect().bottom),
             followTop: Math.round(rb.top),
@@ -534,7 +535,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
             chipClips: chips.filter((c) => c.scrollWidth > c.clientWidth + 1).map((c) => c.textContent.trim()),
           };
         });
-        check(pinfo.wide <= 0, `${cfg.label} person card: no horizontal overflow (${pinfo.wide})`);
+        check(pinfo.wide <= 0 && pinfo.mainWide <= 0, `${cfg.label} person card: no horizontal overflow (${pinfo.wide}, main ${pinfo.mainWide})`);
         check(pinfo.hitW >= 43.5 && pinfo.hitH >= 43.5, `${cfg.label} person card: Follow target >= 44 px (${pinfo.hitW}×${pinfo.hitH})`);
         if (cfg.wrap) {
           // (its own box, without the reach a touch screen adds: a narrow desktop window has none)
@@ -547,9 +548,51 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
         }
         await page.locator('.hperson-row').screenshot({ path: path.join(SHOTS, `tag-person-${cfg.label}.png`) });
 
-        if (cfg.zoom >= 2) {
+        if (cfg.label === '320-phone' || cfg.label === '360-phone-z200' || cfg.label === '320-phone-z200') {
+          await fx.go(page, '/tag/progressiveelectroni');
+          await page.waitForSelector('#tagmkcol', { timeout: 8000 });
+          if (cfg.zoom > 1) { await textZoom(page, cfg.zoom); await page.waitForTimeout(100); }
+          const linfo = await page.evaluate(() => {
+            const m = document.getElementById('main');
+            const h2 = m.querySelector('.page-head h2');
+            const mr = m.getBoundingClientRect();
+            const hr = h2.getBoundingClientRect();
+            return {
+              wide: document.documentElement.scrollWidth - innerWidth,
+              mainWide: m.scrollWidth - m.clientWidth,
+              h2Over: Math.round((hr.right - mr.right) * 10) / 10,
+            };
+          });
+          check(linfo.wide <= 0 && linfo.mainWide <= 0 && linfo.h2Over <= 0.5, `${cfg.label} 20-char tag page: heading wraps inside #main (${JSON.stringify(linfo)})`);
+          await page.screenshot({ path: path.join(SHOTS, `tag-long-${cfg.label}.png`) });
+        }
+
+        if (['320-phone', '360-phone', '412-android', '360-phone-z130', '360-phone-z200', '320-phone-z200'].includes(cfg.label)) {
           await page.click('#tagmkcol');
           await page.waitForSelector('#smmore', { timeout: 8000 });
+          if (cfg.zoom > 1) { await textZoom(page, cfg.zoom); await page.waitForTimeout(100); }
+          const rinfo = await page.evaluate(() => {
+            const m = document.getElementById('main');
+            const box = document.querySelector('.reachopts');
+            const opts = [...box.querySelectorAll('.reachopt')];
+            const rows = opts.map((o) => Math.round(o.getBoundingClientRect().top));
+            const firstRowCount = rows.filter((t) => Math.abs(t - rows[0]) <= 2).length;
+            const minW = Math.min(...opts.map((o) => o.getBoundingClientRect().width));
+            return {
+              wide: document.documentElement.scrollWidth - innerWidth,
+              mainWide: m.scrollWidth - m.clientWidth,
+              boxW: Math.round(box.getBoundingClientRect().width),
+              minW: Math.round(minW),
+              cols: firstRowCount,
+            };
+          });
+          const wantCols = cfg.zoom > 1 || cfg.width < 340 ? 1 : 2;
+          check(rinfo.wide <= 0 && rinfo.mainWide <= 0, `${cfg.label} smart-edit reachopts: no horizontal overflow (${JSON.stringify(rinfo)})`);
+          check(rinfo.cols === wantCols && (wantCols === 2 || rinfo.minW >= rinfo.boxW - 2), `${cfg.label} smart-edit reachopts: ${wantCols} column(s) (${JSON.stringify(rinfo)})`);
+          await page.locator('.reachopts').screenshot({ path: path.join(SHOTS, `smart-reach-${cfg.label}.png`) });
+        }
+
+        if (cfg.zoom >= 2) {
           await page.evaluate(() => { document.querySelector('#smmore').open = true; });
           await page.click('#smadd');
           await page.locator('[data-smrule="0"] [data-k="field"]').selectOption('year');
@@ -561,6 +604,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
           await page.fill('[data-smrule="0"] [data-k="to"]', '2020');
           await page.fill('[data-smrule="1"] [data-k="value"]', 'ambient');
           const sinfo = await page.evaluate(() => {
+            const m = document.getElementById('main');
             const c = document.createElement('canvas').getContext('2d');
             const fitPlaceholder = (el) => {
               const st = getComputedStyle(el);
@@ -575,6 +619,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
             const r1Rm = r1.querySelector('[data-smrm]').getBoundingClientRect();
             return {
               wide: document.documentElement.scrollWidth - innerWidth,
+              mainWide: m.scrollWidth - m.clientWidth,
               exart: fitPlaceholder(document.querySelector('#smexart')),
               exgen: document.querySelector('#smexgen') ? fitPlaceholder(document.querySelector('#smexgen')) : null,
               exdays: document.querySelector('#smexdays') ? fitVal(document.querySelector('#smexdays')) : null,
@@ -585,7 +630,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
               sameRowRm: Math.abs(r1Rm.top - r1Inp.top) <= 10,
             };
           });
-          check(sinfo.wide <= 0, `${cfg.label} smart-edit: no horizontal overflow (${sinfo.wide})`);
+          check(sinfo.wide <= 0 && sinfo.mainWide <= 0, `${cfg.label} smart-edit: no horizontal overflow (${sinfo.wide}, main ${sinfo.mainWide})`);
           check(sinfo.exart.fits && (!sinfo.exgen || sinfo.exgen.fits), `${cfg.label} smart-edit: exclude placeholders fit without clipping (${JSON.stringify({ exart: sinfo.exart, exgen: sinfo.exgen })})`);
           check(sinfo.limit.fits && sinfo.minutes.fits && (!sinfo.exdays || sinfo.exdays.fits) && sinfo.yFrom.fits && sinfo.yTo.fits, `${cfg.label} smart-edit: number inputs fit 3–4 digits (${JSON.stringify({ limit: sinfo.limit, minutes: sinfo.minutes, exdays: sinfo.exdays, yFrom: sinfo.yFrom, yTo: sinfo.yTo })})`);
           check(sinfo.sameRowRm, `${cfg.label} smart-edit: text rule keeps remove button on the same row`);

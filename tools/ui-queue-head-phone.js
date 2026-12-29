@@ -1,4 +1,4 @@
-// The Queue page's head on a phone: Radio and Shuffle, and one ⋯ for Save as playlist, Clear queue and
+// The Queue page's head on a phone: Radio and Shuffle, and one ⋯ for Save as collection, Clear queue and
 // Move to (the other devices), all on one row. Before, the five buttons took three rows (188 px) at
 // 360 px before the first song. The desktop layout keeps its five buttons and has no ⋯.
 // Checked at 360/412 px (and 360 px in the Android app) for a node zone, a listener's node zone and
@@ -51,6 +51,19 @@ async function zoneQueue(browser, width, opts = {}) {
   return run;
 }
 const hit = (state, m, re) => state.hits.some((h) => h.m === m && re.test(h.v));
+// Save as collection asks for the name first, filled in, as Collections › New › From the queue does
+// (before, it saved at once as another "Queue · Kitchen", renamed later on the collection's page)
+const nameDialog = async (page, value = 'Queue · Kitchen') => {
+  const d = page.locator('dialog[open]');
+  await d.waitFor({ timeout: 5000 });
+  assert.equal((await d.locator('h2').innerText()).trim(), 'New collection from the queue', 'the dialog');
+  assert.equal(await d.locator('[data-field]').inputValue(), value, 'the name it suggests');
+  return d;
+};
+const createIn = async (page, value) => (await nameDialog(page, value)).locator('.choice.primary').click();
+// The message's own words, without its button's
+const toastWords = (page) => page.evaluate(() => { const t = document.querySelector('#toast'); return t ? [...t.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim() : ''; });
+const toastButton = (page) => page.evaluate(() => { const b = document.querySelector('#toast.show .toast-act'); return b ? b.textContent.trim() : ''; });
 
 (async () => {
   const browser = await chromium.launch();
@@ -74,10 +87,14 @@ const hit = (state, m, re) => state.hits.some((h) => h.m === m && re.test(h.v));
           await page.screenshot({ path: path.join(shots, `after-queue-menu-${w}${android ? '-android' : ''}.png`) });
           // Save as playlist: the zone's queue, as the button did
           await page.locator('[data-mi]', { hasText: 'Save as collection' }).click();
+          assert.ok(!hit(state, 'POST', /^\/playlists\/from-queue$/), 'nothing saved before the name');
+          await createIn(page);
           await until(async () => hit(state, 'POST', /^\/playlists\/from-queue$/), 'Save as collection asks the node');
           const save = state.hits.find((x) => x.v === '/playlists/from-queue');
-          assert.deepEqual(JSON.parse(save.body), { zone: 'z1' }, 'saved from the zone');
-          await until(async () => page.evaluate(() => /Saved “Queue · kitchen”/.test(document.body.innerText)), 'the toast says it was saved');
+          assert.deepEqual(JSON.parse(save.body), { zone: 'z1', name: 'Queue · Kitchen' }, 'saved from the zone, with its name');
+          await until(async () => /^Saved “Queue · kitchen”$/.test(await toastWords(page)), 'the toast says it was saved');
+          assert.equal(await toastButton(page), 'Open collection', 'the toast opens it');
+          assert.equal(await page.evaluate(() => location.pathname), '/queue', 'the page stays');
           // Clear queue: the queue empties
           await page.click('#qmenu');
           await page.locator('[data-mi]', { hasText: 'Clear queue' }).click();
@@ -119,6 +136,11 @@ const hit = (state, m, re) => state.hits.some((h) => h.m === m && re.test(h.v));
         assert.ok(!m.includes('Clear queue'), `no Clear in this browser (${m})`);
         assert.match(m, /^# Queue \| Save as collection \| # Move to \| .*Kitchen/, 'the ⋯ menu');
         await page.screenshot({ path: path.join(shots, 'after-queue-browser-menu-360.png') });
+        await page.locator('[data-mi]', { hasText: 'Save as collection' }).click();
+        await createIn(page, 'Queue · this browser');
+        await until(async () => hit(state, 'POST', /^\/playlists\/from-queue$/), 'Save as collection asks the node');
+        const body = JSON.parse(state.hits.find((x) => x.v === '/playlists/from-queue').body);
+        assert.deepEqual(body, { uris: items.map((it) => it.uri), name: 'Queue · this browser' }, 'this browser\'s songs, with the name');
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });
@@ -140,7 +162,14 @@ const hit = (state, m, re) => state.hits.some((h) => h.m === m && re.test(h.v));
         await page.focus('#qmenu'); await page.keyboard.press('Enter');
         const item = page.locator('[data-mi]', { hasText: 'Save as collection' }).first();
         await item.waitFor(); await item.focus(); await page.keyboard.press('Enter');
+        await nameDialog(page);
+        // (on a phone the dialog's heading has the focus, so the keyboard doesn't cover it; Tab goes to the name)
+        await until(async () => page.evaluate(() => document.activeElement && document.activeElement.matches('dialog[open] h2')), 'the dialog has the focus');
+        await page.keyboard.press('Tab');
+        assert.ok(await page.evaluate(() => document.activeElement.matches('dialog[open] [data-field]')), 'Tab goes to the name');
+        await page.keyboard.press('Enter');
         await until(async () => hit(state, 'POST', /^\/playlists\/from-queue$/), 'Save as collection asks the node');
+        await until(async () => !(await page.locator('dialog[open]').count()), 'the dialog closes');
         await sleep(300);
         assert.equal(await page.evaluate(() => document.activeElement && (document.activeElement.id || document.activeElement.tagName)), 'qmenu', 'focus');
         assert.deepEqual(state.errors, [], 'no page errors');
@@ -204,11 +233,15 @@ const hit = (state, m, re) => state.hits.some((h) => h.m === m && re.test(h.v));
         await page.click('#qmenu');
         await until(async () => (await menu(page)).includes('Save as collection'), `the ⋯ menu opens (${await menu(page)})`);
         await page.locator('[data-mi]', { hasText: 'Save as collection' }).click();
+        await createIn(page);
         await until(async () => asked, 'the first save reads the collections again');
-        // (the ⋯ is busy: it doesn't open; were it to, its Save as playlist is pressed again)
-        await page.click('#qmenu'); await sleep(200);
-        if ((await menu(page)).includes('Save as collection')) await page.locator('[data-mi]', { hasText: 'Save as collection' }).click();
-        await sleep(300); release(); await sleep(500);
+        // (the dialog stays until the node has answered; its Create pressed again sends nothing)
+        const d = page.locator('dialog[open]');
+        assert.equal(await d.count(), 1, 'the dialog stays while it saves');
+        await d.locator('.choice.primary').click({ force: true }); await page.keyboard.press('Enter');
+        await sleep(300); release();
+        await until(async () => !(await d.count()), 'the dialog closes once saved');
+        await sleep(300);
         assert.equal(state.hits.filter((h) => h.m === 'POST' && h.v === '/playlists/from-queue').length, 1, 'saves sent');
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
@@ -319,14 +352,20 @@ const hit = (state, m, re) => state.hits.some((h) => h.m === m && re.test(h.v));
         let release; const held = new Promise((r) => { release = r; }); let asked = false;
         await context.route(/\/v1\/playlists\/from-queue$/, async (r) => { asked = true; await held; return r.fallback(); });
         await page.click('#qsave');
+        await createIn(page);
         await until(async () => asked, 'the first save asks the node');
-        // (the page drawn again meanwhile, here by Radio: its new Save button is not busy)
+        // (the dialog closed meanwhile, Escape, and the page drawn again, here by Radio: its new Save button is not busy)
+        await page.keyboard.press('Escape');
+        await until(async () => !(await page.locator('dialog[open]').count()), 'Escape closes the dialog');
         run.fixtures['/zones/z1/radio'] = { body: {} };
         await page.click('#qradio');
         await until(async () => page.evaluate(() => { const b = document.querySelector('#qsave'); return b && !b.getAttribute('aria-busy') && /Radio on: similar/.test(document.body.innerText); }), 'the page is drawn again');
         await page.click('#qsave');
         await until(async () => page.evaluate(() => /Still saving the queue as a collection/.test(document.body.innerText)), 'the second tap says the first is still saving');
-        release(); await sleep(400);
+        assert.equal(await page.locator('dialog[open]').count(), 0, 'no second name dialog');
+        release();
+        await until(async () => /^Saved “Queue · kitchen”$/.test(await toastWords(page)), 'the first save still says it was saved');
+        assert.equal(await toastButton(page), 'Open collection', 'and opens it');
         assert.equal(state.hits.filter((h) => h.m === 'POST' && h.v === '/playlists/from-queue').length, 1, 'saves sent');
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
@@ -336,7 +375,36 @@ const hit = (state, m, re) => state.hits.some((h) => h.m === m && re.test(h.v));
       try {
         await context.route(/\/v1\/playlists\/from-queue$/, (r) => r.fulfill({ json: { playlist: { summary: { id: 'q1', name: 'Queue · kitchen' } }, skipped: ['u1'] } }));
         await page.click('#qsave');
-        await until(async () => page.evaluate(() => /Saved “Queue · kitchen”; 1 song left out: not matched to a song yet$/.test((document.querySelector('#toast')?.textContent || '').trim())), 'the toast says 1 song left out: not matched to a song yet');
+        await createIn(page);
+        await until(async () => /^Saved “Queue · kitchen”; 1 song left out: not matched to a song yet$/.test(await toastWords(page)), 'the toast says 1 song left out: not matched to a song yet');
+        assert.equal(await toastButton(page), 'Open collection', 'the toast opens it');
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+    await check('1280: Save as collection takes the typed name, stays on Queue, and its message opens the collection', async () => {
+      const { page, context, state } = await zoneQueue(browser, 1280);
+      try {
+        const sent = [];
+        await context.route(/\/v1\/playlists\/from-queue$/, (r) => { const b = JSON.parse(r.request().postData()); sent.push(b); return r.fulfill({ json: { playlist: { summary: { id: 'q1', name: b.name } }, skipped: [] } }); });
+        await page.click('#qsave');
+        const d = await nameDialog(page);
+        await page.screenshot({ path: path.join(shots, 'after-queue-save-name-1280.png') });
+        await d.locator('[data-field]').fill('Sunday cleanup');
+        await d.locator('.choice.primary').click();
+        await until(async () => /^Saved “Sunday cleanup”$/.test(await toastWords(page)), `the toast names it (${await toastWords(page)})`);
+        assert.deepEqual(sent, [{ zone: 'z1', name: 'Sunday cleanup' }], 'the name sent');
+        assert.equal(await page.evaluate(() => location.pathname), '/queue', 'the page stays');
+        await page.screenshot({ path: path.join(shots, 'after-queue-saved-1280.png') });
+        await page.locator('#toast .toast-act', { hasText: 'Open collection' }).click();
+        await until(async () => page.evaluate(() => location.pathname === '/playlist/q1'), 'Open collection opens it');
+        // Cancel saves nothing
+        await fx.go(page, '/queue');
+        await page.locator('#qsave').waitFor();
+        await page.click('#qsave');
+        await (await nameDialog(page)).locator('[data-ci="-1"]').click();
+        await until(async () => !(await page.locator('dialog[open]').count()), 'Cancel closes the dialog');
+        await sleep(300);
+        assert.equal(sent.length, 1, 'nothing saved after Cancel');
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });

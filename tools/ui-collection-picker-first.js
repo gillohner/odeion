@@ -457,7 +457,9 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         await page.click('#npq');
         await page.waitForSelector('#qsave');
         await page.click('#qsave');
+        await page.click('dialog[open] .choice.primary'); // (named first)
         const got2 = await waitCond(() => heldPl.length >= 2, 5000);
+        await page.keyboard.press('Escape'); // (the dialog waits for that read: closed, the save goes on)
         await page.goBack();
         await page.waitForSelector('#main .track [data-act="fav"]');
         await page.click('#zonebtn');

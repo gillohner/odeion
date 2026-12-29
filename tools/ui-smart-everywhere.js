@@ -209,16 +209,25 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
         await page.click('#smplay');
         await fx.go(page, '/queue');
         await page.waitForSelector('.list.queue [data-qrow]');
+        const fqPostP = page.waitForResponse((r) => r.url().endsWith('/v1/playlists/from-queue') && r.request().method() === 'POST', { timeout: 5000 });
         if (mobile) {
           await page.click('#qmenu');
           const saveBtn = page.locator('.popover.menu:not([hidden]) button', { hasText: 'Save as collection' });
           await saveBtn.waitFor();
           await saveBtn.click();
+          await page.waitForSelector('dialog[open] .choice.primary', { timeout: 5000 });
+          await page.click('dialog[open] .choice.primary');
+          await fqPostP;
+          await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 5000 });
           await page.waitForSelector('#toast');
           check(fromQueuePayloads.length === 1, `${at} listener /queue #qmenu Save as collection posts /playlists/from-queue`);
         } else {
           await page.waitForSelector('#qsave');
           await page.click('#qsave');
+          await page.waitForSelector('dialog[open] .choice.primary', { timeout: 5000 });
+          await page.click('dialog[open] .choice.primary');
+          await fqPostP;
+          await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 5000 });
           await page.waitForSelector('#toast');
           check(fromQueuePayloads.length === 1, `${at} listener /queue #qsave posts /playlists/from-queue`);
         }

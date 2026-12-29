@@ -264,6 +264,8 @@ async function runCase(browser, width, { mobile, android }) {
     } else {
       await press(page.locator('#qsave'));
     }
+    // (named first, as from Collections › New › From the queue)
+    await press(page.locator('dialog[open] .choice.primary'));
     await qSaveResp;
     await page.waitForFunction(() => (document.querySelector('.toast')?.textContent || '').includes('Saved'), { timeout: 4000 });
     const qSaveHit = state.hits.slice(qSaveBefore).reverse().find((h) => h.v === '/playlists/from-queue' && h.m === 'POST');

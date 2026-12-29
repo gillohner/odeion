@@ -193,7 +193,7 @@ const fixtures = {
           const maxRight = m.getBoundingClientRect().right - parseFloat(mcs.paddingRight);
           const h1 = document.querySelector('.hero h1');
           const r = h1.getBoundingClientRect();
-          const code = document.querySelector('.hero .eyebrow code');
+          const code = document.querySelector('.hero .eyebrow :is(code, #shauthor > span)');
           const cr = code ? code.getBoundingClientRect() : null;
           return {
             overflow: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, m.scrollWidth - m.clientWidth) > 0,
