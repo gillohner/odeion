@@ -906,6 +906,31 @@ pub(crate) async fn play_plan(
     Ok(Json(plan))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DescribeMode {
+    CachedOnly,
+    NoPinakes,
+    Full,
+}
+
+fn local_cached_describe(lib: &Library, u: &str, now: i64) -> Option<DiscoverItem> {
+    lib.get_setting(&format!("describe2.{u}"))
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str::<(i64, DiscoverItem)>(&j).ok())
+        .filter(|(at, it)| {
+            let ttl = if it.pinakes_id.is_some() { 86_400 } else { 600 };
+            now - *at < ttl
+        })
+        .map(|(_, mut it)| {
+            // (no title: the page asks for the song's own name next)
+            if only_the_site(u, it.title.as_deref()) {
+                it.title = None;
+            }
+            it
+        })
+}
+
 /// `POST /v1/discover/describe {uris}`: a proper row for each music URL
 /// that is not in the library (bookmarks, playlist items, history): title,
 /// artist, cover and where it plays from. Pinakes answers in one batch; links
@@ -916,7 +941,12 @@ pub(crate) async fn describe(
     State(s): State<Arc<NodeState>>,
     Json(req): Json<DescribeRequest>,
 ) -> ApiResult<Vec<DiscoverItem>> {
-    Ok(Json(describe_uris_with(&s, &req.uris, req.cached_only).await))
+    let mode = if req.cached_only {
+        DescribeMode::CachedOnly
+    } else {
+        DescribeMode::Full
+    };
+    Ok(Json(describe_uris_with(&s, &req.uris, mode).await))
 }
 
 fn miss_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>> {
@@ -1169,49 +1199,55 @@ pub(crate) fn kept_name(
 
 /// The rows behind [`describe`], one per URL in order (at most 500).
 pub(crate) async fn describe_uris(s: &Arc<NodeState>, uris: &[String]) -> Vec<DiscoverItem> {
-    describe_uris_with(s, uris, false).await
+    describe_uris_with(s, uris, DescribeMode::Full).await
 }
 
-async fn describe_uris_with(s: &Arc<NodeState>, uris: &[String], cached_only: bool) -> Vec<DiscoverItem> {
+/// Same local cache and own-service enrichment as [`describe_uris`], without ever querying
+/// Pinakes or queuing background Pinakes reads for personal URIs.
+pub(crate) async fn describe_uris_no_pinakes(s: &Arc<NodeState>, uris: &[String]) -> Vec<DiscoverItem> {
+    describe_uris_with(s, uris, DescribeMode::NoPinakes).await
+}
+
+async fn describe_uris_with(s: &Arc<NodeState>, uris: &[String], mode: DescribeMode) -> Vec<DiscoverItem> {
     let uris: Vec<String> = uris
         .iter()
         .map(|u| u.trim().to_string())
         .filter(|u| !u.is_empty())
         .take(500)
         .collect();
-    if cached_only {
+    if mode == DescribeMode::CachedOnly {
         let now = pm_library::db::now_unix();
         let lib = s.library.lock().expect("library poisoned");
         return uris
             .iter()
-            .map(|u| {
-                lib.get_setting(&format!("describe2.{u}"))
-                    .ok()
-                    .flatten()
-                    .and_then(|j| serde_json::from_str::<(i64, DiscoverItem)>(&j).ok())
-                    .filter(|(at, it)| {
-                        let ttl = if it.pinakes_id.is_some() { 86_400 } else { 600 };
-                        now - *at < ttl
-                    })
-                    .map(|(_, mut it)| {
-                        // (no title: the page asks for the song's own name next)
-                        if only_the_site(u, it.title.as_deref()) {
-                            it.title = None;
-                        }
-                        it
-                    })
-                    .unwrap_or_else(|| bare_item(u))
-            })
+            .map(|u| local_cached_describe(&lib, u, now).unwrap_or_else(|| bare_item(u)))
             .collect();
     }
-    let (mut found, missing, now) = pinakes_cached_lookup(s, &uris, None, false).await;
+    let (mut found, missing, now) = if mode == DescribeMode::Full {
+        pinakes_cached_lookup(s, &uris, None, false).await
+    } else {
+        let now = pm_library::db::now_unix();
+        let lib = s.library.lock().expect("library poisoned");
+        let mut hit = std::collections::HashMap::new();
+        let mut miss = Vec::new();
+        for u in &uris {
+            if let Some(it) = local_cached_describe(&lib, u, now) {
+                hit.insert(u.clone(), it);
+            } else {
+                miss.push(u.clone());
+            }
+        }
+        (hit, miss, now)
+    };
     let mut fresh: Vec<(String, DiscoverItem)> = Vec::new();
     let mut unknown_to_pinakes = Vec::new();
     for u in &missing {
         if found.contains_key(u) {
             continue;
         }
-        unknown_to_pinakes.push(u.clone());
+        if mode == DescribeMode::Full {
+            unknown_to_pinakes.push(u.clone());
+        }
         if let Some(it) = describe_from_provider(s, u).await {
             fresh.push((u.clone(), it));
         }
@@ -1236,7 +1272,9 @@ async fn describe_uris_with(s: &Arc<NodeState>, uris: &[String], cached_only: bo
     }
     drop(named);
     // Ask Pinakes to read them (paced), so their groups and tags come next time.
-    crate::pinakes_reader::resolve_later(s, unknown_to_pinakes);
+    if mode == DescribeMode::Full {
+        crate::pinakes_reader::resolve_later(s, unknown_to_pinakes);
+    }
     {
         let lib = s.library.lock().expect("library poisoned");
         let cache_key = |u: &str| format!("describe2.{u}");

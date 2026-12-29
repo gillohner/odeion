@@ -174,23 +174,24 @@ async function runAt(browser, width, opts = {}) {
     }
     if (p === '/playlists/p1' && req.method() === 'GET') {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
-        summary: { id: 'p1', name: 'Hand Mix', items: 1, updated_at: 100, visibility: 'private', synced: true },
-        playlist: { id: 'p1', name: 'Hand Mix', description: '', items: [{ uri: U_TIDAL }] },
-        entries: [{ kind: 'track', uri: U_TIDAL }],
-        tracks: [null],
+        summary: { id: 'p1', name: 'Hand Mix', items: 2, updated_at: 100, visibility: 'private', synced: true },
+        playlist: { id: 'p1', name: 'Hand Mix', description: '', items: [{ uri: U_TIDAL }, { uri: U_REMIX }] },
+        entries: [{ kind: 'track', uri: U_TIDAL }, { kind: 'track', uri: U_REMIX }],
+        tracks: [null, null],
         local_tracks: [],
       }) });
     }
     if (p === '/playlists/p1/play-from' && req.method() === 'GET') {
       pfFetch += 1;
       const pending = pfFetch === 1;
+      const remixItem = { index: 1, uri: U_REMIX, title: 'Dawn Song', artist: 'Same Artist', album: 'Club Mixes', duration_ms: 210000, stream_uri: 'tidal:track:102', plays_from: remixRow.plays_from, sources: remixRow.sources };
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
         order: { order: ['qobuz', 'tidal', 'library'], services: [{ id: 'qobuz', name: 'Qobuz', connected: true }, { id: 'tidal', name: 'TIDAL', connected: true }] },
         own_order: false,
         identity_pending: pending,
         items: pending
-          ? [{ index: 0, uri: U_TIDAL, title: 'Dawn Song', artist: 'Same Artist', plays_from: null, reason: 'Finding sources…', sources: [] }]
-          : [{ index: 0, uri: U_TIDAL, title: 'Dawn Song', artist: 'Same Artist', album: 'Complete Album', duration_ms: 200000, stream_uri: 'qobuz:track:201', plays_from: mergedRow.plays_from, sources: mergedRow.sources }],
+          ? [{ index: 0, uri: U_TIDAL, title: 'Dawn Song', artist: 'Same Artist', plays_from: null, reason: 'Finding sources…', sources: [] }, remixItem]
+          : [{ index: 0, uri: U_TIDAL, title: 'Dawn Song', artist: 'Same Artist', album: 'Complete Album', duration_ms: 200000, stream_uri: 'qobuz:track:201', plays_from: mergedRow.plays_from, sources: mergedRow.sources }, remixItem],
       }) });
     }
     if (p === '/shared/zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o/playlists/0035WKVKQDHSM' && req.method() === 'GET') {
@@ -336,11 +337,17 @@ async function runAt(browser, width, opts = {}) {
     await page.waitForFunction(() => /couldn’t|failed|partially|of/i.test((document.querySelector('#toast') || {}).textContent || ''), null, { timeout: 4000 });
     assert.ok(favDeleted.includes(U_QOBUZ) && favDeleted.includes(U_TIDAL), `un-bookmark attempted every entry (${JSON.stringify(favDeleted)})`);
 
-    // 5. Playlist & shared play-from automatically poll when `identity_pending` is true!
+    // 5. Playlist & shared play-from automatically poll when `identity_pending` is true, and wait cleanly while selecting!
     await fx.go(page, '/playlist/p1');
-    await page.waitForSelector('#plsongs .srow');
+    await page.waitForSelector('#plsongs [data-selstart]:not(.selone)');
+    await page.click('#plsongs [data-selstart]');
+    await page.waitForSelector('[data-sel="cancel"]');
+    await page.waitForTimeout(1800);
+    assert.equal(pfFetch, 1, 'playlist poll waits while selection mode is active instead of dropping or redrawing');
+    assert.ok(await page.locator('[data-sel="cancel"]').isVisible(), 'selection toolbar stays active across poll timer');
+    await page.click('[data-sel="cancel"]');
     await page.waitForFunction(() => /Qobuz/i.test((document.querySelector('#plsongs .srow .srcchip') || {}).getAttribute?.('title') || ''), null, { timeout: 6000 });
-    assert.ok(pfFetch >= 2, `playlist polled /play-from when identity_pending was true (fetches=${pfFetch})`);
+    assert.ok(pfFetch >= 2, `playlist polled /play-from after selection cleared (fetches=${pfFetch})`);
 
     await fx.go(page, '/shared/zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o/0035WKVKQDHSM');
     await page.waitForSelector('#shsongs .srow');

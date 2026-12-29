@@ -2464,34 +2464,15 @@ async fn evaluate_pool(
         }
     };
 
-    // Reach "me" stays completely local (zero Pinakes / provider / MusicBrainz calls); network
-    // reaches only ask Pinakes cleanly (4s total budget, 5m cached misses, never 500 library songs).
-    // What a person bookmarked, or saved on TIDAL or Qobuz, is private and never sent: it joins by
-    // the ids the node has (ISRC, service id).
-    let described: HashMap<String, DiscoverItem> = if uses_network {
+    // Only URIs that came from public network search results may ask Pinakes; what a person
+    // tagged, bookmarked, pinned, or saved stays local and only reads previously cached facts.
+    let public_net_norms: HashSet<String> = network.iter().map(|n| norm_url(&n.uri)).collect();
+    let mut described: HashMap<String, DiscoverItem> = if uses_network && !network.is_empty() {
         let mut describe_candidates: Vec<String> = Vec::new();
         let mut seen_cand: HashSet<String> = HashSet::new();
-        let mut push_cand = |u: String| {
-            if !u.is_empty() && seen_cand.insert(norm_url(&u)) {
-                describe_candidates.push(u);
-            }
-        };
         for n in &network {
-            push_cand(n.uri.clone());
-        }
-        if needs_external {
-            for tr in &tag_rows {
-                if want_tag_row(tr)
-                    && !tr.uri.starts_with("library:")
-                    && (!url_is_non_song(&tr.uri)
-                        || (r.reach == "all"
-                            && group_kind_of_uri(&tr.uri).is_some_and(|k| match k {
-                                GroupKind::Album => r.tag_albums,
-                                GroupKind::Artist => r.tag_artists,
-                            })))
-                {
-                    push_cand(tr.uri.clone());
-                }
+            if !n.uri.is_empty() && seen_cand.insert(norm_url(&n.uri)) {
+                describe_candidates.push(n.uri.clone());
             }
         }
         if describe_candidates.is_empty() {
@@ -2510,7 +2491,10 @@ async fn evaluate_pool(
             }
             map
         }
-    } else if needs_external {
+    } else {
+        HashMap::new()
+    };
+    if needs_external {
         // Names the node wrote down before (a bookmark or a tag holds only the address)
         let mut uris: Vec<&str> = tag_rows
             .iter()
@@ -2529,14 +2513,13 @@ async fn evaluate_pool(
         uris.sort_unstable();
         uris.dedup();
         uris.truncate(5000);
-        let lib = s.library.lock().expect("library poisoned");
-        crate::discover::described_before(&lib, &uris)
-            .into_iter()
-            .map(|(u, d)| (norm_url(&u), d))
-            .collect()
-    } else {
-        HashMap::new()
-    };
+        if !uris.is_empty() {
+            let lib = s.library.lock().expect("library poisoned");
+            for (u, d) in crate::discover::described_before(&lib, &uris) {
+                described.entry(norm_url(&u)).or_insert(d);
+            }
+        }
+    }
 
     let mut ident_env = IdentityEnv::default();
     let mut public_uris: Vec<String> = Vec::new();
@@ -2952,10 +2935,20 @@ async fn evaluate_pool(
             pool.insert(entry, keys);
         }
         if !pin_unmatched_urls.is_empty() {
-            let pin_desc = crate::discover::describe_uris(s, &pin_unmatched_urls).await;
+            let (pin_public, pin_private): (Vec<String>, Vec<String>) = pin_unmatched_urls
+                .iter()
+                .cloned()
+                .partition(|u| public_net_norms.contains(&norm_url(u)));
             let mut by_u: HashMap<String, DiscoverItem> = HashMap::new();
-            for d in pin_desc {
-                by_u.insert(norm_url(&d.uri), d);
+            if !pin_public.is_empty() {
+                for d in crate::discover::describe_uris(s, &pin_public).await {
+                    by_u.insert(norm_url(&d.uri), d);
+                }
+            }
+            if !pin_private.is_empty() {
+                for d in crate::discover::describe_uris_no_pinakes(s, &pin_private).await {
+                    by_u.insert(norm_url(&d.uri), d);
+                }
             }
             for u in pin_unmatched_urls {
                 let d = by_u.get(&norm_url(&u));

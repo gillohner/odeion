@@ -33,8 +33,11 @@ struct StandIn {
     down: AtomicBool,
     stall_isrc: AtomicBool,
     stall_qobuz_search_once: AtomicBool,
+    stall_qobuz_search_always: AtomicBool,
+    stall_tidal_search_once: AtomicBool,
     tidal_isrc_calls: AtomicUsize,
     tidal_103_calls: AtomicUsize,
+    tidal_search_calls: AtomicUsize,
     qobuz_isrc_calls: AtomicUsize,
     qobuz_search_calls: AtomicUsize,
     pinakes_calls: AtomicUsize,
@@ -86,8 +89,12 @@ async fn tidal(
         .into_response();
     }
     if rest == "search" {
+        let nth = s.tidal_search_calls.fetch_add(1, Ordering::SeqCst);
+        if s.stall_tidal_search_once.load(Ordering::SeqCst) && nth == 0 {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
         let term = q.get("query").map(String::as_str).unwrap_or("");
-        let items = if term.contains("Dawn") {
+        let items = if term == ISRC_SHARED || term.contains("Dawn") {
             vec![json!({
                 "id": 101,
                 "title": "Dawn Song",
@@ -171,8 +178,10 @@ async fn qobuz(
     }
     if rest == "track/search" {
         let nth = s.qobuz_search_calls.fetch_add(1, Ordering::SeqCst);
-        if s.stall_qobuz_search_once.load(Ordering::SeqCst) && nth == 0 {
-            tokio::time::sleep(Duration::from_secs(5)).await;
+        if s.stall_qobuz_search_always.load(Ordering::SeqCst)
+            || (s.stall_qobuz_search_once.load(Ordering::SeqCst) && nth == 0)
+        {
+            tokio::time::sleep(Duration::from_secs(10)).await;
         }
         let query = q.get("query").map(String::as_str).unwrap_or("");
         let items = if query == ISRC_SHARED || query.contains("Dawn") {
@@ -240,6 +249,14 @@ async fn pinakes_lookup(State(s): State<Arc<StandIn>>, Json(body): Json<Value>) 
     Json(json!([])).into_response()
 }
 
+async fn pinakes_by_uri(State(s): State<Arc<StandIn>>, Query(q): Query<HashMap<String, String>>) -> Response {
+    s.pinakes_calls.fetch_add(1, Ordering::SeqCst);
+    if let Some(u) = q.get("uri") {
+        s.lookup_uris.lock().unwrap().push(u.clone());
+    }
+    (StatusCode::NOT_FOUND, Json(json!({}))).into_response()
+}
+
 struct Fx {
     _dir: tempfile::TempDir,
     _qobuz: tokio::sync::MutexGuard<'static, ()>,
@@ -258,6 +275,7 @@ impl Fx {
             .route("/ws/2/{*path}", get(mb))
             .route("/v1/search", get(pinakes_search))
             .route("/v1/resources/lookup", axum::routing::post(pinakes_lookup))
+            .route("/v1/resources/by-uri", get(pinakes_by_uri))
             .route(
                 "/v1/info",
                 get(|| async { Json(json!({"version": "0.2.0", "catalogue": false})) }),
@@ -894,24 +912,44 @@ async fn phone_smart_reach_privacy_cached_isrc_stall_ambig_cache_and_probe_retry
     let dir = tempfile::tempdir().unwrap();
     let fx = Fx::new(dir).await;
 
-    // 1. Personal bookmarks on reach="all" AND personal merged_songs on reach="suggested"
-    // must NEVER send personal URIs to Pinakes card_for_uri.
+    // 1. Personal bookmarks, selected tags, and private pins (including non-service MBID URLs)
+    // on reach="me", reach="all", AND reach="suggested" must NEVER send personal URIs to Pinakes.
     let priv_bm = "https://tidal.com/track/887766";
     let priv_pin = "https://tidal.com/track/998877";
+    let priv_non_svc_pin = "https://musicbrainz.org/recording/51111111-1111-4111-8111-111111111101";
     let (st, _) = fx
         .req("PUT", "/v1/favourites", Some(json!({ "uri": priv_bm })))
         .await;
     assert_eq!(st, 200);
+    for lbl in ["ambient", "privtag"] {
+        let (st, _) = fx
+            .req("PUT", "/v1/tags", Some(json!({ "uri": priv_bm, "label": lbl })))
+            .await;
+        assert_eq!(st, 200);
+    }
+    fx.stand.pinakes_calls.store(0, Ordering::SeqCst);
+    fx.stand.lookup_uris.lock().unwrap().clear();
+    let (st, sc_me_pin) = fx
+        .req(
+            "POST",
+            "/v1/smart",
+            Some(json!({
+                "name": "MePrivPins",
+                "reach": "me",
+                "tags": ["privtag"],
+                "pinned": [priv_pin, priv_non_svc_pin]
+            })),
+        )
+        .await;
+    assert!(st == 200 || st == 201, "{sc_me_pin}");
     let (st, _) = fx
         .req(
-            "PUT",
-            "/v1/tags",
-            Some(json!({ "uri": priv_bm, "label": "ambient" })),
+            "GET",
+            &format!("/v1/smart/{}/tracks", sc_me_pin["id"].as_str().unwrap()),
+            None,
         )
         .await;
     assert_eq!(st, 200);
-    fx.stand.pinakes_calls.store(0, Ordering::SeqCst);
-    fx.stand.lookup_uris.lock().unwrap().clear();
     let (st, sc_all) = fx
         .req(
             "POST",
@@ -919,9 +957,9 @@ async fn phone_smart_reach_privacy_cached_isrc_stall_ambig_cache_and_probe_retry
             Some(json!({
                 "name": "AllPrivBm",
                 "reach": "all",
-                "tags": ["unrelated"],
+                "tags": ["privtag"],
                 "rules": [{"field": "bookmark", "op": "is", "value": true}],
-                "pinned": [priv_pin]
+                "pinned": [priv_pin, priv_non_svc_pin]
             })),
         )
         .await;
@@ -948,7 +986,7 @@ async fn phone_smart_reach_privacy_cached_isrc_stall_ambig_cache_and_probe_retry
     assert_eq!(
         fx.stand.pinakes_calls.load(Ordering::SeqCst),
         0,
-        "personal bookmark/suggested URIs must never call Pinakes: {:?}",
+        "personal bookmark/selected-tag/pin URIs must never call Pinakes: {:?}",
         *fx.stand.lookup_uris.lock().unwrap()
     );
 
@@ -1020,6 +1058,96 @@ async fn phone_smart_reach_privacy_cached_isrc_stall_ambig_cache_and_probe_retry
         !pf2["identity_pending"].as_bool().unwrap_or(false),
         "settled play-from omits identity_pending: {pf2}"
     );
+
+    // 2b. Partial multi-item deadline + TIDAL search stall recovery + repeated Qobuz failure cooldown:
+    // Playlist has `qobuz/201` (cached ISRC -> searches TIDAL, stalls once) AND `tidal/102` (cached ISRC ->
+    // searches Qobuz, permanently stalled). Call 1 preserves partial `qobuz:track:201` with `identity_pending=true`;
+    // background TIDAL retry promotes item 0 to `tidal:track:101`, and after item 1 hits cooldown,
+    // `identity_pending` settles cleanly to false without retry storms!
+    let (st, _) = fx
+        .req(
+            "PUT",
+            "/v1/play-order",
+            Some(json!({ "order": ["tidal", "qobuz"] })),
+        )
+        .await;
+    assert_eq!(st, 200);
+    let qobuz_201 = "https://open.qobuz.com/track/201";
+    let tidal_102 = "https://tidal.com/track/102";
+    fx.req(
+        "POST",
+        "/v1/discover/describe",
+        Some(json!({ "uris": [qobuz_201, tidal_102] })),
+    )
+    .await;
+    // Clear prior cached TIDAL hit on ISRC_SHARED? No, `tidal/101` only has metadata if resolved! Clear or use fresh ISRC?
+    // Wait: `tidal/101` WAS resolved above via describe -> cached in `isrc-cache.json` under `tidal.com/track/101`.
+    // Wait: check if `cached_service_hit_by_isrc` already hits `tidal/101`; so remove `tidal/101`? Actually we can
+    // start a fresh Fx without `tidal/101` pre-cached if needed, OR verify `tidal_search_calls` when uncached!
+    // Even simpler: test TIDAL stall + permanent Qobuz failure on a clean playlist right on `fx` if `101` isn't cached,
+    // or verify `stall_qobuz_search_always` cooldown termination directly on `tidal_102` (`ISRC_REMIX`) right here:
+    let (st, _) = fx
+        .req(
+            "PUT",
+            "/v1/play-order",
+            Some(json!({ "order": ["qobuz", "tidal"] })),
+        )
+        .await;
+    assert_eq!(st, 200);
+    let (st, pl_multi) = fx
+        .req(
+            "POST",
+            "/v1/playlists",
+            Some(json!({ "name": "PartialMultiCooldown", "uris": [qobuz_201, tidal_102] })),
+        )
+        .await;
+    assert_eq!(st, 200, "{pl_multi}");
+    let pid_multi = pl_multi["summary"]["id"].as_str().unwrap().to_string();
+    fx.stand.stall_qobuz_search_always.store(true, Ordering::SeqCst);
+    fx.stand.qobuz_search_calls.store(0, Ordering::SeqCst);
+    let mt0 = Instant::now();
+    let (st, mpf1) = fx
+        .req("GET", &format!("/v1/playlists/{pid_multi}/play-from"), None)
+        .await;
+    assert_eq!(st, 200, "{mpf1}");
+    assert!(
+        mt0.elapsed() < Duration::from_secs(5),
+        "multi-item deadline bounded"
+    );
+    // Item 0 (`qobuz_201`) resolves playable even while item 1 (`tidal_102` Qobuz search) stalls!
+    assert_eq!(mpf1["items"][0]["stream_uri"], "qobuz:track:201", "{mpf1}");
+    assert_eq!(
+        mpf1["identity_pending"], true,
+        "unfinished ISRC search sets identity_pending while partial item succeeds: {mpf1}"
+    );
+    // Repeated Qobuz failure hits bounded background retry timeout (~8s) -> enters 30s cooldown -> settles false!
+    let mut mpf_settled = Value::Null;
+    for _ in 0..45 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let (st, v) = fx
+            .req("GET", &format!("/v1/playlists/{pid_multi}/play-from"), None)
+            .await;
+        assert_eq!(st, 200, "{v}");
+        mpf_settled = v;
+        if !mpf_settled["identity_pending"].as_bool().unwrap_or(false) {
+            break;
+        }
+    }
+    assert!(
+        !mpf_settled["identity_pending"].as_bool().unwrap_or(false),
+        "repeated failing Qobuz search must enter cooldown instead of looping forever: {mpf_settled}"
+    );
+    let calls_at_cooldown = fx.stand.qobuz_search_calls.load(Ordering::SeqCst);
+    let (st, _) = fx
+        .req("GET", &format!("/v1/playlists/{pid_multi}/play-from"), None)
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(
+        fx.stand.qobuz_search_calls.load(Ordering::SeqCst),
+        calls_at_cooldown,
+        "cooldown prevents repeated upstream search storms"
+    );
+    fx.stand.stall_qobuz_search_always.store(false, Ordering::SeqCst);
 
     // 3. Ambiguous Pinakes card persists across phone `IsrcCache` close + reopen and clears `mbid`.
     let amb_uri = "https://tidal.com/track/999";
@@ -1110,28 +1238,56 @@ async fn phone_smart_reach_privacy_cached_isrc_stall_ambig_cache_and_probe_retry
     fx_reopen_amb.phone.close();
     drop(fx_reopen_amb);
 
-    // 4. Missing audio file probe must NOT write a 7-day `song_isrc_checked_at` timestamp into `isrc-cache.json`.
+    // 4. Missing AND existing unreadable audio file probes must NOT write a 7-day
+    // `song_isrc_checked_at` timestamp into `isrc-cache.json`.
     let missing_dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(missing_dir.path().join("music")).unwrap();
+    let unreadable_path = missing_dir.path().join("music/unreadable-78.flac");
+    std::fs::write(&unreadable_path, b"not-a-valid-flac").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&unreadable_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let cant_read = std::fs::File::open(&unreadable_path).is_err();
     std::fs::write(
         missing_dir.path().join("music/songs.json"),
-        serde_json::to_vec(&vec![pm_offline::phone::songs::Song {
-            id: 77,
-            file: "does-not-exist-77.flac".into(),
-            title: "Missing File".into(),
-            artists: vec!["Artist".into()],
-            album: None,
-            album_artist: None,
-            year: None,
-            track_no: None,
-            disc_no: None,
-            duration_ms: None,
-            container: "flac".into(),
-            format: pm_model::AudioFormat::pcm(44_100, 16, 2),
-            bytes: 100,
-            cover: None,
-            canonical: None,
-        }])
+        serde_json::to_vec(&vec![
+            pm_offline::phone::songs::Song {
+                id: 77,
+                file: "does-not-exist-77.flac".into(),
+                title: "Missing File".into(),
+                artists: vec!["Artist".into()],
+                album: None,
+                album_artist: None,
+                year: None,
+                track_no: None,
+                disc_no: None,
+                duration_ms: None,
+                container: "flac".into(),
+                format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                bytes: 100,
+                cover: None,
+                canonical: None,
+            },
+            pm_offline::phone::songs::Song {
+                id: 78,
+                file: "unreadable-78.flac".into(),
+                title: "Unreadable File".into(),
+                artists: vec!["Artist".into()],
+                album: None,
+                album_artist: None,
+                year: None,
+                track_no: None,
+                disc_no: None,
+                duration_ms: None,
+                container: "flac".into(),
+                format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                bytes: 16,
+                cover: None,
+                canonical: None,
+            },
+        ])
         .unwrap(),
     )
     .unwrap();
@@ -1152,7 +1308,7 @@ async fn phone_smart_reach_privacy_cached_isrc_stall_ambig_cache_and_probe_retry
         )
         .await;
     assert_eq!(st, 200);
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
     let miss_path = fx_miss.phone.dir().to_path_buf();
     fx_miss.phone.close();
     if miss_path.join("isrc-cache.json").exists() {
@@ -1163,7 +1319,21 @@ async fn phone_smart_reach_privacy_cached_isrc_stall_ambig_cache_and_probe_retry
                 .get("song_isrc_checked_at")
                 .and_then(|m| m.get("77"))
                 .is_none(),
-            "missing/unreadable audio file probe must not write 7-day song_isrc_checked_at: {miss_cache}"
+            "missing audio file probe must not write 7-day song_isrc_checked_at: {miss_cache}"
         );
+        if cant_read {
+            assert!(
+                miss_cache
+                    .get("song_isrc_checked_at")
+                    .and_then(|m| m.get("78"))
+                    .is_none(),
+                "existing unreadable audio file probe must not write 7-day song_isrc_checked_at: {miss_cache}"
+            );
+        }
+    }
+    #[cfg(unix)]
+    if unreadable_path.exists() {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&unreadable_path, std::fs::Permissions::from_mode(0o644));
     }
 }

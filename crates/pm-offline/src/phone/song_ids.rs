@@ -388,622 +388,6 @@ async fn ask(
     more
 }
 
-#[cfg(test)]
-mod tests {
-    use super::super::suggested;
-    use super::*;
-    use axum::extract::{Path, State};
-    use axum::response::{IntoResponse, Response};
-    use axum::routing::{get, post};
-    use axum::{Json, Router};
-    use pm_pubky::config::DEFAULT_PINAKES_BASE;
-    use serde_json::{json, Value};
-    use std::sync::Mutex;
-
-    const REC: &str = "11111111-1111-4111-8111-111111111111";
-    const ART: &str = "22222222-2222-4222-8222-222222222222";
-    const LINK: &str = "https://tidal.com/track/42";
-
-    /// TIDAL, MusicBrainz and Pinakes in one stand-in, which notes what each was asked. Pinakes
-    /// doesn't list its catalogues, has no card for the recording and labels for the artist.
-    #[derive(Default)]
-    struct World {
-        tidal: Mutex<Vec<String>>,
-        musicbrainz: Mutex<Vec<String>>,
-        looked_up: Mutex<Vec<String>>,
-        resolved: Mutex<Vec<String>>,
-        /// MusicBrainz knows no ISRC
-        unknown: bool,
-        /// ... or three more recordings of it, and Pinakes has labels for the second
-        several: bool,
-        /// The phone, whose app leaves the screen at a resolve when `leaves` is set
-        phone: std::sync::OnceLock<std::sync::Weak<Phone>>,
-        leaves: std::sync::atomic::AtomicBool,
-        /// ... or leaves it and is back at once when `blinks` is set
-        blinks: std::sync::atomic::AtomicBool,
-        /// How often `/v1/info` was asked: once a pass
-        passes: std::sync::atomic::AtomicUsize,
-        /// Whether `data.json` had an ISRC when MusicBrainz was asked
-        saved_before: Mutex<Vec<bool>>,
-    }
-
-    impl World {
-        fn phone(&self) -> Arc<Phone> {
-            self.phone.get().unwrap().upgrade().unwrap()
-        }
-    }
-
-    impl World {
-        fn asked(&self) -> (usize, usize, usize) {
-            let links = self.looked_up.lock().unwrap();
-            (
-                self.tidal.lock().unwrap().len(),
-                self.musicbrainz.lock().unwrap().len(),
-                links.iter().filter(|u| u.contains(REC)).count(),
-            )
-        }
-    }
-
-    async fn track(State(w): State<Arc<World>>, Path(id): Path<String>) -> Json<Value> {
-        let isrc = match id.as_str() {
-            "42" => "NL-ABC-12-34567".to_string(),
-            id => format!("NLABC12{id:0>5}"),
-        };
-        w.tidal.lock().unwrap().push(id);
-        // (the title is another artist's: nothing goes by it)
-        Json(json!({ "id": 42, "title": "Bohemian Rhapsody", "isrc": isrc }))
-    }
-
-    async fn isrc(State(w): State<Arc<World>>, Path(isrc): Path<String>) -> Response {
-        w.musicbrainz.lock().unwrap().push(isrc);
-        let saved = data::load(&w.phone()).unwrap();
-        let saved = !saved.suggested_song_isrc.is_empty() || !saved.suggested_isrc_ids.is_empty();
-        w.saved_before.lock().unwrap().push(saved);
-        if w.unknown {
-            return StatusCode::NOT_FOUND.into_response();
-        }
-        let artist = json!({ "name": "Dr. X", "artist": { "id": ART, "name": "Dr. X" } });
-        let mut ids = vec![REC.to_string()];
-        if w.several {
-            ids.extend((2..=4).map(|n| REC.replace("11111111-", &format!("1111111{n}-"))));
-        }
-        let recording = |id| json!({ "id": id, "artist-credit": [artist] });
-        Json(json!({ "recordings": ids.iter().map(recording).collect::<Vec<_>>() })).into_response()
-    }
-
-    async fn lookup(State(w): State<Arc<World>>, Json(body): Json<Value>) -> Json<Vec<Value>> {
-        let uris: Vec<String> = serde_json::from_value(body["uris"].clone()).unwrap();
-        w.looked_up.lock().unwrap().extend(uris.iter().cloned());
-        let known = pm_pubky::pinakes::WELL_KNOWN_LABELLED;
-        let second = |u: &str| u.contains("11111112-");
-        let labelled = |u: &String| u.contains(ART) || second(u) || known.contains(&u.as_str());
-        let card = |u: String| {
-            let labels: &[&str] = if second(&u) {
-                &["acid"]
-            } else {
-                &["hard-techno", "dr-x", "gabber"]
-            };
-            json!({ "id": "c", "uri": u, "status": "ok", "labels": labels })
-        };
-        Json(uris.into_iter().filter(labelled).map(card).collect())
-    }
-
-    async fn resolve(State(w): State<Arc<World>>, Json(body): Json<Value>) -> StatusCode {
-        let uri = body["uri"].as_str().unwrap().to_string();
-        w.resolved.lock().unwrap().push(uri);
-        if w.leaves.load(std::sync::atomic::Ordering::SeqCst) {
-            w.phone().set_on_screen(false);
-        }
-        if w.blinks.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            let p = w.phone();
-            p.set_on_screen(false);
-            assert!(suggested::halted(&p));
-            p.set_on_screen(true);
-        }
-        StatusCode::NOT_FOUND
-    }
-
-    async fn info(State(w): State<Arc<World>>) -> Json<Value> {
-        w.passes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        Json(json!({ "version": "0.2.0" }))
-    }
-
-    async fn phone(world: Arc<World>, dir: &tempfile::TempDir) -> Arc<Phone> {
-        let app = Router::new()
-            .route("/v1/tracks/{id}", get(track))
-            .route("/isrc/{isrc}", get(isrc))
-            .route("/v1/info", get(info))
-            .route("/v1/resources/lookup", post(lookup))
-            .route("/v1/resolve", post(resolve))
-            .with_state(world.clone());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        let p = Phone::open(super::super::Config {
-            dir: dir.path().to_path_buf(),
-            cache: dir.path().join("streams"),
-            version: "test".into(),
-            pubky: None,
-            tidal: super::super::TidalConf {
-                v1_base: format!("{base}/v1"),
-                ..Default::default()
-            },
-        })
-        .unwrap();
-        world.phone.set(Arc::downgrade(&p)).unwrap();
-        p.set_pinakes_base(&base);
-        p.set_musicbrainz_base(&base);
-        let session = pm_sources::tidal::full::Session {
-            access_token: "t".into(),
-            expires_at: pm_sources::now_unix() + 3600,
-            country: "CH".into(),
-            user_id: Some("42".into()),
-            ..Default::default()
-        };
-        let signed_in = pm_sources::tidal::full::ModeState {
-            enabled: true,
-            session: Some(session),
-            ..Default::default()
-        };
-        let state = serde_json::to_string(&signed_in).unwrap();
-        p.store()
-            .put(pm_sources::tidal::full::STATE_KEY, Some(&state))
-            .unwrap();
-        data::change(&p, |l| {
-            suggested::record_wanted_in_local(l, "https://tidal.com/browse/track/42", "track");
-        })
-        .unwrap();
-        p
-    }
-
-    #[tokio::test]
-    async fn a_qobuz_songs_isrc_comes_from_qobuz() {
-        use pm_sources::qobuz;
-        let _one_at_a_time = qobuz::API_TEST_LOCK.lock().await;
-        let world: Arc<World> = Default::default();
-        let dir = tempfile::tempdir().unwrap();
-        let p = phone(world.clone(), &dir).await;
-        let track = || async { Json(json!({ "id": 7, "title": "X", "isrc": "NLABC1234567" })) };
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let app = Router::new().route("/track/get", get(track));
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-        qobuz::set_api_base(&base);
-        let app = json!({ "id": "app1", "secret": "s", "from": "test" }).to_string();
-        let session = json!({ "token": "t", "user_id": "9" });
-        let state = json!({ "enabled": true, "quality": "cd", "session": session }).to_string();
-        p.store().put(qobuz::APP_KEY, Some(&app)).unwrap();
-        p.store().put(qobuz::STATE_KEY, Some(&state)).unwrap();
-        let link = "https://open.qobuz.com/track/7";
-        data::change(&p, |l| {
-            l.suggested_wanted.clear();
-            suggested::record_wanted_in_local(l, link, "track");
-        })
-        .unwrap();
-        suggested::pass(&p).await;
-        let l = data::load(&p).unwrap();
-        assert_eq!(ids_of(&l, link).unwrap().artists, [ART]);
-        assert!(!suggested::tags_for_sources(&l, &[("song", link)]).is_empty());
-        assert_eq!(world.asked(), (0, 1, 1));
-    }
-
-    fn labels(p: &Phone) -> Vec<(String, String)> {
-        let l = data::load(p).unwrap();
-        suggested::tags_for_sources(&l, &[("song", LINK)])
-            .into_iter()
-            .map(|t| (t.from, t.label))
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn a_tidal_song_gets_its_artists_labels_through_its_isrc() {
-        let world: Arc<World> = Default::default();
-        let dir = tempfile::tempdir().unwrap();
-        let p = phone(world.clone(), &dir).await;
-        suggested::pass(&p).await;
-        let from_artist = |l: &str| ("artist".to_string(), l.to_string());
-        assert_eq!(labels(&p), [from_artist("hard-techno"), from_artist("gabber")]);
-        assert_eq!(*world.tidal.lock().unwrap(), ["42"]);
-        assert_eq!(*world.musicbrainz.lock().unwrap(), ["NLABC1234567"]);
-
-        // One song, not one more for its recording, and nothing is asked twice
-        let l = data::load(&p).unwrap();
-        let songs = suggested::merged_songs(&p, &l);
-        assert_eq!(songs.len(), 1);
-        assert!(songs[0].has_ok_suggested && songs[0].keys.contains(&format!("mb:{REC}")));
-        let asked = world.asked();
-        suggested::pass(&p).await;
-        assert_eq!((asked, world.asked()), ((1, 1, 1), (1, 1, 1)));
-        // A suggestion is no tag of the person's, and nothing waits to be written for it
-        assert!(l.tags.is_empty() && l.pending.is_empty());
-        // It has what it needs: its link isn't resolved too, and it isn't waiting
-        assert!(world.resolved.lock().unwrap().is_empty());
-        let status = suggested::status(State(p.clone())).await.into_body();
-        let status = axum::body::to_bytes(status, usize::MAX).await.unwrap();
-        let status: Value = serde_json::from_slice(&status).unwrap();
-        assert_eq!((&status["with_tags"], &status["waiting"]), (&json!(1), &json!(0)));
-    }
-
-    #[tokio::test]
-    async fn an_isrcs_second_recording_gives_its_labels_too() {
-        let world = Arc::new(World {
-            several: true,
-            ..Default::default()
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let p = phone(world, &dir).await;
-        suggested::pass(&p).await;
-        let l = data::load(&p).unwrap();
-        assert_eq!(ids_of(&l, LINK).unwrap().recordings.len(), MAX_RECORDINGS);
-        assert_eq!(ids_of(&l, LINK).unwrap().artists, [ART]);
-        let got = labels(&p);
-        assert_eq!(got[0], ("song".to_string(), "acid".to_string()), "{got:?}");
-        assert_eq!(suggested::merged_songs(&p, &l).len(), 1);
-    }
-
-    #[tokio::test]
-    async fn what_a_pass_learns_is_saved_once() {
-        let world: Arc<World> = Default::default();
-        let dir = tempfile::tempdir().unwrap();
-        let p = phone(world.clone(), &dir).await;
-        data::change(&p, |l| {
-            l.bookmarks.insert("https://tidal.com/track/7".into(), 1);
-            l.bookmarks.insert("https://tidal.com/track/8".into(), 1);
-        })
-        .unwrap();
-        suggested::pass(&p).await;
-        assert_eq!(*world.saved_before.lock().unwrap(), [false; 3]);
-        assert_eq!(data::load(&p).unwrap().suggested_isrc_ids.len(), 3);
-    }
-
-    #[tokio::test]
-    async fn slow_resolves_are_few_and_wait_for_the_screen() {
-        use std::sync::atomic::Ordering::SeqCst;
-        let world: Arc<World> = Default::default();
-        let dir = tempfile::tempdir().unwrap();
-        let p = phone(world.clone(), &dir).await;
-        data::change(&p, |l| {
-            for n in 1..=60 {
-                l.bookmarks.insert(format!("https://tidal.com/album/{n}"), n);
-            }
-        })
-        .unwrap();
-        let resolved = || world.resolved.lock().unwrap().len();
-
-        // The app leaves the screen: nothing more is asked, also not for a song played meanwhile
-        world.leaves.store(true, SeqCst);
-        suggested::pass(&p).await;
-        assert_eq!(resolved(), 1);
-        let looked_up = world.looked_up.lock().unwrap().len();
-        suggested::mark_wanted(&p, "https://tidal.com/track/9", "track");
-        suggested::pass(&p).await;
-        let now = world.looked_up.lock().unwrap().len();
-        assert_eq!((resolved(), now), (1, looked_up));
-
-        // Back on it: the rest goes on by itself, up to the few of one start of the app
-        world.leaves.store(false, SeqCst);
-        p.set_on_screen(true);
-        for _ in 0..500 {
-            if resolved() == 12 && !p.suggested_busy.load(SeqCst) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(world.looked_up.lock().unwrap().len() > looked_up);
-        suggested::pass(&p).await;
-        assert_eq!(resolved(), 12);
-
-        // The app started again, twice: the day has its own few
-        for _ in 0..2 {
-            p.suggested_resolves.store(0, SeqCst);
-            suggested::pass(&p).await;
-            suggested::pass(&p).await;
-            assert_eq!(resolved(), 24);
-        }
-        data::change(&p, |l| l.suggested_day_window -= 86_400).unwrap();
-        suggested::pass(&p).await;
-        assert_eq!(resolved(), 36);
-    }
-
-    /// The app is back while the pass that saw it away still runs: that pass goes round once more.
-    #[tokio::test]
-    async fn back_on_the_screen_while_a_pass_stops_goes_on() {
-        use std::sync::atomic::Ordering::SeqCst;
-        let world: Arc<World> = Default::default();
-        let dir = tempfile::tempdir().unwrap();
-        let p = phone(world.clone(), &dir).await;
-        data::change(&p, |l| {
-            l.bookmarks.insert("https://tidal.com/album/1".into(), 1);
-        })
-        .unwrap();
-        world.blinks.store(true, SeqCst);
-        suggested::spawn_if_idle(&p);
-        for _ in 0..500 {
-            if world.passes.load(SeqCst) == 2 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(!world.blinks.load(SeqCst), "the app left and came back");
-        assert_eq!(world.passes.load(SeqCst), 2);
-    }
-
-    fn recording_no(n: usize) -> String {
-        format!("11111111-1111-4111-8111-{n:012}")
-    }
-
-    /// Bookmarked TIDAL songs 1, 2, …, each with an ISRC of its own that names these recordings, and
-    /// the labels Pinakes has for those (recordings 1 to 4).
-    async fn songs_naming(dir: &tempfile::TempDir, named: &[&[usize]]) -> Arc<Phone> {
-        let p = phone(Default::default(), dir).await;
-        data::change(&p, |l| {
-            l.suggested_wanted.clear();
-            for (n, recordings) in (1..).zip(named) {
-                let (link, isrc) = (format!("https://tidal.com/track/{n}"), format!("NLABC12{n:05}"));
-                l.bookmarks.insert(link.clone(), 1);
-                let row = SongIsrc {
-                    isrc: Some(isrc.clone()),
-                    next_retry_at: 0,
-                };
-                l.suggested_song_isrc.insert(link, row);
-                let ids = IsrcIds {
-                    recordings: recordings.iter().map(|r| recording_no(*r)).collect(),
-                    ..Default::default()
-                };
-                l.suggested_isrc_ids.insert(isrc, ids);
-            }
-            for (n, label) in (1..).zip(["acid", "dub", "house", "techno"]) {
-                if !named.iter().any(|r| r.contains(&n)) {
-                    continue;
-                }
-                let uri = recording_uri(&recording_no(n));
-                let row = data::StoredSuggested {
-                    uri: uri.clone(),
-                    kind: "track".into(),
-                    labels: vec![label.into()],
-                    status: "ok".into(),
-                    ..Default::default()
-                };
-                l.suggested_cache.insert(uri, row);
-            }
-        })
-        .unwrap();
-        p
-    }
-
-    fn tag(l: &mut data::Local, uri: &str, label: &str) {
-        let tag = data::StoredTag {
-            uri: uri.into(),
-            label: label.into(),
-            created_at: 1,
-            synced: false,
-            path: None,
-        };
-        l.tags.insert(label.into(), tag);
-    }
-
-    /// Each song's link, with the person's tags and the suggested ones.
-    fn rows(p: &Phone) -> Vec<(String, Vec<String>, Vec<String>)> {
-        let sorted = |mut v: Vec<String>| {
-            v.sort();
-            v
-        };
-        let songs = suggested::merged_songs(p, &data::load(p).unwrap());
-        let mut rows: Vec<_> = songs
-            .into_iter()
-            .map(|s| {
-                let own = sorted(s.user_tags.into_iter().collect());
-                (s.primary_uri, own, sorted(s.suggested_tags))
-            })
-            .collect();
-        rows.sort();
-        rows
-    }
-
-    /// MusicBrainz has such ISRCs (AEA2M2298352 to -54, shifted by one along an album): each names two
-    /// recordings and shares one with the next. They are three songs.
-    #[tokio::test]
-    async fn isrcs_that_share_a_recording_stay_songs_of_their_own() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = songs_naming(&dir, &[&[1, 2], &[2, 3], &[3, 4]]).await;
-        data::change(&p, |l| tag(l, "https://tidal.com/track/1", "mine")).unwrap();
-        let row = |n: usize, own: &[&str], suggested: &[&str]| {
-            let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-            (
-                format!("https://tidal.com/track/{n}"),
-                strings(own),
-                strings(suggested),
-            )
-        };
-        let want = [
-            row(1, &["mine"], &["acid", "dub"]),
-            row(2, &[], &["dub", "house"]),
-            row(3, &[], &["house", "techno"]),
-        ];
-        assert_eq!(rows(&p), want);
-    }
-
-    #[tokio::test]
-    async fn isrcs_that_name_the_same_one_recording_are_one_song() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = songs_naming(&dir, &[&[1], &[1], &[1, 2]]).await;
-        assert_eq!(rows(&p).len(), 2);
-    }
-
-    /// Pinakes's own cards name recordings and ISRCs too: those of an ISRC with several recordings
-    /// join nothing either.
-    #[tokio::test]
-    async fn a_cards_ids_dont_join_songs_whose_isrc_names_several_recordings() {
-        let dir = tempfile::tempdir().unwrap();
-        // (no recording in common: only the cards could join these)
-        let p = songs_naming(&dir, &[&[1, 2], &[3, 4]]).await;
-        let recording = recording_uri(&recording_no(9));
-        data::change(&p, |l| {
-            let card = |uri: &str| data::StoredSuggested {
-                uri: uri.into(),
-                kind: "track".into(),
-                mbid: Some(recording_no(9)),
-                isrcs: vec!["NLABC1200001".into(), "NLABC1200002".into()],
-                status: "none".into(),
-                ..Default::default()
-            };
-            for uri in [
-                "https://tidal.com/track/1",
-                "https://tidal.com/track/2",
-                &recording,
-            ] {
-                l.suggested_cache.insert(uri.into(), card(uri));
-            }
-            tag(l, &recording, "mine");
-        })
-        .unwrap();
-        let own: Vec<_> = rows(&p).into_iter().map(|(uri, own, _)| (uri, own)).collect();
-        let want = [
-            (recording.clone(), vec!["mine".to_string()]),
-            ("https://tidal.com/track/1".to_string(), vec![]),
-            ("https://tidal.com/track/2".to_string(), vec![]),
-        ];
-        assert_eq!(own, want);
-    }
-
-    #[tokio::test]
-    async fn a_song_no_longer_looked_after_leaves_no_song_behind() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = phone(Default::default(), &dir).await;
-        let recording = |n: usize| format!("11111111-1111-4111-8111-{n:012}");
-        data::change(&p, |l| {
-            l.suggested_wanted.clear();
-            for n in 0..=MAX_SONGS {
-                let link = format!("https://tidal.com/track/{}", 1_000 + n);
-                let isrc = format!("NLABC12{n:05}");
-                l.bookmarks.insert(link.clone(), 1_000_000 * n as i64);
-                let row = SongIsrc {
-                    isrc: Some(isrc.clone()),
-                    next_retry_at: 0,
-                };
-                l.suggested_song_isrc.insert(link, row);
-                let ids = IsrcIds {
-                    recordings: vec![recording(n)],
-                    ..Default::default()
-                };
-                l.suggested_isrc_ids.insert(isrc, ids);
-                let uri = recording_uri(&recording(n));
-                let row = data::StoredSuggested {
-                    uri: uri.clone(),
-                    kind: "track".into(),
-                    status: "ok".into(),
-                    ..Default::default()
-                };
-                l.suggested_cache.insert(uri, row);
-            }
-        })
-        .unwrap();
-        assert!(keep(&p, data::load(&p).unwrap()));
-        let l = data::load(&p).unwrap();
-        assert_eq!(l.suggested_isrc_ids.len(), MAX_SONGS);
-        assert!(!l.suggested_cache.contains_key(&recording_uri(&recording(0))));
-        assert_eq!(l.suggested_cache.len(), MAX_SONGS);
-        // (its bookmark is still a song: 501 of them, not 502)
-        assert_eq!(suggested::merged_songs(&p, &l).len(), MAX_SONGS + 1);
-    }
-
-    #[tokio::test]
-    async fn a_song_musicbrainz_doesnt_know_has_no_labels_and_is_asked_again_later() {
-        let world = Arc::new(World {
-            unknown: true,
-            ..Default::default()
-        });
-        let dir = tempfile::tempdir().unwrap();
-        let p = phone(world.clone(), &dir).await;
-        for _ in 0..3 {
-            suggested::pass(&p).await;
-        }
-        assert!(labels(&p).is_empty());
-        assert_eq!(world.asked(), (1, 1, 0));
-        assert_eq!(*world.resolved.lock().unwrap(), [LINK], "the second way, once");
-        // Weeks later: MusicBrainz again, TIDAL not (an ISRC doesn't change)
-        data::change(&p, |l| {
-            for ids in l.suggested_isrc_ids.values_mut() {
-                assert!(ids.next_retry_at > suggested::now_unix() + 86_400);
-                ids.next_retry_at = 0;
-            }
-        })
-        .unwrap();
-        suggested::pass(&p).await;
-        assert_eq!(world.asked(), (1, 2, 0));
-    }
-
-    #[tokio::test]
-    async fn the_phone_starts_with_the_one_default_and_leaves_a_former_one() {
-        let at = |saved: Option<&'static str>| {
-            let dir = tempfile::tempdir().unwrap();
-            let data = json!({ "suggested_pinakes_base": saved });
-            std::fs::write(dir.path().join("data.json"), data.to_string()).unwrap();
-            let p = Phone::open(super::super::Config {
-                dir: dir.path().to_path_buf(),
-                cache: dir.path().join("streams"),
-                version: "test".into(),
-                pubky: None,
-                tidal: Default::default(),
-            })
-            .unwrap();
-            let used = suggested::effective_pinakes_base(&p, &data::load(&p).unwrap());
-            assert_eq!(p.pinakes_snapshot().1, used);
-            used
-        };
-        assert_eq!(at(None), DEFAULT_PINAKES_BASE);
-        assert_eq!(at(Some("https://pinakes.pubky.org")), DEFAULT_PINAKES_BASE);
-        assert_eq!(
-            at(Some("https://pinakes.example.org/")),
-            "https://pinakes.example.org"
-        );
-        assert_eq!(data::pubky_config().pinakes_base, DEFAULT_PINAKES_BASE);
-    }
-
-    #[tokio::test]
-    async fn a_changed_default_drops_the_old_labels_and_its_wait() {
-        let world: Arc<World> = Default::default();
-        let dir = tempfile::tempdir().unwrap();
-        let p = phone(world, &dir).await;
-        data::change(&p, |l| {
-            l.suggested_source_sig = Some("https://old.example|cat:0".into());
-            l.suggested_cooldown_until = suggested::now_unix() + 9_000;
-            let old = data::StoredSuggested {
-                uri: LINK.into(),
-                kind: "track".into(),
-                labels: vec!["from-before".into()],
-                status: "ok".into(),
-                next_retry_at: i64::MAX,
-                ..Default::default()
-            };
-            l.suggested_cache.insert(LINK.into(), old);
-            l.bookmarks.insert(LINK.into(), 1);
-        })
-        .unwrap();
-        suggested::pass(&p).await;
-        let found: Vec<String> = labels(&p).into_iter().map(|(_, l)| l).collect();
-        assert_eq!(found, ["hard-techno", "gabber"]);
-        assert!(data::load(&p).unwrap().bookmarks.contains_key(LINK));
-    }
-
-    #[tokio::test]
-    async fn free_sources_and_switched_off_services_do_not_trigger_isrc_lookups() {
-        assert!(song_of("https://www.jamendo.com/track/1369762").is_none());
-        assert!(song_of("https://audius.co/techwipe/ambient-piano-interlude-353852").is_none());
-        assert!(song_of("https://archive.org/download/fixture-set/one.flac").is_none());
-
-        let world: Arc<World> = Default::default();
-        let dir = tempfile::tempdir().unwrap();
-        let p = phone(world.clone(), &dir).await;
-        assert!(answers(&p, LINK));
-        p.set_source_enabled("tidal", false).unwrap();
-        assert!(!answers(&p, LINK));
-        assert!(ask_service(&p, "tidal", "42").await.is_err());
-        assert_eq!(world.asked().0, 0);
-        assert!(matches!(ask_service(&p, "jamendo", "1369762").await, Ok(None)));
-    }
-}
-
 // ---- Persistent per-link ISRC & unambiguous recording cache (phone/<pubky>/isrc-cache.json) ----
 
 const ISRC_CACHE_FILE: &str = "isrc-cache.json";
@@ -2022,4 +1406,620 @@ pub(crate) fn schedule_links(p: &Arc<Phone>, uris: Vec<String>, allow_pinakes_lo
     });
 
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::suggested;
+    use super::*;
+    use axum::extract::{Path, State};
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use pm_pubky::config::DEFAULT_PINAKES_BASE;
+    use serde_json::{json, Value};
+    use std::sync::Mutex;
+
+    const REC: &str = "11111111-1111-4111-8111-111111111111";
+    const ART: &str = "22222222-2222-4222-8222-222222222222";
+    const LINK: &str = "https://tidal.com/track/42";
+
+    /// TIDAL, MusicBrainz and Pinakes in one stand-in, which notes what each was asked. Pinakes
+    /// doesn't list its catalogues, has no card for the recording and labels for the artist.
+    #[derive(Default)]
+    struct World {
+        tidal: Mutex<Vec<String>>,
+        musicbrainz: Mutex<Vec<String>>,
+        looked_up: Mutex<Vec<String>>,
+        resolved: Mutex<Vec<String>>,
+        /// MusicBrainz knows no ISRC
+        unknown: bool,
+        /// ... or three more recordings of it, and Pinakes has labels for the second
+        several: bool,
+        /// The phone, whose app leaves the screen at a resolve when `leaves` is set
+        phone: std::sync::OnceLock<std::sync::Weak<Phone>>,
+        leaves: std::sync::atomic::AtomicBool,
+        /// ... or leaves it and is back at once when `blinks` is set
+        blinks: std::sync::atomic::AtomicBool,
+        /// How often `/v1/info` was asked: once a pass
+        passes: std::sync::atomic::AtomicUsize,
+        /// Whether `data.json` had an ISRC when MusicBrainz was asked
+        saved_before: Mutex<Vec<bool>>,
+    }
+
+    impl World {
+        fn phone(&self) -> Arc<Phone> {
+            self.phone.get().unwrap().upgrade().unwrap()
+        }
+    }
+
+    impl World {
+        fn asked(&self) -> (usize, usize, usize) {
+            let links = self.looked_up.lock().unwrap();
+            (
+                self.tidal.lock().unwrap().len(),
+                self.musicbrainz.lock().unwrap().len(),
+                links.iter().filter(|u| u.contains(REC)).count(),
+            )
+        }
+    }
+
+    async fn track(State(w): State<Arc<World>>, Path(id): Path<String>) -> Json<Value> {
+        let isrc = match id.as_str() {
+            "42" => "NL-ABC-12-34567".to_string(),
+            id => format!("NLABC12{id:0>5}"),
+        };
+        w.tidal.lock().unwrap().push(id);
+        // (the title is another artist's: nothing goes by it)
+        Json(json!({ "id": 42, "title": "Bohemian Rhapsody", "isrc": isrc }))
+    }
+
+    async fn isrc(State(w): State<Arc<World>>, Path(isrc): Path<String>) -> Response {
+        w.musicbrainz.lock().unwrap().push(isrc);
+        let saved = data::load(&w.phone()).unwrap();
+        let saved = !saved.suggested_song_isrc.is_empty() || !saved.suggested_isrc_ids.is_empty();
+        w.saved_before.lock().unwrap().push(saved);
+        if w.unknown {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let artist = json!({ "name": "Dr. X", "artist": { "id": ART, "name": "Dr. X" } });
+        let mut ids = vec![REC.to_string()];
+        if w.several {
+            ids.extend((2..=4).map(|n| REC.replace("11111111-", &format!("1111111{n}-"))));
+        }
+        let recording = |id| json!({ "id": id, "artist-credit": [artist] });
+        Json(json!({ "recordings": ids.iter().map(recording).collect::<Vec<_>>() })).into_response()
+    }
+
+    async fn lookup(State(w): State<Arc<World>>, Json(body): Json<Value>) -> Json<Vec<Value>> {
+        let uris: Vec<String> = serde_json::from_value(body["uris"].clone()).unwrap();
+        w.looked_up.lock().unwrap().extend(uris.iter().cloned());
+        let known = pm_pubky::pinakes::WELL_KNOWN_LABELLED;
+        let second = |u: &str| u.contains("11111112-");
+        let labelled = |u: &String| u.contains(ART) || second(u) || known.contains(&u.as_str());
+        let card = |u: String| {
+            let labels: &[&str] = if second(&u) {
+                &["acid"]
+            } else {
+                &["hard-techno", "dr-x", "gabber"]
+            };
+            json!({ "id": "c", "uri": u, "status": "ok", "labels": labels })
+        };
+        Json(uris.into_iter().filter(labelled).map(card).collect())
+    }
+
+    async fn resolve(State(w): State<Arc<World>>, Json(body): Json<Value>) -> StatusCode {
+        let uri = body["uri"].as_str().unwrap().to_string();
+        w.resolved.lock().unwrap().push(uri);
+        if w.leaves.load(std::sync::atomic::Ordering::SeqCst) {
+            w.phone().set_on_screen(false);
+        }
+        if w.blinks.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let p = w.phone();
+            p.set_on_screen(false);
+            assert!(suggested::halted(&p));
+            p.set_on_screen(true);
+        }
+        StatusCode::NOT_FOUND
+    }
+
+    async fn info(State(w): State<Arc<World>>) -> Json<Value> {
+        w.passes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Json(json!({ "version": "0.2.0" }))
+    }
+
+    async fn phone(world: Arc<World>, dir: &tempfile::TempDir) -> Arc<Phone> {
+        let app = Router::new()
+            .route("/v1/tracks/{id}", get(track))
+            .route("/isrc/{isrc}", get(isrc))
+            .route("/v1/info", get(info))
+            .route("/v1/resources/lookup", post(lookup))
+            .route("/v1/resolve", post(resolve))
+            .with_state(world.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let p = Phone::open(super::super::Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "test".into(),
+            pubky: None,
+            tidal: super::super::TidalConf {
+                v1_base: format!("{base}/v1"),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+        world.phone.set(Arc::downgrade(&p)).unwrap();
+        p.set_pinakes_base(&base);
+        p.set_musicbrainz_base(&base);
+        let session = pm_sources::tidal::full::Session {
+            access_token: "t".into(),
+            expires_at: pm_sources::now_unix() + 3600,
+            country: "CH".into(),
+            user_id: Some("42".into()),
+            ..Default::default()
+        };
+        let signed_in = pm_sources::tidal::full::ModeState {
+            enabled: true,
+            session: Some(session),
+            ..Default::default()
+        };
+        let state = serde_json::to_string(&signed_in).unwrap();
+        p.store()
+            .put(pm_sources::tidal::full::STATE_KEY, Some(&state))
+            .unwrap();
+        data::change(&p, |l| {
+            suggested::record_wanted_in_local(l, "https://tidal.com/browse/track/42", "track");
+        })
+        .unwrap();
+        p
+    }
+
+    #[tokio::test]
+    async fn a_qobuz_songs_isrc_comes_from_qobuz() {
+        use pm_sources::qobuz;
+        let _one_at_a_time = qobuz::API_TEST_LOCK.lock().await;
+        let world: Arc<World> = Default::default();
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(world.clone(), &dir).await;
+        let track = || async { Json(json!({ "id": 7, "title": "X", "isrc": "NLABC1234567" })) };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new().route("/track/get", get(track));
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        qobuz::set_api_base(&base);
+        let app = json!({ "id": "app1", "secret": "s", "from": "test" }).to_string();
+        let session = json!({ "token": "t", "user_id": "9" });
+        let state = json!({ "enabled": true, "quality": "cd", "session": session }).to_string();
+        p.store().put(qobuz::APP_KEY, Some(&app)).unwrap();
+        p.store().put(qobuz::STATE_KEY, Some(&state)).unwrap();
+        let link = "https://open.qobuz.com/track/7";
+        data::change(&p, |l| {
+            l.suggested_wanted.clear();
+            suggested::record_wanted_in_local(l, link, "track");
+        })
+        .unwrap();
+        suggested::pass(&p).await;
+        let l = data::load(&p).unwrap();
+        assert_eq!(ids_of(&l, link).unwrap().artists, [ART]);
+        assert!(!suggested::tags_for_sources(&l, &[("song", link)]).is_empty());
+        assert_eq!(world.asked(), (0, 1, 1));
+    }
+
+    fn labels(p: &Phone) -> Vec<(String, String)> {
+        let l = data::load(p).unwrap();
+        suggested::tags_for_sources(&l, &[("song", LINK)])
+            .into_iter()
+            .map(|t| (t.from, t.label))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_tidal_song_gets_its_artists_labels_through_its_isrc() {
+        let world: Arc<World> = Default::default();
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(world.clone(), &dir).await;
+        suggested::pass(&p).await;
+        let from_artist = |l: &str| ("artist".to_string(), l.to_string());
+        assert_eq!(labels(&p), [from_artist("hard-techno"), from_artist("gabber")]);
+        assert_eq!(*world.tidal.lock().unwrap(), ["42"]);
+        assert_eq!(*world.musicbrainz.lock().unwrap(), ["NLABC1234567"]);
+
+        // One song, not one more for its recording, and nothing is asked twice
+        let l = data::load(&p).unwrap();
+        let songs = suggested::merged_songs(&p, &l);
+        assert_eq!(songs.len(), 1);
+        assert!(songs[0].has_ok_suggested && songs[0].keys.contains(&format!("mb:{REC}")));
+        let asked = world.asked();
+        suggested::pass(&p).await;
+        assert_eq!((asked, world.asked()), ((1, 1, 1), (1, 1, 1)));
+        // A suggestion is no tag of the person's, and nothing waits to be written for it
+        assert!(l.tags.is_empty() && l.pending.is_empty());
+        // It has what it needs: its link isn't resolved too, and it isn't waiting
+        assert!(world.resolved.lock().unwrap().is_empty());
+        let status = suggested::status(State(p.clone())).await.into_body();
+        let status = axum::body::to_bytes(status, usize::MAX).await.unwrap();
+        let status: Value = serde_json::from_slice(&status).unwrap();
+        assert_eq!((&status["with_tags"], &status["waiting"]), (&json!(1), &json!(0)));
+    }
+
+    #[tokio::test]
+    async fn an_isrcs_second_recording_gives_its_labels_too() {
+        let world = Arc::new(World {
+            several: true,
+            ..Default::default()
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(world, &dir).await;
+        suggested::pass(&p).await;
+        let l = data::load(&p).unwrap();
+        assert_eq!(ids_of(&l, LINK).unwrap().recordings.len(), MAX_RECORDINGS);
+        assert_eq!(ids_of(&l, LINK).unwrap().artists, [ART]);
+        let got = labels(&p);
+        assert_eq!(got[0], ("song".to_string(), "acid".to_string()), "{got:?}");
+        assert_eq!(suggested::merged_songs(&p, &l).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn what_a_pass_learns_is_saved_once() {
+        let world: Arc<World> = Default::default();
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(world.clone(), &dir).await;
+        data::change(&p, |l| {
+            l.bookmarks.insert("https://tidal.com/track/7".into(), 1);
+            l.bookmarks.insert("https://tidal.com/track/8".into(), 1);
+        })
+        .unwrap();
+        suggested::pass(&p).await;
+        assert_eq!(*world.saved_before.lock().unwrap(), [false; 3]);
+        assert_eq!(data::load(&p).unwrap().suggested_isrc_ids.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn slow_resolves_are_few_and_wait_for_the_screen() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let world: Arc<World> = Default::default();
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(world.clone(), &dir).await;
+        data::change(&p, |l| {
+            for n in 1..=60 {
+                l.bookmarks.insert(format!("https://tidal.com/album/{n}"), n);
+            }
+        })
+        .unwrap();
+        let resolved = || world.resolved.lock().unwrap().len();
+
+        // The app leaves the screen: nothing more is asked, also not for a song played meanwhile
+        world.leaves.store(true, SeqCst);
+        suggested::pass(&p).await;
+        assert_eq!(resolved(), 1);
+        let looked_up = world.looked_up.lock().unwrap().len();
+        suggested::mark_wanted(&p, "https://tidal.com/track/9", "track");
+        suggested::pass(&p).await;
+        let now = world.looked_up.lock().unwrap().len();
+        assert_eq!((resolved(), now), (1, looked_up));
+
+        // Back on it: the rest goes on by itself, up to the few of one start of the app
+        world.leaves.store(false, SeqCst);
+        p.set_on_screen(true);
+        for _ in 0..500 {
+            if resolved() == 12 && !p.suggested_busy.load(SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(world.looked_up.lock().unwrap().len() > looked_up);
+        suggested::pass(&p).await;
+        assert_eq!(resolved(), 12);
+
+        // The app started again, twice: the day has its own few
+        for _ in 0..2 {
+            p.suggested_resolves.store(0, SeqCst);
+            suggested::pass(&p).await;
+            suggested::pass(&p).await;
+            assert_eq!(resolved(), 24);
+        }
+        data::change(&p, |l| l.suggested_day_window -= 86_400).unwrap();
+        suggested::pass(&p).await;
+        assert_eq!(resolved(), 36);
+    }
+
+    /// The app is back while the pass that saw it away still runs: that pass goes round once more.
+    #[tokio::test]
+    async fn back_on_the_screen_while_a_pass_stops_goes_on() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let world: Arc<World> = Default::default();
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(world.clone(), &dir).await;
+        data::change(&p, |l| {
+            l.bookmarks.insert("https://tidal.com/album/1".into(), 1);
+        })
+        .unwrap();
+        world.blinks.store(true, SeqCst);
+        suggested::spawn_if_idle(&p);
+        for _ in 0..500 {
+            if world.passes.load(SeqCst) == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!world.blinks.load(SeqCst), "the app left and came back");
+        assert_eq!(world.passes.load(SeqCst), 2);
+    }
+
+    fn recording_no(n: usize) -> String {
+        format!("11111111-1111-4111-8111-{n:012}")
+    }
+
+    /// Bookmarked TIDAL songs 1, 2, …, each with an ISRC of its own that names these recordings, and
+    /// the labels Pinakes has for those (recordings 1 to 4).
+    async fn songs_naming(dir: &tempfile::TempDir, named: &[&[usize]]) -> Arc<Phone> {
+        let p = phone(Default::default(), dir).await;
+        data::change(&p, |l| {
+            l.suggested_wanted.clear();
+            for (n, recordings) in (1..).zip(named) {
+                let (link, isrc) = (format!("https://tidal.com/track/{n}"), format!("NLABC12{n:05}"));
+                l.bookmarks.insert(link.clone(), 1);
+                let row = SongIsrc {
+                    isrc: Some(isrc.clone()),
+                    next_retry_at: 0,
+                };
+                l.suggested_song_isrc.insert(link, row);
+                let ids = IsrcIds {
+                    recordings: recordings.iter().map(|r| recording_no(*r)).collect(),
+                    ..Default::default()
+                };
+                l.suggested_isrc_ids.insert(isrc, ids);
+            }
+            for (n, label) in (1..).zip(["acid", "dub", "house", "techno"]) {
+                if !named.iter().any(|r| r.contains(&n)) {
+                    continue;
+                }
+                let uri = recording_uri(&recording_no(n));
+                let row = data::StoredSuggested {
+                    uri: uri.clone(),
+                    kind: "track".into(),
+                    labels: vec![label.into()],
+                    status: "ok".into(),
+                    ..Default::default()
+                };
+                l.suggested_cache.insert(uri, row);
+            }
+        })
+        .unwrap();
+        p
+    }
+
+    fn tag(l: &mut data::Local, uri: &str, label: &str) {
+        let tag = data::StoredTag {
+            uri: uri.into(),
+            label: label.into(),
+            created_at: 1,
+            synced: false,
+            path: None,
+        };
+        l.tags.insert(label.into(), tag);
+    }
+
+    /// Each song's link, with the person's tags and the suggested ones.
+    fn rows(p: &Phone) -> Vec<(String, Vec<String>, Vec<String>)> {
+        let sorted = |mut v: Vec<String>| {
+            v.sort();
+            v
+        };
+        let songs = suggested::merged_songs(p, &data::load(p).unwrap());
+        let mut rows: Vec<_> = songs
+            .into_iter()
+            .map(|s| {
+                let own = sorted(s.user_tags.into_iter().collect());
+                (s.primary_uri, own, sorted(s.suggested_tags))
+            })
+            .collect();
+        rows.sort();
+        rows
+    }
+
+    /// MusicBrainz has such ISRCs (AEA2M2298352 to -54, shifted by one along an album): each names two
+    /// recordings and shares one with the next. They are three songs.
+    #[tokio::test]
+    async fn isrcs_that_share_a_recording_stay_songs_of_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = songs_naming(&dir, &[&[1, 2], &[2, 3], &[3, 4]]).await;
+        data::change(&p, |l| tag(l, "https://tidal.com/track/1", "mine")).unwrap();
+        let row = |n: usize, own: &[&str], suggested: &[&str]| {
+            let strings = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            (
+                format!("https://tidal.com/track/{n}"),
+                strings(own),
+                strings(suggested),
+            )
+        };
+        let want = [
+            row(1, &["mine"], &["acid", "dub"]),
+            row(2, &[], &["dub", "house"]),
+            row(3, &[], &["house", "techno"]),
+        ];
+        assert_eq!(rows(&p), want);
+    }
+
+    #[tokio::test]
+    async fn isrcs_that_name_the_same_one_recording_are_one_song() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = songs_naming(&dir, &[&[1], &[1], &[1, 2]]).await;
+        assert_eq!(rows(&p).len(), 2);
+    }
+
+    /// Pinakes's own cards name recordings and ISRCs too: those of an ISRC with several recordings
+    /// join nothing either.
+    #[tokio::test]
+    async fn a_cards_ids_dont_join_songs_whose_isrc_names_several_recordings() {
+        let dir = tempfile::tempdir().unwrap();
+        // (no recording in common: only the cards could join these)
+        let p = songs_naming(&dir, &[&[1, 2], &[3, 4]]).await;
+        let recording = recording_uri(&recording_no(9));
+        data::change(&p, |l| {
+            let card = |uri: &str| data::StoredSuggested {
+                uri: uri.into(),
+                kind: "track".into(),
+                mbid: Some(recording_no(9)),
+                isrcs: vec!["NLABC1200001".into(), "NLABC1200002".into()],
+                status: "none".into(),
+                ..Default::default()
+            };
+            for uri in [
+                "https://tidal.com/track/1",
+                "https://tidal.com/track/2",
+                &recording,
+            ] {
+                l.suggested_cache.insert(uri.into(), card(uri));
+            }
+            tag(l, &recording, "mine");
+        })
+        .unwrap();
+        let own: Vec<_> = rows(&p).into_iter().map(|(uri, own, _)| (uri, own)).collect();
+        let want = [
+            (recording.clone(), vec!["mine".to_string()]),
+            ("https://tidal.com/track/1".to_string(), vec![]),
+            ("https://tidal.com/track/2".to_string(), vec![]),
+        ];
+        assert_eq!(own, want);
+    }
+
+    #[tokio::test]
+    async fn a_song_no_longer_looked_after_leaves_no_song_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(Default::default(), &dir).await;
+        let recording = |n: usize| format!("11111111-1111-4111-8111-{n:012}");
+        data::change(&p, |l| {
+            l.suggested_wanted.clear();
+            for n in 0..=MAX_SONGS {
+                let link = format!("https://tidal.com/track/{}", 1_000 + n);
+                let isrc = format!("NLABC12{n:05}");
+                l.bookmarks.insert(link.clone(), 1_000_000 * n as i64);
+                let row = SongIsrc {
+                    isrc: Some(isrc.clone()),
+                    next_retry_at: 0,
+                };
+                l.suggested_song_isrc.insert(link, row);
+                let ids = IsrcIds {
+                    recordings: vec![recording(n)],
+                    ..Default::default()
+                };
+                l.suggested_isrc_ids.insert(isrc, ids);
+                let uri = recording_uri(&recording(n));
+                let row = data::StoredSuggested {
+                    uri: uri.clone(),
+                    kind: "track".into(),
+                    status: "ok".into(),
+                    ..Default::default()
+                };
+                l.suggested_cache.insert(uri, row);
+            }
+        })
+        .unwrap();
+        assert!(keep(&p, data::load(&p).unwrap()));
+        let l = data::load(&p).unwrap();
+        assert_eq!(l.suggested_isrc_ids.len(), MAX_SONGS);
+        assert!(!l.suggested_cache.contains_key(&recording_uri(&recording(0))));
+        assert_eq!(l.suggested_cache.len(), MAX_SONGS);
+        // (its bookmark is still a song: 501 of them, not 502)
+        assert_eq!(suggested::merged_songs(&p, &l).len(), MAX_SONGS + 1);
+    }
+
+    #[tokio::test]
+    async fn a_song_musicbrainz_doesnt_know_has_no_labels_and_is_asked_again_later() {
+        let world = Arc::new(World {
+            unknown: true,
+            ..Default::default()
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(world.clone(), &dir).await;
+        for _ in 0..3 {
+            suggested::pass(&p).await;
+        }
+        assert!(labels(&p).is_empty());
+        assert_eq!(world.asked(), (1, 1, 0));
+        assert_eq!(*world.resolved.lock().unwrap(), [LINK], "the second way, once");
+        // Weeks later: MusicBrainz again, TIDAL not (an ISRC doesn't change)
+        data::change(&p, |l| {
+            for ids in l.suggested_isrc_ids.values_mut() {
+                assert!(ids.next_retry_at > suggested::now_unix() + 86_400);
+                ids.next_retry_at = 0;
+            }
+        })
+        .unwrap();
+        suggested::pass(&p).await;
+        assert_eq!(world.asked(), (1, 2, 0));
+    }
+
+    #[tokio::test]
+    async fn the_phone_starts_with_the_one_default_and_leaves_a_former_one() {
+        let at = |saved: Option<&'static str>| {
+            let dir = tempfile::tempdir().unwrap();
+            let data = json!({ "suggested_pinakes_base": saved });
+            std::fs::write(dir.path().join("data.json"), data.to_string()).unwrap();
+            let p = Phone::open(super::super::Config {
+                dir: dir.path().to_path_buf(),
+                cache: dir.path().join("streams"),
+                version: "test".into(),
+                pubky: None,
+                tidal: Default::default(),
+            })
+            .unwrap();
+            let used = suggested::effective_pinakes_base(&p, &data::load(&p).unwrap());
+            assert_eq!(p.pinakes_snapshot().1, used);
+            used
+        };
+        assert_eq!(at(None), DEFAULT_PINAKES_BASE);
+        assert_eq!(at(Some("https://pinakes.pubky.org")), DEFAULT_PINAKES_BASE);
+        assert_eq!(
+            at(Some("https://pinakes.example.org/")),
+            "https://pinakes.example.org"
+        );
+        assert_eq!(data::pubky_config().pinakes_base, DEFAULT_PINAKES_BASE);
+    }
+
+    #[tokio::test]
+    async fn a_changed_default_drops_the_old_labels_and_its_wait() {
+        let world: Arc<World> = Default::default();
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(world, &dir).await;
+        data::change(&p, |l| {
+            l.suggested_source_sig = Some("https://old.example|cat:0".into());
+            l.suggested_cooldown_until = suggested::now_unix() + 9_000;
+            let old = data::StoredSuggested {
+                uri: LINK.into(),
+                kind: "track".into(),
+                labels: vec!["from-before".into()],
+                status: "ok".into(),
+                next_retry_at: i64::MAX,
+                ..Default::default()
+            };
+            l.suggested_cache.insert(LINK.into(), old);
+            l.bookmarks.insert(LINK.into(), 1);
+        })
+        .unwrap();
+        suggested::pass(&p).await;
+        let found: Vec<String> = labels(&p).into_iter().map(|(_, l)| l).collect();
+        assert_eq!(found, ["hard-techno", "gabber"]);
+        assert!(data::load(&p).unwrap().bookmarks.contains_key(LINK));
+    }
+
+    #[tokio::test]
+    async fn free_sources_and_switched_off_services_do_not_trigger_isrc_lookups() {
+        assert!(song_of("https://www.jamendo.com/track/1369762").is_none());
+        assert!(song_of("https://audius.co/techwipe/ambient-piano-interlude-353852").is_none());
+        assert!(song_of("https://archive.org/download/fixture-set/one.flac").is_none());
+
+        let world: Arc<World> = Default::default();
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(world.clone(), &dir).await;
+        assert!(answers(&p, LINK));
+        p.set_source_enabled("tidal", false).unwrap();
+        assert!(!answers(&p, LINK));
+        assert!(ask_service(&p, "tidal", "42").await.is_err());
+        assert_eq!(world.asked().0, 0);
+        assert!(matches!(ask_service(&p, "jamendo", "1369762").await, Ok(None)));
+    }
 }

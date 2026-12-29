@@ -239,7 +239,11 @@ async function runEmptyReadRace(browser, mode) {
   const firstReadGate = new Promise((res) => { relFirstRead = res; });
   await page.route(/\/v1\/pubky(\?|$)/, (r) => json(r, { user: PK1 }));
   await page.route(/\/v1\/playlists(\/|\?|$)/, async (r) => {
-    const p = new URL(r.request().url()).pathname.slice(3);
+    const u = new URL(r.request().url());
+    const p = u.pathname.slice(3);
+    if (p === '/playlists' && (u.searchParams.has('has_track_id') || u.searchParams.has('has_uri'))) {
+      return json(r, copiedOnServer ? [existing, copiedSummary] : [existing]);
+    }
     if (p === '/playlists') {
       const n = ++plCalls;
       if (n === 1) {
@@ -313,7 +317,9 @@ async function runOlderCreateRead(browser) {
   let have = []; let reads = 0; let relSlow; const slow = new Promise((res) => { relSlow = res; });
   await page.route(/\/v1\/pubky(\?|$)/, (r) => json(r, { user: PK1 }));
   await page.route(/\/v1\/playlists(\/|\?|$)/, async (r) => {
-    const p = new URL(r.request().url()).pathname.slice(3);
+    const u = new URL(r.request().url());
+    const p = u.pathname.slice(3);
+    if (p === '/playlists' && (u.searchParams.has('has_track_id') || u.searchParams.has('has_uri'))) return json(r, have);
     if (p === '/playlists' && r.request().method() === 'POST') { have = [made]; return json(r, detail(made)); }
     if (p === '/playlists') { const n = ++reads; const now = have; if (n === 2) await slow; return json(r, now); }
     if (p === '/playlists/c-copied') return json(r, detail(copied));
@@ -359,13 +365,15 @@ async function runChangeDuringRead(browser) {
   let have = [mk('c-old', 'Music and notes', 4)]; let reads = 0; let relSlow; const slow = new Promise((res) => { relSlow = res; });
   await page.route(/\/v1\/pubky(\?|$)/, (r) => json(r, { user: PK1 }));
   await page.route(/\/v1\/playlists(\/|\?|$)/, async (r) => {
-    const p = new URL(r.request().url()).pathname.slice(3); const post = r.request().method() === 'POST';
+    const u = new URL(r.request().url());
+    const p = u.pathname.slice(3); const post = r.request().method() === 'POST';
+    if (p === '/playlists' && (u.searchParams.has('has_track_id') || u.searchParams.has('has_uri'))) return json(r, have);
     if (p === '/playlists' && post) { have = [...have, mk('c-made', 'Made first', 1)]; return json(r, { summary: have[1] }); }
     if (p === '/playlists/c-old/items' && post) { have = have.map((x) => (x.id === 'c-old' ? { ...x, items: 5 } : x)); return json(r, { summary: have[0] }); }
     if (p === '/playlists') { const n = ++reads; const now = have; if (n === 2) await slow; return json(r, now); }
     return r.fallback();
   });
-  let ended = 0; page.on('requestfinished', (q) => { if (q.method() === 'GET' && new URL(q.url()).pathname === '/v1/playlists') ended++; });
+  let ended = 0; page.on('requestfinished', (q) => { const u = new URL(q.url()); if (q.method() === 'GET' && u.pathname === '/v1/playlists' && !u.searchParams.has('has_track_id') && !u.searchParams.has('has_uri')) ended++; });
   const until = async (fn, what) => { const end = Date.now() + 10000; while (Date.now() < end) { if (await fn()) return; await new Promise((r) => setTimeout(r, 20)); } throw new Error(`${tag}: ${what}`); };
   const picker = async () => {
     await page.click('#tracklist .track [data-act="more"]', { force: true });
@@ -404,7 +412,11 @@ async function runStaleFailAfterItems(browser) {
   let reads = 0; let copiedOnServer = false;
   await page.route(/\/v1\/pubky(\?|$)/, (r) => json(r, { user: PK1 }));
   await page.route(/\/v1\/playlists(\/|\?|$)/, async (r) => {
-    const p = new URL(r.request().url()).pathname.slice(3);
+    const u = new URL(r.request().url());
+    const p = u.pathname.slice(3);
+    if (p === '/playlists' && (u.searchParams.has('has_track_id') || u.searchParams.has('has_uri'))) {
+      return json(r, copiedOnServer ? [made, copied] : [made]);
+    }
     if (p === '/playlists' && r.request().method() === 'POST') return json(r, detail(made));
     if (p === '/playlists') {
       const n = ++reads;

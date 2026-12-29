@@ -1873,6 +1873,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
 
     let mut net_group_cards: Vec<pm_pubky::pinakes::Card> = Vec::new();
     let mut net_group_taggers: HashMap<String, Vec<pm_pubky::discovery::Tagger>> = HashMap::new();
+    let mut public_net_norms: HashSet<String> = HashSet::new();
 
     // 3. Network Pinakes tags when reach != "me" and != "suggested" (`smart_network.rs` alignment, `c3`)
     let mut network_note: Option<String> = None;
@@ -2016,6 +2017,10 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     if let Some((all_cards, has_more, empty_note)) = stale_fallback {
                         let mut song_cards = Vec::new();
                         for card in all_cards {
+                            public_net_norms.insert(norm_url(&card.uri));
+                            for a in &card.also_on {
+                                public_net_norms.insert(norm_url(&a.uri));
+                            }
                             match card.type_.as_deref() {
                                 Some("MusicAlbum" | "MusicRelease") if rules.tag_albums => {
                                     net_group_cards.push(card)
@@ -2341,23 +2346,31 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 let mut plays_from = None;
                 let mut sites = Vec::new();
                 let mut service_lookup = None;
-                if let Some(d) = data::discovery() {
-                    if let Ok(Ok(Some(res))) =
-                        tokio::time::timeout(std::time::Duration::from_secs(2), d.resource_for(u)).await
-                    {
-                        let card = res.card;
-                        title = card.name.clone();
-                        artist = card.artist_hint();
-                        album = card.album.clone();
-                        image = card.image.clone();
-                        if let Some((svc, "track", sid)) = card.also_on.iter().find_map(|a| {
-                            item::service_item_of_url(&a.uri)
-                                .filter(|(s, k, _)| *k == "track" && active.has(s))
-                        }) {
-                            stream_uri = item::playable_uri(svc, "track", &sid);
-                            plays_from = Some(json!({ "service": svc, "label": item::label(svc) }));
-                            sites.push(item::label(svc).to_string());
-                            service_lookup = Some((svc, sid));
+                if let Some(cached_entry) = p.isrc_cache.entry(u) {
+                    title = cached_entry.meta.title;
+                    artist = cached_entry.meta.artist;
+                    album = cached_entry.meta.album;
+                    image = cached_entry.meta.image;
+                }
+                if public_net_norms.contains(&nu) {
+                    if let Some(d) = data::discovery() {
+                        if let Ok(Ok(Some(res))) =
+                            tokio::time::timeout(std::time::Duration::from_secs(2), d.resource_for(u)).await
+                        {
+                            let card = res.card;
+                            title = card.name.clone().or(title);
+                            artist = card.artist_hint().or(artist);
+                            album = card.album.clone().or(album);
+                            image = card.image.clone().or(image);
+                            if let Some((svc, "track", sid)) = card.also_on.iter().find_map(|a| {
+                                item::service_item_of_url(&a.uri)
+                                    .filter(|(s, k, _)| *k == "track" && active.has(s))
+                            }) {
+                                stream_uri = item::playable_uri(svc, "track", &sid);
+                                plays_from = Some(json!({ "service": svc, "label": item::label(svc) }));
+                                sites.push(item::label(svc).to_string());
+                                service_lookup = Some((svc, sid));
+                            }
                         }
                     }
                 }

@@ -721,23 +721,24 @@
             if (attempt >= 4 || !live()) return;
             const delayMs = [1500, 3000, 5000, 8000][attempt] || 8000;
             const sig = navCtl && navCtl.signal;
-            const shBusy = () => $('#shsongs .scheck:checked, #shsongs .srow.selected', main);
+            const shBusy = () => selOn();
             const timer = setTimeout(async () => {
+              await waitPollFree(live, shBusy, sig);
               if (!live()) return;
-              await waitListFree(() => live() && !shBusy());
-              if (!live() || shBusy()) return;
               const fresh = await api('GET', `/shared/${a.user}/playlists/${a.id}/play-from`, undefined, phoneMode() ? { signal: null } : {}).catch(() => null);
               if (!live() || !fresh || !fresh.items) return;
-              await waitListFree(() => live() && !shBusy());
-              if (!live() || shBusy()) return;
+              await waitPollFree(live, shBusy, sig);
+              if (!live()) return;
               applySharedPf(fresh);
               if (fresh.identity_pending) pollSharedPending(attempt + 1);
             }, delayMs);
             if (sig) sig.addEventListener('abort', () => clearTimeout(timer), { once: true });
           };
           if (!shPfDone) {
+            const sig = navCtl && navCtl.signal;
+            const shBusy = () => selOn();
             shPfP = api('GET', `/shared/${a.user}/playlists/${a.id}/play-from`, undefined, phoneMode() ? { signal: null } : {}).then(async (x) => {
-              await waitListFree(() => live() && !$('#shsongs .scheck:checked, #shsongs .srow.selected', main));
+              await waitPollFree(live, shBusy, sig);
               if (!live()) return x;
               applySharedPf(x);
               if (x && x.identity_pending) pollSharedPending(0);
@@ -996,21 +997,21 @@
             if (curPoll.attempt < 4) {
               const delayMs = [1500, 3000, 5000, 8000][curPoll.attempt] || 8000;
               const stale = drawStale;
-              const plBusy = () => plHolds.has(plId) || $('#plsongs .scheck:checked, #plsongs .srow.selected', main);
+              const sig = navCtl && navCtl.signal;
+              const plBusy = () => plHolds.has(plId) || selOn();
               const tmr = setTimeout(async () => {
                 if (state.plPfPollTimer === tmr) state.plPfPollTimer = null;
+                await waitPollFree(() => !stale(), plBusy, sig);
                 if (stale()) return;
-                await waitListFree(() => !stale() && !plBusy());
-                if (stale() || plBusy()) return;
                 const fresh = await askPf();
                 if (!fresh || stale()) return;
-                await waitListFree(() => !stale() && !plBusy());
-                if (stale() || plBusy()) return;
+                await waitPollFree(() => !stale(), plBusy, sig);
+                if (stale()) return;
                 state.plPfPoll = { id: plId, gen: navGen, attempt: curPoll.attempt + 1 };
                 render();
               }, delayMs);
               state.plPfPollTimer = tmr;
-              if (navCtl && navCtl.signal) navCtl.signal.addEventListener('abort', () => { clearTimeout(tmr); if (state.plPfPollTimer === tmr) state.plPfPollTimer = null; }, { once: true });
+              if (sig) sig.addEventListener('abort', () => { clearTimeout(tmr); if (state.plPfPollTimer === tmr) state.plPfPollTimer = null; }, { once: true });
             }
           }
           state.itemTitle = d.summary.name;

@@ -250,7 +250,7 @@
       $$('[data-ppi]', d).forEach((b) => b.onclick = () => { const pl = list[Number(b.dataset.ppi)]; done(undefined, () => add(pl)); });
     };
     const refreshHas = () => {
-      if (!check || unread()) return;
+      if (!check || !state.playlists.length) return;
       const qs = new URLSearchParams(Object.entries(check).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, String(v)])).toString();
       if (!qs) return;
       api('GET', `/playlists?${qs}`).then((got) => {
@@ -281,7 +281,7 @@
       const lost = [b, document.body, null].includes(document.activeElement); const onNew = !!document.activeElement && document.activeElement.matches('[data-ppnew]');
       if (unread()) { const t = $('#ppfail', d).firstChild; t.data = ''; setTimeout(() => { t.data = 'Your collections still didn’t load. '; }, 50); return; }
       $('#ppq', d).placeholder = field(); $('#ppq', d).setAttribute('aria-label', field());
-      $('#ppfail', d).hidden = true; draw();
+      $('#ppfail', d).hidden = true; draw(); refreshHas();
       if (lost) ($('[data-ppi]', d) || $('[data-ppnew]', d)).focus(); else if (onNew) $('[data-ppnew]', d).focus(); // (redrawn: its new self)
     };
     $('[data-ppclose]', d).onclick = () => done();

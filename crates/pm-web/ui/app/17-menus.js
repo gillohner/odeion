@@ -22,6 +22,13 @@
     const ms = typeof optsOrMs === 'number' ? optsOrMs : (optsOrMs && optsOrMs.ms) || 150;
     while (aliveFn() && listMoveHeld(allowMenu)) await new Promise((r) => setTimeout(r, ms));
   };
+  const waitPollFree = async (aliveFn, busyFn, sig) => {
+    while (aliveFn() && !(sig && sig.aborted)) {
+      await waitListFree(() => aliveFn() && !(sig && sig.aborted));
+      if (!aliveFn() || (sig && sig.aborted) || !busyFn()) break;
+      await new Promise((r) => setTimeout(r, 250));
+    }
+  };
   const songUriCandidates = (x) => {
     if (!x) return [];
     const seen = new Set(); const out = [];

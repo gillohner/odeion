@@ -7825,6 +7825,7 @@ async fn node_song_identity_smart_all_reach_privacy_and_pinakes_no_isrc_negative
     let base = format!("http://{}", listener.local_addr().unwrap());
     let lookup_uris = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let lookup_uris2 = lookup_uris.clone();
+    let lookup_uris_by = lookup_uris.clone();
     const R_CARD: &str = "41111111-1111-4111-8111-111111111101";
 
     let mock = Router::new()
@@ -7890,6 +7891,21 @@ async fn node_song_identity_smart_all_reach_privacy_and_pinakes_no_isrc_negative
                     }
                 }
             }),
+        )
+        .route(
+            "/v1/resources/by-uri",
+            get({
+                let log = lookup_uris_by.clone();
+                move |Query(q): Query<std::collections::HashMap<String, String>>| {
+                    let log = log.clone();
+                    async move {
+                        if let Some(u) = q.get("uri") {
+                            log.lock().unwrap().push(u.clone());
+                        }
+                        (StatusCode::NOT_FOUND, r#"{"error":"not found"}"#)
+                    }
+                }
+            }),
         );
     tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
 
@@ -7906,38 +7922,82 @@ async fn node_song_identity_smart_all_reach_privacy_and_pinakes_no_isrc_negative
 
     let secret_bm = "https://tidal.com/track/887766";
     let secret_tag = "https://tidal.com/track/887755";
+    let secret_pub_tag = "https://tidal.com/track/887744";
+    let secret_svc_pin = "https://tidal.com/track/887733";
+    let secret_non_svc_pin = "https://musicbrainz.org/recording/51111111-1111-4111-8111-111111111101";
     {
         let lib = s.library.lock().unwrap();
         lib.add_bookmark("priv1", secret_bm, 1).unwrap();
         lib.add_tag("priv2", secret_tag, "privtag", 2).unwrap();
+        lib.add_tag("priv3", secret_pub_tag, "pub", 3).unwrap();
     }
     let app = router(s.clone());
 
-    // 1. Even with reach="all", personal bookmarks and personal tags must NEVER be sent to Pinakes card_for_uri.
+    let assert_no_private_pinakes = |asked: &[String], ctx: &str| {
+        assert!(
+            !asked.iter().any(|u| {
+                u.contains("887766")
+                    || u.contains("887755")
+                    || u.contains("887744")
+                    || u.contains("887733")
+                    || u.contains("51111111-1111-4111-8111-111111111101")
+            }),
+            "{ctx}: personal URIs must never reach Pinakes: {asked:?}"
+        );
+    };
+
+    // 1a. On reach="me", selected personal tags and private service/MBID pins must never reach Pinakes.
+    let (st, me_res) = call(
+        &app,
+        "POST",
+        "/v1/smart/preview",
+        Some(serde_json::json!({
+            "name": "MePriv",
+            "reach": "me",
+            "matches": "any",
+            "tags": ["privtag"],
+            "rules": [{"field": "bookmark", "op": "is", "value": true}],
+            "pinned": [secret_svc_pin, secret_non_svc_pin]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{me_res}");
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    assert_no_private_pinakes(&lookup_uris.lock().unwrap(), "reach=me");
+
+    // 1b. Even with reach="all", personal bookmarks, selected private tags, and private service/MBID
+    // pins must NEVER be sent to Pinakes card_for_uri, lookup, or by-uri.
+    lookup_uris.lock().unwrap().clear();
     let (st, bm_tracks) = call(
         &app,
         "POST",
         "/v1/smart/preview",
         Some(serde_json::json!({
-            "name": "AllPrivBm",
+            "name": "AllPrivBmAndTag",
             "reach": "all",
-            "tags": ["unrelated"],
-            "rules": [{"field": "bookmark", "op": "is", "value": true}]
+            "matches": "any",
+            "tags": ["privtag"],
+            "rules": [{"field": "bookmark", "op": "is", "value": true}],
+            "pinned": [secret_svc_pin, secret_non_svc_pin]
         })),
     )
     .await;
     assert_eq!(st, StatusCode::OK, "{bm_tracks}");
     tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-    let asked = lookup_uris.lock().unwrap().clone();
-    assert!(
-        !asked.iter().any(|u| u.contains("887766") || u.contains("887755")),
-        "personal bookmark/tag URIs must never reach Pinakes lookup even on reach=all: {asked:?}"
-    );
+    assert_no_private_pinakes(&lookup_uris.lock().unwrap(), "reach=all personal only");
 
-    // 2. Public network card on reach="all" whose Pinakes card returns no ISRC must record
-    // `id.no_isrc_at.*`, settle `identity_pending == false`, and NOT repeat `/v1/resources/lookup`.
+    // 2. Mixed public + personal on reach="all": public network card ("77777") resolves via Pinakes
+    // and records `id.no_isrc_at.*`, settles `identity_pending == false`, and does NOT repeat lookup,
+    // while co-occurring personal bookmark / "pub"-tagged personal URI / pins never reach Pinakes.
     lookup_uris.lock().unwrap().clear();
-    let pub_preview = serde_json::json!({"name": "AllPubCard", "reach": "all", "tags": ["pub"]});
+    let pub_preview = serde_json::json!({
+        "name": "AllPubMixed",
+        "reach": "all",
+        "matches": "any",
+        "tags": ["pub"],
+        "rules": [{"field": "bookmark", "op": "is", "value": true}],
+        "pinned": [secret_svc_pin, secret_non_svc_pin]
+    });
     let mut final_res = serde_json::Value::Null;
     for _ in 0..30 {
         let (st, v) = call(&app, "POST", "/v1/smart/preview", Some(pub_preview.clone())).await;
@@ -7952,6 +8012,7 @@ async fn node_song_identity_smart_all_reach_privacy_and_pinakes_no_isrc_negative
         !final_res["identity_pending"].as_bool().unwrap_or(false),
         "valid Pinakes card without ISRC must settle identity_pending=false: {final_res}"
     );
+    assert_no_private_pinakes(&lookup_uris.lock().unwrap(), "reach=all mixed public+personal");
     {
         let lib = s.library.lock().unwrap();
         assert!(
