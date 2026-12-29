@@ -15,7 +15,7 @@
 
 pub mod archive;
 pub mod audius;
-mod capped;
+pub mod capped;
 mod client_mask;
 pub mod dash;
 pub mod download;
@@ -26,7 +26,9 @@ pub mod library;
 pub mod lrclib;
 pub mod lyrics;
 pub mod pages;
+pub mod podcasts;
 pub mod qobuz;
+pub mod radio;
 pub mod readahead;
 pub mod releases;
 pub mod search;

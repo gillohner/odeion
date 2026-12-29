@@ -34,7 +34,7 @@
     const keep = query.split('&').filter((p) => p && !isTokenKey(p));
     return path + (keep.length ? '?' + keep.join('&') : '') + (hash ? '#' + hash : '');
   };
-  const qOf = (t, fallback = {}) => ({ uri: t.track_id != null ? 'track:' + t.track_id : nodeRel(t.uri), track_id: t.track_id, artists: t.artists, page: t.page || null, title: t.title, artist: t.artist || fallback.artist || '', album: t.album || fallback.album || '', album_id: t.album_id || fallback.album_id || null, duration_ms: t.duration_ms || null, image: nodeRel(t.image || fallback.image || null) });
+  const qOf = (t, fallback = {}) => ({ uri: t.track_id != null ? 'track:' + t.track_id : nodeRel(t.uri), track_id: t.track_id, artists: t.artists, page: t.page || null, ep_id: t.ep_id || (/^podcasts:track:((?!u-)[A-Za-z0-9_-]+)$/.exec(t.uri || '') || [])[1] || null, resume_ms: t.resume_ms || 0, title: t.title, artist: t.artist || fallback.artist || '', album: t.album || fallback.album || '', album_id: t.album_id || fallback.album_id || null, duration_ms: t.duration_ms || null, image: nodeRel(t.image || fallback.image || null) });
   // Library tracks by id, in order and with duplicates: the ones a page already loaded come
   // from the track cache, the rest are read four at a time (not one request per song at once).
   // (`onRead`: after each song read; null in place of one that is no longer in the library, 404. Any other error ends the read.

@@ -457,9 +457,14 @@
               render();
             } catch (er) { toast(er.message, 'error'); }
           };
-          const extra = [...(commentUri ? [{ label: 'Post about this…', icon: 'notes', run: () => postAbout(commentUri, pg.title) }] : [])];
+          const podFeed = pf && pf.service === 'podcasts' ? (pg.feed_url || (pf.id && pf.id.startsWith('feed:') ? pf.id : null)) : null;
+          const extra = [
+            ...(commentUri ? [{ label: 'Post about this…', icon: 'notes', run: () => postAbout(commentUri, pg.title) }] : []),
+            ...(podFeed && !pg.subscribed ? [{ label: 'Subscribe to podcast', icon: 'plus', run: async () => { try { await api('POST', '/podcasts/subscriptions', { feed: podFeed }); homeCache.clear(); toast(`Subscribed to ${pg.title}`); render(); } catch (er) { toast(er.message, 'error'); } } }] : []),
+            ...(pf && pf.service === 'podcasts' && pg.subscribed && pg.feed_id ? [{ label: 'Unsubscribe from podcast', icon: 'close', run: async () => { try { await api('DELETE', `/podcasts/subscriptions/${encodeURIComponent(pg.feed_id)}`); homeCache.clear(); toast('Unsubscribed'); if (pg.feed_url) setView('source-item', { source: 'podcasts', id: 'feed:' + b64u(pg.feed_url) }, 'replace'); else render(); } catch (er) { toast(er.message, 'error'); } } }] : []),
+          ];
           const im = $('#imore');
-          const imOpts = () => ({ kind, target, title: pg.title, songs, playNone: phoneArtist && !songs.length ? (how, b) => playAll(false, how, b) : null, plays_from: pf, svcDl: kind !== 'artist' ? svcRefOf(pg.uri) || svcRefOf(pg.link) : null, dl: kind === 'album' && /^lib-\d+$/.test(String(id)) ? { kind: 'album', id: String(id).slice(4), sub: pg.artist && pg.artist.name, songs: (songs || []).length } : null, fallback, artistId: pg.artist && pg.artist.id, artistName: pg.artist && pg.artist.name, albumId: kind === 'album' ? null : pg.album && pg.album.id, openOn: pg.open_on, alsoHere: iconAlso ? alsoHere.map(({ v, k }) => ({ label: instName(v), svc: alsoSvc(v), k })) : [], switchTo: (k) => setView('item', { kind, id: pg.also_on[k].page }), path: pathFor('item', { kind, id }), uri: pg.uri, extra });
+          const imOpts = () => ({ kind, target, title: pg.title, songs, playNone: phoneArtist && !songs.length ? (how, b) => playAll(false, how, b) : null, plays_from: pf, svcDl: kind !== 'artist' ? svcRefOf(pg.uri) || svcRefOf(pg.link) || (phoneMode() && pf && pf.service === 'podcasts' ? { svc: 'podcasts', id: pg.feed_id || pf.id } : null) : null, dl: kind === 'album' && /^lib-\d+$/.test(String(id)) ? { kind: 'album', id: String(id).slice(4), sub: pg.artist && pg.artist.name, songs: (songs || []).length } : null, fallback, artistId: pg.artist && pg.artist.id, artistName: pg.artist && pg.artist.name, albumId: kind === 'album' ? null : pg.album && pg.album.id, openOn: pg.open_on, alsoHere: iconAlso ? alsoHere.map(({ v, k }) => ({ label: instName(v), svc: alsoSvc(v), k })) : [], switchTo: (k) => setView('item', { kind, id: pg.also_on[k].page }), path: pathFor('item', { kind, id }), uri: pg.uri, extra });
           im._itemMenuOpts = imOpts;
           im.onclick = (e) => itemMenu(e.currentTarget, imOpts());
           // (`name`: the version's own, for "Starting…")

@@ -615,25 +615,6 @@ fn is_known_song(c: &Card, uris: &HashSet<String>, pairs: &HashSet<(String, Stri
     false
 }
 
-fn pod_item_of(c: &Card) -> Option<Value> {
-    if !c.is_ok() {
-        return None;
-    }
-    let image = c.image.as_deref().filter(|u| u.starts_with("https://"));
-    Some(json!({
-        "uri": c.uri,
-        "page": c.uri,
-        "title": c.name,
-        "artist": c.artist_hint(),
-        "description": c.description,
-        "image": image,
-        "kind": "podcast",
-        "site": c.site,
-        "pinakes_id": c.id,
-        "also_on": [],
-    }))
-}
-
 fn card_matches_phone_song(c: &Card, uris: &HashSet<String>) -> Option<Value> {
     let matched =
         uris.contains(&norm_uri(&c.uri)) || c.also_on.iter().any(|a| uris.contains(&norm_uri(&a.uri)));
@@ -759,6 +740,50 @@ pub(crate) async fn section(
     let (_, mem_base) = p.pinakes_snapshot();
     if name == "similar-people" {
         return Json(json!({ "section": "similar-people", "people": [] })).into_response();
+    }
+    if name == "podcasts" {
+        if !p.source_enabled("podcasts") {
+            return Json(json!({
+                "section": "podcasts",
+                "items": [],
+                "note": "Podcasts is turned off in Settings › Music services."
+            }))
+            .into_response();
+        }
+        let feeds = super::radio_podcasts::feeds(&p);
+        if !feeds.is_empty() {
+            let prog = super::radio_podcasts::progress_map(&p);
+            let eps = pm_sources::podcasts::newest_episodes(&feeds, &prog, limit);
+            let items: Vec<Value> = eps
+                .into_iter()
+                .map(|ev| {
+                    let uri =
+                        super::radio_podcasts::episode_track_uri(&feeds, &ev.episode.id, &ev.episode.url);
+                    let f_url = feeds
+                        .iter()
+                        .find(|f| f.id == ev.feed_id)
+                        .map(|f| f.url.clone())
+                        .unwrap_or_else(|| ev.episode.url.clone());
+                    json!({
+                        "uri": ev.episode.url,
+                        "page": f_url,
+                        "title": ev.episode.title,
+                        "artist": ev.feed_title,
+                        "image": ev.episode.image,
+                        "kind": "track",
+                        "site": "Podcasts",
+                        "playable": uri,
+                        "ep_id": ev.episode.id,
+                        "position_ms": ev.position_ms,
+                        "duration_ms": ev.episode.duration_ms,
+                        "published": ev.episode.published,
+                        "feed_id": ev.feed_id,
+                        "also_on": [],
+                    })
+                })
+                .collect();
+            return Json(json!({ "section": "podcasts", "items": items })).into_response();
+        }
     }
     if name == "tag" {
         let labels = q.labels.unwrap_or_default();
@@ -909,6 +934,65 @@ pub(crate) async fn section(
         }
         return Json(v).into_response();
     }
+    if name == "podcasts" {
+        let Some(c) = client(&p) else {
+            return Json(json!({
+                "section": "podcasts",
+                "items": [],
+                "note": "Subscribe to podcasts in Search or Settings › Music services to see new episodes here."
+            }))
+            .into_response();
+        };
+        let v = match c
+            .search(&SearchQuery {
+                limit: Some(limit * 3),
+                ..SearchQuery::trending("PodcastSeries", &window)
+            })
+            .await
+        {
+            Ok(page) => {
+                let items: Vec<Value> = page
+                    .items
+                    .iter()
+                    .filter(|c| c.is_ok())
+                    .map(|c| {
+                        let url = c
+                            .also_on
+                            .iter()
+                            .find(|a| !a.uri.is_empty())
+                            .map(|a| a.uri.as_str())
+                            .unwrap_or(c.uri.as_str());
+                        json!({
+                            "uri": url,
+                            "page": url,
+                            "title": c.name,
+                            "artist": c.artist_hint(),
+                            "description": c.description,
+                            "image": c.image.as_deref().filter(|u| u.starts_with("https://")),
+                            "kind": "podcast",
+                            "site": c.site,
+                            "pinakes_id": c.id,
+                            "also_on": [],
+                        })
+                    })
+                    .take(limit)
+                    .collect();
+                json!({ "section": "podcasts", "items": items })
+            }
+            Err(_) => json!({
+                "section": "podcasts",
+                "items": [],
+                "note": "Subscribe to podcasts in Search or Settings › Music services to see new episodes here."
+            }),
+        };
+        if v["items"].as_array().is_some_and(|a| !a.is_empty()) {
+            kept()
+                .lock()
+                .expect("home kept")
+                .insert(key, (Instant::now(), v.clone()));
+        }
+        return Json(v).into_response();
+    }
     let Some(c) = client(&p) else {
         return Json(
             json!({"section": name, "items": [], "error": "Pinakes can't be reached from this phone"}),
@@ -923,7 +1007,6 @@ pub(crate) async fn section(
         "trending-songs" => trending("MusicRecording"),
         "trending-albums" => trending("MusicAlbum"),
         "trending-artists" => trending("MusicGroup"),
-        "podcasts" => trending("PodcastSeries"),
         "tags" => SearchQuery {
             type_: Some("MusicRecording".into()),
             facet: Some("tags".into()),
@@ -970,10 +1053,6 @@ pub(crate) async fn section(
                     .map(|f| f.tags.iter().map(|t| (t.label.clone(), t.count)).collect())
                     .unwrap_or_default();
                 json!({"section": "tags", "items": [], "tags": tags})
-            }
-            "podcasts" => {
-                let items: Vec<Value> = page.items.iter().filter_map(pod_item_of).take(limit).collect();
-                json!({"section": "podcasts", "items": items})
             }
             _ => {
                 let items: Vec<Value> = page
@@ -1024,6 +1103,8 @@ mod tests {
             jamendo: false,
             audius: false,
             archive: false,
+            podcasts: false,
+            radio: false,
         };
         let song = card(
             json!({"id": "r1", "uri": "https://musicbrainz.org/recording/x", "status": "ok", "type": "MusicRecording",

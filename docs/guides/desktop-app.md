@@ -61,17 +61,21 @@ homeserver, so a node you add later has it too.
 
 - **Settings › Music services:** sign in to TIDAL (Sign in with TIDAL, or a code on
   link.tidal.com) and to Qobuz (on Qobuz's own page in your browser), or use **Audius**, the
-  **Internet Archive**, and **Jamendo** (shown when the build includes a Jamendo client id, and
-  omitted everywhere on the phone otherwise) with no account. Every source has its own on/off switch;
+  **Internet Archive**, **Podcasts**, **Internet radio**, and **Jamendo** (shown when the build
+  includes a Jamendo client id, and omitted everywhere on the phone otherwise) with no account.
+  Podcasts lets you subscribe by RSS address, refresh feeds, resume newest episodes, and mark
+  episodes played or unplayed; Internet radio links to the Radio page with featured channels
+  (Radio Paradise and SomaFM) and station search. Every source has its own on/off switch;
   turning one off hides it from Search, Home and item pages so nothing asks it again until you turn it
   back on. Your TIDAL and Qobuz sign-ins go to your
   sources vault on your homeserver, encrypted, and your nodes can use them. A sign-in you already made on
   your node shows up on the phone the same way, when the node made it with the same app (the built-in
   one, not a TIDAL client of your own).
 - **Search** finds songs, albums and artists on TIDAL, Qobuz, Jamendo and among your own songs; choose
-  the Internet Archive or Audius chip to search them without slowing down everyday search. Their pages,
-  bookmarks, collections and queue work as on a node, and you can download recordings from Internet
-  Archive items (and songs from TIDAL and Qobuz) to keep on this phone.
+  the Internet Archive, Audius, Podcasts or Internet radio chip to search them without slowing down
+  everyday search. Their pages, bookmarks, collections and queue work as on a node, and you can
+  download podcast episodes, recordings from Internet Archive items, and songs from TIDAL and Qobuz
+  to keep on this phone (live internet radio is never downloaded).
 - **Bookmarks** and **listens** are written to your homeserver as your node writes them, and so is the
   streaming quality you choose. Listens follow the listen history setting you chose on your node (off,
   private or public). Songs with the same MusicBrainz recording or ISRC appear once across Search, tag

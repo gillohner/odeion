@@ -208,8 +208,8 @@
   // What this backend offers (/v1/info capabilities: a node has none listed and offers all; the
   // phone's own backend lists what it does). Not `can`, which is what this person may do (state.me)
   const offers = (cap) => !state.info || !Array.isArray(state.info.capabilities) || state.info.capabilities.includes(cap);
-  const PHONE_CAPS = ['search', 'items', 'sources', 'library', 'songs', 'bookmarks', 'collections', 'listens', 'reviews', 'tags', 'add-songs', 'homeserver-files', 'service-library', 'home', 'lyrics', 'ai'];
-  const PHONE_VIEWS = { search: ['search', 'person'], items: ['item', 'releases', 'source-item', 'source-artist'], sources: ['sources'], library: ['albums', 'artists', 'tracks', 'genres', 'genre'], songs: ['downloads'], home: ['home', 'home-section', 'person'], bookmarks: ['favourites'], tags: ['tags', 'tag'], collections: ['playlists', 'playlist', 'smart', 'smart-edit', 'shared'] };
+  const PHONE_CAPS = ['search', 'items', 'sources', 'library', 'songs', 'bookmarks', 'collections', 'listens', 'reviews', 'tags', 'add-songs', 'homeserver-files', 'service-library', 'service-downloads', 'home', 'lyrics', 'ai', 'podcasts', 'radio'];
+  const PHONE_VIEWS = { search: ['search', 'person'], items: ['item', 'releases', 'source-item', 'source-artist'], sources: ['sources'], radio: ['radio'], library: ['albums', 'artists', 'tracks', 'genres', 'genre'], songs: ['downloads'], home: ['home', 'home-section', 'person'], bookmarks: ['favourites'], tags: ['tags', 'tag'], collections: ['playlists', 'playlist', 'smart', 'smart-edit', 'shared'] };
   const phoneView = (v) => v === 'queue' || v === 'settings' || Object.entries(PHONE_VIEWS).some(([c, vs]) => offers(c) && vs.includes(v));
   const canOpenShared = () => (phoneMode() ? phoneView('shared') : offers('pubky'));
   const phoneHome = () => (offers('home') ? 'home' : offers('search') ? 'search' : offers('library') ? 'tracks' : 'settings');
@@ -232,7 +232,7 @@
   // The browser's queue survives a reload, every song with where it was (UX review #6): stream
   // links are rebuilt on load (they carry the token), live radio is not kept.
   let lastSavedQueue = '';
-  const isLiveRadio = (it) => it.album === 'Internet radio' && /^https?:/.test(it.uri || '');
+  const isLiveRadio = (it) => (it.album === 'Internet radio' && /^https?:/.test(it.uri || '')) || /^radio:track:/.test(it.uri || '');
   // Every 2 s, and at once when the page is hidden or closed (a phone's app is usually ended in
   // the background, so a song queued just before would otherwise be gone after a reload)
   const saveBrowserQueue = () => {
@@ -1000,7 +1000,7 @@
     if (slot && vb && chip && window.MutationObserver) { let was = chip.hidden; new MutationObserver(() => { if (chip.hidden !== was) { was = chip.hidden; swap(); } }).observe(chip, { attributes: true, attributeFilter: ['hidden'] }); }
   }
   // A queue URI the browser can play directly: TIDAL tracks go through the node's proxy.
-  const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|audius|archive|subsonic|jellyfin):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
+  const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|audius|archive|subsonic|jellyfin|podcasts|radio):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
   // Source tracks (TIDAL, archive…) as queue items for the current zone.
   // `o.shuffle` (a page's Play or Shuffle): the queue is loaded with that mode (see playTracks)
   const needZone = (zid, { play = false, gen = navGen, ref = null, opener } = {}) => {
@@ -1038,8 +1038,9 @@
     // press starts nothing, as playTracks)
     { const z = onBrowser(o) ? BROWSER : zid; const a = ownAsk(o, z); if ((replace || at === 'now') && a && z === BROWSER && !lastAsked(BROWSER, a)) return false; if (!a) askQueue(z, !replace && at !== 'now'); }
     if (onBrowser(o)) {
-      const bitems = qitems.map((q, k) => ({ id: Date.now() + k, uri: q.uri, track_id: q.track_id ?? trackIdOf(q), artists: q.artists, page: q.page || null, stream: streamUrlFor(q.uri) || q.uri, title: q.title, artist: q.artist, album: q.album, album_id: q.album_id || null, duration_ms: q.duration_ms, image: q.image || null }));
-      if (at === 'now' && state.browserQueue.length) { state.browserQueue.splice(state.browserIndex + 1, 0, ...bitems); browserPlay(state.browserIndex + 1, 0, true); return true; }
+      const bitems = qitems.map((q, k) => ({ id: Date.now() + k, uri: q.uri, track_id: q.track_id ?? trackIdOf(q), artists: q.artists, page: q.page || null, ep_id: q.ep_id || null, resume_ms: q.resume_ms || 0, stream: streamUrlFor(q.uri) || q.uri, title: q.title, artist: q.artist, album: q.album, album_id: q.album_id || null, duration_ms: q.duration_ms, image: q.image || null }));
+      const start0 = bitems[0] && bitems[0].resume_ms > 5000 ? bitems[0].resume_ms / 1000 : 0;
+      if (at === 'now' && state.browserQueue.length) { state.browserQueue.splice(state.browserIndex + 1, 0, ...bitems); browserPlay(state.browserIndex + 1, start0, true); return true; }
       if (replace || at === 'now') browserLoad(bitems, o.shuffle); else if (at === 'next') { state.browserQueue.splice(state.browserIndex + 1, 0, ...bitems); if (typeof clearPreload === 'function') clearPreload(); } else browserAppend(bitems);
       // (as on a zone and for library songs: one song played next says so; one played now says nothing, it plays)
       if (!replace && at !== 'now' && !o.quiet) toast(bitems.length === 1 ? (at === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(bitems.length, 'songs')} added`);

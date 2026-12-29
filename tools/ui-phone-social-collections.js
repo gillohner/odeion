@@ -415,6 +415,41 @@ async function checkPerson(browser, width, opts, label) {
           count: document.querySelectorAll('[data-funfollow]').length,
         }), linkB);
         check(endFocus.link === linkD && endFocus.hasB && endFocus.count === 3, `${label}: concurrent Unfollow C focuses live neighbour D without clobbering sibling B (${JSON.stringify(endFocus)})`);
+
+        // Moving keyboard focus onto another control inside the same tile (e.g. its play button)
+        // while its Unfollow request is in flight still advances focus to the next tile instead of body.
+        const uncheckedPair = [0, 1].map((i) => ({
+          user: PK2,
+          id: `0035WKVKQDHR${i}`,
+          link: `pubky://${PK2}/pub/social/v1/posts/0035WKVKQDHR${i}`,
+          name: `Unchecked ${i}`,
+          items: 2,
+          covers: [],
+          unchecked: true,
+        }));
+        const [uLink0, uLink1] = uncheckedPair.map((x) => x.link);
+        let relU0;
+        uriGates.set(uLink0, { p: new Promise((res) => { relU0 = res; }), rel: relU0 });
+        followed = uncheckedPair;
+        await fx.go(page, '/playlists');
+        await page.waitForSelector(`[data-funfollow][data-link="${uLink1}"]`);
+        await page.locator(`[data-funfollow][data-link="${uLink0}"]`).focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction((u) => document.querySelector(`[data-funfollow][data-link="${u}"]`)?.getAttribute('aria-busy') === 'true', uLink0);
+        await page.keyboard.press('Shift+Tab');
+        const movedInTile = await page.evaluate((u) => {
+          const a = document.activeElement;
+          return !!a && !a.hasAttribute('data-funfollow') && (a.dataset?.link === u || a.closest('[data-followed]')?.dataset?.link === u);
+        }, uLink0);
+        check(movedInTile, `${label}: Shift+Tab moves focus onto another control inside the unfollowed tile before DELETE finishes`);
+        relU0();
+        await page.waitForFunction((u) => !document.querySelector(`[data-followed][data-link="${u}"]`), uLink0, { timeout: 4000 });
+        const sameTileFocus = await page.evaluate(() => ({
+          tag: document.activeElement?.tagName || null,
+          link: document.activeElement?.dataset?.link || null,
+          isTile: document.activeElement?.hasAttribute('data-followed') || false,
+        }));
+        check(sameTileFocus.isTile && sameTileFocus.link === uLink1, `${label}: focus on another control in the unfollowed tile moves to next tile (${JSON.stringify(sameTileFocus)})`);
         await context.unroute('**/v1/bookmarks*');
         await context.unroute('**/v1/shared/following*');
       }

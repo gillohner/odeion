@@ -93,4 +93,4 @@ behaves on screen is in [DESIGN.md](DESIGN.md); what works today is in the
 - **No tool for linking sources by hand.** Links come from identification and from Pinakes; a wrong match is
   corrected with *Wrong match?*.
 - **Phone mode is not a node on the phone.** It plays without a node from the services phone mode supports
-  (TIDAL, Qobuz, Internet Archive, Audius and Jamendo), and the page hides what its backend doesn't offer.
+  (TIDAL, Qobuz, Internet Archive, Audius, Jamendo, Podcasts and Internet radio), and the page hides what its backend doesn't offer.

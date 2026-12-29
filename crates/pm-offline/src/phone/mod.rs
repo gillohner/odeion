@@ -20,6 +20,7 @@ pub mod item;
 pub mod library;
 pub mod lyrics;
 pub mod qobuz;
+pub mod radio_podcasts;
 pub mod search;
 pub mod smart;
 pub mod song_ids;
@@ -54,6 +55,8 @@ pub const CAPABILITIES: &[&str] = &[
     "search",
     "items",
     "sources",
+    "radio",
+    "podcasts",
     "bookmarks",
     "collections",
     "tags",
@@ -196,8 +199,13 @@ pub struct Phone {
     pub(crate) archive_base: std::sync::RwLock<String>,
     pub(crate) audius_base: std::sync::RwLock<String>,
     pub(crate) jamendo: pm_sources::jamendo::SharedEndpoints,
+    pub(crate) podcasts_lock: std::sync::Mutex<()>,
+    pub(crate) radio_dir_base: std::sync::RwLock<String>,
+    pub(crate) somafm_url: std::sync::RwLock<String>,
+    pub(crate) itunes_base: std::sync::RwLock<String>,
     pub(crate) test_origins: pm_sources::guarded::TestAllow,
     pub(crate) guarded_http: reqwest::Client,
+    pub(crate) guarded_radio_http: reqwest::Client,
     guarded_blocking_http: GuardedBlockingClient,
 }
 
@@ -224,6 +232,8 @@ pub(crate) struct ActiveSources {
     pub jamendo: bool,
     pub audius: bool,
     pub archive: bool,
+    pub podcasts: bool,
+    pub radio: bool,
 }
 
 impl ActiveSources {
@@ -234,22 +244,26 @@ impl ActiveSources {
             "jamendo" => self.jamendo,
             "audius" => self.audius,
             "archive" => self.archive,
+            "podcasts" => self.podcasts,
+            "radio" => self.radio,
             _ => false,
         }
     }
 
     pub(crate) fn any(&self) -> bool {
-        self.tidal || self.qobuz || self.jamendo || self.audius || self.archive
+        self.tidal || self.qobuz || self.jamendo || self.audius || self.archive || self.podcasts || self.radio
     }
 
     pub(crate) fn cache_key(&self) -> String {
         format!(
-            "{}{}{}{}{}",
+            "{}{}{}{}{}{}{}",
             u8::from(self.tidal),
             u8::from(self.qobuz),
             u8::from(self.jamendo),
             u8::from(self.audius),
-            u8::from(self.archive)
+            u8::from(self.archive),
+            u8::from(self.podcasts),
+            u8::from(self.radio)
         )
     }
 }
@@ -278,6 +292,15 @@ static OPEN: std::sync::Mutex<Vec<(PathBuf, std::sync::Weak<Phone>)>> = std::syn
 const SET_ASIDE_TOLD: &str = "phone.set_aside_told";
 
 impl Phone {
+    pub(crate) fn guarded_blocking_client(&self) -> &reqwest::blocking::Client {
+        self.guarded_blocking_http.0.get_or_init(|| {
+            pm_sources::guarded::blocking_client(
+                std::time::Duration::from_secs(120),
+                self.test_origins.clone(),
+            )
+        })
+    }
+
     /// Phone mode for the person whose folder is `c.dir`. While a backend for that folder is still
     /// alive (phone mode was left, and a renewal, a sync step or a request of it still runs), that
     /// one comes back: one backend per folder, so two never hold their own copies of the sign-ins
@@ -313,6 +336,7 @@ impl Phone {
         let test_origins = pm_sources::guarded::TestAllow::default();
         let guarded_http =
             pm_sources::guarded::async_client(Some(std::time::Duration::from_secs(30)), test_origins.clone());
+        let guarded_radio_http = pm_sources::guarded::async_client(None, test_origins.clone());
         let p = Arc::new(Self {
             dir: c.dir,
             key: new_key(),
@@ -363,8 +387,13 @@ impl Phone {
             archive_base: std::sync::RwLock::new(pm_sources::archive::DEFAULT_BASE.into()),
             audius_base: std::sync::RwLock::new(String::new()),
             jamendo: Default::default(),
+            podcasts_lock: std::sync::Mutex::new(()),
+            radio_dir_base: std::sync::RwLock::new(pm_sources::radio::DEFAULT_DIRECTORY.into()),
+            somafm_url: std::sync::RwLock::new(pm_sources::radio::DEFAULT_SOMAFM.into()),
+            itunes_base: std::sync::RwLock::new(pm_sources::podcasts::DEFAULT_ITUNES.into()),
             test_origins,
             guarded_http,
+            guarded_radio_http,
             guarded_blocking_http: Default::default(),
         });
         if p.songs.needs_repair() {
@@ -424,15 +453,6 @@ impl Phone {
         }
     }
 
-    pub(crate) fn guarded_blocking_client(&self) -> &reqwest::blocking::Client {
-        self.guarded_blocking_http.0.get_or_init(|| {
-            pm_sources::guarded::blocking_client(
-                std::time::Duration::from_secs(120),
-                self.test_origins.clone(),
-            )
-        })
-    }
-
     pub fn set_archive_base(&self, base: &str) {
         self.test_origins.allow_origin(base);
         *self.archive_base.write().unwrap() = base.trim().trim_end_matches('/').to_string();
@@ -448,6 +468,18 @@ impl Phone {
         let mut g = self.jamendo.write().unwrap();
         g.base = base.trim().trim_end_matches('/').to_string();
         g.creds.client_id = client_id.trim().to_string();
+    }
+
+    pub fn set_radio_bases(&self, dir_base: &str, somafm_url: &str) {
+        self.test_origins.allow_origin(dir_base);
+        self.test_origins.allow_origin(somafm_url);
+        *self.radio_dir_base.write().unwrap() = dir_base.trim().trim_end_matches('/').to_string();
+        *self.somafm_url.write().unwrap() = somafm_url.trim().to_string();
+    }
+
+    pub fn set_itunes_base(&self, base: &str) {
+        self.test_origins.allow_origin(base);
+        *self.itunes_base.write().unwrap() = base.trim().to_string();
     }
 
     pub(crate) fn jamendo_configured(&self) -> bool {
@@ -516,7 +548,7 @@ impl Phone {
             "tidal" => tidal::streams(self),
             "qobuz" => qobuz::streams(self),
             "jamendo" => self.jamendo_configured(),
-            "audius" | "archive" => true,
+            "audius" | "archive" | "podcasts" | "radio" => true,
             _ => false,
         }
     }
@@ -528,6 +560,8 @@ impl Phone {
             jamendo: self.is_source_active("jamendo"),
             audius: self.is_source_active("audius"),
             archive: self.is_source_active("archive"),
+            podcasts: self.is_source_active("podcasts"),
+            radio: self.is_source_active("radio"),
         }
     }
 
@@ -538,6 +572,8 @@ impl Phone {
             "jamendo" => self.jamendo_configured().then(|| jamendo_source_row(self)),
             "audius" => Some(audius_source_row(self)),
             "archive" => Some(archive_source_row(self)),
+            "podcasts" => Some(radio_podcasts::podcasts_source_row(self)),
+            "radio" => Some(radio_podcasts::radio_source_row(self)),
             _ => None,
         }
     }
@@ -971,6 +1007,32 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/sources/jamendo/stream/{id}", get(stream::jamendo))
         .route("/v1/sources/audius/stream/{id}", get(stream::audius))
         .route("/v1/sources/archive/stream/{id}", get(stream::archive))
+        .route("/v1/sources/radio/stream/{id}", get(stream::radio))
+        .route("/v1/sources/podcasts/stream/{id}", get(stream::podcasts))
+        .route("/v1/radio/search", get(radio_podcasts::radio_search))
+        .route("/v1/radio/curated", get(radio_podcasts::radio_curated))
+        .route("/v1/radio/countries", get(radio_podcasts::radio_countries))
+        .route("/v1/radio/tags", get(radio_podcasts::radio_tags))
+        .route(
+            "/v1/radio/stations",
+            get(radio_podcasts::radio_saved).put(radio_podcasts::radio_save),
+        )
+        .route("/v1/radio/stations/{id}", delete(radio_podcasts::radio_remove))
+        .route("/v1/podcasts/search", get(radio_podcasts::podcasts_search))
+        .route(
+            "/v1/podcasts/subscriptions",
+            get(radio_podcasts::podcasts_subscriptions).post(radio_podcasts::podcasts_subscribe),
+        )
+        .route(
+            "/v1/podcasts/subscriptions/{id}",
+            get(radio_podcasts::podcasts_subscription).delete(radio_podcasts::podcasts_unsubscribe),
+        )
+        .route("/v1/podcasts/new", get(radio_podcasts::podcasts_newest))
+        .route("/v1/podcasts/refresh", post(radio_podcasts::podcasts_refresh))
+        .route(
+            "/v1/podcasts/progress/{episode}",
+            put(radio_podcasts::podcasts_set_progress),
+        )
         .route("/v1/ai/settings", get(ai::get_settings).put(ai::put_settings))
         .route("/v1/ai/test", post(ai::test_settings))
         .route("/v1/ai/status", get(ai::status))
@@ -1119,7 +1181,9 @@ async fn me(State(p): State<Arc<Phone>>) -> Json<Value> {
 
 const PLAY_ORDER_KEY: &str = "phone.play_order";
 const SOURCES_OFF_KEY: &str = "sources.off";
-const PHONE_SOURCES: [&str; 5] = ["tidal", "qobuz", "jamendo", "audius", "archive"];
+const PHONE_SOURCES: [&str; 7] = [
+    "tidal", "qobuz", "jamendo", "audius", "archive", "podcasts", "radio",
+];
 const DEFAULT_PLAY_ORDER: [&str; 5] = ["tidal", "qobuz", "jamendo", "audius", "archive"];
 
 pub(crate) fn stored_play_order(store: &store::FileStore) -> Vec<String> {

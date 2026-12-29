@@ -33,6 +33,8 @@
       page: it.page || it.uri,
       uri: libWins ? null : winUri,
       track_id: libWins ? libId : null,
+      ep_id: it.ep_id || null,
+      resume_ms: it.position_ms || it.resume_ms || 0,
       image: it.image,
       duration_ms: it.duration_ms || (winSrc && winSrc.duration_ms) || null,
       plays: it.plays_from || null,
@@ -124,8 +126,9 @@
     if (!sec.items.length && !cols.length && !people.length) return `<p class="muted small">${esc(sec.note || 'Nothing yet.')}</p>${partialLine(sec)}`;
     const { songs, tileGroups, eventGroups } = homeParts(sec, full);
     const colHtml = cols.length ? `<div class="grid hcols">${cols.slice(0, full ? 60 : 8).map((c, k) => {
-      const sub = c.reason || `${countOf(c.items, 'songs')} · ${shortKey(c.user)}`;
-      return `<div class="tile" data-hcol="${k}" tabindex="0" role="button" aria-label="${esc([c.name, sub].filter(Boolean).join(', '))}">${mosaic(c.covers || [], c.name)}<div class="t">${esc(c.name)}</div><div class="a">${esc(sub)}</div></div>`;
+      const sub = c.reason || `${countOf(c.items, 'songs')}${c.user ? ` · ${authorName(c.user)}` : ''}`;
+      const subHtml = c.reason ? esc(c.reason) : `${esc(countOf(c.items, 'songs'))}${c.user ? ` · ${authorKey(c.user)}` : ''}`;
+      return `<div class="tile" data-hcol="${k}" tabindex="0" role="button" aria-label="${esc([c.name, sub].filter(Boolean).join(', '))}">${mosaic(c.covers || [], c.name)}<div class="t">${esc(c.name)}</div><div class="a">${subHtml}</div></div>`;
     }).join('')}</div>` : '';
     const peopleHtml = people.length ? `<div class="list hpeople">${people.slice(0, full ? 60 : 8).map((p) => {
       const chips = (p.tags || []).slice(0, 3).map((l) => tagChip(l, { attrs: `data-tag-open="${esc(l)}"`, title: `#${l}` })).join('');
@@ -192,6 +195,7 @@
     const { songs, tileGroups, eventGroups } = homeParts(sec, full);
     const tileOf = (b, n) => { const g = tileGroups[Number(b.closest('[data-hgrid]').dataset.hgrid)]; return g && g[1][n]; };
     const cols = sec.collections || [];
+    if (cols.length) fillAuthorNames(el);
     if (songs.length) bindSongRows(el, songs.map(asRow), {});
     // Only this section's own tiles (an item page has other tile grids with their own handlers)
     $$('[data-hgrid] [data-tile]', el).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const it = tileOf(b, Number(b.dataset.tile)); if (it) openDiscovered(it); });

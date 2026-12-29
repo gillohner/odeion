@@ -73,6 +73,8 @@ pub(crate) fn sources_for(p: &Phone, scope: &str) -> Vec<&'static str> {
         ("jamendo", active.jamendo, true),
         ("audius", active.audius, false),
         ("archive", active.archive, false),
+        ("podcasts", active.podcasts, false),
+        ("radio", active.radio, false),
     ]
     .into_iter()
     .filter(|(id, on, unified)| *on && (scope == *id || (scope == "everywhere" && *unified)))
@@ -115,6 +117,47 @@ async fn one_source(
         "archive" => {
             let base = p.archive_base.read().unwrap().clone();
             pm_sources::archive::search(&p.guarded_http, &base, q, limit).await
+        }
+        "radio" => {
+            let dir_base = p.radio_dir_base.read().unwrap().clone();
+            let somafm_url = p.somafm_url.read().unwrap().clone();
+            let hits = pm_sources::radio::search_source(&p.http, &dir_base, &somafm_url, q, limit).await?;
+            Ok(hits
+                .into_iter()
+                .map(|mut h| {
+                    if let Some(ref stream_url) = h.uri {
+                        super::item::remember_radio_page(&h.url, &h.id, stream_url);
+                        h.uri = Some(pm_sources::radio::track_uri(stream_url));
+                    }
+                    h
+                })
+                .collect())
+        }
+        "podcasts" => {
+            let (_, pinakes_base) = p.pinakes_snapshot();
+            let itunes_base = p.itunes_base.read().unwrap().clone();
+            let subscribed: Vec<String> = super::radio_podcasts::feeds(p)
+                .into_iter()
+                .map(|f| f.url)
+                .collect();
+            let shows = pm_sources::podcasts::search_shows(
+                &p.http,
+                &pinakes_base,
+                &itunes_base,
+                q,
+                limit,
+                &subscribed,
+            )
+            .await?;
+            Ok(shows
+                .into_iter()
+                .map(|sh| {
+                    let h = pm_sources::podcasts::hit_from_show(sh.clone());
+                    super::item::remember_podcast_show(&h.url, &sh.id);
+                    super::item::remember_podcast_show(&sh.feed, &sh.id);
+                    h
+                })
+                .collect())
         }
         _ => Err(pm_sources::SourceError::not_found("not on this phone")),
     }

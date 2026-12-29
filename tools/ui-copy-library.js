@@ -268,10 +268,15 @@ const homeFiles = Array.from({ length: 20000 }, (_, i) => ({ path: `/priv/pubky.
       await p.click('#jobchip');
       const sum = await p.textContent('#jobpop');
       check(/23 files copied/.test(sum) && /6 already there/.test(sum) && /1 not audio/.test(sum) && /2 failed/.test(sum), `${W} the summary (${sum.replace(/\s+/g, ' ').slice(0, 120)})`);
+      const retryRead = p.waitForResponse((r) => /\/v1\/pubky\/files\/jobs$/.test(r.url()) && r.request().method() === 'GET', { timeout: 8000 }).then((r) => r.finished().then(() => true), () => false);
       await p.click('#jobpop [data-jact="retry"]');
-      check(await until(async () => log.some((l) => l.act === 'retry')), `${W} Retry failed`);
+      check(await until(async () => log.some((l) => l.act === 'retry')) && await retryRead, `${W} Retry failed`);
+      const dismissRead = p.waitForResponse((r) => /\/v1\/pubky\/files\/jobs$/.test(r.url()) && r.request().method() === 'GET', { timeout: 8000 }).then((r) => r.finished().then(() => true), () => false);
       await p.click('#jobpop [data-jact="dismiss"]').catch(() => {});
-      check(await until(async () => log.some((l) => l.dismiss) && await p.isHidden('#jobpop') && await p.isHidden('#scrim')), `${W} Dismiss, and the card closes`);
+      const dismissed = await until(async () => log.some((l) => l.dismiss) && await p.isHidden('#jobpop') && await p.isHidden('#scrim') && await p.isHidden('#jobchip'), 8000);
+      const refreshed = await dismissRead;
+      if (refreshed) await p.evaluate(() => new Promise((r) => setTimeout(r, 50)));
+      check(dismissed && refreshed && await p.isHidden('#jobchip'), `${W} Dismiss, and the card closes`);
       // Stopped before its last file (#224's stopped_reason): never "Done", with the reason in the chip, card and summary
       const stops = [
         [{ stopped_reason: 'Not enough space on this machine: 2.0 GB stay free for the homeserver.' }, 'Stopped: full', /space on this machine/],

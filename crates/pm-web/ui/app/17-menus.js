@@ -653,9 +653,11 @@
     archive: '<path d="M3 20h18v2H3zM4 9h2v9H4zm4 0h2v9H8zm4 0h2v9h-2zm4 0h2v9h-2zm4 0h1v9h-1zM2 7l10-5 10 5v1H2z"/>',
     qobuz: '<path d="M12 3a8 8 0 1 0 4.9 14.3l2.4 2.4 1.4-1.4-2.4-2.4A8 8 0 0 0 12 3zm0 2.5a5.5 5.5 0 1 1 0 11 5.5 5.5 0 0 1 0-11z"/>',
     musicbrainz: '<path d="M12 2l9 5v10l-9 5-9-5V7zm-1 4.5L6 9v6l5 2.5zm2 0v11l5-2.5V9z"/>',
+    podcasts: '<path d="M12 3a9 9 0 0 0-9 9 9 9 0 0 0 4.5 7.8l1-1.7A7 7 0 0 1 5 12a7 7 0 1 1 10.5 6.1l1 1.7A9 9 0 0 0 21 12a9 9 0 0 0-9-9zm0 4a5 5 0 0 0-5 5c0 1.7.8 3.2 2.1 4.1l1.1-1.6a3 3 0 1 1 3.6 0l1.1 1.6A5 5 0 0 0 17 12a5 5 0 0 0-5-5zm0 3a2 2 0 1 0 1.3 3.5l-1.3 6.5 1.3-6.5A2 2 0 0 0 12 10z"/>',
+    radio: '<path d="M4 10a8 8 0 0 1 16 0h-2a6 6 0 0 0-12 0zm3 0a5 5 0 0 1 10 0h-2a3 3 0 0 0-6 0zm5 0a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm-6 7h12v2H6z"/>',
     library: '<path d="M4 4h16v3H4zm0 5h16v3H4zm0 5h10v3H4zm12 0h4v3h-4z"/>',
   };
-  const serviceKey = (site) => String(site || '').toLowerCase().replace(/[^a-z]/g, '').replace(/^youtubemusic$/, 'youtube').replace(/^internetarchive$/, 'archive');
+  const serviceKey = (site) => String(site || '').toLowerCase().replace(/[^a-z]/g, '').replace(/^youtubemusic$/, 'youtube').replace(/^internetarchive$/, 'archive').replace(/^internetradio$/, 'radio');
   // An address is a service's only when srcSvc says so: a dotted host it doesn't name (sound.cloud,
   // you.tube) keeps the plain note, not the look-alike service's glyph; so does a name with a port
   // srcSvc doesn't give to a service (spotify:8080, tidal2:80), and a name with digits (tidal2)

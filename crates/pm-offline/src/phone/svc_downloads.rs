@@ -82,6 +82,14 @@ impl Downloads {
 #[derive(Debug, Deserialize)]
 pub(crate) struct Start {
     id: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    artist: Option<String>,
+    #[serde(default)]
+    album: Option<String>,
+    #[serde(default)]
+    image: Option<String>,
 }
 
 fn new_id() -> String {
@@ -134,16 +142,96 @@ pub(crate) async fn start(
     Path(source): Path<String>,
     Json(body): Json<Start>,
 ) -> Response {
-    if !matches!(source.as_str(), "tidal" | "qobuz" | "archive") {
+    if !matches!(source.as_str(), "tidal" | "qobuz" | "archive" | "podcasts") {
         return err(
             StatusCode::NOT_FOUND,
-            "downloads are from TIDAL, Qobuz or Internet Archive",
+            "downloads are from TIDAL, Qobuz, Internet Archive or Podcasts",
         );
     }
     if let Err(e) = p.ensure_source_on(&source) {
         return source_err(e);
     }
-    if source == "archive" {
+    if source == "podcasts" {
+        if let Some(ep_key) = body.id.strip_prefix("track:") {
+            if ep_key.starts_with("u-") {
+                let url = match pm_sources::podcasts::parse_stream_token(ep_key) {
+                    Ok(u) => u,
+                    Err(e) => return source_err(e),
+                };
+                if let Err(e) = pm_sources::guarded::parse_public_http_url(&url, &p.test_origins) {
+                    return source_err(e);
+                }
+                let ep_title = body
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("Podcast episode")
+                    .to_string();
+                let tr = SourceTrack {
+                    title: ep_title.clone(),
+                    track_no: None,
+                    disc_no: None,
+                    duration_ms: None,
+                    format: "audio".into(),
+                    url: pm_sources::podcasts::url_track_uri(&url),
+                    artist: body.artist.clone(),
+                    image: body.image.clone(),
+                    album: body.album.clone(),
+                    ..Default::default()
+                };
+                let meta = Meta {
+                    title: ep_title,
+                    artist: body.artist.clone().or_else(|| body.album.clone()),
+                    album: body.album.clone(),
+                    album_artist: body.artist.clone(),
+                    track_no: None,
+                    disc_no: None,
+                    year: None,
+                    isrc: None,
+                    cover: body.image.clone(),
+                };
+                return enqueue_job(p, source, body.id, meta.title.clone(), vec![(tr, meta)]);
+            }
+            let feeds = super::radio_podcasts::feeds(&p);
+            let Some((f, ep)) = pm_sources::podcasts::find_episode(&feeds, ep_key) else {
+                return err(StatusCode::NOT_FOUND, "podcast episode not found");
+            };
+            let tr = SourceTrack {
+                title: ep.title.clone(),
+                track_no: None,
+                disc_no: None,
+                duration_ms: ep.duration_ms,
+                format: ep.mime.clone().unwrap_or_else(|| "audio".into()),
+                url: pm_sources::podcasts::ep_track_uri(&ep.id),
+                artist: f.author.clone(),
+                image: ep.image.clone().or_else(|| f.image.clone()),
+                album: Some(f.title.clone()),
+                album_url: None,
+            };
+            let meta = Meta {
+                title: ep.title.clone(),
+                artist: f.author.clone().or_else(|| Some(f.title.clone())),
+                album: Some(f.title.clone()),
+                album_artist: f.author.clone(),
+                track_no: None,
+                disc_no: None,
+                year: None,
+                isrc: None,
+                cover: ep.image.clone().or_else(|| f.image.clone()),
+            };
+            return enqueue_job(p, source, body.id, ep.title, vec![(tr, meta)]);
+        }
+        let it = match item::read_item(&p, "podcasts", &body.id).await {
+            Ok(it) => it,
+            Err(e) => return source_err(e),
+        };
+        let songs = songs_of(&it);
+        if songs.is_empty() {
+            return err(StatusCode::NOT_FOUND, "nothing here can be downloaded");
+        }
+        enqueue_job(p, source, body.id, it.title, songs)
+    } else if source == "archive" {
         if let Some(tok) = body.id.strip_prefix("track:") {
             let Some((item_id, file)) = pm_sources::archive::parse_track_token(tok) else {
                 return err(StatusCode::BAD_REQUEST, "bad Internet Archive track token");
@@ -319,6 +407,30 @@ async fn run(p: Arc<Phone>, id: String, source: String, songs: Vec<(SourceTrack,
     });
 }
 
+fn download_ext_from(
+    raw_ct: Option<&str>,
+    ext_hint: Option<&str>,
+    label: &str,
+) -> Result<&'static str, String> {
+    let fallback = match ext_hint {
+        Some("flac") => "audio/flac",
+        Some("opus") => "audio/opus",
+        Some("ogg" | "oga") => "audio/ogg",
+        Some("m4a" | "mp4") => "audio/mp4",
+        Some("aac") => "audio/aac",
+        _ => "audio/mpeg",
+    };
+    let safe = pm_sources::guarded::safe_audio_mime(raw_ct, fallback).map_err(|m| format!("{label}: {m}"))?;
+    Ok(match safe {
+        "audio/flac" => "flac",
+        "audio/opus" => "opus",
+        "audio/ogg" => "ogg",
+        "audio/mp4" => "m4a",
+        "audio/aac" | "audio/aacp" => "aac",
+        _ => "mp3",
+    })
+}
+
 fn tidal_client() -> &'static reqwest::blocking::Client {
     super::stream::blocking_client()
 }
@@ -431,26 +543,40 @@ async fn one(
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok());
-            let fallback: &'static str = match ext_hint.as_deref() {
-                Some("flac") => "audio/flac",
-                Some("ogg" | "oga") => "audio/ogg",
-                Some("m4a" | "mp4") => "audio/mp4",
-                _ => "audio/mpeg",
-            };
-            let safe = pm_sources::guarded::safe_audio_mime(ct, fallback)
-                .map_err(|m| format!("Internet Archive: {m}"))?;
-            let ext: &'static str = match safe {
-                "audio/flac" => "flac",
-                "audio/opus" => "opus",
-                "audio/ogg" => "ogg",
-                "audio/mp4" => "m4a",
-                "audio/aac" | "audio/aacp" => "aac",
-                _ => "mp3",
-            };
+            let ext = download_ext_from(ct, ext_hint.as_deref(), "Internet Archive")?;
+            Ok((Box::new(resp) as Box<dyn std::io::Read + Send>, ext))
+        })
+    } else if source == "podcasts" {
+        let url = super::radio_podcasts::resolve_episode_url(p, &tid).map_err(|e| e.message)?;
+        pm_sources::guarded::parse_public_http_url(&url, &p.test_origins).map_err(|e| e.message)?;
+        let p_dl = p.clone();
+        let ext_hint = url
+            .split('?')
+            .next()
+            .and_then(|s| s.rsplit('/').next())
+            .and_then(|s| s.rsplit('.').next())
+            .map(str::to_ascii_lowercase);
+        Box::new(move || {
+            if stop() {
+                return Err("cancelled".into());
+            }
+            let resp = p_dl
+                .guarded_blocking_client()
+                .get(&url)
+                .send()
+                .map_err(|e| format!("Podcasts: {}", e.without_url()))?;
+            if !resp.status().is_success() {
+                return Err(format!("Podcasts answered {}", resp.status()));
+            }
+            let ct = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok());
+            let ext = download_ext_from(ct, ext_hint.as_deref(), "Podcasts")?;
             Ok((Box::new(resp) as Box<dyn std::io::Read + Send>, ext))
         })
     } else {
-        return Err("downloads are from TIDAL, Qobuz or Internet Archive".into());
+        return Err("downloads are from TIDAL, Qobuz, Internet Archive or Podcasts".into());
     };
     let fallback_duration_ms = t.duration_ms.filter(|&d| d > 0);
     let p3 = p.clone();
