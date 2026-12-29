@@ -751,7 +751,7 @@
         ? `<p class="muted small">This song needs a MusicBrainz match before you can tag it.</p>${npExtraChips ? `<div class="np-tags">${npExtraChips}</div>` : ''}`
         : target
           ? `${hsNote}<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, del: `data-nptagrm="${esc(x.label)}"`, attrs: `data-np-tag="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}${npExtraChips}<form class="np-tagform" id="nptagform"><input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" enterkeyhint="done" autocomplete="off" aria-label="Add a tag to this song"${savingHere ? ' readonly aria-busy="true"' : ''}><button class="btn sm${savingHere ? ' is-busy is-spinning' : ''}" type="submit" id="nptagbtn"${savingHere ? ' aria-disabled="true" aria-busy="true"' : ''}>Add</button><button class="btn sm ghost" type="button" id="nptagai"${aiReady() ? '' : ' hidden'}>${icon('ai')} Tag these</button></form></div>${tagsErr ? `<p class="muted small warn-text">Couldn’t read your tags: ${esc(tagsErr.message)} <button type="button" class="btn sm ghost again" id="nptagretry">Try again</button></p>` : ''}${tagNoticeHtml()}<div class="np-tagsugg" id="nptagsugg">${sugWas}</div>`
-          : t ? '<p class="muted small">Pick which song this is (the ? on its row) to tag it and keep it in collections.</p>'
+          : t ? '<p class="muted small">Pick which song this is (⋯ › Which song is this?…) to tag it and keep it in collections.</p>'
             : `<p class="muted">Nothing to tag here: ${it.stream || np2Stream(it) ? 'this is a live stream' : 'this song has no page yet'}.</p>`);
     const npsm = $('[data-npsugg-more]', box);
     if (npsm) npsm.onclick = () => {
@@ -795,6 +795,7 @@
         return Promise.resolve(fillNpPubky(it, npGen, had ? { focus: { kind: 'retry' }, acted: () => wa.acted(), stopAct } : {})).finally(() => stopIfUnused(stopAct));
       };
     }
+    const npSelf = (sel) => (ev) => (npTagSong === song && ev.target?.closest ? ev.target.closest(`#nppubky ${sel}`) : null);
     const pb = $('#nppage', box); if (pb) pb.onclick = () => setView('item', { kind: 'song', id: songPage });
     $$('[data-np-tag]', box).forEach((x) => x.onclick = () => setView('tag', x.dataset.npTag));
     $$('[data-nptagrm]', box).forEach((b, idx) => {
@@ -805,7 +806,7 @@
         const jobKey = `${song}|rm\n${lbl}`; // (no tag has a line break: never the key of one being added)
         if (npTagJobs.has(jobKey)) return;
         const had = document.activeElement === b;
-        const wa = had ? watchAct(true, b) : null;
+        const wa = had ? watchAct(true, npSelf(`[data-nptagrm="${CSS.escape(lbl)}"]`)) : null;
         const stopAct = wa ? () => wa.stop() : null;
         // (saved, its read still on the way: once taken off it can be added again. Looked at now and once it is off, for
         // one saved only meanwhile; one typed since goes out after the removal, so it isn't saved then and stays)
@@ -857,7 +858,7 @@
         if (cur) return cur.p;
         const idx = Math.max(0, $$('[data-tsugg]', sugBox).indexOf(btn));
         const had = document.activeElement === btn;
-        const wa = had ? watchAct(true, btn) : null;
+        const wa = had ? watchAct(true, (ev) => { const h = npSelf('[data-tsugg]')(ev); return h && cleanTag(h.dataset.tsugg) === clean ? h : null; }) : null;
         const stopAct = wa ? () => wa.stop() : null;
         const sel = (root) => tagSuggsOf(root, clean);
         const p = trackBusyJob(npTagJobs, jobKey, sel, ev, async () => {
@@ -944,7 +945,7 @@
         const jobKey = `${song}|${clean}`;
         const at = document.activeElement; const wasBtn = at === btn; const had = at === ta || wasBtn;
         const sel = at === ta ? [ta.selectionStart, ta.selectionEnd, ta.selectionDirection || 'none'] : null;
-        const wa = had ? watchAct(true, at) : null;
+        const wa = had ? watchAct(true, npSelf(wasBtn ? '#nptagbtn' : '#nptagadd')) : null;
         const stopAct = wa ? () => wa.stop() : null;
         let done;
         const p = new Promise((res) => { done = res; });
