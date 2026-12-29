@@ -17,7 +17,7 @@ Two layers, two namespaces (STEWARD-SPEC-SPLIT.md):
 | `/priv/pubky.music/` | the person's Odeion clients | the app's private folder | — |
 | `/priv/pubky.music/node.json` | the node | the node record (ADR 0008): `{name, api_url, version, updated_at, iroh?, bundled_homeserver?}`, so the person's own devices find their node. `bundled_homeserver` is the public key of the homeserver installed with the node, when it has one: phone mode keeps added songs on the homeserver by default only when it is the person's own; never a token (each device signs in to the node itself) | unversioned; readers ignore unknown members |
 | `/priv/pubky.music/settings.json` | the node, after every sync and change | the settings backup: `{version, saved_at, node, contact, folders, settings: {key: value}}`, restored after one Ring sign-in on a new or reinstalled node. Never a sign-in or a token: it is plain JSON, and sign-ins travel in the vault or the encrypted backup file | `version: 1` |
-| `/priv/pubky.music/prefs.json` | every node the person uses (`PUT /v1/me/prefs`, owner smart collections), listeners' smart collections (`PREFS_CAPABILITY`), and phone mode | "You" in Settings + `smart_collections`: `{version, updated_at, home_layout?, discover_layout?, quality?, appearance?, smart_collections?}`; layout/quality use newest `updated_at`; `smart_collections.<id>` uses newest per-collection `updated_at` (`deleted_at` tombstones beat non-post-dating copies) | `version: 1` |
+| `/priv/pubky.music/prefs.json` | every node the person uses (`PUT /v1/me/prefs`, owner smart collections), listeners (`PREFS_CAPABILITY`: Home and Discover layouts, appearance, and smart collections), and phone mode | "You" in Settings + `smart_collections`: `{version, updated_at, home_layout?, discover_layout?, quality?, appearance?, smart_collections?}`; layout/quality use newest `updated_at`; `smart_collections.<id>` uses newest per-collection `updated_at` (`deleted_at` tombstones beat non-post-dating copies) | `version: 1` |
 | `/priv/pubky.music/home.json` | phone mode | `{version, id}` (a timestamp id written once both Bookmarks and tags listings are whole, or taken from an existing file after bringing things together): lets phone mode tell a homeserver it already knows apart from an emptied or new one; the node does not use it | `version: 1` |
 | `/priv/pubky.music/files/` | the node (uploads, copies, imports), phone mode (songs added on the phone and songs downloaded there from TIDAL and Qobuz, with Keep added songs on my homeserver on) and the person | the person's own music files, any audio format; the node names them `<16 hex digits of the BLAKE3 hash>-<name>` | — |
 | `/priv/pubky.music/files/.pubky-music-layout-check` | the node, once | an empty probe that shows how the homeserver lays out its files | — |
@@ -66,9 +66,10 @@ Phone mode (the Android app without a node, ADR 0018) asks for `/priv/pubky.musi
 and music folders (`/pub|priv/social/v1/:rw`, `/pub|priv/music/v1/:rw`), and ONLY `/pub/pubky.app/follows/:rw`
 so follows made on a phone are indexed by today's Nexus without asking for all of `/pub/pubky.app/` (`pm_pubky::homeserver::PHONE_CAPABILITIES`).
 Listeners with a personal homeserver grant request `/priv/social/v1/bookmarks/:rw`,
-`/priv/social/v1/posts/:rw`, `/pub/social/v1/posts/:rw`, `/pub/social/v1/tags/:rw`, and
-`/priv/pubky.music/prefs.json:rw` (`personal::PERSONAL_CAPABILITIES`); older grants stay valid for
-the folders they cover and ask Ring again only when tagging or using smart collections.
+`/priv/social/v1/posts/:rw`, `/pub/social/v1/posts/:rw`, `/pub/social/v1/tags/:rw`,
+`/priv/pubky.music/prefs.json:rw`, `/priv/music/v1/posts/:rw`, and `/pub/music/v1/posts/:rw`
+(`personal::PERSONAL_CAPABILITIES`); older grants stay valid for the folders they cover and
+ask Ring again only when tagging, using smart collections or preferences, or syncing listen posts.
 
 ## Settings groups
 Settings is in four groups, the same in the app, the API and this page (`GET /v1/node` lists them):
@@ -92,8 +93,7 @@ Settings is in four groups, the same in the app, the API and this page (`GET /v1
 - **This node** (admin): node settings in the node's database, backed up to `settings.json` above (service
   apps: `GET /v1/node/apps`). Not in `settings.json`: `shuffle.skips` (how often each song was skipped by
   hand, the 5000 most skipped, for shuffle), `smart_collections.owner` (the owner's `prefs.json`
-  smart-collection replication state and tombstones), and `person.<z32>.smart` (each listener's local
-  smart-collection cache/pending state, deleted when removed from People); they stay in the node's
+  smart-collection replication state and tombstones), and each listener's node-local state (`person.<z32>.smart`, `person.<z32>.play_history` capped at 200 plays, `person.<z32>.listens` sync state and pending listen posts, `person.<z32>.home.location`, and `person.<z32>.prefs_pending`; deleted when removed from People); they stay in the node's
   database/encrypted backup file. Songs downloaded from TIDAL and Qobuz are files in the node's data folder,
   `service-downloads/<Artist>/<Album>/`, a library folder of their own.
 - **This homeserver** (admin, only with a bundled one): the bundled homeserver's own config, through
