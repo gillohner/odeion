@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-29
 
+- **Opening or reloading `/bookmarks` and `/home` directly now opens *Bookmarks* and *Home* instead of a 404 or missing-page message,** including when launched offline from the installed web app. Tests: `crates/pm-web/src/tests.rs`, `tools/pwa-check.js`, `tools/ui-bookmarks-and-home-routes.js`.
 - **On desktop too, *Play*, *Shuffle*, row *Play*, and *⋯ › Play next* / *Add to queue* on a collection wait for Odeion to finish checking where each song plays instead of dropping streaming songs, and an owner collection containing a library album now shows it cleanly and queues its songs on *This browser*, from *Collections* tile *Play*, and via *⋯ › Play next* / *Add to queue*.** Test: `tools/ui-collection-menu-queue.js`.
 - **On song rows, opening a *⋯* menu now shows progress while loading, keeps its spinner if the list redraws underneath, and still lets a swipe on a redrawn row supersede an earlier in-flight swipe.** Tests: `tools/ui-item-redraw.js`, `tools/ui-phone-track-menu-focus.js`.
 - **On a phone with enlarged text, the *Tag…* dialog keeps your current tags and public-tag notice unclipped while scrolling suggestions, and stacked *Look again*, *Connect*, *Approve again*, and *Try again* buttons on *Your tags*, *Library ideas*, the *Tag…* dialog, and *Now playing* show a clear button pill instead of floating plain text.** Tests: `tools/ui-phone-tagdlg-and-yourtags.js`, `tools/ui-phone-inline-retry.js`.
