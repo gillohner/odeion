@@ -445,6 +445,106 @@ async function runCollectionDialogRetry(browser) {
     await page.click('dialog[open] button.danger');
     await page.waitForFunction(() => !document.querySelector('dialog[open]') && location.pathname === '/playlists', null, { timeout: 5000 });
     check(true, '360 Delete collection: 1-tap retry deletes and returns to Collections');
+
+    // 3. Cancelled startAskShare must not clear another visibility change's vis lock (phone-3141 review-3)
+    // Open a fresh desktop context where GET /pubky takes >15 s on load so #plshare and #pltag both
+    // render with state.pubkyUser === undefined, then start both before the second GET /pubky settles.
+    {
+      const c2 = await fx.create(browser, 1280, { collections: [fx.summary] });
+      const p2 = c2.page;
+      try {
+        let pPub = false;
+        let pubkyReqCount = 0;
+        let relPubky1 = null;
+        let relPubky2 = null;
+        const pubkyGate1 = new Promise((r) => { relPubky1 = r; });
+        const pubkyGate2 = new Promise((r) => { relPubky2 = r; });
+        let relVis2 = null;
+        let visSeen2 = null;
+        const visGate2 = new Promise((r) => { relVis2 = r; });
+        const visWait2 = new Promise((r) => { visSeen2 = r; });
+        let visPuts2 = 0;
+
+        await c2.context.route('**/v1/pubky', async (r) => {
+          pubkyReqCount++;
+          if (pubkyReqCount === 1) await pubkyGate1;
+          else await pubkyGate2;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: KEY, unsynced: 0, needs_resign: false, sync: null }) });
+        });
+        await c2.context.route('**/v1/playlists/c1', (r) => r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ ...fx.detail, summary: { ...fx.summary, visibility: pPub ? 'public' : 'private', synced: true } }),
+        }));
+        await c2.context.route('**/v1/playlists/c1/visibility', async (r) => {
+          visPuts2++;
+          if (visSeen2) visSeen2();
+          await visGate2;
+          const b = JSON.parse(r.request().postData() || '{}');
+          pPub = !!b.public;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...fx.detail, summary: { ...fx.summary, visibility: pPub ? 'public' : 'private', synced: true } }) });
+        });
+
+        await fx.go(p2, '/playlist/c1');
+        await p2.waitForSelector('#plshare', { timeout: 25000 });
+        await p2.click('#plshare');
+        await p2.click('#pltag');
+        relPubky2();
+        await p2.waitForFunction(() => document.querySelectorAll('dialog[open]').length === 2, null, { timeout: 5000 });
+        // Confirm the top Share & tag dialog so vis:c1 is held during PUT /visibility
+        await p2.locator('dialog[open]').last().locator('button.primary').click();
+        await Promise.race([visWait2, sleep(5000).then(() => { throw new Error('PUT /visibility not sent'); })]);
+        // Dismiss the top confirmed dialog (keeps vis lock) and then cancel the unconfirmed underlying dialog
+        await p2.keyboard.press('Escape');
+        await p2.waitForFunction(() => document.querySelectorAll('dialog[open]').length === 1, null, { timeout: 5000 });
+        await p2.keyboard.press('Escape');
+        await p2.waitForFunction(() => document.querySelectorAll('dialog[open]').length === 0, null, { timeout: 5000 });
+        await p2.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+        await p2.click('#plshare');
+        const lockHeld = await p2.waitForFunction(() => (document.querySelector('dialog[open]') ? 'dialog' : /Still updating sharing/.test(document.querySelector('#toast')?.textContent || '') ? 'said' : null), null, { timeout: 5000 }).then((h) => h.jsonValue(), () => 'none');
+        check(lockHeld === 'said' && visPuts2 === 1, `1280 #plshare: cancelled unconfirmed Share dialog keeps active vis lock (${lockHeld}, ${visPuts2} PUTs)`);
+        relVis2();
+        relPubky1();
+        await p2.waitForFunction(() => document.querySelector('#plshare')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
+
+        // 4. Failed Share followed by 1-tap retry and early Escape still holds vis lock until retry finishes
+        pPub = false;
+        let vis4Mode = 'fail';
+        let relVis4 = null;
+        let visSeen4 = null;
+        const visGate4 = new Promise((r) => { relVis4 = r; });
+        const visWait4 = new Promise((r) => { visSeen4 = r; });
+        let visPuts4 = 0;
+        await c2.context.unroute('**/v1/playlists/c1/visibility');
+        await c2.context.route('**/v1/playlists/c1/visibility', async (r) => {
+          visPuts4++;
+          if (vis4Mode === 'fail') return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'visibility failed' }) });
+          if (visSeen4) visSeen4();
+          await visGate4;
+          const b = JSON.parse(r.request().postData() || '{}');
+          pPub = !!b.public;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...fx.detail, summary: { ...fx.summary, visibility: pPub ? 'public' : 'private', synced: true } }) });
+        });
+        await fx.go(p2, '/playlist/c1');
+        await p2.waitForSelector('#plshare');
+        await p2.click('#plshare');
+        await p2.waitForSelector('dialog[open] button.primary');
+        await p2.click('dialog[open] button.primary');
+        await p2.waitForFunction(() => /visibility failed/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 });
+        vis4Mode = 'hold';
+        await p2.click('dialog[open] button.primary');
+        await Promise.race([visWait4, sleep(5000).then(() => { throw new Error('retry PUT /visibility not sent'); })]);
+        await p2.keyboard.press('Escape');
+        await p2.waitForFunction(() => !document.querySelector('dialog[open]') && !history.state?.transient, null, { timeout: 5000 });
+        await p2.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+        await p2.click('#plshare');
+        const retryLockHeld = await p2.waitForFunction(() => (document.querySelector('dialog[open]') ? 'dialog' : /Still updating sharing/.test(document.querySelector('#toast')?.textContent || '') ? 'said' : null), null, { timeout: 5000 }).then((h) => h.jsonValue(), () => 'none');
+        check(retryLockHeld === 'said' && visPuts4 === 2, `1280 #plshare: retry after failed Share dismissed early keeps active vis lock (${retryLockHeld}, ${visPuts4} PUTs)`);
+        relVis4();
+        await p2.waitForFunction(() => document.querySelector('#plshare')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
+        check(!c2.state.errors.length, `1280 vis lock context: no page errors (${c2.state.errors.join('; ')})`);
+      } finally { await c2.context.close(); }
+    }
     check(!state.errors.length, `360 collection dialog retry: no page errors (${state.errors.join('; ')})`);
   } finally { await context.close(); }
 }
