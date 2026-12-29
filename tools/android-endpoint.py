@@ -385,9 +385,27 @@ def ui_nodes(evidence=False):
     return nodes
 
 
-def center(node):
+def box(node):
     m = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
-    x1, y1, x2, y2 = map(int, m.groups())
+    return tuple(map(int, m.groups()))
+
+
+def offscreen(node, nodes=None):
+    x1, y1, x2, y2 = box(node)
+    if x2 <= x1 or y2 <= y1:
+        return True
+    if nodes:
+        wv = next((n for n in nodes if 'class="android.webkit.WebView"' in n), None)
+        if wv:
+            wx1, wy1, wx2, wy2 = box(wv)
+            if wx2 > wx1 and wy2 > wy1:
+                cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+                return not (wx1 <= cx < wx2 and wy1 <= cy < wy2)
+    return False
+
+
+def center(node):
+    x1, y1, x2, y2 = box(node)
     return (x1 + x2) // 2, (y1 + y2) // 2
 
 
@@ -406,27 +424,77 @@ def named(label):
     return pred
 
 
+def _scroll_down(nodes=None):
+    """Swipe up inside the visible WebView (avoiding an open on-screen keyboard) to bring
+    lower controls into view; falls back to screen-middle coordinates if no WebView box is found."""
+    wv = next((n for n in (nodes if nodes is not None else ui_nodes())
+               if 'class="android.webkit.WebView"' in n and not offscreen(n)), None)
+    if wv:
+        x1, y1, x2, y2 = box(wv)
+        cx = (x1 + x2) // 2
+        y_start = y1 + (y2 - y1) * 3 // 4
+        y_end = y1 + (y2 - y1) // 4
+        adb("shell", "input", "swipe", str(cx), str(y_start), str(cx), str(y_end), "300")
+    else:
+        adb("shell", "input", "swipe", "500", "1200", "500", "500", "300")
+
+
 def tap(pred, what):
     """Tap a node once the screen holds still: the same node at the same place in two dumps a second
     apart. The connect page lays itself out again while the app looks for nodes on the network
     ("Search again", "None found"), and a tap made during that lands on whatever moved under it
     (CI: the address field never opened, run 42368568855)."""
-    def steady():
-        a = find(pred)
-        if not a:
+    seen = []
+
+    def steady(require_onscreen=False):
+        seen[:] = ui_nodes()
+        a = next((n for n in seen if pred(n)), None)
+        if not a or (require_onscreen and offscreen(a, seen)):
             return None
         time.sleep(1)
-        b = find(pred)
-        return b if b and center(a) == center(b) else None
+        seen[:] = ui_nodes()
+        b = next((n for n in seen if pred(n)), None)
+        if not b or (require_onscreen and offscreen(b, seen)):
+            return None
+        return b if center(a) == center(b) else None
 
     node = until(what, steady, timeout=90, every=1)
+    for _ in range(3):
+        if not offscreen(node, seen):
+            break
+        _scroll_down(seen)
+        try:
+            node = until(what, lambda: steady(require_onscreen=True), timeout=5, every=1)
+            break
+        except RuntimeError:
+            node = until(what, steady, timeout=30, every=1)
+    if offscreen(node, seen):
+        raise RuntimeError(f"{what} remained off screen after scrolling")
     x, y = center(node)
-    if (x, y) == (0, 0):  # off screen: scroll it into view and look again
-        adb("shell", "input", "swipe", "500", "1500", "500", "500", "300")
-        node = until(what, steady, timeout=30, every=1)
-        x, y = center(node)
     adb("shell", "input", "tap", str(x), str(y))
     log(f"tapped {what} at {x},{y}")
+
+
+def _node_text(node):
+    m = re.search(r' text="([^"]*)"', node or "")
+    return html.unescape(m.group(1)) if m else ""
+
+
+def _editable_texts(nodes, exclude_pred):
+    return [_node_text(n) for n in nodes if ("EditText" in n or 'editable="true"' in n) and not exclude_pred(n)]
+
+
+def _confirm_unreadable_focus(pred, before_nodes):
+    before_others = _editable_texts(before_nodes, pred)
+    before_target = _node_text(next((n for n in before_nodes if pred(n)), ""))
+    adb("shell", "input", "text", "pmchk")
+    after_nodes = ui_nodes()
+    after_others = _editable_texts(after_nodes, pred)
+    after_target = _node_text(next((n for n in after_nodes if pred(n)), ""))
+    if after_others != before_others:
+        adb("shell", "input", "keyevent", *["KEYCODE_DEL"] * 5)
+        return False
+    return after_target != before_target
 
 
 def type_into(pred, what, text, readable=True):
@@ -440,7 +508,19 @@ def type_into(pred, what, text, readable=True):
         try:
             until(f"{what} to take the focus", lambda: (find(pred) or "").find('focused="true"') >= 0, timeout=10, every=1)
         except RuntimeError as e:
-            log(f"{e}; typing all the same")
+            if attempt < 2:
+                log(f"{e} (attempt {attempt + 1}): tapping again")
+                continue
+            if not readable:
+                nodes = ui_nodes()
+                target = next((n for n in nodes if pred(n)), "")
+                other_focused = any(("EditText" in n or 'editable="true"' in n) and not pred(n) and 'focused="true"' in n for n in nodes)
+                if not target or "focused=" in target or other_focused or not _confirm_unreadable_focus(pred, nodes):
+                    log(f"{e} (attempt {attempt + 1}): not typing")
+                    continue
+                log(f"{e}; target accepted canary with no other field changed, typing")
+            else:
+                log(f"{e}; typing all the same")
         adb("shell", "input", "keyevent", "KEYCODE_MOVE_END", *["KEYCODE_DEL"] * 40)
         adb("shell", "input", "text", text)
         if not readable:
@@ -451,7 +531,7 @@ def type_into(pred, what, text, readable=True):
         except RuntimeError:
             held = re.search(r' text="([^"]*)"', find(pred) or "")
             log(f"{what} holds {held.group(1) if held else None!r}, not {text!r} (attempt {attempt + 1}): typing again")
-    raise RuntimeError(f"{what} never held {text!r} after three tries")
+    raise RuntimeError(f"{what} never {'took the focus' if not readable else f'held {text!r}'} after three tries")
 
 
 def shot(name):

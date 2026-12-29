@@ -1247,7 +1247,9 @@ pub async fn get_json(
         .await
         .map_err(|e| upstream(e.without_url()))?;
     let status = resp.status();
-    let v: Value = resp.json().await.unwrap_or(Value::Null);
+    let v = crate::capped::lossy_json(resp, crate::capped::MAX_JSON_BYTES, status.is_success())
+        .await
+        .map_err(|e| upstream(format!("{path}: {e}")))?;
     match status.as_u16() {
         200..=299 => Ok(v),
         401 => Err(CallError::Ended(EndedSession::of(token))),
@@ -1810,7 +1812,14 @@ pub async fn ask_file_url(
         .await
         .map_err(|e| StreamError::Unavailable(format!("Qobuz: {}", e.without_url())))?;
     let status = resp.status().as_u16();
-    Ok((status, resp.json().await.unwrap_or(Value::Null)))
+    let v = crate::capped::lossy_json(
+        resp,
+        crate::capped::MAX_SMALL_JSON_BYTES,
+        (200..300).contains(&status),
+    )
+    .await
+    .map_err(|e| StreamError::Unavailable(format!("Qobuz: {e}")))?;
+    Ok((status, v))
 }
 
 /// The stream URL of a track; app values Qobuz refuses are refreshed once (unless an admin set
@@ -2038,5 +2047,53 @@ mod tests {
             (None, false, "cd")
         );
         assert_eq!(same.health.unwrap().detail, SESSION_ENDED);
+    }
+
+    #[tokio::test]
+    async fn oversized_json_answer_is_refused() {
+        use axum::body::Body;
+        let _guard = API_TEST_LOCK.lock().await;
+        let max = crate::capped::MAX_JSON_BYTES;
+        let chunk = vec![b' '; 64 * 1024];
+        let count = max / chunk.len() + 1;
+        let mut sized = b"{}".to_vec();
+        sized.resize(max + 1, b' ');
+        let app = axum::Router::new()
+            .route(
+                "/sized/track/get",
+                axum::routing::get(move || async move { sized }),
+            )
+            .route(
+                "/streamed/track/get",
+                axum::routing::get(move || {
+                    let chunk = chunk.clone();
+                    async move {
+                        let first = std::iter::once(Ok::<_, std::io::Error>(b"{}".to_vec()));
+                        let rest = (0..count).map(move |_| Ok::<_, std::io::Error>(chunk.clone()));
+                        Body::from_stream(futures_util::stream::iter(first.chain(rest)))
+                    }
+                }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let app_creds = App {
+            id: "100".into(),
+            secret: "sec".into(),
+            from: "test".into(),
+            bundle_url: None,
+            private_key: None,
+        };
+        let needle = format!("longer than {} KiB", max >> 10);
+        for prefix in ["sized", "streamed"] {
+            set_api_base(&format!("http://{addr}/{prefix}"));
+            let err = get_json(&reqwest::Client::new(), &app_creds, "tok", "track/get", &[])
+                .await
+                .unwrap_err();
+            let CallError::Other(src) = err else {
+                panic!("{prefix}: expected Other error, got {err:?}");
+            };
+            assert!(src.to_string().contains(&needle), "{prefix}: {src}");
+        }
     }
 }
