@@ -173,6 +173,19 @@ fn creds(s: &NodeState) -> TidalCredentials {
     endpoints(s).creds
 }
 
+fn can_use_v2(s: &NodeState) -> bool {
+    let c = creds(s);
+    c.configured() && (c.has_secret() || load_user(s, &crate::accounts::asking()).is_some())
+}
+
+async fn unofficial_v1(s: &NodeState) -> Option<(String, pm_sources::tidal::full::Session)> {
+    if can_use_v2(s) {
+        return None;
+    }
+    let sess = crate::tidal_unofficial::session_of(s, &crate::accounts::asking()).await?;
+    Some((endpoints(s).v1_base, sess))
+}
+
 fn api_base(s: &NodeState) -> String {
     endpoints(s).api_base.trim_end_matches('/').to_string()
 }
@@ -746,8 +759,7 @@ impl StreamingService for Tidal {
 
     fn unified(&self, s: &NodeState) -> bool {
         // Without the app's secret, TIDAL's catalogue answers a signed-in user only
-        let c = creds(s);
-        c.configured() && (c.has_secret() || load_user(s, &crate::accounts::asking()).is_some())
+        can_use_v2(s)
     }
 
     fn features(&self) -> &'static [&'static str] {
@@ -934,6 +946,11 @@ impl StreamingService for Tidal {
     }
 
     async fn artist(&self, s: &NodeState, id: &str) -> Result<SourceArtist, ApiError> {
+        if let Some((v1, sess)) = unofficial_v1(s).await {
+            return pm_sources::tidal::catalog::artist(&s.http_client(), &v1, &sess, id)
+                .await
+                .map_err(Into::into);
+        }
         let aid = id.strip_prefix("artist:").unwrap_or(id);
         if aid.is_empty() || !aid.bytes().all(|b| b.is_ascii_alphanumeric()) {
             return Err(ApiError::bad_request("bad TIDAL artist id"));
@@ -958,6 +975,11 @@ impl StreamingService for Tidal {
     async fn item(&self, s: &NodeState, id: &str) -> Result<SourceItem, ApiError> {
         if let Some(pid) = id.strip_prefix("playlist:") {
             return crate::service_library::tidal_playlist(s, pid).await;
+        }
+        if let Some((v1, sess)) = unofficial_v1(s).await {
+            return pm_sources::tidal::catalog::item(&s.http_client(), &v1, &sess, id)
+                .await
+                .map_err(Into::into);
         }
         let cc = country(s);
         if let Some(tid) = id.strip_prefix("track:") {
@@ -1988,8 +2010,7 @@ pub(crate) async fn album_facts(s: &NodeState, id: &str) -> crate::one_page::Fac
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
         return FactsAnswer::Missing;
     }
-    let c = endpoints(s).creds;
-    if !(c.configured() && (c.has_secret() || load_user(s, &crate::accounts::asking()).is_some())) {
+    if !can_use_v2(s) {
         return crate::tidal_unofficial::album_facts(s, id).await;
     }
     let v = match get_json(
@@ -2056,6 +2077,11 @@ pub(crate) async fn artist_top_tracks(
     artist_id: &str,
     limit: usize,
 ) -> Result<Vec<SourceHit>, ApiError> {
+    if let Some((v1, sess)) = unofficial_v1(s).await {
+        return pm_sources::tidal::catalog::artist_top_tracks(&s.http_client(), &v1, &sess, artist_id, limit)
+            .await
+            .map_err(Into::into);
+    }
     if artist_id.is_empty() || !artist_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
         return Err(ApiError::bad_request("bad TIDAL artist id"));
     }

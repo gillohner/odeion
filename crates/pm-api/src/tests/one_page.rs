@@ -773,13 +773,17 @@ async fn transient_mb_error_and_unsigned_listener_never_poison_caches() {
 #[tokio::test]
 async fn mb_album_keeps_target_and_builtin_tidal_app_uses_unofficial_facts() {
     let _api_guard = crate::qobuz::API_TEST_LOCK.lock().await;
+    use std::sync::atomic::{AtomicBool, Ordering};
     let (base, _) = services().await;
+    let slow_v2_tidal = Arc::new(AtomicBool::new(false));
+    let st = slow_v2_tidal.clone();
     let client = reqwest::Client::new();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_base = format!("http://{}", listener.local_addr().unwrap());
     let up = base.clone();
     let mock = Router::new().fallback(move |req: axum::extract::Request| {
         let up = up.clone();
+        let st = st.clone();
         let client = client.clone();
         async move {
             let path = req.uri().path().to_string();
@@ -800,6 +804,9 @@ async fn mb_album_keeps_target_and_builtin_tidal_app_uses_unofficial_facts() {
                 }))
                 .into_response();
             }
+            if path == "/albums/55" && st.load(Ordering::SeqCst) {
+                tokio::time::sleep(std::time::Duration::from_millis(2800)).await;
+            }
             if path == "/v1/albums/55" {
                 return Json(json!({
                     "id": 55,
@@ -807,6 +814,22 @@ async fn mb_album_keeps_target_and_builtin_tidal_app_uses_unofficial_facts() {
                     "upc": "0602527717005",
                     "audioQuality": "HI_RES_LOSSLESS",
                     "artist": {"id": 8992, "name": "Queen"}
+                }))
+                .into_response();
+            }
+            if path == "/v1/albums/55/tracks" {
+                return Json(json!({
+                    "items": [{
+                        "id": 551,
+                        "trackNumber": 1,
+                        "title": "Death on Two Legs",
+                        "duration": 223,
+                        "streamReady": true,
+                        "allowStreaming": true,
+                        "artist": {"id": 8992, "name": "Queen"},
+                        "album": {"id": 55, "title": "Unofficial Opera"}
+                    }],
+                    "totalNumberOfItems": 1
                 }))
                 .into_response();
             }
@@ -834,7 +857,36 @@ async fn mb_album_keeps_target_and_builtin_tidal_app_uses_unofficial_facts() {
         "mb- album without library copy must keep its target: {pg}"
     );
 
-    // Built-in TIDAL app (client_id set, client_secret empty) without user v2 login uses unofficial v1 facts
+    // When raw_page timed out on primary source (pending: true), explicit ?from=qobuz clears pending
+    {
+        let lib = s.library.lock().unwrap();
+        let keys: Vec<String> = lib
+            .settings_with_prefix("item.contents.")
+            .unwrap()
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        for k in keys {
+            let _ = lib.delete_setting(&k);
+        }
+    }
+    slow_v2_tidal.store(true, Ordering::SeqCst);
+    let (code, pg) = call(
+        &app,
+        "GET",
+        &format!("/v1/item/album/mb-{OPERA}?from=qobuz"),
+        None,
+    )
+    .await;
+    assert_eq!(code, StatusCode::OK, "{pg}");
+    assert_eq!(pg["plays_from"]["service"], "qobuz", "{pg}");
+    assert_ne!(
+        pg["pending"], true,
+        "explicit ?from= must clear pending once tracks load: {pg}"
+    );
+    slow_v2_tidal.store(false, Ordering::SeqCst);
+
+    // Built-in TIDAL app (client_id set, client_secret empty) without user v2 login uses unofficial v1 facts and tracks
     {
         let mut ep = s.tidal.write().unwrap();
         ep.v1_base = format!("{proxy_base}/v1");
@@ -867,4 +919,19 @@ async fn mb_album_keeps_target_and_builtin_tidal_app_uses_unofficial_facts() {
         crate::one_page::FactsAnswer::Missing => panic!("expected unofficial facts, got Missing"),
         crate::one_page::FactsAnswer::Unavailable => panic!("expected unofficial facts, got Unavailable"),
     }
+    let (code, pg) = call(
+        &app,
+        "GET",
+        &format!("/v1/item/album/mb-{OPERA}?from=tidal"),
+        None,
+    )
+    .await;
+    assert_eq!(
+        code,
+        StatusCode::OK,
+        "built-in TIDAL + unofficial session must serve ?from=tidal: {pg}"
+    );
+    assert_eq!(pg["plays_from"]["service"], "tidal", "{pg}");
+    assert_eq!(pg["songs"][0]["title"], "Death on Two Legs", "{pg}");
+    assert_ne!(pg["pending"], true, "{pg}");
 }

@@ -151,18 +151,24 @@ fn cooldowns() -> &'static Mutex<HashMap<String, std::time::Instant>> {
     C.get_or_init(Default::default)
 }
 
-fn mb_cooling(key: &str) -> bool {
-    let now = std::time::Instant::now();
-    let mut map = cooldowns().lock().unwrap_or_else(|p| p.into_inner());
-    map.retain(|_, until| *until > now);
-    map.contains_key(key)
+fn cool_key(s: &NodeState, key: &str) -> String {
+    format!("{:#x}|{key}", s as *const NodeState as usize)
 }
 
-fn mb_cool(key: &str) {
+fn mb_cooling(s: &NodeState, key: &str) -> bool {
     let now = std::time::Instant::now();
+    let k = cool_key(s, key);
     let mut map = cooldowns().lock().unwrap_or_else(|p| p.into_inner());
     map.retain(|_, until| *until > now);
-    map.insert(key.to_string(), now + FAIL_COOLDOWN);
+    map.contains_key(&k)
+}
+
+fn mb_cool(s: &NodeState, key: &str) {
+    let now = std::time::Instant::now();
+    let k = cool_key(s, key);
+    let mut map = cooldowns().lock().unwrap_or_else(|p| p.into_inner());
+    map.retain(|_, until| *until > now);
+    map.insert(k, now + FAIL_COOLDOWN);
 }
 
 /// The links Pinakes is sure are the same thing as `uri`, and whether Pinakes answered cleanly
@@ -231,7 +237,7 @@ async fn links_of(s: &Arc<NodeState>, mbid: Mbid, refresh: bool) -> Vec<Ref> {
             "{}/ws/2/artist/{mbid}?inc=url-rels&fmt=json",
             base.trim_end_matches('/')
         );
-        if refresh || !mb_cooling(&url) {
+        if refresh || !mb_cooling(s, &url) {
             match crate::about::get_json_status(s, &url).await {
                 crate::about::MbResponse::Json(v) => {
                     urls.extend(
@@ -246,7 +252,7 @@ async fn links_of(s: &Arc<NodeState>, mbid: Mbid, refresh: bool) -> Vec<Ref> {
                 }
                 crate::about::MbResponse::Missing => mb_ok = true,
                 crate::about::MbResponse::Unavailable => {
-                    mb_cool(&url);
+                    mb_cool(s, &url);
                     mb_ok = false;
                 }
             }
@@ -449,22 +455,25 @@ fn releases(
                 if title.is_empty() || r.title() != title {
                     return false;
                 }
-                if let (Some(g1), Some(g2)) = (group, r.group) {
-                    return g1 == g2;
-                }
                 if !compatible_year(&r.album, a) {
                     return false;
                 }
-                // The only one of its title that fits, among theirs (without hiding eponymous albums
-                // from another year as unambiguous) and among those listed already
+                // Release-group equality only settles cases without conflicting year/type/kind
                 let fits_pool = |x: &ItemAlbum| match r.mine {
                     true => !r.long || x.release.release_type.as_deref() == Some("album"),
                     false => alike(&r.album, x),
                 };
+                if !fits_pool(a) {
+                    return false;
+                }
+                if let (Some(g1), Some(g2)) = (group, r.group) {
+                    return g1 == g2;
+                }
+                // The only one of its title that fits, among theirs (without hiding eponymous albums
+                // from another year as unambiguous) and among those listed already
                 let listed =
                     |x: &Release| x.mine == r.mine && x.title() == title && (x.mine || alike(&x.album, a));
-                fits_pool(a)
-                    && list.iter().filter(|x| same_title(x) && fits_pool(x)).count() == 1
+                list.iter().filter(|x| same_title(x) && fits_pool(x)).count() == 1
                     && out[..here].iter().filter(|x| listed(x)).count() == 1
             });
             if let Some(k) = known {
@@ -504,8 +513,8 @@ async fn group_of(s: &NodeState, upc: &str, refresh: bool) -> Option<Mbid> {
             return Mbid::parse(&v?).ok();
         }
     }
-    let cool_key = format!("group:{code}");
-    if s.contact().trim().is_empty() || (!refresh && mb_cooling(&cool_key)) {
+    let cool = format!("group:{code}");
+    if s.contact().trim().is_empty() || (!refresh && mb_cooling(s, &cool)) {
         return None;
     }
     let base = s.info_bases.read().expect("info bases").musicbrainz.clone();
@@ -524,12 +533,15 @@ async fn group_of(s: &NodeState, upc: &str, refresh: bool) -> Option<Mbid> {
             return None;
         }
         crate::about::MbResponse::Unavailable => {
-            mb_cool(&cool_key);
+            mb_cool(s, &cool);
             return None;
         }
     };
-    let groups: HashSet<&str> = v["releases"]
-        .as_array()?
+    let Some(releases) = v["releases"].as_array() else {
+        mb_cool(s, &cool);
+        return None;
+    };
+    let groups: HashSet<&str> = releases
         .iter()
         .filter(|r| r["barcode"].as_str().and_then(barcode).as_deref() == Some(code.as_str()))
         .filter_map(|r| r["release-group"]["id"].as_str())
@@ -545,9 +557,12 @@ async fn group_of(s: &NodeState, upc: &str, refresh: bool) -> Option<Mbid> {
 fn groups_kept(s: &NodeState, codes: Vec<String>, refresh: bool) -> (HashMap<String, Mbid>, Vec<String>) {
     let mut known = HashMap::new();
     let mut left = Vec::new();
+    let has_contact = !s.contact().trim().is_empty();
     for c in codes {
         if refresh {
-            left.push(c);
+            if has_contact {
+                left.push(c);
+            }
             continue;
         }
         match kept::<String>(s, &format!("mb.group.{c}"), FACTS_FOR, LINKS_FOR) {
@@ -558,7 +573,7 @@ fn groups_kept(s: &NodeState, codes: Vec<String>, refresh: bool) -> (HashMap<Str
             }
             Some(None) => {}
             None => {
-                if !mb_cooling(&format!("group:{c}")) {
+                if has_contact && !mb_cooling(s, &format!("group:{c}")) {
                     left.push(c);
                 }
             }
@@ -1026,7 +1041,7 @@ async fn join_artist(
         let ask = async move {
             for code in left.into_iter().take(GROUPS_ASKED) {
                 if group_of(&st, &format!("{code:0>12}"), refresh).await.is_none()
-                    && mb_cooling(&format!("group:{code}"))
+                    && mb_cooling(&st, &format!("group:{code}"))
                 {
                     // MusicBrainz doesn't answer: the rest another time
                     break;
@@ -1207,18 +1222,22 @@ async fn join_album(
             if a.lib.is_none() {
                 return Err(crate::ApiError::not_found("this album is not in your library"));
             }
+            pg.pending = false;
         } else if let Some(r) = play.iter().find(|r| r.service == req) {
             let loaded_same = pg.id == r.page()
                 && pg.plays_from.as_ref().is_some_and(|p| p.service == req)
                 && !pg.songs.is_empty()
                 && !refresh;
-            if !loaded_same {
+            if loaded_same {
+                pg.pending = false;
+            } else {
                 let (tracks, pf) =
                     crate::discover::load_album_from(s, r.service, &r.id, &r.url, Duration::from_secs(10))
                         .await?;
                 pg.total_ms = tracks.iter().filter_map(|t| t.duration_ms).sum();
                 pg.songs = tracks;
                 pg.plays_from = Some(pf);
+                pg.pending = false;
             }
         } else if a.refs.iter().any(|(x, _)| x.service == req)
             || own.as_ref().is_some_and(|x| x.service == req)
@@ -1244,6 +1263,7 @@ async fn join_album(
             pg.total_ms = tracks.iter().filter_map(|t| t.duration_ms).sum();
             pg.songs = tracks;
             pg.plays_from = Some(pf);
+            pg.pending = false;
         }
     }
     let format = pg
@@ -1436,14 +1456,14 @@ mod tests {
     fn releases_keep_conflicting_barcodes_groups_years_compilations_and_empty_names_apart() {
         let g1 = Mbid::parse("0383dadf-2a4e-4d10-a46a-e9e041da8eb3").unwrap();
         let g2 = Mbid::parse("b1a9c0e9-d987-4042-ae91-78d6a3267d69").unwrap();
-        let typed = |id: &str, title: &str, compilation: bool, sec: &[&str]| ItemAlbum {
+        let typed = |id: &str, title: &str, compilation: bool, sec: &[&str], upc: Option<&str>| ItemAlbum {
             release: ReleaseKind {
                 release_type: Some("album".into()),
                 compilation,
                 secondary_types: sec.iter().map(|s| (*s).to_string()).collect(),
                 ..Default::default()
             },
-            ..rel(id, title, Some("album"), 2000, None)
+            ..rel(id, title, Some("album"), 2000, upc)
         };
         let out = releases(
             vec![
@@ -1459,6 +1479,20 @@ mod tests {
                 vec![
                     rel("tidal-yr", "Blue Album", Some("album"), 2001, None),
                     rel(
+                        "tidal-grp-yr",
+                        "Blue Album",
+                        Some("album"),
+                        2001,
+                        Some("0720642462111"),
+                    ),
+                    rel(
+                        "tidal-grp-single",
+                        "Blue Album",
+                        Some("single"),
+                        1994,
+                        Some("0720642462222"),
+                    ),
+                    rel(
                         "tidal-upc",
                         "Same Title",
                         Some("album"),
@@ -1466,23 +1500,31 @@ mod tests {
                         Some("0602527717006"),
                     ),
                     rel("tidal-punct", "!!!", Some("album"), 2005, None),
-                    typed("tidal-comp", "Hits", true, &[]),
-                    typed("tidal-live", "Wembley", false, &["Live"]),
+                    typed("tidal-comp", "Hits", true, &[], None),
+                    typed("tidal-live", "Wembley", false, &["Live"], Some("0720642462333")),
                 ],
                 vec![
                     rel("u-grp", "Blue Album", Some("album"), 1994, Some("0720642462999")),
                     rel("u-punct", "???", Some("album"), 2005, None),
-                    typed("u-comp", "Hits", false, &[]),
-                    typed("u-live", "Wembley", false, &[]),
+                    typed("u-comp", "Hits", false, &[], None),
+                    typed("u-live", "Wembley", false, &[], Some("0720642462444")),
                 ],
             ],
-            &HashMap::from([("720642462999".to_string(), g2)]),
+            &HashMap::from([
+                ("720642462999".to_string(), g2),
+                ("720642462111".to_string(), g1),
+                ("720642462222".to_string(), g1),
+                ("720642462333".to_string(), g1),
+                ("720642462444".to_string(), g1),
+            ]),
         );
         let got = ids(&out);
         for kept_id in [
             "lib-1",
             "lib-2",
             "tidal-yr",
+            "tidal-grp-yr",
+            "tidal-grp-single",
             "tidal-upc",
             "tidal-punct",
             "u-grp",

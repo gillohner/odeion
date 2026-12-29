@@ -144,7 +144,7 @@ const words = (page, sel) => page.locator(sel).allTextContents().then((l) => l.m
       // #ifav checks target.uri when pg.uri is null
       await fx.go(page, '/album/mb-99');
       await page.waitForSelector('#ifav').catch(() => {});
-      check((await page.locator('#ifav').getAttribute('aria-pressed')) === 'true', `${w} #ifav: matches bookmarked target.uri`);
+      check((await page.locator('#ifav').getAttribute('aria-pressed')) === 'true' && !(await page.locator('#ifav').isDisabled()), `${w} #ifav: enabled and matches bookmarked target.uri`);
 
       await fx.go(page, '/album/tidal-53');
       await page.waitForSelector('#isongs .list-row').catch(() => {});
