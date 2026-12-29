@@ -141,6 +141,7 @@ async fn hydrate_service_tracks_bounded(
     local_sources: &std::collections::BTreeMap<String, String>,
     max_lookups: usize,
     budget: std::time::Duration,
+    yt_gen: Option<u64>,
 ) -> HashMap<String, SvcTrackMeta> {
     use futures_util::StreamExt;
     let mut out = hydrate_service_tracks_cached_only(p, items, local_sources);
@@ -152,6 +153,7 @@ async fn hydrate_service_tracks_bounded(
                 return None;
             };
             (p.is_source_active(svc)
+                && (svc != "youtube" || p.is_youtube_open_gen(yt_gen))
                 && !out.contains_key(&it.uri)
                 && !item::recently_failed_service_track_for(p, svc, &sid)
                 && seen.insert(it.uri.clone()))
@@ -167,7 +169,7 @@ async fn hydrate_service_tracks_bounded(
             .map(|(uri, svc, sid)| {
                 let p = p.clone();
                 async move {
-                    let meta = item::cached_service_track(&p, &svc, &sid).await;
+                    let meta = item::cached_service_track_with_gen(&p, &svc, &sid, yt_gen).await;
                     (uri, meta)
                 }
             })
@@ -769,6 +771,7 @@ fn play_from_items_with_meta(
 
 /// `GET /v1/playlists/{id}/play-from`.
 pub(crate) async fn play_from(State(p): State<Arc<Phone>>, Path(id): Path<String>) -> Response {
+    let yt_gen = p.youtube_open_gen();
     let l = match data::load(&p) {
         Ok(l) => l,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -782,6 +785,7 @@ pub(crate) async fn play_from(State(p): State<Arc<Phone>>, Path(id): Path<String
         &col.local_sources,
         50,
         std::time::Duration::from_secs(4),
+        yt_gen,
     )
     .await;
     Json(play_from_items_with_meta(
@@ -976,6 +980,7 @@ pub(crate) async fn shared_play_from(
     State(p): State<Arc<Phone>>,
     Path((user, id)): Path<(String, String)>,
 ) -> Response {
+    let yt_gen = p.youtube_open_gen();
     let Some((key, _)) = parse_link(&user) else {
         return err(StatusCode::BAD_REQUEST, "not a Pubky key");
     };
@@ -990,8 +995,15 @@ pub(crate) async fn shared_play_from(
         Err(e) => return read_err_resp(e),
     };
     let no_local = std::collections::BTreeMap::new();
-    let svc_meta =
-        hydrate_service_tracks_bounded(&p, &pl.items, &no_local, 50, std::time::Duration::from_secs(4)).await;
+    let svc_meta = hydrate_service_tracks_bounded(
+        &p,
+        &pl.items,
+        &no_local,
+        50,
+        std::time::Duration::from_secs(4),
+        yt_gen,
+    )
+    .await;
     Json(play_from_items_with_meta(&p, &pl.items, &svc_meta, &no_local)).into_response()
 }
 

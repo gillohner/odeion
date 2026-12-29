@@ -1594,3 +1594,260 @@ async fn pre_close_requests_paused_before_registration_do_not_run_after_reopen()
     new_srv.abort();
     phone.close();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pre_close_describe_chunks_do_not_run_later_chunks_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(StallState::default());
+    let backend = Arc::new(BlockingBackend {
+        mock_base: "http://127.0.0.1:9".into(),
+        state: state.clone(),
+        release_late: Arc::new(AtomicBool::new(false)),
+    });
+    let phone = Phone::open(Config {
+        dir: dir.path().join("data"),
+        cache: dir.path().join("cache"),
+        version: "0.2.4-test".into(),
+        pubky: None,
+        tidal: TidalConf::default(),
+    })
+    .unwrap();
+    phone.set_youtube_backend(Some(backend));
+
+    // Dedicated router mimicking existing connection tasks surviving `srv_task.abort(); phone.close();`.
+    let conn_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let conn_base = format!("http://127.0.0.1:{}", conn_listener.local_addr().unwrap().port());
+    let conn_router = pm_offline::phone::router(phone.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(conn_listener, conn_router).await;
+    });
+
+    let (addr, srv_task) = pm_offline::phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://{addr}");
+    let http = reqwest::Client::new();
+    let en = http
+        .put(format!("{base}/v1/sources/youtube/enabled"))
+        .bearer_auth(phone.key())
+        .json(&json!({"enabled": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(en.status(), StatusCode::OK);
+
+    // 6 uncached YouTube watch links span 2 chunks (CONCURRENCY = 4 in describe::fetch_service):
+    // chunk 1 stalls inside backend.resolve; chunk 2 must never invoke backend.resolve after reopen.
+    let chunk1_ids = ["ytStallD001", "ytStallD002", "ytStallD003", "ytStallD004"];
+    let chunk2_ids = ["ytNextChnk5", "ytNextChnk6"];
+    let uris: Vec<String> = chunk1_ids
+        .iter()
+        .chain(chunk2_ids.iter())
+        .map(|id| format!("https://www.youtube.com/watch?v={id}"))
+        .collect();
+
+    let h_desc = http.clone();
+    let c_desc = conn_base.clone();
+    let k_desc = phone.key().to_string();
+    let pre_describe = tokio::spawn(async move {
+        h_desc
+            .post(format!("{c_desc}/v1/discover/describe"))
+            .bearer_auth(k_desc)
+            .json(&json!({ "uris": uris, "cached_only": false }))
+            .send()
+            .await
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let entered_all = {
+            let cancels = state.cancels.lock().unwrap();
+            chunk1_ids.iter().all(|id| cancels.contains_key(*id))
+        };
+        if entered_all {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "chunk 1 describe items never entered backend.resolve: {:?}",
+            state.cancels.lock().unwrap().keys().collect::<Vec<_>>()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    srv_task.abort();
+    phone.close();
+    let (new_addr, new_srv) = pm_offline::phone::serve(phone.clone()).await.unwrap();
+    assert!(!phone.closed());
+
+    let pre_resp = tokio::time::timeout(std::time::Duration::from_secs(3), pre_describe)
+        .await
+        .expect("pre-close describe hung after reopen")
+        .unwrap()
+        .unwrap();
+    assert_eq!(pre_resp.status(), StatusCode::OK);
+
+    for id in chunk2_ids {
+        assert_eq!(
+            *state.resolve_entries.lock().unwrap().get(id).unwrap_or(&0),
+            0,
+            "chunk 2 item {id} must not invoke backend.resolve after close+reopen"
+        );
+    }
+
+    // Fresh describe after reopen resolves normally.
+    let fresh_desc = http
+        .post(format!("http://{new_addr}/v1/discover/describe"))
+        .bearer_auth(phone.key())
+        .json(&json!({
+            "uris": ["https://www.youtube.com/watch?v=ytFreshDesc"],
+            "cached_only": false,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fresh_desc.status(), StatusCode::OK);
+    let fresh_body: Value = fresh_desc.json().await.unwrap();
+    assert_eq!(fresh_body[0]["title"], "Track ytFreshDesc");
+
+    new_srv.abort();
+    phone.close();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pre_close_collection_play_from_buffered_hydration_does_not_run_after_reopen_or_poison_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(StallState::default());
+    let backend = Arc::new(BlockingBackend {
+        mock_base: "http://127.0.0.1:9".into(),
+        state: state.clone(),
+        release_late: Arc::new(AtomicBool::new(false)),
+    });
+    let phone = Phone::open(Config {
+        dir: dir.path().join("data"),
+        cache: dir.path().join("cache"),
+        version: "0.2.4-test".into(),
+        pubky: None,
+        tidal: TidalConf::default(),
+    })
+    .unwrap();
+    phone.set_youtube_backend(Some(backend));
+
+    // Dedicated router mimicking existing connection tasks surviving `srv_task.abort(); phone.close();`.
+    let conn_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let conn_base = format!("http://127.0.0.1:{}", conn_listener.local_addr().unwrap().port());
+    let conn_router = pm_offline::phone::router(phone.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(conn_listener, conn_router).await;
+    });
+
+    let (addr, srv_task) = pm_offline::phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://{addr}");
+    let http = reqwest::Client::new();
+    let en = http
+        .put(format!("{base}/v1/sources/youtube/enabled"))
+        .bearer_auth(phone.key())
+        .json(&json!({"enabled": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(en.status(), StatusCode::OK);
+
+    // 10 uncached YouTube watch links exceed `buffer_unordered(8)` concurrency in
+    // `collections::hydrate_service_tracks_bounded`: wave 1 (8) stalls in `backend.resolve`;
+    // wave 2 (2) must not invoke `backend.resolve` after close+reopen.
+    let wave1_ids = [
+        "ytStallB001",
+        "ytStallB002",
+        "ytStallB003",
+        "ytStallB004",
+        "ytStallB005",
+        "ytStallB006",
+        "ytStallB007",
+        "ytStallB008",
+    ];
+    let wave2_ids = ["ytWave2Br09", "ytWave2Br10"];
+    let uris: Vec<String> = wave1_ids
+        .iter()
+        .chain(wave2_ids.iter())
+        .map(|id| format!("https://www.youtube.com/watch?v={id}"))
+        .collect();
+    let col_resp = http
+        .post(format!("{base}/v1/collections"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "name": "YT Wave Test", "uris": uris }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(col_resp.status(), StatusCode::OK);
+    let col_body: Value = col_resp.json().await.unwrap();
+    let col_id = col_body["summary"]["id"].as_str().unwrap().to_string();
+
+    let h_pf = http.clone();
+    let c_pf = conn_base.clone();
+    let k_pf = phone.key().to_string();
+    let col_id_c = col_id.clone();
+    let pre_play_from = tokio::spawn(async move {
+        h_pf.get(format!("{c_pf}/v1/playlists/{col_id_c}/play-from"))
+            .bearer_auth(k_pf)
+            .send()
+            .await
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let entered_all = {
+            let cancels = state.cancels.lock().unwrap();
+            wave1_ids.iter().all(|id| cancels.contains_key(*id))
+        };
+        if entered_all {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "wave 1 play-from items never entered backend.resolve: {:?}",
+            state.cancels.lock().unwrap().keys().collect::<Vec<_>>()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    srv_task.abort();
+    phone.close();
+    let (new_addr, new_srv) = pm_offline::phone::serve(phone.clone()).await.unwrap();
+    assert!(!phone.closed());
+
+    let pre_resp = tokio::time::timeout(std::time::Duration::from_secs(3), pre_play_from)
+        .await
+        .expect("pre-close play-from hung after reopen")
+        .unwrap()
+        .unwrap();
+    assert_eq!(pre_resp.status(), StatusCode::OK);
+
+    for id in wave2_ids {
+        assert_eq!(
+            *state.resolve_entries.lock().unwrap().get(id).unwrap_or(&0),
+            0,
+            "wave 2 item {id} must not invoke backend.resolve after close+reopen"
+        );
+    }
+
+    // Release stalled ids for the fresh post-reopen request: cancelled pre-close lookups must NOT
+    // poison `track_cache` with negative entries, so every track hydrates cleanly after reopen.
+    {
+        let mut rel = state.releases.lock().unwrap();
+        for id in wave1_ids {
+            rel.insert(format!("late:{id}"), Arc::new(tokio::sync::Notify::new()));
+        }
+    }
+    let fresh_pf = http
+        .get(format!("http://{new_addr}/v1/playlists/{col_id}/play-from"))
+        .bearer_auth(phone.key())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fresh_pf.status(), StatusCode::OK);
+    let fresh_body: Value = fresh_pf.json().await.unwrap();
+    assert_eq!(fresh_body["items"][0]["title"], "Track ytStallB001");
+    assert_eq!(fresh_body["items"][8]["title"], "Track ytWave2Br09");
+
+    new_srv.abort();
+    phone.close();
+}

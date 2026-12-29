@@ -205,10 +205,6 @@ pub(crate) fn unplayable_reason(p: &Phone, svc: &str) -> String {
     }
 }
 
-pub(crate) async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<SourceItem, SourceError> {
-    read_item_with_gen(p, svc, id, p.youtube_open_gen()).await
-}
-
 pub(crate) async fn read_item_with_gen(
     p: &Arc<Phone>,
     svc: &str,
@@ -427,10 +423,17 @@ fn recently_failed_service_track_opt(p: Option<&Phone>, svc: &str, sid: &str) ->
     )
 }
 
-/// Cached lookup for a single TIDAL or Qobuz track's `(title, artist, image, duration_ms)` so
+/// Cached lookup for a single streaming track's `(title, artist, image, duration_ms)` so
 /// collection views and smart collection previews show real names and art (`REVIEW-phase5-c.md` 1).
 /// Running lookups for the same track are shared, and failed lookups are remembered for a minute.
-pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -> Option<SvcTrackMeta> {
+/// Uses `yt_gen` captured at the originating handler or background-job entry so pre-close YouTube
+/// lookups never run or poison negative cache entries after `Phone::close()` / reopen.
+pub(crate) async fn cached_service_track_with_gen(
+    p: &Arc<Phone>,
+    svc: &str,
+    sid: &str,
+    yt_gen: Option<u64>,
+) -> Option<SvcTrackMeta> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
@@ -440,7 +443,7 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
     type Inflight = Mutex<HashMap<String, tokio::sync::watch::Sender<Option<Option<SvcTrackMeta>>>>>;
     static INFLIGHT: OnceLock<Inflight> = OnceLock::new();
 
-    if !p.is_source_active(svc) {
+    if !p.is_source_active(svc) || (svc == "youtube" && !p.is_youtube_open_gen(yt_gen)) {
         return None;
     }
     let start_lin =
@@ -463,16 +466,24 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
         Follower(tokio::sync::watch::Receiver<Option<Option<SvcTrackMeta>>>),
     }
 
+    // Separate YouTube inflight slots per open generation so a reopened phone never waits on a
+    // cancelling pre-close lookup.
+    let inflight_key = if svc == "youtube" {
+        format!("{key}@ytgen:{}", yt_gen.unwrap_or(0))
+    } else {
+        key.clone()
+    };
+
     let role = {
         let mut inflight = INFLIGHT
             .get_or_init(Default::default)
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if let Some(tx) = inflight.get(&key) {
+        if let Some(tx) = inflight.get(&inflight_key) {
             Role::Follower(tx.subscribe())
         } else {
             let (tx, _) = tokio::sync::watch::channel(None);
-            inflight.insert(key.clone(), tx.clone());
+            inflight.insert(inflight_key.clone(), tx.clone());
             Role::Leader(tx)
         }
     };
@@ -480,6 +491,9 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
     let tx = match role {
         Role::Follower(mut rx) => {
             let _ = rx.wait_for(|v| v.is_some()).await;
+            if svc == "youtube" && !p.is_youtube_open_gen(yt_gen) {
+                return None;
+            }
             if let Some(res) = rx.borrow().clone() {
                 return res;
             }
@@ -506,42 +520,45 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
     }
 
     let mut guard = FinishGuard {
-        key: key.clone(),
+        key: inflight_key,
         inflight: INFLIGHT.get_or_init(Default::default),
         tx,
         result: None,
     };
 
-    let fetched = tokio::time::timeout(Duration::from_secs(3), read_item(p, svc, &format!("track:{sid}")))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .map(|it| {
-            let first = it.tracks.first();
-            let title = if it.tracks.len() == 1 {
-                first.map(|t| t.title.clone()).unwrap_or(it.title)
-            } else {
-                it.title
-            };
-            let duration_ms = first.and_then(|t| t.duration_ms).filter(|&d| d > 0);
-            let artist = first.and_then(|t| t.artist.clone()).or(it.creator);
-            let image = first.and_then(|t| t.image.clone()).or(it.image);
-            let album = first.and_then(|t| t.album.clone());
-            let album_id = first.and_then(|t| t.album_url.as_deref()).map(page_id);
-            SvcTrackMeta {
-                title,
-                artist,
-                image,
-                duration_ms,
-                album,
-                album_id,
-            }
-        });
+    let fetched = tokio::time::timeout(
+        Duration::from_secs(3),
+        read_item_with_gen(p, svc, &format!("track:{sid}"), yt_gen),
+    )
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .map(|it| {
+        let first = it.tracks.first();
+        let title = if it.tracks.len() == 1 {
+            first.map(|t| t.title.clone()).unwrap_or(it.title)
+        } else {
+            it.title
+        };
+        let duration_ms = first.and_then(|t| t.duration_ms).filter(|&d| d > 0);
+        let artist = first.and_then(|t| t.artist.clone()).or(it.creator);
+        let image = first.and_then(|t| t.image.clone()).or(it.image);
+        let album = first.and_then(|t| t.album.clone());
+        let album_id = first.and_then(|t| t.album_url.as_deref()).map(page_id);
+        SvcTrackMeta {
+            title,
+            artist,
+            image,
+            duration_ms,
+            album,
+            album_id,
+        }
+    });
 
     let same_lineage = start_lin
         .as_ref()
         .is_none_or(|lin| super::media_servers::account_lineage(p, svc) == *lin);
-    if !same_lineage || !p.is_source_active(svc) {
+    if !same_lineage || !p.is_source_active(svc) || (svc == "youtube" && !p.is_youtube_open_gen(yt_gen)) {
         return None;
     }
 
@@ -1213,5 +1230,135 @@ mod tests {
             .collect();
         assert_eq!(nos, vec![Some(1), Some(2), Some(1), Some(2)]);
         assert_eq!(pg["songs"][2]["album"], "Double Album");
+    }
+
+    #[tokio::test]
+    async fn cached_service_track_with_gen_isolates_generations_and_avoids_negative_cache_poisoning() {
+        struct CountBackend(std::sync::atomic::AtomicUsize);
+        impl pm_sources::youtube::Backend for CountBackend {
+            fn search(
+                &self,
+                _q: &str,
+                _limit: u32,
+                _bases: &pm_sources::youtube::SearchBases,
+                _cancel: &pm_sources::youtube::Cancel,
+            ) -> Result<Vec<pm_sources::youtube::SearchEntry>, String> {
+                Ok(vec![])
+            }
+            fn resolve(
+                &self,
+                video_id: &str,
+                _bases: &pm_sources::youtube::SearchBases,
+                _cancel: &pm_sources::youtube::Cancel,
+            ) -> Result<pm_sources::youtube::ResolvedTrack, String> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(pm_sources::youtube::ResolvedTrack {
+                    id: video_id.into(),
+                    title: format!("Track {video_id}"),
+                    artist: Some("YT Artist".into()),
+                    duration_ms: Some(12_000),
+                    thumbnail: None,
+                    stream_url: "https://example.com/audio.m4a".into(),
+                    mime: Some("audio/mp4".into()),
+                    ext: Some("m4a".into()),
+                    user_agent: None,
+                })
+            }
+            fn version(&self) -> Option<String> {
+                Some("2026.12.12".into())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Arc::new(CountBackend(std::sync::atomic::AtomicUsize::new(0)));
+        let p = Phone::open(super::super::Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0.2.4-test".into(),
+            pubky: None,
+            tidal: super::super::TidalConf::default(),
+        })
+        .unwrap();
+        p.set_youtube_backend(Some(backend.clone()));
+        p.set_source_enabled("youtube", true).unwrap();
+
+        // 1. Cancelled pre-close leader must not run backend or poison negative cache on reopen.
+        let hook1 = super::super::YoutubePreRegisterHook::new();
+        p.set_youtube_pre_register_hook(Some(hook1.clone()));
+        let pre_gen = p.youtube_open_gen();
+        let p_stale = p.clone();
+        let stale_fut = tokio::spawn(async move {
+            cached_service_track_with_gen(&p_stale, "youtube", "ytUnitGen01", pre_gen).await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), hook1.wait_entered(1))
+            .await
+            .unwrap();
+
+        p.close();
+        let (_addr, srv) = super::super::serve(p.clone()).await.unwrap();
+        let post_gen = p.youtube_open_gen();
+        p.set_youtube_pre_register_hook(None);
+        hook1.release();
+
+        let stale_res = tokio::time::timeout(std::time::Duration::from_secs(2), stale_fut)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stale_res.is_none());
+        assert_eq!(backend.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(
+            !recently_failed_service_track_for(&p, "youtube", "ytUnitGen01"),
+            "cancelled pre-close lookup must not poison negative track cache"
+        );
+
+        let fresh_after = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            cached_service_track_with_gen(&p, "youtube", "ytUnitGen01", post_gen),
+        )
+        .await
+        .unwrap()
+        .expect("fresh lookup after reopen must succeed");
+        assert_eq!(fresh_after.title, "Track ytUnitGen01");
+        assert_eq!(backend.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // 2. While a pre-close leader is still paused, a fresh post-reopen lookup uses its own
+        //    inflight slot and does not wait on the pre-close generation.
+        let hook2 = super::super::YoutubePreRegisterHook::new();
+        p.set_youtube_pre_register_hook(Some(hook2.clone()));
+        let gen2 = p.youtube_open_gen();
+        let p_stale2 = p.clone();
+        let stale_fut2 = tokio::spawn(async move {
+            cached_service_track_with_gen(&p_stale2, "youtube", "ytUnitGen02", gen2).await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), hook2.wait_entered(1))
+            .await
+            .unwrap();
+
+        srv.abort();
+        p.close();
+        let (_addr2, srv2) = super::super::serve(p.clone()).await.unwrap();
+        let gen3 = p.youtube_open_gen();
+        p.set_youtube_pre_register_hook(None);
+
+        let fresh_concurrent = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            cached_service_track_with_gen(&p, "youtube", "ytUnitGen02", gen3),
+        )
+        .await
+        .expect("post-reopen lookup blocked on pre-close inflight leader")
+        .expect("fresh concurrent lookup must succeed");
+        assert_eq!(fresh_concurrent.title, "Track ytUnitGen02");
+        assert_eq!(backend.0.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        hook2.release();
+        let stale_res2 = tokio::time::timeout(std::time::Duration::from_secs(2), stale_fut2)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(stale_res2.is_none());
+        assert_eq!(backend.0.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        srv2.abort();
+        p.close();
     }
 }

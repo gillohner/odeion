@@ -189,6 +189,12 @@ pub(crate) async fn search(
     limit: u32,
     yt_gen: Option<u64>,
 ) -> Result<Vec<SourceHit>, SourceError> {
+    if !p.is_youtube_open_gen(yt_gen) {
+        return Err(SourceError::new(
+            StatusCode::PRECONDITION_FAILED,
+            "YouTube lookup cancelled",
+        ));
+    }
     let backend = require_enabled(p)?;
     #[cfg(any(test, feature = "test-hooks"))]
     p.wait_youtube_pre_register().await;
@@ -219,6 +225,12 @@ pub(crate) async fn search(
 }
 
 pub(crate) async fn item(p: &Arc<Phone>, id: &str, yt_gen: Option<u64>) -> Result<SourceItem, SourceError> {
+    if !p.is_youtube_open_gen(yt_gen) {
+        return Err(SourceError::new(
+            StatusCode::PRECONDITION_FAILED,
+            "YouTube lookup cancelled",
+        ));
+    }
     let vid = valid_video(id)?.to_string();
     let backend = require_enabled(p)?;
     #[cfg(any(test, feature = "test-hooks"))]

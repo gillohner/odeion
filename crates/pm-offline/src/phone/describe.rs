@@ -10,7 +10,7 @@
 //! - Never turns a failed lookup or 404 into "Untitled": sets `error` (and `gone` on 404) so the
 //!   UI says plainly what happened and retries on reopen or when back online.
 
-use super::item::{label as service_label, playable_uri, read_item, service_item_with_youtube};
+use super::item::{label as service_label, playable_uri, read_item_with_gen, service_item_with_youtube};
 use super::{qobuz, tidal, ActiveSources, Phone};
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -803,6 +803,7 @@ async fn fetch_free(
     svc: &'static str,
     jobs: Vec<Job>,
     active: ActiveSources,
+    yt_gen: Option<u64>,
 ) -> ServiceFetchResult {
     if jobs.is_empty() {
         return (Vec::new(), Vec::new());
@@ -811,7 +812,7 @@ async fn fetch_free(
         let p = p.clone();
         let item_id = format!("{kind}:{id}");
         async move {
-            match tokio::time::timeout(LOOKUP_TIMEOUT, read_item(&p, svc, &item_id)).await {
+            match tokio::time::timeout(LOOKUP_TIMEOUT, read_item_with_gen(&p, svc, &item_id, yt_gen)).await {
                 Ok(Ok(it)) => {
                     let artist = it
                         .creator
@@ -831,6 +832,9 @@ async fn fetch_free(
                 Ok(Err(e)) if e.status == StatusCode::NOT_FOUND => {
                     Err(FetchErr::Gone(format!("No longer on {}", service_label(svc))))
                 }
+                Ok(Err(e)) if svc == "youtube" && e.status == StatusCode::PRECONDITION_FAILED => {
+                    Err(FetchErr::Stop(e.message, false))
+                }
                 Ok(Err(e)) => Err(FetchErr::Other(e.message)),
                 Err(_) => Err(FetchErr::Stop(
                     format!("{} took too long to answer", service_label(svc)),
@@ -848,6 +852,7 @@ pub(crate) async fn describe(
     State(p): State<Arc<Phone>>,
     Json(req): Json<DescribeRequest>,
 ) -> Json<Vec<DiscoverItem>> {
+    let yt_gen = p.youtube_open_gen();
     let uris: Vec<String> = req
         .uris
         .into_iter()
@@ -959,10 +964,10 @@ pub(crate) async fn describe(
         ) = tokio::join!(
             fetch_tidal(&p, tidal_jobs, active),
             fetch_qobuz(&p, qobuz_jobs, active),
-            fetch_free(&p, "jamendo", jamendo_jobs, active),
-            fetch_free(&p, "audius", audius_jobs, active),
-            fetch_free(&p, "archive", archive_jobs, active),
-            fetch_free(&p, "youtube", youtube_jobs, active),
+            fetch_free(&p, "jamendo", jamendo_jobs, active, yt_gen),
+            fetch_free(&p, "audius", audius_jobs, active, yt_gen),
+            fetch_free(&p, "archive", archive_jobs, active, yt_gen),
+            fetch_free(&p, "youtube", youtube_jobs, active, yt_gen),
         );
         for (idx, item) in t_rows
             .into_iter()

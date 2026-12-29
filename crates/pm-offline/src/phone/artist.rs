@@ -210,11 +210,12 @@ async fn from_releases(
     p: &Arc<Phone>,
     svc: &str,
     a: &SourceArtist,
+    yt_gen: Option<u64>,
 ) -> Result<(Vec<Value>, bool), SourceError> {
     let mut songs = Vec::new();
     let mut failed = None;
     for r in pm_sources::releases::to_play(&a.albums, &a.name, RELEASES) {
-        match tokio::time::timeout(RELEASE_FOR, item::read_item(p, svc, &r.hit.id)).await {
+        match tokio::time::timeout(RELEASE_FOR, item::read_item_with_gen(p, svc, &r.hit.id, yt_gen)).await {
             Ok(Ok(it)) => {
                 songs.extend(
                     it.tracks
@@ -247,6 +248,7 @@ pub(crate) async fn page(
     play: bool,
     refresh: bool,
 ) -> Result<Value, SourceError> {
+    let yt_gen = p.youtube_open_gen();
     if !matches!(svc, "tidal" | "qobuz") {
         return Err(SourceError::not_found("artist pages are on TIDAL and Qobuz"));
     }
@@ -280,7 +282,7 @@ pub(crate) async fn page(
         let _reading = turn(p, format!("{key}|releases")).await;
         let releases = match kept(&p.artists.releases, &key) {
             Some(songs) => Ok(songs),
-            None => from_releases(p, svc, &a).await.map(|(songs, whole)| {
+            None => from_releases(p, svc, &a, yt_gen).await.map(|(songs, whole)| {
                 if whole && !songs.is_empty() {
                     keep(&p.artists.releases, &key, songs.clone());
                 }
