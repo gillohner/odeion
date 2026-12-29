@@ -4,6 +4,12 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **Shared collections on tag pages and Home Discover now show their creator’s name** instead of leaving the creator blank when Pubky knows who shared them. Test: `crates/pm-api/src/home.rs`.
+- **Opening a person’s page loads their shared collections alongside their profile** instead of waiting for the profile answer first. Test: `tools/ui-person-shared-focus.js`.
+- **Writing fixed tags into your library files restores keyboard focus once the list updates**—onto the write button when more files remain or onto *Check my files* once finished—while ignoring duplicate *Enter* presses across background scan updates. Test: `tools/ui-library-add-steady.js`.
+
 ### 2026-12-28
 
 - **A result in *Search* that several sources have opens your library's page again, not Qobuz's.** Qobuz was missing from the order the sources are sorted in and came before all others. Test: `tools/ui-search-top-once.js`.
