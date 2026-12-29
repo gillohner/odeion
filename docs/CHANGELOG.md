@@ -18,6 +18,7 @@ Newest first. Dates are when the change landed on `main`.
 - **On a phone (and narrow windows) with *Now playing* open, notifications (*Added to queue*, *Added to Bookmarks*, and errors) now appear above the song title over the cover instead of covering *Up next*, *Lyrics*, *More*, or the volume slider.** Tests: `tools/ui-toasts.js`, `tools/ui-np-one-transport.js`.
 - **When you reopen a newly resolved link whose *Also on* list was empty, Odeion asks Pinakes again shortly instead of waiting an hour,** so delayed matches on other services appear soon while links that stay without matches settle without repeated requests. Test: `crates/pm-api/src/pinakes_reader.rs`.
 - **Returning to Odeion or unlocking your phone now refreshes the active zone and keeps live updates running even when the browser or WebView does not emit a visibility event.** Test: `tools/ui-wake-sync.js`.
+- **Shared collections say who made them by name, not by key.** A followed collection's tile on *Collections* ("2 songs · by Alice"), a shared collection's page, someone's list of collections ("Shared by Alice") and a song's *In collections* rows show the person's Pubky name once it is known. Someone with no profile keeps the short key. Test: `tools/ui-collection-author-names.js`.
 
 ### 2026-12-28
 

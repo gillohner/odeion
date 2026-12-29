@@ -38,10 +38,12 @@
             const pill = stateWord ? `<span class="pill tile-pill">${stateWord}</span>` : '';
             const linkAttr = f.link ? ` data-link="${esc(f.link)}"` : '';
             const play = f.gone ? '' : `<span class="tile-play" data-fplay="${k}"${linkAttr} role="button" tabindex="0" title="Play" aria-label="Play ${esc(f.name || 'this collection')}">${icon('play')}</span>`;
-            const sub = f.gone ? 'Removed by author' : f.unchecked ? `Not checked yet · by ${shortKey(f.user)}` : f.note ? f.note : `${countOf(f.items, 'songs')} · by ${shortKey(f.user)}`;
+            const byWho = f.gone || (!f.unchecked && f.note) ? null : f.unchecked ? 'Not checked yet' : countOf(f.items, 'songs');
+            const sub = byWho == null ? (f.gone ? 'Removed by author' : f.note) : `${byWho} · by ${authorName(f.user)}`;
+            const subHtml = byWho == null ? esc(sub) : `${esc(byWho)} · by ${authorKey(f.user)}`;
             const unfollow = (f.gone || f.note || f.unchecked) && f.link ? `<button type="button" class="btn sm tile-unfollow" data-funfollow="${k}"${linkAttr} aria-label="Unfollow ${esc(f.name || 'this collection')}">Unfollow</button>` : '';
             const a11y = [f.name || 'Collection', stateWord === 'Not checked' ? 'Not checked yet' : stateWord, sub].filter(Boolean).join(', ');
-            return `<div class="tile" data-followed="${k}"${linkAttr} tabindex="0" role="button" aria-label="${esc(a11y)}">${tileArt(f.covers, f.name, pill, play)}<div class="t">${esc(f.name)}</div><div class="a">${esc(sub)}</div>${unfollow}</div>`;
+            return `<div class="tile" data-followed="${k}"${linkAttr} tabindex="0" role="button" aria-label="${esc(a11y)}">${tileArt(f.covers, f.name, pill, play)}<div class="t">${esc(f.name)}</div><div class="a">${subHtml}</div>${unfollow}</div>`;
           };
           const smartTile = (x) => {
             const play = `<span class="tile-play" data-splay="${esc(x.id)}" role="button" tabindex="0" title="Play" aria-label="Play ${esc(x.name || 'this smart collection')}">${icon('play')}</span>`;
@@ -190,6 +192,7 @@
               if (!to) to = $('#plnew', main);
               if (to) to.focus({ preventScroll: true });
             }
+            fillAuthorNames(box);
             $$('[data-followed]', box).forEach((el) => { const f = list[Number(el.dataset.followed)]; const open = () => setView('shared', { user: f.user, id: f.id }); el.onclick = (e) => { if (!e.target.closest('[data-fplay], [data-funfollow]')) open(); }; keyAct(el, open); });
             $$('[data-fplay]', box).forEach((b) => {
               b.onclick = (e) => {
@@ -538,15 +541,19 @@
           // (shown to who may save one: can('owner_music'), as Follow on a person's page).
           loading();
           const gen = state.pageGen = (state.pageGen || 0) + 1;
-          const a = state.viewArg || {}; const who = shortKey(a.user);
+          const a = state.viewArg || {}; const who = authorName(a.user);
           const live = () => gen === state.pageGen && state.view === 'shared' && state.viewArg && state.viewArg.user === a.user && (state.viewArg.id || null) === (a.id || null);
           if (!a.id) {
             let list; let partial = false; try { list = await api('GET', `/shared/${a.user}/playlists`, undefined, { onHeaders: (h) => { partial = h.get('x-partial') === '1'; } }); } catch (e) { if (!live()) return; main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); break; }
             if (!live()) return;
             state.itemTitle = `Shared by ${who}`;
             const headCount = list.length ? `<span class="count">${esc(fmtCount(list.length))}</span>` : '';
-            main.innerHTML = backBtn('playlists', 'Collections') + libNav() + `<div class="page-head"><h2>Shared by <span class="nowrap">${esc(who)}</span>${headCount}</h2><div class="actions"></div></div>` + (partial ? `<p class="muted small" role="status">${esc(SHARED_PARTIAL)}</p>` : '') + (list.length ? `<div class="list">${list.map((p) => `<div class="list-row clickable" data-shpl="${esc(p.id)}" tabindex="0" role="button"><div class="avatar" style="background:hsl(${hue(p.name)} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}${p.description ? ' · ' + esc(p.description) : ''}</div></div></div>`).join('')}</div>` : emptyState('playlist', 'Nothing shared yet', 'This person has no shared collections on Pubky.'));
+            main.innerHTML = backBtn('playlists', 'Collections') + libNav() + `<div class="page-head"><h2>Shared by <span class="nowrap">${authorKey(a.user)}</span>${headCount}</h2><div class="actions"></div></div>` + (partial ? `<p class="muted small" role="status">${esc(SHARED_PARTIAL)}</p>` : '') + (list.length ? `<div class="list">${list.map((p) => `<div class="list-row clickable" data-shpl="${esc(p.id)}" tabindex="0" role="button"><div class="avatar" style="background:hsl(${hue(p.name)} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}${p.description ? ' · ' + esc(p.description) : ''}</div></div></div>`).join('')}</div>` : emptyState('playlist', 'Nothing shared yet', 'This person has no shared collections on Pubky.'));
             $$('[data-shpl]', main).forEach((r) => r.onclick = () => setView('shared', { user: a.user, id: r.dataset.shpl }));
+            fillAuthorNames($('.page-head', main)).then(() => {
+              const n = $('.page-head [data-pkey]', main);
+              if (n && live()) { state.itemTitle = `Shared by ${n.textContent}`; pageTitle(); }
+            });
             break;
           }
           const canFollow = offers('bookmarks') && !signedOut() && !accountForgotten;
@@ -639,7 +646,7 @@
           const shHasSongs = (sp.entries || []).some((e) => !e || (e.kind !== 'link' && e.kind !== 'post'));
           let shPfDone = !phoneMode() || !shHasSongs;
           const chip = (t) => t.unavailable ? `<span class="chip srcchip none" title="${esc(t.unavailable)}">${icon('close')}<span>Unavailable</span></span>` : t.plays ? `<span class="chip srcchip${t.pinned ? ' pinned' : ''}" title="${esc(t.plays.label)}${t.pinned ? ' · the author’s pick' : ''}">${svcBadge(t.plays.service)}<span>${esc(srcName(t.plays.service))}</span>${t.pinned ? icon('pin') : ''}</span>` : '';
-          const byAuthor = /^[a-z0-9]{52}$/.test(a.user || '') ? `<a class="lnk" id="shauthor" href="/person/${esc(a.user)}" title="Open profile"><code>${esc(who)}</code></a>` : `<code>${esc(who)}</code>`;
+          const byAuthor = /^[a-z0-9]{52}$/.test(a.user || '') ? `<a class="lnk" id="shauthor" href="/person/${esc(a.user)}" title="Open profile">${authorKey(a.user, 'code')}</a>` : `<code>${esc(shortKey(a.user))}</code>`;
           const shTagsP = canTag() && sp.summary.link ? api('GET', `/tags?uri=${encodeURIComponent(sp.summary.link)}`).catch(() => null) : Promise.resolve(null);
           const shPlayTitle = (curSongs, songCount, pending) => (curSongs.some((t) => !t.unavailable && !t.card) || pending ? '' : `disabled title="${songCount ? 'None of these songs is on your services' : 'Nothing to play yet'}"`);
           let shPfP = Promise.resolve(null);
@@ -797,7 +804,7 @@
             };
           };
           shTagsP.then((res) => { if (!live()) return; shTags = (res && res.tags) || []; drawShTags(); });
-          const sha = $('#shauthor'); if (sha) sha.onclick = inAppClick(() => setView('person', a.user));
+          const sha = $('#shauthor'); if (sha) { sha.onclick = inAppClick(() => setView('person', a.user)); fillAuthorNames(sha); }
           break;
         }
         case 'playlist': {

@@ -421,6 +421,38 @@
     }
     return [...new Set(ids)].map((x) => profileCache.get(x) || fresh.get(x)).filter(Boolean);
   };
+  // Who made a shared collection, by name: the short key until their profile is read (a person
+  // Nexus and their homeserver don't know keeps the key). `authorName` is for a line drawn now,
+  // `authorKey` marks it so `fillAuthorNames` puts the name in once the profiles come.
+  const authorName = (id) => { const k = bareKey(id || ''); const c = profileCache.get(k); return c && c.known && c.name ? c.name : shortKey(k); };
+  const authorKey = (id, wrap = 'span') => {
+    const k = bareKey(id || '');
+    return PUBKY_KEY_RE.test(k) ? `<${wrap} data-pkey="${esc(k)}">${esc(authorName(k))}</${wrap}>` : `<${wrap}>${esc(shortKey(id || ''))}</${wrap}>`;
+  };
+  // A list drawn again before its first read answers (Collections draws its followed tiles from the
+  // node's copy, then fresh) waits for that read instead of sending the same one again
+  const authorReads = new Map();
+  const fillAuthorNames = async (root) => {
+    const els = root ? $$('[data-pkey]', root) : [];
+    if (!els.length) return;
+    const ids = [...new Set(els.map((e) => e.dataset.pkey))];
+    const want = ids.filter((x) => !profileCache.has(x) && !authorReads.has(x));
+    if (want.length) {
+      const read = loadProfiles(want).finally(() => want.forEach((x) => { if (authorReads.get(x) === read) authorReads.delete(x); }));
+      want.forEach((x) => authorReads.set(x, read));
+    }
+    const cards = (await Promise.all([...new Set(ids.map((x) => authorReads.get(x)).filter(Boolean))])).flat();
+    const named = new Map();
+    for (const x of ids) { const c = profileCache.get(x) || cards.find((y) => y.id === x); if (c && c.known && c.name) named.set(x, c.name); }
+    for (const e of els) {
+      const name = named.get(e.dataset.pkey);
+      if (!name || !e.isConnected || e.textContent === name) continue;
+      const was = e.textContent; e.textContent = name;
+      // a tile or row named by its aria-label says the name too
+      const host = e.closest('[aria-label]');
+      if (host) host.setAttribute('aria-label', host.getAttribute('aria-label').split(was).join(name));
+    }
+  };
   const face = (c, size = 'sm') => (c.avatar ? `<span class="facewrap ${size}"><span class="face-bg ${size} mono" aria-hidden="true" style="background:hsl(${hue(c.id)} 35% 34%)">${esc(initials(c.name))}</span><img class="face ${size}" src="${esc(imgSrc(c.avatar))}" alt="" loading="lazy" data-err="remove"></span>` : `<span class="face ${size} mono" style="background:hsl(${hue(c.id)} 35% 34%)">${esc(initials(c.name))}</span>`);
   const peopleMenu = (anchor, title, cards, more = 0) => showMenu(anchor, [{ title }, ...cards.map((c) => ({ label: c.you ? `${c.name} (you)` : c.name, note: c.following ? 'you follow' : (c.known ? null : 'not on Pubky search yet'), face: c, run: () => setView('person', c.id) })), ...(more > 0 ? [{ title: `and ${more} more on Pubky` }] : [])]);
   // Tag colours as pubky.app draws them, so a label looks the same there and here: its
