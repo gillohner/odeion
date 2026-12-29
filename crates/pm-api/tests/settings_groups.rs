@@ -1482,3 +1482,299 @@ async fn damaged_owner_state_and_non_object_remote_prefs_are_never_overwritten()
 
     h.server.shutdown();
 }
+
+#[tokio::test]
+async fn owner_reshare_after_tombstone_beats_stale_remote_live_copy() {
+    use pm_pubky::homeserver::PREFS_PATH;
+    use std::sync::atomic::Ordering;
+
+    let h = mem_hs_support::start_mem_hs().await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = node(dir.path());
+    mem_hs_support::attach(&h, &s).await;
+    let app = router(s.clone());
+
+    let (st, created) = call(
+        &app,
+        OWNER,
+        "POST",
+        "/v1/smart",
+        Some(json!({ "name": "Original", "reach": "me", "tags": ["dub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{created}");
+    let sc_id = created["id"].as_str().unwrap().to_string();
+
+    // Capture a stale remote snapshot where `sc_id` was live at an older timestamp.
+    let stale_prefs_bytes = h.hs.files.lock().unwrap().get(PREFS_PATH).unwrap().clone();
+
+    // 1. Downgrade to `suggested` -> syncs tombstone (500-equivalent) into prefs.json and retires
+    //    it into owner `extra`.
+    let (st, _) = call(
+        &app,
+        OWNER,
+        "PUT",
+        &format!("/v1/smart/{sc_id}"),
+        Some(json!({ "name": "Original", "reach": "suggested", "tags": ["dub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(&app, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 2. Re-share as `me` offline (600-equivalent > tombstone) while another device writes the
+    //    stale live copy (200-equivalent) back onto prefs.json.
+    h.hs.down.store(true, Ordering::SeqCst);
+    let (st, _) = call(
+        &app,
+        OWNER,
+        "PUT",
+        &format!("/v1/smart/{sc_id}"),
+        Some(json!({ "name": "Reshared", "reach": "me", "tags": ["dub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    h.hs.files
+        .lock()
+        .unwrap()
+        .insert(PREFS_PATH.to_string(), stale_prefs_bytes);
+    h.hs.down.store(false, Ordering::SeqCst);
+
+    // 3. Merging and pushing must keep the local re-share (not drop it to the older tombstone).
+    let (st, list) = call(&app, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list}");
+    let item = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == sc_id)
+        .unwrap_or_else(|| panic!("re-shared owner smart collection dropped: {list}"));
+    assert_eq!(item["name"], "Reshared");
+    assert_eq!(item.get("reach").and_then(|v| v.as_str()).unwrap_or("me"), "me");
+
+    let remote_after: Value =
+        serde_json::from_slice(h.hs.files.lock().unwrap().get(PREFS_PATH).unwrap()).unwrap();
+    assert_eq!(
+        remote_after["smart_collections"][&sc_id]["name"], "Reshared",
+        "remote prefs.json must keep re-shared owner collection: {remote_after}"
+    );
+    assert!(remote_after["smart_collections"][&sc_id]
+        .get("deleted_at")
+        .is_none());
+
+    h.server.shutdown();
+}
+
+#[tokio::test]
+async fn in_flight_owner_create_and_update_abort_cleanly_on_account_switch() {
+    use pm_pubky::homeserver::PREFS_PATH;
+
+    let h_a = mem_hs_support::start_mem_hs().await;
+    let h_b = mem_hs_support::start_mem_hs().await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = node(dir.path());
+    let app = router(s.clone());
+
+    // 1. Owner A starts creating a network smart collection (`wot`), paused inside `sync_feed`.
+    let _sync_a = mem_hs_support::attach(&h_a, &s).await;
+    let (reached_create, release_create) =
+        pm_api::test_hooks::arm(&format!("smart.sync_feed:{}", h_a.hs.owner));
+    let app_req = app.clone();
+    let create_task = tokio::spawn(async move {
+        call(
+            &app_req,
+            OWNER,
+            "POST",
+            "/v1/smart",
+            Some(json!({
+                "name": "A InFlight Wot",
+                "reach": "wot",
+                "tags": ["dub"],
+                "match": "any"
+            })),
+        )
+        .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached_create)
+        .await
+        .expect("smart.sync_feed reached for create")
+        .expect("reached_create channel");
+
+    // Switch node to Owner B while A's create is in flight inside sync_feed!
+    let _sync_b = mem_hs_support::attach(&h_b, &s).await;
+    let _ = release_create.send(());
+
+    let (st_create, resp_create) = create_task.await.unwrap();
+    assert!(
+        st_create.is_client_error() || st_create.is_server_error(),
+        "stale owner A create after switch to B must fail, got {st_create}: {resp_create}"
+    );
+
+    // B's state, B's prefs.json, and B's gone feeds must have nothing of A.
+    let (st_b, list_b) = call(&app, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(st_b, StatusCode::OK, "{list_b}");
+    assert!(
+        list_b.as_array().unwrap().is_empty(),
+        "A's in-flight collection leaked into B's /v1/smart: {list_b}"
+    );
+    assert!(
+        h_b.hs.files.lock().unwrap().get(PREFS_PATH).is_none(),
+        "A's in-flight collection wrote to B's prefs.json"
+    );
+    assert!(
+        s.library
+            .lock()
+            .unwrap()
+            .get_setting(&format!("smart_feeds.gone.{}", h_b.hs.owner))
+            .unwrap()
+            .is_none(),
+        "A's orphaned feed leaked into B's gone queue"
+    );
+
+    // 2. Also check in-flight PUT /v1/smart/{id} when switching back from B -> A (or A -> B).
+    let (st_b_post, b_item) = call(
+        &app,
+        OWNER,
+        "POST",
+        "/v1/smart",
+        Some(json!({ "name": "B Initial", "reach": "me", "tags": ["techno"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st_b_post, StatusCode::OK, "{b_item}");
+    let b_id = b_item["id"].as_str().unwrap().to_string();
+
+    let (reached_upd, release_upd) = pm_api::test_hooks::arm(&format!("smart.sync_feed:{}", h_b.hs.owner));
+    let app_upd = app.clone();
+    let b_id_upd = b_id.clone();
+    let upd_task = tokio::spawn(async move {
+        call(
+            &app_upd,
+            OWNER,
+            "PUT",
+            &format!("/v1/smart/{b_id_upd}"),
+            Some(json!({
+                "name": "B InFlight Wot",
+                "reach": "wot",
+                "tags": ["techno"],
+                "match": "any"
+            })),
+        )
+        .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached_upd)
+        .await
+        .expect("smart.sync_feed reached for update")
+        .expect("reached_upd channel");
+
+    // Switch back to Owner A while B's update is in flight inside sync_feed!
+    let _sync_a2 = mem_hs_support::attach(&h_a, &s).await;
+    let _ = release_upd.send(());
+
+    let (st_upd, resp_upd) = upd_task.await.unwrap();
+    assert!(
+        st_upd.is_client_error() || st_upd.is_server_error(),
+        "stale owner B update after switch to A must fail, got {st_upd}: {resp_upd}"
+    );
+
+    // Owner A must not have either the aborted A create OR B's updated collection.
+    let (st_a, list_a) = call(&app, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(st_a, StatusCode::OK, "{list_a}");
+    assert!(
+        list_a.as_array().unwrap().is_empty(),
+        "aborted A create or B update leaked into A: {list_a}"
+    );
+    assert!(
+        h_a.hs.files.lock().unwrap().get(PREFS_PATH).is_none(),
+        "nothing leaked into A's prefs.json"
+    );
+
+    h_a.server.shutdown();
+    h_b.server.shutdown();
+}
+
+#[tokio::test]
+async fn in_flight_prefs_settle_does_not_leak_to_new_owner_on_account_switch() {
+    use pm_pubky::homeserver::PREFS_PATH;
+
+    let h_a = mem_hs_support::start_mem_hs().await;
+    let h_b = mem_hs_support::start_mem_hs().await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = node(dir.path());
+    let app = router(s.clone());
+
+    // Owner A has a smart collection and preference in their homeserver + local state.
+    let _sync_a = mem_hs_support::attach(&h_a, &s).await;
+    let (st, a_sc) = call(
+        &app,
+        OWNER,
+        "POST",
+        "/v1/smart",
+        Some(json!({ "name": "A Settle Leak", "reach": "me", "tags": ["dub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{a_sc}");
+    let a_sc_id = a_sc["id"].as_str().unwrap().to_string();
+
+    let (st, _) = call(
+        &app,
+        OWNER,
+        "PUT",
+        "/v1/me/prefs",
+        Some(json!({ "quality": { "tidal": "max" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Owner A starts `PUT /v1/me/prefs`, paused right after reading remote prefs.json.
+    let (reached, release) = pm_api::test_hooks::arm(&format!("prefs.settle_after_remote:{}", h_a.hs.owner));
+    let app_put = app.clone();
+    let put_task = tokio::spawn(async move {
+        call(
+            &app_put,
+            OWNER,
+            "PUT",
+            "/v1/me/prefs",
+            Some(json!({ "appearance": { "colour_from": "art" } })),
+        )
+        .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), reached)
+        .await
+        .expect("prefs.settle_after_remote reached")
+        .expect("reached channel");
+
+    // Switch node to Owner B while A's settle_owner is in flight!
+    let _sync_b = mem_hs_support::attach(&h_b, &s).await;
+    let _ = release.send(());
+
+    let (st_put, resp_put) = put_task.await.unwrap();
+    assert!(
+        st_put.is_client_error() || st_put.is_server_error(),
+        "stale owner A PUT /v1/me/prefs after switch to B must fail, got {st_put}: {resp_put}"
+    );
+
+    // B's prefs, B's prefs.json, and B's smart collections must have nothing from A.
+    let (st_b_prefs, b_prefs_view) = call(&app, OWNER, "GET", "/v1/me/prefs", None).await;
+    assert_eq!(st_b_prefs, StatusCode::OK, "{b_prefs_view}");
+    assert_eq!(b_prefs_view["quality"].get("tidal"), None, "{b_prefs_view}");
+    assert_eq!(
+        b_prefs_view["appearance"]["colour_from"]["value"], "source",
+        "{b_prefs_view}"
+    );
+    let (st_b_smart, b_smart) = call(&app, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(st_b_smart, StatusCode::OK, "{b_smart}");
+    assert!(
+        !b_smart.as_array().unwrap().iter().any(|x| x["id"] == a_sc_id),
+        "A's collection leaked to B during settle: {b_smart}"
+    );
+    assert!(
+        h_b.hs.files.lock().unwrap().get(PREFS_PATH).is_none(),
+        "nothing from A written to B's prefs.json"
+    );
+
+    h_a.server.shutdown();
+    h_b.server.shutdown();
+}

@@ -4864,3 +4864,87 @@ async fn listener_network_preview_uses_listener_facts_not_owner_and_handles_refu
     );
     let _ = created_id;
 }
+
+#[tokio::test]
+async fn listener_reshare_after_tombstone_beats_stale_remote_live_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fake, ann, _bo) = node(dir.path());
+    fake.connected.lock().unwrap().insert(ANN.to_string());
+    let app = router(s.clone());
+
+    let (st, created) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/smart",
+        Some(serde_json::json!({ "name": "Listener Orig", "reach": "me", "tags": ["dub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{created}");
+    let sc_id = created["id"].as_str().unwrap().to_string();
+
+    let stale_prefs_bytes = fake.files.lock().unwrap()[ANN]
+        .get(pm_pubky::homeserver::PREFS_PATH)
+        .unwrap()
+        .clone();
+
+    // Downgrade to suggested -> syncs tombstone (500-equivalent) into prefs.json and retires it
+    // into listener `extra`.
+    let (st, _) = call(
+        &app,
+        &ann,
+        "PUT",
+        &format!("/v1/smart/{sc_id}"),
+        Some(serde_json::json!({ "name": "Listener Orig", "reach": "suggested", "tags": ["dub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(&app, &ann, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Re-share as `me` while homeserver is down (600-equivalent), then restore stale remote live
+    // snapshot (200-equivalent) before syncing again.
+    fake.down.store(true, Ordering::SeqCst);
+    let (st, _) = call(
+        &app,
+        &ann,
+        "PUT",
+        &format!("/v1/smart/{sc_id}"),
+        Some(serde_json::json!({ "name": "Listener Reshared", "reach": "me", "tags": ["dub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    fake.files
+        .lock()
+        .unwrap()
+        .get_mut(ANN)
+        .unwrap()
+        .insert(pm_pubky::homeserver::PREFS_PATH.to_string(), stale_prefs_bytes);
+    fake.down.store(false, Ordering::SeqCst);
+
+    let (st, list) = call(&app, &ann, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list}");
+    let item = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == sc_id)
+        .unwrap_or_else(|| panic!("re-shared listener smart collection dropped: {list}"));
+    assert_eq!(item["name"], "Listener Reshared");
+    assert_eq!(item.get("reach").and_then(|v| v.as_str()).unwrap_or("me"), "me");
+
+    let remote_after: serde_json::Value = serde_json::from_slice(
+        fake.files.lock().unwrap()[ANN]
+            .get(pm_pubky::homeserver::PREFS_PATH)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        remote_after["smart_collections"][&sc_id]["name"], "Listener Reshared",
+        "listener prefs.json must keep re-shared collection: {remote_after}"
+    );
+    assert!(remote_after["smart_collections"][&sc_id]
+        .get("deleted_at")
+        .is_none());
+}

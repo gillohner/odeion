@@ -521,11 +521,16 @@ fn feed_rule(x: &crate::smart::Rule) -> pubky_music_specs::MusicFeedRule {
     }
 }
 
-/// Writes (or rewrites) the smart playlist's music feed; answers where it is.
-pub(crate) async fn save_feed(s: &Arc<NodeState>, p: &SmartPlaylist) -> Result<FeedRef, String> {
-    let sync = s
-        .sync_handle()
-        .ok_or("Sign in with Pubky to save tags from the network as a feed")?;
+/// Writes (or rewrites) the smart playlist's music feed using the caller's captured owner session.
+pub(crate) async fn save_feed_for(
+    s: &Arc<NodeState>,
+    sync: Option<&Arc<crate::sync::PubkySync>>,
+    p: &SmartPlaylist,
+) -> Result<FeedRef, String> {
+    let sync = sync.ok_or("Sign in with Pubky to save tags from the network as a feed")?;
+    if sync.is_retired() {
+        return Err("Pubky owner account changed meanwhile".into());
+    }
     let (id, created_at) = feed_id(p, pm_pubky::ids::now_micros());
     let feed = as_feed(s, p, created_at)?;
     feed.validate(Some(&id), true)?;
@@ -550,9 +555,15 @@ fn feed_id(p: &SmartPlaylist, now: i64) -> (String, i64) {
     }
 }
 
-/// Deletes the smart playlist's music feed (both copies).
-pub(crate) async fn delete_feed(s: &NodeState, f: &FeedRef) -> Result<(), String> {
-    let sync = s.sync_handle().ok_or("not signed in with Pubky")?;
+/// Deletes the smart playlist's music feed (both copies) using the owner session that owns it.
+pub(crate) async fn delete_feed_with(
+    sync: Option<&Arc<crate::sync::PubkySync>>,
+    f: &FeedRef,
+) -> Result<(), String> {
+    let sync = sync.ok_or("not signed in with Pubky")?;
+    if sync.is_retired() {
+        return Err("Pubky owner account changed meanwhile".into());
+    }
     let (private, public) = pubky_music_specs::MusicFeed::paths(&f.id)?;
     for path in [private, public] {
         if let Err(e) = sync.homeserver().delete(sync.session(), &path).await {

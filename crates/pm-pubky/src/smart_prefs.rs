@@ -140,7 +140,7 @@ pub fn merge_smart_object(local: SmartStoreMut<'_>, remote_obj: &Map<String, Val
             if let Some(loc) = local.items.get(id) {
                 if loc.rules.reach != "suggested"
                     && loc.updated_at > rem_del
-                    && !pend_del.is_some_and(|d| d >= loc.updated_at)
+                    && !local_del.is_some_and(|d| d >= loc.updated_at)
                 {
                     // A local edit or re-share strictly post-dates the remote tombstone.
                     next_smart.insert(id.clone(), loc.clone());
@@ -178,7 +178,15 @@ pub fn merge_smart_object(local: SmartStoreMut<'_>, remote_obj: &Map<String, Val
                 let ret_del = local.extra.get(id).and_then(|v| deleted_at_of(v).map(|t| (t, v)));
                 let eff_del = pend_del.into_iter().chain(ret_del.map(|(t, _)| t)).max();
                 if let Some(del_at) = eff_del {
-                    if del_at >= rem.updated_at {
+                    let local_reshared = local
+                        .items
+                        .get(id)
+                        .is_some_and(|loc| loc.rules.reach != "suggested" && loc.updated_at > del_at);
+                    if local_reshared {
+                        // A local edit or re-share strictly post-dates our tombstone, so let the
+                        // live comparison below decide between `loc` and `rem`.
+                        local.deleted.remove(id);
+                    } else if del_at >= rem.updated_at {
                         if pend_del != Some(del_at) {
                             if let Some((_, ev)) = ret_del {
                                 next_extra.insert(id.clone(), ev.clone());
@@ -186,8 +194,9 @@ pub fn merge_smart_object(local: SmartStoreMut<'_>, remote_obj: &Map<String, Val
                         }
                         push_queue(id, del_at);
                         continue;
+                    } else {
+                        local.deleted.remove(id);
                     }
-                    local.deleted.remove(id);
                 }
                 if let Some(loc) = local.items.get(id) {
                     if rem.updated_at > loc.updated_at {
@@ -649,6 +658,68 @@ mod tests {
             "retired tombstone must survive omitted remote entry"
         );
         assert_eq!(q_omit, vec![("x".into(), 500)]);
+    }
+
+    #[test]
+    fn merge_write_merge_keeps_local_reshare_over_retained_tombstone_and_stale_remote() {
+        // Retained deletion mark at 500, local re-share at 600, stale remote live copy at 200.
+        let mut st = SmartState::default();
+        st.extra.insert("x".into(), json!({ "deleted_at": 500 }));
+        st.items.insert("x".into(), smart("x", "Reshared", "me", 600));
+
+        let mut stale_prefs = json!({
+            "version": 1,
+            "updated_at": 1000,
+            "smart_collections": {
+                "x": smart("x", "Stale Old", "all", 200)
+            }
+        });
+
+        let to_q = merge_smart_map(st.as_mut(), &stale_prefs).unwrap();
+        assert_eq!(
+            st.items.get("x").map(|it| (it.name.as_str(), it.updated_at)),
+            Some(("Reshared", 600)),
+            "local re-share post-dating retained tombstone must survive stale remote live entry"
+        );
+        assert!(
+            !st.extra.contains_key("x"),
+            "superseded tombstone must be cleared from extra: {:?}",
+            st.extra
+        );
+        assert_eq!(to_q, vec![("x".into(), 600)]);
+
+        let (_, changed) = prepare_prefs_for_smart_write(
+            &st.items,
+            &st.deleted,
+            &st.extra,
+            &mut stale_prefs,
+            SmartWriteScope::Ids(&["x".into()]),
+            1100,
+        )
+        .unwrap();
+        assert!(changed);
+        assert_eq!(stale_prefs["smart_collections"]["x"]["name"], "Reshared");
+        assert_eq!(stale_prefs["smart_collections"]["x"]["updated_at"], 600);
+        assert!(stale_prefs["smart_collections"]["x"].get("deleted_at").is_none());
+
+        let post_write_q = merge_smart_map(st.as_mut(), &stale_prefs).unwrap();
+        assert!(post_write_q.is_empty(), "{post_write_q:?}");
+        assert_eq!(st.items.get("x").map(|it| it.updated_at), Some(600));
+        assert!(!st.extra.contains_key("x"));
+
+        // Also ensure a remote entry strictly newer than local re-share (700 > 600 > 500) still wins.
+        let newer_remote = json!({
+            "version": 1,
+            "updated_at": 1200,
+            "smart_collections": {
+                "x": smart("x", "Newer Remote", "all", 700)
+            }
+        });
+        st.extra.insert("x".into(), json!({ "deleted_at": 500 }));
+        let q_newer = merge_smart_map(st.as_mut(), &newer_remote).unwrap();
+        assert!(q_newer.is_empty(), "{q_newer:?}");
+        assert_eq!(st.items.get("x").map(|it| it.name.as_str()), Some("Newer Remote"));
+        assert!(!st.extra.contains_key("x"));
     }
 
     #[test]

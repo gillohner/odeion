@@ -3724,6 +3724,80 @@ mod tests {
         p.close();
     }
 
+    #[test]
+    fn phone_reshare_after_tombstone_beats_stale_remote_live_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::open(super::super::Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "test".into(),
+            pubky: None,
+            tidal: Default::default(),
+        })
+        .unwrap();
+        let rules: pm_pubky::smart_rules::Rules = serde_json::from_value(json!({
+            "reach": "me",
+            "tags": ["dub"],
+        }))
+        .unwrap();
+        change(&p, |l| {
+            l.smart_extra.insert("x".into(), json!({ "deleted_at": 500 }));
+            l.smart.insert(
+                "x".into(),
+                pm_pubky::smart_prefs::StoredSmart {
+                    id: "x".into(),
+                    name: "Phone Reshared".into(),
+                    rules,
+                    updated_at: 600,
+                },
+            );
+            queue_smart_op(l, "x".into(), 600);
+        })
+        .unwrap();
+
+        let mut stale_prefs = json!({
+            "version": 1,
+            "updated_at": 1000,
+            "smart_collections": {
+                "x": {
+                    "id": "x",
+                    "name": "Stale Remote",
+                    "reach": "all",
+                    "tags": ["dub"],
+                    "match": "any",
+                    "updated_at": 200
+                }
+            }
+        });
+        assert_eq!(took_prefs(&p, &stale_prefs), Ok(true));
+        let l_after_merge = load(&p).unwrap();
+        assert_eq!(
+            l_after_merge
+                .smart
+                .get("x")
+                .map(|s| (s.name.as_str(), s.updated_at)),
+            Some(("Phone Reshared", 600)),
+            "phone re-share 600 must beat retained tombstone 500 and stale remote 200"
+        );
+        assert!(!l_after_merge.smart_extra.contains_key("x"));
+
+        let now_ms = (pm_pubky::ids::now_micros() / 1000) as u64;
+        pm_pubky::smart_prefs::prepare_prefs_for_smart_write(
+            &l_after_merge.smart,
+            &l_after_merge.smart_deleted,
+            &l_after_merge.smart_extra,
+            &mut stale_prefs,
+            pm_pubky::smart_prefs::SmartWriteScope::Ids(&["x".into()]),
+            now_ms,
+        )
+        .unwrap();
+        assert_eq!(stale_prefs["smart_collections"]["x"]["name"], "Phone Reshared");
+        assert_eq!(took_prefs(&p, &stale_prefs), Ok(true));
+        let l_final = load(&p).unwrap();
+        assert_eq!(l_final.smart.get("x").map(|s| s.updated_at), Some(600));
+        p.close();
+    }
+
     #[tokio::test]
     async fn normalized_phone_bookmarks_align_offline_favourites_and_toggle_cleanup() {
         let dir = tempfile::tempdir().unwrap();

@@ -646,11 +646,55 @@ fn seed_tracks(lib: &pm_library::Library, seeds: &[Seed]) -> Result<Vec<Track>, 
     Ok(out)
 }
 
-fn load_all(s: &NodeState) -> Result<Vec<SmartPlaylist>, ApiError> {
-    let owner = s.active_owner_z32();
+#[derive(Clone)]
+struct OwnerContext {
+    owner: Option<String>,
+    sync: Option<Arc<crate::sync::PubkySync>>,
+}
+
+impl OwnerContext {
+    fn capture(s: &NodeState) -> Self {
+        let lib = s.library.lock().expect("library poisoned");
+        let sync = s.sync.lock().expect("sync lock").clone();
+        let owner = Self::current_owner_locked(s, &lib, sync.as_ref());
+        Self { owner, sync }
+    }
+
+    fn current_owner_locked(
+        s: &NodeState,
+        lib: &pm_library::Library,
+        sync: Option<&Arc<crate::sync::PubkySync>>,
+    ) -> Option<String> {
+        if let Some(h) = sync {
+            return Some(crate::sync::raw_key(h.z32()).to_string());
+        }
+        if let Some(k) = s.test_owner_z32() {
+            return Some(crate::sync::raw_key(&k).to_string());
+        }
+        lib.get_setting(crate::sync::OWNER_Z32_KEY)
+            .ok()
+            .flatten()
+            .map(|k| crate::sync::raw_key(&k).to_string())
+    }
+
+    fn verify_locked(&self, s: &NodeState, lib: &pm_library::Library) -> Result<(), ApiError> {
+        let identity = s.sync.lock().expect("sync lock");
+        match (&self.sync, identity.as_ref()) {
+            (Some(orig), Some(cur)) if !orig.is_retired() && Arc::ptr_eq(orig, cur) => Ok(()),
+            (None, None) if Self::current_owner_locked(s, lib, None) == self.owner => Ok(()),
+            _ => Err(ApiError::new(
+                axum::http::StatusCode::CONFLICT,
+                "Pubky owner account changed meanwhile",
+            )),
+        }
+    }
+}
+
+fn load_all_for(s: &NodeState, bound: &OwnerContext) -> Result<Vec<SmartPlaylist>, ApiError> {
     let mut v: Vec<SmartPlaylist> = {
         let lib = s.library.lock().expect("library poisoned");
-        reconcile_adopted_smart_for_locked(&lib, owner.as_deref())?;
+        bound.verify_locked(s, &lib)?;
+        reconcile_adopted_smart_for_locked(&lib, bound.owner.as_deref())?;
         let mut out = Vec::new();
         for (_, j) in lib.settings_with_prefix(KEY_PREFIX)? {
             if let Ok(sp) = serde_json::from_str::<SmartPlaylist>(&j) {
@@ -663,10 +707,10 @@ fn load_all(s: &NodeState) -> Result<Vec<SmartPlaylist>, ApiError> {
     Ok(v)
 }
 
-fn load(s: &NodeState, id: &str) -> Result<SmartPlaylist, ApiError> {
-    let owner = s.active_owner_z32();
+fn load_for(s: &NodeState, bound: &OwnerContext, id: &str) -> Result<SmartPlaylist, ApiError> {
     let lib = s.library.lock().expect("library poisoned");
-    reconcile_adopted_smart_for_locked(&lib, owner.as_deref())?;
+    bound.verify_locked(s, &lib)?;
+    reconcile_adopted_smart_for_locked(&lib, bound.owner.as_deref())?;
     load_row_lib(&lib, id)?.ok_or_else(|| ApiError::not_found("no such smart playlist"))
 }
 
@@ -1071,11 +1115,17 @@ pub(crate) fn reconcile_adopted_smart_for_locked(
     Ok(())
 }
 
-/// Record an owner smart collection save/update/pin into `OwnerSmartState` alongside `smart.<id>`.
-fn record_owner_upsert(s: &NodeState, prev_reach: Option<&str>, p: &SmartPlaylist) -> Result<(), ApiError> {
-    let owner = s.active_owner_z32();
+/// Record an owner smart collection save/update/pin into `OwnerSmartState` alongside `smart.<id>`,
+/// verifying under the library lock that `bound` is still the active owner session.
+fn record_owner_upsert(
+    s: &NodeState,
+    bound: &OwnerContext,
+    prev_reach: Option<&str>,
+    p: &SmartPlaylist,
+) -> Result<(), ApiError> {
     let lib = s.library.lock().expect("library poisoned");
-    let (mut st, _) = load_and_reconcile_owner_lib(&lib, owner.as_deref())?;
+    bound.verify_locked(s, &lib)?;
+    let (mut st, _) = load_and_reconcile_owner_lib(&lib, bound.owner.as_deref())?;
     let prev_item_at = st.items.get(&p.id).map_or(0, |x| x.updated_at);
     let prev_del_at = st.deleted.get(&p.id).copied().unwrap_or(0);
     let extra_del_at = st
@@ -1101,13 +1151,13 @@ fn record_owner_upsert(s: &NodeState, prev_reach: Option<&str>, p: &SmartPlaylis
         st.deleted.remove(&p.id);
         st.pending.insert(p.id.clone());
     }
-    save_owner_state_lib(&lib, owner.as_deref(), &st)
+    save_owner_state_lib(&lib, bound.owner.as_deref(), &st)
 }
 
-fn record_owner_delete(s: &NodeState, prev: &SmartPlaylist) -> Result<bool, ApiError> {
-    let owner = s.active_owner_z32();
+fn record_owner_delete(s: &NodeState, bound: &OwnerContext, prev: &SmartPlaylist) -> Result<bool, ApiError> {
     let lib = s.library.lock().expect("library poisoned");
-    let (mut st, _) = load_and_reconcile_owner_lib(&lib, owner.as_deref())?;
+    bound.verify_locked(s, &lib)?;
+    let (mut st, _) = load_and_reconcile_owner_lib(&lib, bound.owner.as_deref())?;
     let prev_item = st.items.remove(&prev.id);
     st.feeds.remove(&prev.id);
     delete_smart_row_lib(&lib, &prev.id)?;
@@ -1122,7 +1172,7 @@ fn record_owner_delete(s: &NodeState, prev: &SmartPlaylist) -> Result<bool, ApiE
     } else {
         !st.pending.is_empty() || st.needs_full
     };
-    save_owner_state_lib(&lib, owner.as_deref(), &st)?;
+    save_owner_state_lib(&lib, bound.owner.as_deref(), &st)?;
     Ok(queue_tombstone)
 }
 
@@ -1292,12 +1342,18 @@ pub(crate) fn mark_owner_smart_synced_for_lib(
     save_owner_state_lib(lib, owner_norm.as_deref(), &st)
 }
 
-/// Retry any deleted smart collection feeds still queued in `GONE_FEEDS_KEY`.
-pub(crate) async fn retry_gone_feeds(s: &NodeState) {
-    let owner = s.active_owner_z32();
+/// Retry any deleted smart collection feeds still queued in `GONE_FEEDS_KEY` for `sync`.
+pub(crate) async fn retry_gone_feeds_for(s: &NodeState, sync: Option<&Arc<crate::sync::PubkySync>>) {
+    let Some(sync) = sync else {
+        return;
+    };
+    if sync.is_retired() {
+        return;
+    }
+    let owner = crate::sync::raw_key(sync.z32()).to_string();
     let pending = {
         let lib = s.library.lock().expect("library poisoned");
-        match gone_lib(&lib, owner.as_deref()) {
+        match gone_lib(&lib, Some(&owner)) {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!(error = %e.message, "skipping smart feed cleanup on unreadable queue");
@@ -1305,17 +1361,29 @@ pub(crate) async fn retry_gone_feeds(s: &NodeState) {
             }
         }
     };
-    if pending.is_empty() || s.sync_handle().is_none() {
+    if pending.is_empty() {
         return;
     }
     for f in pending {
-        if crate::smart_network::delete_feed(s, &f).await.is_ok() {
+        if sync.is_retired() {
+            return;
+        }
+        if crate::smart_network::delete_feed_with(Some(sync), &f)
+            .await
+            .is_ok()
+        {
             let lib = s.library.lock().expect("library poisoned");
-            if let Err(e) = edit_gone_lib(&lib, owner.as_deref(), |v| v.retain(|g| g.id != f.id)) {
+            if let Err(e) = edit_gone_lib(&lib, Some(&owner), |v| v.retain(|g| g.id != f.id)) {
                 tracing::warn!(error = %e.message, "keeping the music feeds left to delete");
             }
         }
     }
+}
+
+/// Retry any deleted smart collection feeds still queued in `GONE_FEEDS_KEY`.
+pub(crate) async fn retry_gone_feeds(s: &NodeState) {
+    let sync = s.sync_handle();
+    retry_gone_feeds_for(s, sync.as_ref()).await;
 }
 
 /// `GET /v1/smart`.
@@ -1334,12 +1402,13 @@ pub(crate) async fn list(
         }
         return Ok(resp);
     }
-    if s.sync_handle().is_some() {
-        crate::prefs::settle_owner_if_signed_in(&s).await;
+    let bound = OwnerContext::capture(&s);
+    if let Some(ref sync) = bound.sync {
+        crate::prefs::settle_owner_if_signed_in_for(&s, sync).await;
     } else {
-        sweep_gone(&s);
+        sweep_gone(&s, &bound);
     }
-    Ok(Json(load_all(&s)?).into_response())
+    Ok(Json(load_all_for(&s, &bound)?).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1363,60 +1432,69 @@ pub(crate) async fn create(
     if name.is_empty() {
         return Err(ApiError::bad_request("Give it a name"));
     }
-    sweep_gone(&s);
+    let bound = OwnerContext::capture(&s);
+    sweep_gone(&s, &bound);
     let mut p = SmartPlaylist {
         id: crate::tidal::random_urlsafe(9),
         name,
         rules: b.rules,
         feed: None,
     };
-    sync_feed(&s, &mut p).await?;
-    if let Err(e) = record_owner_upsert(&s, None, &p) {
+    sync_feed(&s, &bound, &mut p).await?;
+    if let Err(e) = record_owner_upsert(&s, &bound, None, &p) {
         // Not kept here: its new feed would point at nothing
         if let Some(f) = p.feed {
-            forget_feed(&s, f).await;
+            forget_feed(&s, &bound, f).await;
         }
         return Err(e);
     }
-    if p.rules.reach != "suggested" && s.sync_handle().is_some() {
-        crate::prefs::settle_owner_if_signed_in(&s).await;
+    if p.rules.reach != "suggested" {
+        if let Some(ref sync) = bound.sync {
+            crate::prefs::settle_owner_if_signed_in_for(&s, sync).await;
+        }
     }
     Ok(Json(p).into_response())
 }
 
 /// With tags from the network the smart playlist is also a music feed on the homeserver; back to
 /// `me` or `suggested` its feed goes.
-async fn sync_feed(s: &Arc<NodeState>, p: &mut SmartPlaylist) -> Result<(), ApiError> {
+async fn sync_feed(s: &Arc<NodeState>, bound: &OwnerContext, p: &mut SmartPlaylist) -> Result<(), ApiError> {
     if !matches!(p.rules.reach.as_str(), "me" | "suggested") {
-        let f = crate::smart_network::save_feed(s, p)
+        let f = crate::smart_network::save_feed_for(s, bound.sync.as_ref(), p)
             .await
             .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e))?;
         p.feed = Some(f);
+        crate::test_hooks::pause(|| format!("smart.sync_feed:{}", bound.owner.as_deref().unwrap_or("")))
+            .await;
     } else if let Some(f) = p.feed.take() {
-        forget_feed(s, f).await;
+        forget_feed(s, bound, f).await;
     }
     Ok(())
 }
 
 /// Deletes a feed nothing points to any more; one the homeserver doesn't delete now is kept in
-/// [`GONE_FEEDS_KEY`] to try again.
-async fn forget_feed(s: &NodeState, f: crate::smart_network::FeedRef) {
-    if let Err(e) = crate::smart_network::delete_feed(s, &f).await {
+/// [`GONE_FEEDS_KEY`] under `bound.owner` to try again.
+async fn forget_feed(s: &NodeState, bound: &OwnerContext, f: crate::smart_network::FeedRef) {
+    if let Err(e) = crate::smart_network::delete_feed_with(bound.sync.as_ref(), &f).await {
         tracing::warn!(error = %e, "removing a smart playlist's music feed; tried again later");
-        let owner = s.active_owner_z32();
         let lib = s.library.lock().expect("library poisoned");
-        if let Err(e) = queue_gone_feed_lib(&lib, owner.as_deref(), f) {
+        if let Err(e) = queue_gone_feed_lib(&lib, bound.owner.as_deref(), f) {
             tracing::warn!(error = %e.message, "keeping the music feeds left to delete");
         }
     }
 }
 
 /// Tries the feeds left to delete again, in the background (a delete that still fails stays).
-fn sweep_gone(s: &Arc<NodeState>) {
-    let owner = s.active_owner_z32();
+fn sweep_gone(s: &Arc<NodeState>, bound: &OwnerContext) {
+    let Some(sync) = bound.sync.clone() else {
+        return;
+    };
+    if sync.is_retired() {
+        return;
+    }
     let pending = {
         let lib = s.library.lock().expect("library poisoned");
-        match gone_lib(&lib, owner.as_deref()) {
+        match gone_lib(&lib, bound.owner.as_deref()) {
             Ok(v) => v,
             Err(e) => {
                 tracing::warn!(error = %e.message, "skipping smart feed cleanup on unreadable queue");
@@ -1424,13 +1502,20 @@ fn sweep_gone(s: &Arc<NodeState>) {
             }
         }
     };
-    if pending.is_empty() || s.sync_handle().is_none() {
+    if pending.is_empty() {
         return;
     }
     let s = s.clone();
+    let owner = bound.owner.clone();
     tokio::spawn(async move {
         for f in pending {
-            if crate::smart_network::delete_feed(&s, &f).await.is_ok() {
+            if sync.is_retired() {
+                return;
+            }
+            if crate::smart_network::delete_feed_with(Some(&sync), &f)
+                .await
+                .is_ok()
+            {
                 let lib = s.library.lock().expect("library poisoned");
                 if let Err(e) = edit_gone_lib(&lib, owner.as_deref(), |v| v.retain(|g| g.id != f.id)) {
                     tracing::warn!(error = %e.message, "keeping the music feeds left to delete");
@@ -1449,12 +1534,13 @@ pub(crate) async fn get(
     if let Some(key) = listener_key(&caller)? {
         return crate::personal_smart::get(&s, key, &id).await;
     }
-    if s.sync_handle().is_some() {
-        crate::prefs::settle_owner_if_signed_in(&s).await;
+    let bound = OwnerContext::capture(&s);
+    if let Some(ref sync) = bound.sync {
+        crate::prefs::settle_owner_if_signed_in_for(&s, sync).await;
     } else {
-        sweep_gone(&s);
+        sweep_gone(&s, &bound);
     }
-    Ok(Json(load(&s, &id)?).into_response())
+    Ok(Json(load_for(&s, &bound, &id)?).into_response())
 }
 
 /// `PUT /v1/smart/{id}`.
@@ -1468,29 +1554,34 @@ pub(crate) async fn update(
         return crate::personal_smart::update(&s, key, &id, b).await;
     }
     check(&b.rules)?;
-    sweep_gone(&s);
-    let mut p = load(&s, &id)?;
+    let bound = OwnerContext::capture(&s);
+    sweep_gone(&s, &bound);
+    let mut p = load_for(&s, &bound, &id)?;
     let prev_reach = p.rules.reach.clone();
     let had_feed = p.feed.is_some();
     p.name = b.name.trim().chars().take(100).collect();
     p.rules = b.rules;
-    sync_feed(&s, &mut p).await?;
-    if let Err(e) = record_owner_upsert(&s, Some(&prev_reach), &p) {
+    sync_feed(&s, &bound, &mut p).await?;
+    if let Err(e) = record_owner_upsert(&s, &bound, Some(&prev_reach), &p) {
         // A feed written just now (the old one keeps its id, so the stored playlist names it)
         if let Some(f) = p.feed.filter(|_| !had_feed) {
-            forget_feed(&s, f).await;
+            forget_feed(&s, &bound, f).await;
         }
         return Err(e);
     }
-    if (prev_reach != "suggested" || p.rules.reach != "suggested") && s.sync_handle().is_some() {
-        crate::prefs::settle_owner_if_signed_in(&s).await;
+    if prev_reach != "suggested" || p.rules.reach != "suggested" {
+        if let Some(ref sync) = bound.sync {
+            crate::prefs::settle_owner_if_signed_in_for(&s, sync).await;
+        }
     }
     if prev_reach != "suggested" && p.rules.reach == "suggested" {
-        if let Some(sync) = s.sync_handle() {
-            let st = s.clone();
-            tokio::spawn(async move {
-                let _ = sync.backup_settings(&st).await;
-            });
+        if let Some(sync) = bound.sync.clone() {
+            if !sync.is_retired() {
+                let st = s.clone();
+                tokio::spawn(async move {
+                    let _ = sync.backup_settings(&st).await;
+                });
+            }
         }
     }
     Ok(Json(p).into_response())
@@ -1505,14 +1596,17 @@ pub(crate) async fn delete(
     if let Some(key) = listener_key(&caller)? {
         return crate::personal_smart::delete(&s, key, &id).await;
     }
-    sweep_gone(&s);
-    let p = load(&s, &id)?;
+    let bound = OwnerContext::capture(&s);
+    sweep_gone(&s, &bound);
+    let p = load_for(&s, &bound, &id)?;
     if let Some(f) = p.feed.clone() {
-        forget_feed(&s, f).await;
+        forget_feed(&s, &bound, f).await;
     }
-    let needs_push = record_owner_delete(&s, &p)?;
-    if needs_push && s.sync_handle().is_some() {
-        crate::prefs::settle_owner_if_signed_in(&s).await;
+    let needs_push = record_owner_delete(&s, &bound, &p)?;
+    if needs_push {
+        if let Some(ref sync) = bound.sync {
+            crate::prefs::settle_owner_if_signed_in_for(&s, sync).await;
+        }
     }
     Ok(Json(serde_json::json!({ "deleted": id })).into_response())
 }
@@ -1523,7 +1617,8 @@ pub struct PinSong {
 }
 
 pub(crate) fn load_playlist(s: &NodeState, id: &str) -> Result<SmartPlaylist, ApiError> {
-    load(s, id)
+    let bound = OwnerContext::capture(s);
+    load_for(s, &bound, id)
 }
 
 pub(crate) async fn evaluate_playlist_pool_for(
@@ -1549,16 +1644,19 @@ pub(crate) async fn pin(
     if uri.is_empty() {
         return Err(ApiError::bad_request("uri is required"));
     }
-    let mut p = load(&s, &id)?;
+    let bound = OwnerContext::capture(&s);
+    let mut p = load_for(&s, &bound, &id)?;
     let key = norm_url(uri);
     if !p.rules.pinned.iter().any(|u| norm_url(u) == key) {
         p.rules.pinned.push(uri.to_string());
     }
     p.rules = normalize_rules(p.rules).map_err(ApiError::bad_request)?;
     let prev_reach = p.rules.reach.clone();
-    record_owner_upsert(&s, Some(&prev_reach), &p)?;
-    if p.rules.reach != "suggested" && s.sync_handle().is_some() {
-        crate::prefs::settle_owner_if_signed_in(&s).await;
+    record_owner_upsert(&s, &bound, Some(&prev_reach), &p)?;
+    if p.rules.reach != "suggested" {
+        if let Some(ref sync) = bound.sync {
+            crate::prefs::settle_owner_if_signed_in_for(&s, sync).await;
+        }
     }
     Ok(Json(p).into_response())
 }
@@ -1575,10 +1673,11 @@ pub(crate) async fn tracks(
             Err(resp) => return Ok(resp),
         }
     } else {
-        if s.sync_handle().is_some() {
-            crate::prefs::settle_owner_if_signed_in(&s).await;
+        let bound = OwnerContext::capture(&s);
+        if let Some(ref sync) = bound.sync {
+            crate::prefs::settle_owner_if_signed_in_for(&s, sync).await;
         }
-        load(&s, &id)?
+        load_for(&s, &bound, &id)?
     };
     if !pm_pubky::smart_rules::is_known_reach(&p.rules.reach) {
         return Ok(Json(serde_json::json!({
@@ -1642,7 +1741,8 @@ pub(crate) async fn play(
             Err(resp) => return Ok(resp),
         }
     } else {
-        load(&s, &id)?
+        let bound = OwnerContext::capture(&s);
+        load_for(&s, &bound, &id)?
     };
     if !pm_pubky::smart_rules::is_known_reach(&p.rules.reach) {
         return Err(ApiError::bad_request(
