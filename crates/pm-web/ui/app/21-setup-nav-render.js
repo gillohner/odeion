@@ -190,6 +190,7 @@
   const lostFocus = () => { const a = document.activeElement; return !a || a === document.body; };
   // (one that is drawn: a phone's Settings has the other panels' titles in the page, hidden)
   const shown = (el) => el.getClientRects().length > 0;
+  const firstShown = (sel, root = document) => $$(sel, root).find(shown) || null;
   const pageHeading = () => [...main.querySelectorAll(':scope h1, :scope .page-head h2')].find(shown) || [...main.querySelectorAll(':scope h2')].find(shown) || null;
   // (its words without the count beside them: "Artists", not "Artists2")
   const headingName = (h) => (h ? [...h.childNodes].filter((n) => n.nodeType === 3 || (n.nodeType === 1 && !n.matches('.count, [aria-hidden="true"]'))).map((n) => n.textContent).join('').trim() : '');

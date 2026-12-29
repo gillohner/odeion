@@ -827,7 +827,7 @@
                 const cur = $('#shtags', main);
                 if (!cur) return null;
                 const key = lbl || unLbl;
-                return (key && $(`[data-shtag-open="${CSS.escape(key)}"]`, cur)) || $('[data-shtag-open], #shtag', cur);
+                return (key && firstShown(`[data-shtag-open="${CSS.escape(key)}"]`, cur)) || firstShown('[data-shtag-open], #shtag', cur);
               },
               onMutate: refreshSh,
             });
@@ -854,7 +854,7 @@
                     await refreshSh();
                     if (had && live() && lostFocus() && !document.querySelector('dialog[open]')) {
                       const cur = $('#shtags', main);
-                      const nt = cur && ($(`[data-shtag-open="${CSS.escape(lbl)}"]`, cur) || $('[data-shtag-open], #shtag', cur));
+                      const nt = cur && (firstShown(`[data-shtag-open="${CSS.escape(lbl)}"]`, cur) || firstShown('[data-shtag-open], #shtag', cur));
                       if (nt) nt.focus({ preventScroll: true });
                     }
                   },
@@ -1686,7 +1686,7 @@
                   const cur = $('#pltags', main);
                   if (!cur) return null;
                   const key = lbl || unLbl;
-                  return (key && $(`[data-pltag-open="${CSS.escape(key)}"]`, cur)) || $('[data-pltag-open], #pltag', cur);
+                  return (key && firstShown(`[data-pltag-open="${CSS.escape(key)}"]`, cur)) || firstShown('[data-pltag-open], #pltag', cur);
                 },
                 onMutate: () => { plTagsSeq++; return refreshPl(); },
               });
@@ -1713,7 +1713,7 @@
                       await refreshPl();
                       if (had && tagsGen === navGen && state.view === 'playlist' && state.viewArg === plId && lostFocus() && !document.querySelector('dialog[open]')) {
                         const cur = $('#pltags', main);
-                        const nt = cur && ($(`[data-pltag-open="${CSS.escape(lbl)}"]`, cur) || $('[data-pltag-open], #pltag', cur));
+                        const nt = cur && (firstShown(`[data-pltag-open="${CSS.escape(lbl)}"]`, cur) || firstShown('[data-pltag-open], #pltag', cur));
                         if (nt) nt.focus({ preventScroll: true });
                       }
                     },

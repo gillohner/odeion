@@ -780,8 +780,9 @@
           const cur = $('#nppubky', overlay);
           if (!cur) return null;
           const key = focusLabel || unLbl;
-          return (key && $(`[data-np-tag="${CSS.escape(key)}"]`, cur))
-            || $('[data-npsugg-more], [data-np-tag], #nptagadd', cur);
+          return (key && firstShown(`[data-np-tag="${CSS.escape(key)}"]`, cur))
+            || firstShown('[data-npsugg-more]', cur)
+            || firstShown('[data-np-tag], #nptagadd', cur);
         },
         onMutate: () => { if (sheetNavGen === navGen && npTagSong === song && openNpGen === npGen) return fillNpPubky(it, npGen); },
       });
@@ -893,7 +894,7 @@
       if (npTagSong === song) await fillNpPubky(it, npGen, nextOpts || {});
     };
     // (after a tap on a phone not the field: that would bring the keyboard up over the player, as in the Tag dialog)
-    const besideField = () => (shellMode() !== 'phone' || keyedLast ? $('#nptagadd', overlay) : $('[data-np-tag]', overlay) || $('#nptagbtn', overlay));
+    const besideField = () => (shellMode() !== 'phone' || keyedLast ? $('#nptagadd', overlay) : firstShown('[data-np-tag]', overlay) || firstShown('[data-npsugg-more]', overlay) || $('#nptagbtn', overlay));
     const sugBox = $('#nptagsugg', box);
     if (sugBox && !tagsErr) {
       const pickSug = (lbl, btn, ev) => {
@@ -951,7 +952,7 @@
       npRestore();
       if (state.npWant && state.npWant.gen === gen && state.npWant.focus === '#nptagretry' && Date.now() - state.npWant.at <= 3000 && !$('#nptagretry', box) && !tagsErr && lostFocus()) {
         state.npWant.focus = null;
-        const to = $('[data-np-tag]', box) || besideField();
+        const to = firstShown('[data-np-tag]', box) || firstShown('[data-npsugg-more]', box) || besideField();
         if (to) to.focus({ preventScroll: true });
       }
       if (focusInfo && (lostFocus() || box.contains(document.activeElement))) {
@@ -960,14 +961,14 @@
           if (focusInfo.sel && ta.value) { try { ta.setSelectionRange(...focusInfo.sel); } catch { /* no caret */ } }
         } else {
           const escVal = (s) => CSS.escape(s);
-          const openRest = $$('[data-np-tag]', box);
-          const sugRest = $$('[data-tsugg]', box);
+          const openRest = $$('[data-np-tag]', box).filter(shown);
+          const sugRest = $$('[data-tsugg]', box).filter(shown);
           const to = focusInfo.kind === 'sugg'
             ? tagSuggsOf(box, focusInfo.label)[0] || (focusInfo.idx != null && sugRest.length ? sugRest[Math.min(focusInfo.idx, sugRest.length - 1)] : sugRest[0]) || besideField()
             : focusInfo.kind === 'open'
-              ? $(`[data-np-tag="${escVal(focusInfo.rawLabel || focusInfo.label)}"]`, box) || $(`[data-np-tag="${escVal(focusInfo.label)}"]`, box) || (focusInfo.idx != null && openRest.length ? openRest[Math.min(focusInfo.idx, openRest.length - 1)] : openRest[0]) || besideField()
+              ? firstShown(`[data-np-tag="${escVal(focusInfo.rawLabel || focusInfo.label)}"]`, box) || firstShown(`[data-np-tag="${escVal(focusInfo.label)}"]`, box) || (focusInfo.idx != null && openRest.length ? openRest[Math.min(focusInfo.idx, openRest.length - 1)] : openRest[0]) || firstShown('[data-npsugg-more]', box) || besideField()
               : focusInfo.kind === 'retry'
-                ? $('#nptagretry', box) || $('[data-np-tag]', box) || besideField()
+                ? firstShown('#nptagretry, [data-np-tag], [data-npsugg-more]', box) || besideField()
                 : $('#nptagbtn', box) || besideField();
           if (to) to.focus({ preventScroll: true });
         }

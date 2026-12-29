@@ -689,6 +689,28 @@ const setupScenario = async (browser, width, opts = {}) => {
           await until(() => page.evaluate(() => document.activeElement?.dataset?.npTag === 'gabber'));
           check(await page.evaluate(() => document.activeElement?.dataset?.npTag === 'gabber'),
             `${at}: keyboard Undo in Now playing restores focus onto chip`);
+          // Closed Now playing sheet Undo of suggestion folded beyond NP_SUGG_CAP falls back to visible +N (not hidden element)
+          state.sugg['track:1'] = [{ label: 'gabber' }, { label: 'hardstyle' }, { label: 'raw' }, { label: 'uptempo' }, { label: 'fifth' }];
+          await page.keyboard.press('Escape');
+          await until(() => page.evaluate(() => document.querySelector('#nowplaying')?.hasAttribute('hidden')));
+          await fx.go(page, '/album/lib-7');
+          await page.click('#np .np-art');
+          await page.waitForSelector('#nowplaying:not([hidden])');
+          await page.locator('.np-dock [data-npsheet="more"]:visible, .np-sheet-tabs [data-npsheet="tags"]:visible').first().click();
+          await page.waitForSelector('#nppubky [data-npsugg-more]');
+          await page.click('#nppubky [data-npsugg-more]');
+          await page.waitForSelector('dialog.tagsheet[open] [data-tsheet-sugg="fifth"]');
+          await page.click('dialog.tagsheet [data-tsheet-sugg="fifth"]');
+          await page.waitForSelector('dialog.tagsheet [data-tsheet-del="song"][data-label="fifth"]');
+          await page.keyboard.press('Escape');
+          await until(() => page.evaluate(() => !document.querySelector('dialog.tagsheet[open]') && !!document.querySelector('#toast .toast-act')));
+          await page.focus('#toast .toast-act');
+          await page.keyboard.press('Enter');
+          await until(() => page.evaluate(() => !!document.querySelector('#nppubky [data-npsugg-more]')
+            && document.activeElement?.dataset?.npsuggMore != null));
+          check(await page.evaluate(() => document.activeElement?.dataset?.npsuggMore != null),
+            `${at}: closed Now playing Tag sheet Undo of hidden >NP_SUGG_CAP suggestion focuses visible +N`);
+          state.sugg['track:1'] = [{ label: 'gabber' }];
           await page.keyboard.press('Escape');
 
           // Collection pages (#pltags and #shtags): converted from old .chip to .ptag + .ptag-add

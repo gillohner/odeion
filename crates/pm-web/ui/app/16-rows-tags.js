@@ -1097,7 +1097,6 @@
   let heroPubAsk = 0;
   function forgetHeroPub() { heroPub.by = new Map(); }
   // (the page itself couldn't be read: its Try again; or it is gone: Back)
-  const firstShown = (sel, root) => $$(sel, root).find(shown) || null;
   const heroFallbackFocus = () => firstShown('[data-failed] [data-retry]', main) || firstShown('[data-back]', main);
   // Tracks keyboard focus on an in-flight hero tag action (add/remove/move) so a redraw returns
   // focus unless the user acted elsewhere or left the page meanwhile.
