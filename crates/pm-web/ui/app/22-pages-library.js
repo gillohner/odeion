@@ -414,7 +414,7 @@
                       const refs = t.entry_uris.map((u) => (/^track:(\d+)$/.test(u) ? { track_id: Number(u.slice(6)) } : { uri: u }));
                       if (!(await removeFavourites(refs, true, true))) break;
                     } else {
-                      const ref = t.id != null ? { track_id: t.id } : (t.page ? { uri: t.page } : refs[0]);
+                      const ref = t.id != null ? { track_id: t.id } : (t.page ? { uri: t.page } : null);
                       if (!ref) continue;
                       if (!(await setFavourite(ref, false, true, true))) break;
                     }

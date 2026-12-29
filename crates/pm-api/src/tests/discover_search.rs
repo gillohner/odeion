@@ -8051,3 +8051,233 @@ async fn node_song_identity_smart_all_reach_privacy_and_pinakes_no_isrc_negative
         "valid Pinakes card without ISRC must not repeat card_for_uri on subsequent polls"
     );
 }
+
+#[tokio::test]
+async fn node_song_identity_smart_tracks_pending_pinned_and_seeded() {
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    const ISRC_MIX: &str = "GBMIX0000101";
+    const ISRC_LIB: &str = "GBLIB0000102";
+    const MB_LIB: &str = "51111111-1111-4111-8111-111111111101";
+
+    let stall_tidal = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stall2 = stall_tidal.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mock = Router::new()
+        .route(
+            "/tracks/{id}",
+            get(move |Path(id): Path<String>| {
+                let stall = stall2.clone();
+                async move {
+                    if stall.load(std::sync::atomic::Ordering::SeqCst) && id == "101" {
+                        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                    }
+                    let (title, isrc) = match id.as_str() {
+                        "101" => ("Song One", Some(ISRC_MIX)),
+                        "402" => ("Library Song", Some(ISRC_LIB)),
+                        _ => ("Other", None),
+                    };
+                    Json(serde_json::json!({
+                        "data": {
+                            "id": id,
+                            "type": "tracks",
+                            "attributes": { "title": title, "isrc": isrc, "duration": "PT3M" },
+                            "albumTitle": "Single EP",
+                            "cover": "1111-1111"
+                        },
+                        "id": id.parse::<u64>().unwrap_or(1),
+                        "title": title,
+                        "duration": 180,
+                        "isrc": isrc,
+                        "streamReady": true,
+                        "album": { "id": 901, "title": "Single EP", "cover": "1111-1111" },
+                        "artists": [{ "id": 1, "name": "Same Artist" }]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/track/get",
+            get(|Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                let tid = q.get("track_id").map(String::as_str).unwrap_or("");
+                Json(serde_json::json!({
+                    "id": tid.parse::<u64>().unwrap_or(1),
+                    "title": "Song One",
+                    "duration": 180,
+                    "isrc": ISRC_MIX,
+                    "streamable": true,
+                    "performer": { "id": 2, "name": "Same Artist" },
+                    "album": { "id": "qa-201", "title": "Full Album", "image": { "large": "https://static.qobuz.com/images/201.jpg" } }
+                }))
+            }),
+        )
+        .route(
+            "/ws/2/isrc/{code}",
+            get(|| async move { Json(serde_json::json!({ "recordings": [] })) }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        pinakes_base: base.clone(),
+        nexus_base: format!("{base}/nexus"),
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), None, pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    *s.mb_base.write().unwrap() = format!("{base}/ws/2");
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.api_base = base.clone();
+        ep.auth_base = base.clone();
+        ep.creds = tidal::TidalCredentials {
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            scopes: String::new(),
+        };
+    }
+    let lib_tid = {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            qobuz::APP_KEY,
+            r#"{"id": "100000000", "secret": "s3cret", "from": "settings"}"#,
+        )
+        .unwrap();
+        lib.set_setting(
+            qobuz::STATE_KEY,
+            r#"{"enabled": true, "quality": "max", "session": {"token": "tq", "hires": true}}"#,
+        )
+        .unwrap();
+        lib.set_setting(
+            "tidal.user",
+            r#"{"access_token": "tt", "expires_at": 4000000000, "country": "DE"}"#,
+        )
+        .unwrap();
+        lib.set_setting("me.prefs", r#"{"play_order": ["qobuz", "tidal", "library"]}"#)
+            .unwrap();
+
+        let mut tr = untagged_track(dir.path().join("lib-song.flac"), "Library Song", "Same Artist");
+        tr.isrc = Some(pm_model::Isrc::parse(ISRC_LIB).unwrap());
+        tr.recording_mbid = Some(MB_LIB.parse().unwrap());
+        tr.canonical = Some((
+            pm_model::MusicUri::Recording {
+                mbid: MB_LIB.parse().unwrap(),
+            },
+            pm_model::Confidence::ConfirmedByUser,
+        ));
+        let id = lib.upsert_track(&tr).unwrap().0;
+
+        lib.add_tag("t-slow", "https://tidal.com/track/101", "slowpin", 1)
+            .unwrap();
+        crate::song_identity::save_link_identity(
+            &lib,
+            "https://tidal.com/track/402",
+            Some(ISRC_LIB),
+            None,
+            None,
+        );
+        lib.add_bookmark("bm-svc", "https://tidal.com/track/402", 2)
+            .unwrap();
+        id
+    };
+    let app = router(s.clone());
+
+    // 1. GET /v1/smart/{id}/tracks must emit identity_pending: true while async link ISRC lookup runs.
+    stall_tidal.store(true, std::sync::atomic::Ordering::SeqCst);
+    let (st, sm) = call(
+        &app,
+        "POST",
+        "/v1/smart",
+        Some(serde_json::json!({ "name": "PendingSmart", "reach": "me", "tags": ["slowpin"] })),
+    )
+    .await;
+    assert!(st == StatusCode::OK || st == StatusCode::CREATED, "{sm}");
+    let sid = sm["id"].as_str().unwrap().to_string();
+    let (st, immediate) = call(&app, "GET", &format!("/v1/smart/{sid}/tracks"), None).await;
+    assert_eq!(st, StatusCode::OK, "{immediate}");
+    assert_eq!(
+        immediate["identity_pending"], true,
+        "GET /v1/smart/{{id}}/tracks must expose identity_pending=true when lookups are pending: {immediate}"
+    );
+    stall_tidal.store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut settled = false;
+    for _ in 0..40 {
+        let (_, v) = call(&app, "GET", &format!("/v1/smart/{sid}/tracks"), None).await;
+        if !v["identity_pending"].as_bool().unwrap_or(false) {
+            settled = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    }
+    assert!(settled, "smart tracks lookup must settle identity_pending=false");
+
+    // 2. Pinning an alternate URL (`tidal:101`) when `qobuz:201` is in the pool by play_order (and excluded
+    // by year rule unless pinned) + pinning a service URL matching a library track (`tidal:402` -> `lib_tid`)
+    // must keep both cleanly without duplicating or dropping.
+    {
+        let lib = s.library.lock().unwrap();
+        lib.add_tag("t-pool-q", "https://open.qobuz.com/track/201", "poolmix", 3)
+            .unwrap();
+        crate::song_identity::save_link_identity(
+            &lib,
+            "https://open.qobuz.com/track/201",
+            Some(ISRC_MIX),
+            None,
+            None,
+        );
+    }
+    let (st, pinned_res) = call(
+        &app,
+        "POST",
+        "/v1/smart/preview",
+        Some(serde_json::json!({
+            "reach": "me",
+            "tags": ["poolmix"],
+            "rules": [{ "field": "year", "op": "is", "value": 1900 }],
+            "pinned": ["https://tidal.com/track/101", "https://tidal.com/track/402"]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pinned_res}");
+    let p_items = pinned_res["items"].as_array().unwrap();
+    let has_lib = p_items.iter().any(|it| it["track_id"].as_i64() == Some(lib_tid));
+    assert!(
+        has_lib,
+        "pinned service URL matching library track ISRC must keep library track: {pinned_res}"
+    );
+    let has_qobuz_winner = p_items
+        .iter()
+        .any(|it| it["plays_from"]["service"].as_str() == Some("qobuz"));
+    assert!(
+        has_qobuz_winner,
+        "pinning non-winner URL must keep coalesced winner row rather than dropping or duplicating: {pinned_res}"
+    );
+    assert_eq!(
+        p_items.len(),
+        2,
+        "must contain exactly 2 pinned items: {pinned_res}"
+    );
+
+    // 3. Seeded smart collection (`seeds` non-empty -> seed_lib_tracks path) with `bookmark: true` rule
+    // matches library track via bookmarked service URL + cached ISRC (`https://tidal.com/track/402`).
+    let (st, seeded_res) = call(
+        &app,
+        "POST",
+        "/v1/smart/preview",
+        Some(serde_json::json!({
+            "reach": "me",
+            "seeds": [{ "kind": "track", "id": lib_tid, "label": "Library Song" }],
+            "rules": [{ "field": "bookmark", "op": "is", "value": true }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{seeded_res}");
+    let s_items = seeded_res["items"].as_array().unwrap();
+    assert_eq!(
+        s_items.len(),
+        1,
+        "seeded smart collection must match library track via cached-ISRC service bookmark: {seeded_res}"
+    );
+}

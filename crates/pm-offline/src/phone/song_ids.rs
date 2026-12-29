@@ -1260,11 +1260,14 @@ pub(crate) fn schedule_links(p: &Arc<Phone>, uris: Vec<String>, allow_pinakes_lo
         }
     }
     if work_links.is_empty() && mb_work.is_empty() {
-        return any_inflight
-            || !link_inflight()
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_empty();
+        if any_inflight {
+            return true;
+        }
+        let inf = link_inflight().lock().unwrap_or_else(|e| e.into_inner());
+        return wave_links
+            .iter()
+            .any(|raw| inf.contains(&IsrcCache::norm_key(raw)))
+            || wave_isrcs.iter().any(|i| inf.contains(&format!("mb:{i}")));
     }
 
     let p = p.clone();

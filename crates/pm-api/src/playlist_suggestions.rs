@@ -1218,6 +1218,14 @@ pub(crate) async fn smart_suggestions(
         }
         for it in &res.items {
             seeds.exclude_uris.insert(it.uri.clone());
+            for u in &it.entry_uris {
+                seeds.exclude_uris.insert(u.clone());
+            }
+            for sm in &it.sources {
+                if let Some(u) = &sm.url {
+                    seeds.exclude_uris.insert(u.clone());
+                }
+            }
             if let Some(link) = crate::discover::service_link(&it.uri, true) {
                 if link.kind == "track" {
                     seeds
@@ -1300,6 +1308,12 @@ pub(crate) async fn dismiss_smart_suggestion(
     let listener_key = (caller.role == Role::Listener)
         .then(|| caller.key.clone())
         .flatten();
+    if caller.role == Role::Listener && listener_key.is_none() {
+        return Err(ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "listener identity missing",
+        ));
+    }
     if let Some(key) = listener_key.as_deref() {
         let _ = crate::personal_smart::load_for_suggestions(&s, key, &id).await?;
     } else {

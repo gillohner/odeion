@@ -249,21 +249,25 @@ pub(crate) async fn tracks(State(p): State<Arc<Phone>>, Path(id): Path<String>) 
             "tracks": [],
             "items": [],
             "unchecked": 0,
+            "identity_pending": false,
             "network": [],
             "network_note": "This version of Odeion can\u{2019}t fill collections with that choice yet.",
         })
     } else {
         evaluate(&p, &l, &s.rules).await
     };
-    Json(json!({
+    let mut body = json!({
         "playlist": smart_json(&s),
         "matched": eval["matched"],
         "tracks": eval["tracks"],
         "items": eval["items"],
         "unchecked": eval["unchecked"],
         "network_note": eval["network_note"],
-    }))
-    .into_response()
+    });
+    if eval["identity_pending"].as_bool() == Some(true) {
+        body["identity_pending"] = json!(true);
+    }
+    Json(body).into_response()
 }
 
 /// `POST /v1/smart/preview`.

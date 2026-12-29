@@ -520,13 +520,10 @@ pub(crate) fn join_track_ids(
             uri,
             MusicUri::Recording { .. } | MusicUri::Isrc { .. } | MusicUri::Service(_)
         ) {
-            if let Some(id) = lib
-                .tracks_by_canonical(&uri)?
-                .into_iter()
-                .next()
-                .and_then(|t| t.id)
-            {
-                ids.insert(id.0);
+            for t in crate::song_identity::matching_library_tracks(lib, raw, None) {
+                if let Some(id) = t.id {
+                    ids.insert(id.0);
+                }
             }
         }
     }
@@ -926,6 +923,53 @@ mod tests {
             !err.message.contains("press the ?"),
             "stale ? hint in: {}",
             err.message
+        );
+    }
+
+    #[test]
+    fn join_track_ids_matches_service_and_isrc_uris_via_song_identity() {
+        let lib = Library::open_in_memory().unwrap();
+        let mbid: pm_model::Mbid = "41111111-1111-4111-8111-111111111101".parse().unwrap();
+        let mut t1 = crate::tests::untagged_track(
+            std::path::PathBuf::from("/music/song-a.flac"),
+            "Matched Song",
+            "Artist",
+        );
+        t1.isrc = Some("GBLST0000099".parse().unwrap());
+        t1.recording_mbid = Some(mbid);
+        let id1 = lib.upsert_track(&t1).unwrap().0;
+
+        let mut t2 = crate::tests::untagged_track(
+            std::path::PathBuf::from("/music/song-b.flac"),
+            "Matched Song",
+            "Artist",
+        );
+        t2.isrc = Some("GBLST0000099".parse().unwrap());
+        t2.recording_mbid = Some(mbid);
+        let id2 = lib.upsert_track(&t2).unwrap().0;
+
+        crate::song_identity::save_link_identity(
+            &lib,
+            "https://tidal.com/track/909",
+            Some("GBLST0000099"),
+            None,
+            None,
+        );
+        let matched = join_track_ids(
+            &lib,
+            &[
+                "https://tidal.com/track/909".to_string(),
+                "https://musicbrainz.org/isrc/GBLST0000099".to_string(),
+            ],
+        )
+        .unwrap();
+        assert!(
+            matched.contains(&id1),
+            "must include first library file: {matched:?}"
+        );
+        assert!(
+            matched.contains(&id2),
+            "must include second library file: {matched:?}"
         );
     }
 }

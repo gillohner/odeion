@@ -32,6 +32,7 @@ const REC_4: &str = "11111111-1111-4111-8111-111111111104";
 struct StandIn {
     down: AtomicBool,
     stall_isrc: AtomicBool,
+    stall_105_ms: AtomicUsize,
     stall_qobuz_search_once: AtomicBool,
     stall_qobuz_search_always: AtomicBool,
     stall_tidal_search_once: AtomicBool,
@@ -56,6 +57,12 @@ async fn tidal(
     if let Some(id) = rest.strip_prefix("tracks/") {
         if s.stall_isrc.load(Ordering::SeqCst) && matches!(id, "101" | "102" | "103") {
             tokio::time::sleep(Duration::from_secs(15)).await;
+        }
+        if id == "105" {
+            let ms = s.stall_105_ms.load(Ordering::SeqCst);
+            if ms > 0 {
+                tokio::time::sleep(Duration::from_millis(ms as u64)).await;
+            }
         }
         s.tidal_isrc_calls.fetch_add(1, Ordering::SeqCst);
         if id == "103" {
@@ -363,6 +370,14 @@ impl Fx {
 async fn phone_smart_tag_page_bookmarks_search_and_collections_follow_song_identity() {
     let dir = tempfile::tempdir().unwrap();
     let fx = Fx::new(dir).await;
+    let (st, _) = fx
+        .req(
+            "PUT",
+            "/v1/tags/suggested/settings",
+            Some(json!({ "enabled": false })),
+        )
+        .await;
+    assert_eq!(st, 200);
 
     // Seed Bookmarks & Tags directly (suggested tags OFF on catalogue — ISRC resolution must still work!).
     let tidal_single = "https://tidal.com/track/101";
@@ -437,7 +452,8 @@ async fn phone_smart_tag_page_bookmarks_search_and_collections_follow_song_ident
     assert_eq!(
         fx.stand.pinakes_calls.load(Ordering::SeqCst),
         0,
-        "reach=me smart collection must never call Pinakes"
+        "reach=me smart collection must never call Pinakes: {:?}",
+        *fx.stand.lookup_uris.lock().unwrap()
     );
     let calls_103 = fx.stand.tidal_103_calls.load(Ordering::SeqCst);
     for _ in 0..3 {
@@ -666,7 +682,8 @@ async fn phone_smart_tag_page_bookmarks_search_and_collections_follow_song_ident
     assert_eq!(
         fx.stand.pinakes_calls.load(Ordering::SeqCst),
         0,
-        "private play-from must never query Pinakes"
+        "private play-from must never query Pinakes: {:?}",
+        *fx.stand.lookup_uris.lock().unwrap()
     );
 
     // Release API_TEST_LOCK held by `fx` before opening a second test instance.
@@ -1336,4 +1353,48 @@ async fn phone_smart_reach_privacy_cached_isrc_stall_ambig_cache_and_probe_retry
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(&unreadable_path, std::fs::Permissions::from_mode(0o644));
     }
+}
+
+#[tokio::test]
+async fn phone_smart_tracks_reports_identity_pending_until_lookup_finishes() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = Fx::new(dir).await;
+    let tidal_u = "https://tidal.com/track/105";
+    let (st, _) = fx
+        .req(
+            "PUT",
+            "/v1/tags",
+            Some(json!({ "uri": tidal_u, "label": "slowcue" })),
+        )
+        .await;
+    assert_eq!(st, 200);
+    let (st, created) = fx
+        .req(
+            "POST",
+            "/v1/smart",
+            Some(json!({ "name": "SlowSmart", "reach": "me", "tags": ["slowcue"] })),
+        )
+        .await;
+    assert!(st == 200 || st == 201, "{created}");
+    let sid = created["id"].as_str().unwrap().to_string();
+
+    fx.stand.stall_105_ms.store(450, Ordering::SeqCst);
+    let (st, immediate) = fx.req("GET", &format!("/v1/smart/{sid}/tracks"), None).await;
+    assert_eq!(st, 200, "{immediate}");
+    assert_eq!(
+        immediate["identity_pending"], true,
+        "GET /v1/smart/{{id}}/tracks must report identity_pending=true while link ISRC lookup is pending: {immediate}"
+    );
+    fx.stand.stall_105_ms.store(0, Ordering::SeqCst);
+    let mut settled = false;
+    for _ in 0..25 {
+        let (_, v) = fx.req("GET", &format!("/v1/smart/{sid}/tracks"), None).await;
+        if !v["identity_pending"].as_bool().unwrap_or(false) {
+            settled = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    assert!(settled, "smart tracks lookup must settle cleanly");
+    fx.phone.close();
 }
