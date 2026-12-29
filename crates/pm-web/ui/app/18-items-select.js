@@ -514,7 +514,13 @@
   // songs show covers, an empty slot as wide as Play comes first and the picture is where the covers are
   const cardLead = (ic, covered) => `${covered ? '<span class="playslot" aria-hidden="true"></span>' : ''}<span class="thumb card-thumb" aria-hidden="true">${icon(ic)}</span>`;
   const searchRow = (t, k, opts, covered) => `<div class="list-row srow card-row${opts.rowClass ? ' ' + opts.rowClass(t, k) : ''}" data-srow="${k}" data-search><span class="num muted small">${opts.numbers === 'index' ? k + 1 : (t.no ?? k + 1)}</span>${cardLead('search', covered)}<div class="grow"><div class="name">${esc(t.title)}</div><div class="sub card-sub">Not matched to a song yet</div></div><a class="btn ghost sm" href="${esc(t.page)}" target="_blank" rel="noopener" aria-label="Find “${esc(t.title)}” on MusicBrainz">${icon('external')} Find on MusicBrainz</a>${opts.extra ? opts.extra(t, k) : ''}<button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-cmore="${k}" title="More" aria-label="${esc(rowWords.more(t.title))}">${icon('more')}</button></div>`;
-  const cardRow = (t, k, opts, covered) => t.search ? searchRow(t, k, opts, covered) : `<div class="list-row srow card-row${opts.rowClass ? ' ' + opts.rowClass(t, k) : ''}" data-srow="${k}" data-card="${esc(t.page)}"><span class="num muted small">${opts.numbers === 'index' ? k + 1 : (t.no ?? k + 1)}</span>${cardLead('compass', covered)}<div class="grow"><div class="name">${esc(t.title)}</div><div class="sub card-sub">Reading the page…</div></div>${webUrl(t.page) ? `<a class="btn ghost sm" href="${esc(webUrl(t.page))}" target="_blank" rel="noopener" aria-label="Open ${esc(t.title)} (new tab)">${icon('external')} Open</a>` : ''}${opts.extra ? opts.extra(t, k) : ''}<button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-cmore="${k}" title="More" aria-label="${esc(rowWords.more(t.title))}">${icon('more')}</button></div>`;
+  const albumCardRow = (t, k, opts, covered) => {
+    const href = pathFor('item', { kind: 'album', id: 'lib-' + t.albumId });
+    const sub = ['Album', t.artist, t.sub].filter(Boolean).join(' · ');
+    const lead = `${covered ? '<span class="playslot" aria-hidden="true"></span>' : ''}<span class="thumbwrap">${rowMono(t.title)}<img class="thumb" src="${esc(imgSrc(`/v1/library/albums/${t.albumId}/cover`))}" alt="" loading="lazy" data-err="remove"></span>`;
+    return `<div class="list-row srow card-row${opts.rowClass ? ' ' + opts.rowClass(t, k) : ''}" data-srow="${k}" data-albumcard="${esc(t.albumId)}"><span class="num muted small">${opts.numbers === 'index' ? k + 1 : (t.no ?? k + 1)}</span>${lead}<div class="grow"><div class="name">${esc(t.title)}</div><div class="sub">${esc(sub)}</div></div><a class="btn ghost sm"${hrefAttr(href)} data-calbum="${esc(t.albumId)}">${icon('disc')} Open album</a>${opts.extra ? opts.extra(t, k) : ''}<button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-cmore="${k}" title="More" aria-label="${esc(rowWords.more(t.title))}">${icon('more')}</button></div>`;
+  };
+  const cardRow = (t, k, opts, covered) => t.search ? searchRow(t, k, opts, covered) : (t.kind === 'album' && t.albumId != null) ? albumCardRow(t, k, opts, covered) : `<div class="list-row srow card-row${opts.rowClass ? ' ' + opts.rowClass(t, k) : ''}" data-srow="${k}" data-card="${esc(t.page)}"><span class="num muted small">${opts.numbers === 'index' ? k + 1 : (t.no ?? k + 1)}</span>${cardLead('compass', covered)}<div class="grow"><div class="name">${esc(t.title)}</div><div class="sub card-sub">Reading the page…</div></div>${webUrl(t.page) ? `<a class="btn ghost sm" href="${esc(webUrl(t.page))}" target="_blank" rel="noopener" aria-label="Open ${esc(t.title)} (new tab)">${icon('external')} Open</a>` : ''}${opts.extra ? opts.extra(t, k) : ''}<button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-cmore="${k}" title="More" aria-label="${esc(rowWords.more(t.title))}">${icon('more')}</button></div>`;
   // At most two at a time: the node's other calls (play, the zone) must not wait behind them
   const cardFallback = () => { const fb = document.createElement('span'); fb.className = 'thumb card-thumb'; fb.setAttribute('aria-hidden', 'true'); fb.innerHTML = icon('compass'); return fb; };
   const cardSlot = (row) => [...row.children].find((el) => el.classList.contains('card-thumb') || el.matches('img.thumb'));
@@ -925,7 +931,7 @@
     // apart, more than a row), so only a second click on the row the first one hit is held. The
     // mousedown guard stays on every row: a word selected on the next row would hold its click too
     $$('[data-srow]', box).forEach((r) => {
-      const card = r.matches('[data-card], [data-search]');
+      const card = r.matches('[data-card], [data-search], [data-albumcard]');
       r.onmousedown = (e) => { if ((!card || r.closest('.selecting')) && e.detail > 1 && !e.target.closest('a, button, input, select, textarea, label')) e.preventDefault(); };
       r.onclick = (e) => {
         if (e.target.closest('a,button')) return;
@@ -938,11 +944,15 @@
       };
     });
     fillCards(box);
+    $$('[data-calbum]', box).forEach((a) => a.onclick = (e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); setView('item', { kind: 'album', id: 'lib-' + a.dataset.calbum }); });
     // A card's ⋯: open it, copy its link, and the row's own moves (on phones the only way to them)
     $$('[data-cmore]', box).forEach((b) => b.onclick = (e) => {
       e.stopPropagation(); const k = Number(b.dataset.cmore); const t = all[k]; const web = webUrl(t.page);
       const row = b.closest('.srow'); const title = (row && $('.name', row)?.textContent) || t.title;
-      showMenu(b, [{ title }, ...(web ? [{ label: 'Open', icon: 'external', run: () => window.open(web, '_blank', 'noopener') }] : []),
+      const isLibAlb = t.kind === 'album' && t.albumId != null;
+      showMenu(b, [{ title },
+        ...(isLibAlb ? [{ label: 'Go to album', icon: 'disc', run: () => setView('item', { kind: 'album', id: 'lib-' + t.albumId }) }] : web ? [{ label: 'Open', icon: 'external', run: () => window.open(web, '_blank', 'noopener') }] : []),
+        ...(isLibAlb && canTag() && t.canTag ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog({ uri: t.page }, t.title) }] : []),
         { label: 'Copy link', icon: 'copy', run: () => copyWithToast(t.page) },
         ...(ctx.rowExtra ? ctx.rowExtra(k, b.closest('.srow')) : [])]);
     });
@@ -970,7 +980,7 @@
     $$('[data-salbum]', box).forEach((a) => a.onclick = (e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); setView('item', { kind: 'album', id: all[Number(a.dataset.salbum)].album_id }); });
     const itemOpts = (b) => {
       const k = Number(b.dataset.smore); const t = all[k];
-      return { title: t.title, songs: [t], identify: ctx.identify ? () => ctx.identify(k) : null, plays_from: ctx.plays_from, fallback: ctx.fallback, artistId: t.artist_id, artistName: t.artist, credits: artistCredits(t), albumId: t.album_id, openOn: t.page ? [{ source: serviceOfUrl(t.page) || (t.uri || '').split(':')[0], url: t.page, label: '' }] : [], path: t.id ? pathFor('item', { kind: 'song', id: t.id }) : null, extra: ctx.rowExtra ? ctx.rowExtra(k, b.closest('.srow')) : [] };
+      return { title: t.title, songs: [t], identify: ctx.identify ? () => ctx.identify(k) : null, plays_from: ctx.plays_from, fallback: ctx.fallback, artistId: t.artist_id, artistName: t.artist, credits: artistCredits(t), albumId: t.album_id, openOn: t.page ? [{ source: serviceOfUrl(t.page) || (t.uri || '').split(':')[0], url: t.page, label: '' }] : [], path: t.id ? pathFor('item', { kind: 'song', id: t.id }) : null, extra: ctx.rowExtra ? ctx.rowExtra(k, b.closest('.srow')) : [], ...(ctx.playOne ? { playNone: (how, btn) => ctx.playOne(at(k), how, btn) } : {}) };
     };
     $$('[data-smore]', box).forEach((b) => { b._itemMenuOpts = () => itemOpts(b); b.onclick = (e) => { e.stopPropagation(); itemMenu(b, itemOpts(b)); }; });
   };
