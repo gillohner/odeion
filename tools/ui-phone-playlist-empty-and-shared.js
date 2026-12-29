@@ -5,6 +5,8 @@
 //   2. A source chip that had the focus and is gone after where the songs play was read again (at once,
 //      or with the chips left out meanwhile) hands it to the chip of all songs; one still there keeps it.
 //   3. The last song taken away while Play has the focus: it goes on to ⋯.
+//   4. An empty or links-only collection's ⋯ has no Play next or Add to queue, as its Play is off
+//      (Rename… stays); both come back with a song.
 // Real candidate assets, isolated responses: node tools/ui-phone-playlist-empty-and-shared.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -184,6 +186,19 @@ const track2 = { ...fx.track, id: 2, title: 'Road Home', track_no: 2, mbid: SONG
       check(emptyPlay.disabled && /Nothing to play/.test(emptyPlay.title || '') && emptyPlay.sticky === 0,
         `${cfg.label} empty collection disables #plplay and omits stickyHead (${JSON.stringify(emptyPlay)})`);
       if (cfg.label === '360-phone') await page.screenshot({ path: path.join(SHOTS, 'empty-playlist.png') });
+      const menuItems = async () => {
+        await page.click('#plmore');
+        await page.waitForSelector('.popover.menu:not([hidden]) .pop-item', { timeout: 10000 });
+        const items = await page.evaluate(() => [...document.querySelectorAll('.popover.menu:not([hidden]) .pop-item')].map((x) => x.textContent.trim()));
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('.popover.menu:not([hidden])'), null, { timeout: 10000 });
+        return items;
+      };
+      const noQueue = async (what) => {
+        const items = await menuItems();
+        check(!items.some((t) => /Play next|Add to queue/.test(t)) && items.some((t) => /Rename/.test(t)), `${cfg.label} ${what}: its ⋯ has no Play next or Add to queue, Rename… stays (${items.join(' | ')})`);
+      };
+      await noQueue('empty collection');
 
       // 2. Links-only collection: #plplay disabled, scrolling does not mount stickyHead
       await fx.go(page, '/playlist/c_links');
@@ -197,6 +212,7 @@ const track2 = { ...fx.track, id: 2, title: 'Road Home', track_no: 2, mbid: SONG
       check(linksPlay.disabled && linksPlay.sticky === 0,
         `${cfg.label} links-only collection disables #plplay and omits stickyHead (${JSON.stringify(linksPlay)})`);
       if (cfg.label === '360-phone') await page.screenshot({ path: path.join(SHOTS, 'links-playlist.png') });
+      await noQueue('links-only collection');
 
       const focusNow = () => page.evaluate(() => ({ tag: document.activeElement?.tagName, id: document.activeElement?.id || null, pfilter: document.activeElement?.getAttribute('data-pfilter') ?? null, smore: document.activeElement?.getAttribute('data-smore') ?? null }));
       const until = async (ok) => { const end = Date.now() + 8000; let f; do { f = await focusNow(); if (ok(f)) break; await page.waitForTimeout(50); } while (Date.now() < end); return f; };
@@ -238,6 +254,14 @@ const track2 = { ...fx.track, id: 2, title: 'Road Home', track_no: 2, mbid: SONG
       await page.waitForFunction(() => document.querySelector('#plplay')?.disabled === true, null, { timeout: 15000 });
       const offPlay = await until((f) => f.id === 'plmore');
       check(offPlay.id === 'plmore', `${cfg.label} Play goes off under the focus: on to ⋯ (${JSON.stringify(offPlay)})`);
+      await noQueue('collection whose last song was taken away');
+
+      // 5b. A song again: ⋯ has Play next and Add to queue once more
+      c1State = 'one';
+      wsConn.send(JSON.stringify({ type: 'library_changed', seq: 6 }));
+      await page.waitForFunction(() => document.querySelector('#plplay')?.disabled === false, null, { timeout: 15000 });
+      const oneItems = await menuItems();
+      check(oneItems.includes('Play next') && oneItems.includes('Add to queue'), `${cfg.label} a song back: ⋯ has Play next and Add to queue (${oneItems.join(' | ')})`);
 
       // 6. Phone mode (!mine): overtaken playAll / playPlRow while play-from waits suppresses stale left-out toast and does not overwrite the overtaking queue
       const goAway = async () => {
