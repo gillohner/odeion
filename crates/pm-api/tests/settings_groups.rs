@@ -583,3 +583,211 @@ async fn an_own_app_replaced_by_a_restore_is_still_the_admins() {
     assert_eq!(st, StatusCode::OK, "{row}");
     assert_eq!(s.tidal.read().unwrap().creds.client_id, "next-id");
 }
+
+#[tokio::test]
+#[allow(deprecated)]
+async fn prefs_rewrite_keeps_smart_collections_when_remote_is_newer_and_exposes_overwrite_when_local_is_newer(
+) {
+    use axum::extract::{Request, State};
+    use axum::http::Method;
+    use axum::response::{IntoResponse, Response};
+    use pm_api::sync::PubkySync;
+    use pm_pubky::homeserver::{NodeHomeserver, LOGIN_CAPABILITIES, PREFS_PATH};
+    use pubky::pkarr::dns::rdata::SVCB;
+    use pubky::pkarr::{Cache, InMemoryCache, SignedPacket};
+    use pubky::{Keypair, Pubky, PubkyHttpClient};
+    use std::collections::HashMap;
+    use std::num::NonZeroUsize;
+    use std::sync::{Arc, Mutex};
+
+    struct MemHs {
+        owner: String,
+        session: Vec<u8>,
+        files: Mutex<HashMap<String, Vec<u8>>>,
+    }
+
+    async fn hs_handler(State(hs): State<Arc<MemHs>>, req: Request) -> Response {
+        let path = req.uri().path().to_string();
+        if path == "/info" {
+            return axum::Json(json!({"features": []})).into_response();
+        }
+        let expected = format!("{}=prefs-test-cookie", hs.owner);
+        if req.headers().get("cookie").and_then(|v| v.to_str().ok()) != Some(&expected) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        if path == "/session" {
+            return hs.session.clone().into_response();
+        }
+        match *req.method() {
+            Method::GET => hs
+                .files
+                .lock()
+                .unwrap()
+                .get(&path)
+                .cloned()
+                .map(|b| b.into_response())
+                .unwrap_or_else(|| StatusCode::NOT_FOUND.into_response()),
+            Method::PUT | Method::POST => {
+                let bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+                    .await
+                    .unwrap_or_default()
+                    .to_vec();
+                hs.files.lock().unwrap().insert(path, bytes);
+                StatusCode::CREATED.into_response()
+            }
+            Method::DELETE => {
+                hs.files.lock().unwrap().remove(&path);
+                StatusCode::NO_CONTENT.into_response()
+            }
+            _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+        }
+    }
+
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let owner = Keypair::random();
+    let hs_key = Keypair::random();
+    let hs = Arc::new(MemHs {
+        owner: owner.public_key().z32(),
+        session: pubky::CookieSessionRecord::new(
+            &owner.public_key(),
+            LOGIN_CAPABILITIES.parse().unwrap(),
+            None,
+        )
+        .serialize(),
+        files: Default::default(),
+    });
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    let tls = axum_server::tls_rustls::RustlsConfig::from_pem(
+        cert.cert.pem().into_bytes(),
+        cert.signing_key.serialize_pem().into_bytes(),
+    )
+    .await
+    .unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = axum_server::Handle::new();
+    let handle = server.clone();
+    let app_hs = axum::Router::new().fallback(hs_handler).with_state(hs.clone());
+    tokio::spawn(async move {
+        axum_server::from_tcp_rustls(listener, tls)
+            .unwrap()
+            .handle(handle)
+            .serve(app_hs.into_make_service())
+            .await
+            .unwrap();
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), server.listening())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let cache = Arc::new(InMemoryCache::new(NonZeroUsize::new(2).unwrap()));
+    let mut target = SVCB::new(1, "localhost".try_into().unwrap());
+    target.set_port(port);
+    let hs_packet = SignedPacket::builder()
+        .https(".".try_into().unwrap(), target, 3600)
+        .sign(&hs_key)
+        .unwrap();
+    let user_packet = SignedPacket::builder()
+        .https(
+            "_pubky".try_into().unwrap(),
+            SVCB::new(0, hs_key.public_key().z32().as_str().try_into().unwrap()),
+            3600,
+        )
+        .sign(&owner)
+        .unwrap();
+    cache.put(&hs_packet.public_key().into(), &hs_packet);
+    cache.put(&user_packet.public_key().into(), &user_packet);
+    let mut builder = PubkyHttpClient::builder();
+    builder.pkarr(|b| b.no_default_network().bootstrap(&["127.0.0.1:1"]).cache(cache));
+    builder
+        .add_root_certificates_pem(cert.cert.pem().as_bytes())
+        .unwrap();
+    let pubky = Pubky::with_client(builder.build().unwrap());
+    let session = pubky
+        .restore_session(&format!("{}:prefs-test-cookie", hs.owner))
+        .await
+        .unwrap();
+    let sync = Arc::new(PubkySync::from_session(
+        NodeHomeserver::from_pubky(pubky),
+        session,
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = node(dir.path());
+    s.set_sync(Some(sync));
+    let app = router(s.clone());
+
+    // 1. Homeserver prefs.json written by phone mode (has smart_collections, newer than node's local default).
+    let remote_smart = json!({
+        "0035WKVKQDHSM": {
+            "id": "0035WKVKQDHSM",
+            "name": "Phone Dub",
+            "reach": "me",
+            "tags": ["dub"],
+            "match": "any",
+            "updated_at": 4_000_000
+        }
+    });
+    hs.files.lock().unwrap().insert(
+        PREFS_PATH.to_string(),
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "updated_at": 5_000,
+            "quality": { "tidal": "high" },
+            "smart_collections": remote_smart
+        }))
+        .unwrap(),
+    );
+
+    // Node rewrites prefs.json via PUT /v1/me/prefs: settles onto remote first, preserving smart_collections.
+    let (st, p) = call(
+        &app,
+        OWNER,
+        "PUT",
+        "/v1/me/prefs",
+        Some(json!({"quality": {"tidal": "max"}})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p}");
+    assert_eq!(p["saved_on"], "homeserver", "{p}");
+    let after1: Value = serde_json::from_slice(hs.files.lock().unwrap().get(PREFS_PATH).unwrap()).unwrap();
+    assert_eq!(after1["quality"]["tidal"], "max");
+    assert_eq!(
+        after1["smart_collections"], remote_smart,
+        "remote-newer rewrite keeps smart_collections via Prefs::extra: {after1}"
+    );
+
+    // 2. When the node's local prefs has a newer updated_at (e.g. offline edit or ahead clock) and
+    //    the phone later adds another smart_collection with an older top-level updated_at, the node's
+    //    current settle_owner overwrites prefs.json whole and wipes smart_collections unless merged.
+    let local_ahead_at = after1["updated_at"].as_u64().unwrap() + 100_000;
+    {
+        let lib = s.library.lock().unwrap();
+        let mut cur: Value = serde_json::from_str(&lib.get_setting("me.prefs").unwrap().unwrap()).unwrap();
+        cur["updated_at"] = json!(local_ahead_at);
+        cur.as_object_mut().unwrap().remove("smart_collections");
+        lib.set_setting("me.prefs", &cur.to_string()).unwrap();
+    }
+    let phone_wrote_at = local_ahead_at - 50_000;
+    hs.files.lock().unwrap().insert(
+        PREFS_PATH.to_string(),
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "updated_at": phone_wrote_at,
+            "quality": { "tidal": "high" },
+            "smart_collections": remote_smart
+        }))
+        .unwrap(),
+    );
+    let (st, _) = call(&app, OWNER, "GET", "/v1/me/prefs", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let after2: Value = serde_json::from_slice(hs.files.lock().unwrap().get(PREFS_PATH).unwrap()).unwrap();
+    assert!(
+        after2.get("smart_collections").is_none(),
+        "before shared merge, local-newer prefs overwrites remote smart_collections: {after2}"
+    );
+
+    server.shutdown();
+}
