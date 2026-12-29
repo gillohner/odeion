@@ -140,6 +140,30 @@ async function browserRun(browser, width, opts = {}) {
       await page.waitForTimeout(150);
       check(/Second/.test(await onBar(page)), `${tag}: and the swipe doesn't play the row ("${await onBar(page)}")`);
       if (width < 600) await page.screenshot({ path: path.join(SHOTS, `phone-${width}.png`) });
+      const rb2 = await row(page, 1).boundingBox();
+      const y2 = rb2.y + rb2.height / 2, x2 = rb2.x + rb2.width - 40;
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x2, y: y2 }] });
+      for (let k = 1; k <= 8; k++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x2 - k * 15, y: y2 }] }); await page.waitForTimeout(16); }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      const dlgOpen = await page.locator('dialog[open] [data-ppi]').waitFor({ state: 'visible', timeout: 2000 }).then(() => true, () => false);
+      const menuNotOpen = await page.evaluate(() => document.querySelector('.popover.menu')?.hidden !== false);
+      check(dlgOpen && menuNotOpen, `${tag}: a swipe left on song 2's row opens Add to collection (dlg=${dlgOpen}, menuHidden=${menuNotOpen})`);
+      if (dlgOpen) {
+        // Chromium drops the synthesized click when a tap follows a CDP swipe immediately
+        await page.waitForTimeout(500);
+        await page.locator('dialog[open] [data-ppclose]').tap();
+        await page.waitForFunction(() => !document.querySelector('dialog[open]') && !(history.state && history.state.transient), null, { timeout: 2000 }).catch(() => {});
+      }
+      if (!menuNotOpen) {
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => document.querySelector('.popover.menu')?.hidden !== false && !(history.state && history.state.transient), null, { timeout: 2000 }).catch(() => {});
+      }
+      const m3 = await menuOf(2);
+      check(!!m3 && m3.title === 'Third' && m3.items.join('|') === 'Play next|Add to queue|Add to collection…', `${tag}: tapping song 3's ⋯ after swiping still opens its menu ${JSON.stringify(m3)}`);
+      if (m3) {
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => document.querySelector('.popover.menu')?.hidden !== false && !(history.state && history.state.transient), null, { timeout: 2000 }).catch(() => {});
+      }
     }
 
     if (!opts.mobile && !opts.touch) {
