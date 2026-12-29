@@ -544,6 +544,55 @@ fn first_readable(c: Vec<(PathBuf, String)>) -> Option<(String, String, PathBuf)
         .find_map(|(path, shown)| Some((std::fs::read_to_string(&path).ok()?, shown, path)))
 }
 
+/// Create a folder readable by the node's user only (0700 on Unix), tightening an existing
+/// real folder there too without following symlinks.
+pub(crate) fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        match std::fs::symlink_metadata(dir) {
+            Ok(m) if !m.file_type().is_dir() => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    "not a real folder",
+                ));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        if !std::fs::symlink_metadata(dir)?.file_type().is_dir() {
+                            return Err(std::io::Error::new(
+                                std::io::ErrorKind::AlreadyExists,
+                                "not a real folder",
+                            ));
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        let m = std::fs::symlink_metadata(dir)?;
+        if m.file_type().is_dir() {
+            let mode = m.permissions().mode() & 0o7777;
+            let want = mode & 0o7700;
+            if want != mode {
+                std::fs::set_permissions(dir, std::fs::Permissions::from_mode(want))?;
+            }
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
 /// Write a secret (a sign-in, a session, a key), readable by the node's user only: created 0600
 /// as a side file and renamed into place, so it is never readable by others, not even briefly,
 /// and replaces a file there whatever that file's mode was.
@@ -888,6 +937,39 @@ mod tests {
         );
         remove_private(&copy).unwrap();
         assert!(original.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_private_dir_creates_and_tightens_real_dirs_only() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = tempfile::tempdir().unwrap();
+        let created = dir.path().join("fresh");
+        ensure_private_dir(&created).unwrap();
+        assert_eq!(
+            std::fs::metadata(&created).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        let loose = dir.path().join("loose");
+        std::fs::create_dir(&loose).unwrap();
+        std::fs::set_permissions(&loose, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ensure_private_dir(&loose).unwrap();
+        assert_eq!(
+            std::fs::metadata(&loose).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let link = dir.path().join("link");
+        symlink(&outside, &link).unwrap();
+        assert!(ensure_private_dir(&link).is_err());
+        assert_eq!(
+            std::fs::metadata(&outside).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
     }
 
     /// A JWT with `uid`, `cc` and `exp` claims (the signature is not checked here).
