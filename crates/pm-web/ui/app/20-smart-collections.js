@@ -391,7 +391,7 @@
           playable = next.playable; songs = next.songs;
           wirePlay();
           const cnt = $('#smcounts', main);
-          if (cnt) cnt.textContent = `${countOf(songs.length, 'songs')}${fresh.matched > songs.length ? ` of ${fresh.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${esc(smartWhat)}` : ''}`;
+          if (cnt) cnt.textContent = `${countOf(songs.length, 'songs')}${fresh.matched > songs.length ? ` of ${fresh.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${smartWhat}` : ''}`;
           if (anchorUri) {
             const matchSong = next.songs.find((s) => s && (String(s.track_id || '') === anchorUri || s.uri === anchorUri || s.page === anchorUri || (Array.isArray(s.entry_uris) && s.entry_uris.includes(anchorUri))));
             const matchKey = matchSong ? (matchSong.uri || matchSong.page || (matchSong.track_id != null ? String(matchSong.track_id) : anchorUri)) : anchorUri;
