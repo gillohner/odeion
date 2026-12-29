@@ -1257,7 +1257,7 @@ html[data-shell="phone"] #notesmore::before { content: ''; position: absolute; i
 :root { --tag-up: 0px; --tag-side: 0px; --tag-reach: none; }
 html[data-shell="phone"] { --tag-up: 6px; --tag-side: 3px; --tag-reach: ''; }
 @media (pointer: coarse) { :root { --tag-up: 6px; --tag-side: 3px; --tag-reach: ''; } }
-.ptag { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-1h); height: 32px; max-width: 100%; min-width: 32px; padding: 0 var(--sp-3); border-radius: var(--r-sm); border: 1px solid transparent; background: var(--tag-bg, var(--surface-2)); color: var(--fg); font: inherit; font-size: var(--fs-sm); font-weight: var(--fw-bold); line-height: 1; cursor: pointer; transition: box-shadow var(--dur-base); }
+.ptag { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-1h); height: 32px; max-width: 100%; min-width: 32px; padding: 0 var(--sp-3); border-radius: var(--r-sm); border: 1px solid transparent; background: var(--tag-bg, var(--surface-2)); color: var(--fg); font: inherit; font-size: var(--fs-sm); font-weight: var(--fw-bold); line-height: 1.45; cursor: pointer; transition: box-shadow var(--dur-base); }
 .ptag:not(.own):not(.tag-skel):not(.ptag-sugg):not(.ptag-add):hover { box-shadow: inset 0 0 10px 2px var(--tag-line); }
 .ptag.own { border-color: var(--tag-line); }
 .ptag-sugg { background: transparent; border: 1px dashed var(--tag-line); font-weight: var(--fw-medium); }

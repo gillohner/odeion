@@ -385,8 +385,10 @@ const setupScenario = async (browser, width, opts = {}) => {
   return { context, page, state };
 };
 
+const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
+
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ZOOM_ARGS });
   try {
     for (const width of [360, 412, 1280]) {
       const at = `${width}px`;
@@ -914,6 +916,100 @@ const setupScenario = async (browser, width, opts = {}) => {
             check(state.writes.length === 0 && new URL(page.url()).pathname === '/tag/frenchcore',
               `${at} signedOut: tap browses /tag/frenchcore without writing`);
           }
+        } finally {
+          await context.close();
+        }
+      }
+
+      // 3. Descenders & accents (g, j, p, q, y, É, Å) on normal, own and suggested chips, long-label ellipsis,
+      //    32 px chip height, and large text (130% text zoom / scaled font size)
+      {
+        const own = { [fx.SONG]: [{ label: 'own-gjpqy-ÉÅ', synced: true }] };
+        const pub = {
+          [fx.SONG]: {
+            tags: [['own-gjpqy-ÉÅ', 1], ['norm-gjpqy-ÉÅ', 2]],
+            taggers: 2,
+            faces: { 'own-gjpqy-ÉÅ': [ME], 'norm-gjpqy-ÉÅ': [P[0], P[1]] },
+          },
+        };
+        const sugg = { [fx.SONG]: [{ label: 'gabber-jpqy-ÉÅ' }] };
+        const { context, page } = await setupScenario(browser, width, { own, pub, sugg });
+        try {
+          await fx.go(page, '/song/tidal-224104660');
+          await page.waitForSelector('#htags [data-htag-sugg="gabber-jpqy-ÉÅ"]', { timeout: 6000 });
+          await until(() => page.evaluate(() => !document.querySelector('#htags .tag-skel')
+            && !!document.querySelector('#htags [data-htag-chip="norm-gjpqy-ÉÅ"]')));
+
+          const measureLabels = async (labelCtx) => {
+            const m = await page.evaluate(() => {
+              const out = [];
+              for (const el of document.querySelectorAll('#htags .ptag:not(.ptag-add):not(.ptag-more), dialog.tagsheet .ptag:not(.ptag-add):not(.ptag-more)')) {
+                if (el.hidden || !el.getClientRects().length) continue;
+                const l = el.querySelector('.ptag-l');
+                if (!l) continue;
+                const lr = l.getBoundingClientRect();
+                const br = el.getBoundingClientRect();
+                const r = document.createRange();
+                r.selectNodeContents(l);
+                const tr = r.getBoundingClientRect();
+                out.push({
+                  text: l.textContent,
+                  btnH: Math.round(br.height * 10) / 10,
+                  ch: l.clientHeight,
+                  sh: l.scrollHeight,
+                  topClip: lr.top - tr.top,
+                  botClip: tr.bottom - lr.bottom,
+                });
+              }
+              return out;
+            });
+            const clipped = m.filter((x) => x.sh > x.ch || x.topClip > 0.1 || x.botClip > 0.1);
+            const badH = m.filter((x) => Math.abs(x.btnH - 32) > 0.6);
+            check(m.length >= 3 && !clipped.length && !badH.length,
+              `${at} ${labelCtx}: g/j/p/q/y/É/Å fit without clipping and keep 32 px chip height (clipped=${JSON.stringify(clipped)}, badH=${JSON.stringify(badH)})`);
+          };
+
+          await measureLabels('normal text');
+          // Also verify inside Tag sheet
+          await page.locator('#htags .tgroup').first().dispatchEvent('contextmenu');
+          await page.waitForSelector('dialog.tagsheet[open] [data-tsheet-sugg="gabber-jpqy-ÉÅ"]', { timeout: 6000 });
+          await measureLabels('Tag sheet normal text');
+          await page.keyboard.press('Escape');
+          await until(() => page.evaluate(() => !document.querySelector('dialog.tagsheet[open]')));
+
+          // Large text: Android WebView text-size-adjust 130% on phone, scaled --fs-sm on desktop
+          await page.addStyleTag({
+            content: isPhone
+              ? 'html { -webkit-text-size-adjust: 130%; text-size-adjust: 130%; }'
+              : ':root { --fs-sm: 17px; }',
+          });
+          await sleep(60);
+          await measureLabels('large text');
+
+          // Long label still truncates with ellipsis ("…") without vertical clipping
+          const ell = await page.evaluate(() => {
+            const chip = document.querySelector('#htags [data-htag-chip="norm-gjpqy-ÉÅ"]');
+            const l = chip.querySelector('.ptag-l');
+            chip.style.maxWidth = '96px';
+            const cs = getComputedStyle(l);
+            const lr = l.getBoundingClientRect();
+            const r = document.createRange();
+            r.selectNodeContents(l);
+            const tr = r.getBoundingClientRect();
+            return {
+              sw: l.scrollWidth,
+              cw: l.clientWidth,
+              sh: l.scrollHeight,
+              ch: l.clientHeight,
+              topClip: lr.top - tr.top,
+              botClip: tr.bottom - lr.bottom,
+              overflow: cs.overflowX,
+              ellipsis: cs.textOverflow,
+              ws: cs.whiteSpace,
+            };
+          });
+          check(ell.sw > ell.cw && ell.overflow === 'hidden' && ell.ellipsis === 'ellipsis' && ell.ws === 'nowrap' && ell.sh <= ell.ch && ell.topClip <= 0.1 && ell.botClip <= 0.1,
+            `${at}: long label keeps horizontal ellipsis without vertical clip (${JSON.stringify(ell)})`);
         } finally {
           await context.close();
         }
