@@ -2797,6 +2797,8 @@ html[data-shell="phone"] .dialog:has(> .picker)[open] > #ppfail [data-ppretry]:f
 /* A picker row's name wraps onto more lines (a long collection name, New collection: “<name>”) instead of
    ending in "…", so two names alike up to their ends can be told apart; an unbroken name breaks anywhere */
 .picker .list-row .name { white-space: normal; overflow-wrap: anywhere; }
+/* New collection's plus sits centred in the 44 px slot the collections' art takes, so its name lines up with theirs */
+.picker [data-ppnew] > svg { margin-inline: var(--sp-3); }
 /* A picker's line of text (reading, none inside, an error with Try again) sits in the rows' inset, not on the list's edge */
 .picker > p { margin: 0; padding: var(--sp-2) var(--sp-2h); }
 .picker .list-row + p { border-top: 1px solid var(--line); }

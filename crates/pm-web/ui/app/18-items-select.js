@@ -222,6 +222,8 @@
   // bar's generic default, 'New collection', keeps the row plain).
   // When your collections could not be read, an empty list is not "none yet": the picker says they
   // didn't load, with a Try again that reads them again in place.
+  // Each collection shows its own art (covers or initials, as on Home and Collections), so the
+  // one you mean is found by sight, not only by reading every name.
   const playlistPicker = (add, newName, makeNew) => {
     if (signedOut() || accountForgotten) return Promise.resolve(undefined);
     return new Promise((resolve) => {
@@ -241,7 +243,7 @@
       const list = [...state.playlists].sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0)).filter((p) => !q || p.name.toLowerCase().includes(q));
       // (unread: New collection only once a name is typed; with nothing typed it would make one
       // named after the song, maybe beside one you already have)
-      $('#pplist', d).innerHTML = (unread() && !q ? '' : `<button class="list-row" data-ppnew>${icon('plus')}<div class="grow"><div class="name">New collection${q ? `: “${esc($('#ppq', d).value.trim())}”` : newName !== 'New collection' ? `: “${esc(newName)}”` : ''}</div></div></button>`) + list.map((p, k) => `<button class="list-row" data-ppi="${k}">${icon('playlist')}<div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}</div></div></button>`).join('');
+      $('#pplist', d).innerHTML = (unread() && !q ? '' : `<button class="list-row" data-ppnew>${icon('plus')}<div class="grow"><div class="name">New collection${q ? `: “${esc($('#ppq', d).value.trim())}”` : newName !== 'New collection' ? `: “${esc(newName)}”` : ''}</div></div></button>`) + list.map((p, k) => `<button class="list-row" data-ppi="${k}">${mosaic(p.covers, p.name, 'pl-thumb')}<div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}</div></div></button>`).join('');
       if ($('[data-ppnew]', d)) $('[data-ppnew]', d).onclick = () => { const name = $('#ppq', d).value.trim() || newName; done(undefined, () => makeNew(name)); };
       $$('[data-ppi]', d).forEach((b) => b.onclick = () => { const pl = list[Number(b.dataset.ppi)]; done(undefined, () => add(pl)); });
     };

@@ -300,6 +300,7 @@ ui-collection-picker-first.js collection-picker-first-shots
 ui-np-mute.js np-mute-shots
 ui-match-untitled.js match-untitled-shots
 ui-picker-long-names.js picker-long-names-shots
+ui-picker-collection-art.js picker-collection-art-shots
 ui-picker-unread.js picker-unread-shots
 ui-play-untitled.js play-untitled-shots
 ui-np-untitled.js np-untitled-shots
