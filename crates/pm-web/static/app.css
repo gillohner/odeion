@@ -554,10 +554,10 @@ html[data-shell="phone"] .dialog:has(> #dfbox)[open] > #dfmsg:empty { margin-top
    its icon. The words' line is the button's height instead (as Select's, below): in its middle. */
 html[data-shell="phone"] .section-head > .btn.sm:not(.selstart) { min-height: 0; padding-top: 0; padding-bottom: 0; line-height: 38px; }
 @media (pointer: coarse) { .section-head > .btn.sm:not(.selstart) { min-height: 0; padding-top: 0; padding-bottom: 0; line-height: 38px; } }
-/* On a phone New smart collection goes under Smart collections when the row has no room for both
-   (with a larger font size it ran past the screen and slid the page sideways); with room they share
-   the row as before */
-html[data-shell="phone"] .section-head:has(> #smartnew) { flex-wrap: wrap; column-gap: var(--sp-2); }
+/* On a phone New smart collection goes under Smart collections and Show others goes under Suggested
+   songs when the row has no room for both (with a larger font size they ran past the screen or
+   clipped); with room they share the row as before */
+html[data-shell="phone"] .section-head:has(> :is(#smartnew, #sgsothers)) { flex-wrap: wrap; gap: var(--sp-2); }
 /* Descriptive section heads wrap cleanly on narrow or text-zoomed phones instead of squeezing the
    heading beside its note; Select and filter heads keep their own baseline and filter rules. */
 html[data-shell="phone"] .section-head:has(> h3 + .muted):not(:where(#genreshead, #plhead, :has(> .selstart))) { flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
@@ -4417,6 +4417,19 @@ html[data-shell="phone"] .smrule > input.input:not([type="number"]) { max-width:
 html[data-shell="phone"] .sg-actions .icon-btn.sg-add,
 html[data-shell="phone"] .sg-actions .btn.sg-no,
 html[data-shell="phone"] #sgsothers { min-height: 44px; min-width: 44px; }
+html[data-shell="phone"] #sgsothers { flex: none; align-items: center; max-width: 100%; white-space: normal; line-height: normal; padding-block: var(--sp-1h); }
+/* Show others, +, and Not this already meet 44x44 px on phones, so drop ::before reach that would touch
+   adjacent controls (or Try again below), and keep a clean gap before ⋯; wrap actions below the song
+   details when narrow or text-zoomed. */
+html[data-shell="phone"] .srow .sg-actions :is(.icon-btn.sg-add, .btn.sg-no)::before,
+html[data-shell="phone"] #sgsothers::before { content: none; }
+html[data-shell="phone"] .suggest-list .srow > [data-smore] { margin-left: 0; }
+html[data-shell="phone"] .suggest-list { container: suggest / inline-size; }
+@container suggest (width < 39ch) {
+  html[data-shell="phone"] .suggest-list .srow { flex-wrap: wrap; row-gap: var(--sp-1h); }
+  html[data-shell="phone"] .suggest-list .srow > .grow { flex: 1 1 calc(100% - 58px); min-width: 0; }
+  html[data-shell="phone"] .suggest-list .srow > .sg-actions { margin-left: auto; flex-wrap: wrap; }
+}
 
 /* ---- AI assistant (optional, off by default) ---- */
 .ask-top { flex: none; gap: var(--sp-1); }
