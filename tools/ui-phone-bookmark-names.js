@@ -233,6 +233,21 @@ function makeMeta(uri, idx) {
               total_ms: 120000, albums: [], versions: [], also_on: [], open_on: [], about: [], section: 'home',
             },
           },
+          // (its album: a song row's ⋯ there keeps Add to Bookmarks; the song page's ⋯ leaves it to its heart)
+          '/item/album/tidal-999': {
+            body: {
+              kind: 'album', id: 'tidal-999', uri: 'https://tidal.com/album/999',
+              target: { uri: 'https://tidal.com/album/999' },
+              title: 'Page Album', artist: { name: 'Page Artist' }, image: COVER_SVG,
+              source: 'TIDAL', source_id: 'tidal',
+              plays_from: { service: 'tidal', kind: 'album', id: 'album:999', label: 'TIDAL', url: 'https://tidal.com/album/999', mode: 'full' },
+              songs: [
+                { no: 1, title: 'Saved From Page', artist: 'Page Artist', uri: 'tidal:track:888', page: 'https://tidal.com/track/888', image: COVER_SVG },
+                { no: 2, title: 'Second On Page', artist: 'Page Artist', uri: 'tidal:track:889', page: 'https://tidal.com/track/889', image: COVER_SVG },
+              ],
+              total_ms: 240000, albums: [], versions: [], also_on: [], open_on: [], about: [], section: 'home',
+            },
+          },
         },
       });
       await page.route('**/v1/discover/describe', (r) => {
@@ -281,10 +296,11 @@ function makeMeta(uri, idx) {
         const putHit = await until(() => state.hits.find((h) => h.v === '/favourites' && h.m === 'PUT'));
         const putBody = putHit ? JSON.parse(putHit.body || '{}') : {};
         check(putBody.title === 'Saved From Page' && putBody.artist === 'Page Artist', `412 bookmark in app: PUT /v1/favourites carries shown name (${JSON.stringify(putBody)})`);
-        // The ⋯ menu's Add to Bookmarks too, with the service's name as people read it
-        await fx.go(page, '/song/tidal-888');
+        // A song row's ⋯ Add to Bookmarks too, with the service's name as people read it
+        await fx.go(page, '/album/tidal-999');
+        await page.waitForSelector('#isongs [data-smore]');
         const putsBefore = state.hits.filter((h) => h.v === '/favourites' && h.m === 'PUT').length;
-        await page.click('#imore');
+        await page.locator('#isongs [data-smore]').first().click();
         await page.locator('.popover.menu .pop-item', { hasText: 'Add to Bookmarks' }).click({ timeout: 6000 });
         const menuPut = await until(() => state.hits.filter((h) => h.v === '/favourites' && h.m === 'PUT')[putsBefore]);
         const menuBody = menuPut ? JSON.parse(menuPut.body || '{}') : {};
