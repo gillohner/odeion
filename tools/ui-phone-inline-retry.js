@@ -161,12 +161,15 @@ const base = {
         const range = document.createRange(); if (words.length) { range.setStartBefore(words[0]); range.setEndAfter(words[words.length - 1]); }
         const rects = words.length ? [...range.getClientRects()].filter((x) => x.width && x.height) : [pr];
         const last = rects.reduce((a, x) => (x.bottom > a.bottom ? x : a), rects[0]);
-        return { h: Math.round(r.height * 10) / 10, sameLine: last.top < r.bottom && last.bottom > r.top, gap: Math.round(r.top - last.bottom), shell: document.documentElement.dataset.shell || '' };
+        return { h: Math.round(r.height * 10) / 10, sameLine: last.top < r.bottom && last.bottom > r.top, gap: Math.round(r.top - last.bottom), shell: document.documentElement.dataset.shell || '', before: getComputedStyle(b, '::before').content };
       }, sel);
       // (oneLine: its words and it on one line, as a Home row is; else it may go under them, not touching)
       const look = (m, what, oneLine) => {
         if (!m) { check(false, `${at}: ${what} is drawn`); return; }
-        if (phone) check(m.h >= 44, `${at}: ${what} is a 44 px target on a phone (${m.h} px, shell ${m.shell})`);
+        if (phone) {
+          check(m.h >= 44, `${at}: ${what} is a 44 px target on a phone (${m.h} px, shell ${m.shell})`);
+          if (!oneLine) check(m.before === 'none', `${at}: ${what} drops extra ::before touch reach on a phone (${m.before})`);
+        }
         else check(m.h < 44, `${at}: ${what} keeps its desktop size (${m.h} px)`);
         if (oneLine) check(m.sameLine, `${at}: ${what} is on one line with its words`);
         else check(m.sameLine || m.gap >= 2, `${at}: ${what} is beside its words or under them, not touching (${m.sameLine ? 'beside' : `${m.gap} px under`})`);

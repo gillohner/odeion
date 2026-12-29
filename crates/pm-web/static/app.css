@@ -3572,6 +3572,10 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      touch reach so adjacent buttons and rows never overlap. */
   html[data-shell="phone"] .yourtag-acts .btn.sm::before { content: none; }
   html[data-shell="phone"] .qrbox .actions .btn.sm.lineact::before { content: none; }
+  /* Now playing Tags, Your tags notices, and already-44 px phone notice/retry/line-action buttons
+     need no -8px/-4px ::before expansion, so Connect / Add / Try again never overlap nearby chips. */
+  html[data-shell="phone"] :is(.np-pubky, #hsnote, .notice:is([data-failed], [data-gone], .retry)) .btn.sm::before,
+  html[data-shell="phone"] .btn.sm:is(.again, .lineact)::before { content: none; }
   /* A zone card's Previous, Play and Next sit 6 px apart: 6 px round gave each gap to the later
      button (a tap just right of Previous played or paused, just right of Play skipped). The gaps
      are shared half and half instead; the outer edges keep their 6 px (45/46/45 px wide) */

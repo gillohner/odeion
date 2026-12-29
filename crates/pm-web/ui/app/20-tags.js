@@ -249,12 +249,12 @@
       if (closed) return;
       const curAct = document.activeElement;
       const had = refocus !== null || d.contains(curAct);
+      const keepSugg = refocus === null ? curAct?.dataset?.tsugg || null : null;
       const keepSel = refocus !== null ? null
         : curAct?.dataset?.tdrm ? `[data-tdrm="${CSS.escape(curAct.dataset.tdrm)}"]`
           : curAct?.dataset?.tdopen ? `[data-tdopen="${CSS.escape(curAct.dataset.tdopen)}"]`
-            : curAct?.dataset?.tsugg ? `[data-tsugg="${CSS.escape(curAct.dataset.tsugg)}"]`
-              : curAct?.hasAttribute?.('data-tdconnect') ? '[data-tdconnect]'
-                : null;
+            : curAct?.hasAttribute?.('data-tdconnect') ? '[data-tdconnect]'
+              : null;
       $('#tdnotice', d).innerHTML = tagNoticeHtml();
       if (!multi && applied) {
         const body = $('#tdbody', d);
@@ -301,7 +301,8 @@
       reapplyBusyJobs(d, saving);
       const at = document.activeElement;
       if (had && (!at || at === document.body || !d.contains(at) || at === d)) {
-        const next = (refocus && ($(`[data-tdrm="${CSS.escape(refocus)}"]`, d) || tagSuggsOf(d, refocus)[0])) || (keepSel && $(keepSel, d));
+        const pickSugg = (label) => label && ($(`[data-tsugg="${CSS.escape(label)}"]`, d) || tagSuggsOf(d, label)[0]);
+        const next = (refocus && ($(`[data-tdrm="${CSS.escape(refocus)}"]`, d) || pickSugg(refocus))) || pickSugg(keepSugg) || (keepSel && $(keepSel, d));
         const to = next || $('[data-tsugg]', d) || (keyedLast && !blocked ? $('#tdinput', d) : null) || $('#tdclose', d);
         if (to) to.focus({ preventScroll: true });
       }
@@ -338,16 +339,26 @@
         }
         return;
       }
-      const all = $$('[data-tsugg]', d).map((b) => b.dataset.tsugg); const at = from ? all.indexOf(raw) : -1;
+      const matchSugg = (x) => x === raw || (clean && cleanTag(x) === clean);
+      const btnsBefore = $$('[data-tsugg]', d);
+      const allBefore = btnsBefore.map((b) => b.dataset.tsugg);
+      const atBefore = from ? btnsBefore.indexOf(from) : -1;
       const r = await api('PUT', '/tags', { ...target, label });
       // (a suggestion pressed: on to the next one, unless you have gone to something else in the dialog)
-      const cur = document.activeElement; const onIt = !!from && (cur === from || !d.contains(cur) || (!from.isConnected && cur.dataset.tsugg === raw));
+      const btnsNow = $$('[data-tsugg]', d);
+      const allNow = btnsNow.map((b) => b.dataset.tsugg);
+      const exactNow = raw ? allNow.indexOf(raw) : -1;
+      const atNow = !from ? -1 : (from.isConnected ? btnsNow.indexOf(from) : (exactNow >= 0 ? exactNow : allNow.findIndex(matchSugg)));
+      const all = atNow >= 0 ? allNow : allBefore;
+      const at = atNow >= 0 ? atNow : atBefore;
+      const cur = document.activeElement; const onIt = !!from && (cur === from || !d.contains(cur) || (!from.isConnected && matchSugg(cur.dataset?.tsugg)));
       dlgGen++; // (a read from before this hasn't got the tag)
       markTagNoticeSeen();
-      if (applied && !applied.some((x) => x.label === label)) applied.push({ label, uri: r.uri || '', pending: !!r.pending });
+      if (applied && !applied.some((x) => cleanTag(x.label) === label)) applied.push({ label, uri: r.uri || '', pending: !!r.pending });
       sugg = newTagsOnly(sugg, [label]);
       say(`Tagged #${label}`);
-      paint(at < 0 || !onIt ? null : all[at + 1] || all[at - 1] || '');
+      const nextSugg = at < 0 ? '' : all.slice(at + 1).concat(all.slice(0, at).reverse()).find((x) => (clean ? cleanTag(x) !== label : x !== raw)) || '';
+      paint(onIt ? nextSugg : null);
       if (!closed && (!applied || (hsState && (!hsState.connected || hsState.lost)))) loadDlg(); // (connected on the way: the note goes)
       landed();
       });
