@@ -73,8 +73,8 @@ pub struct PinakesReader {
     /// How long a pending or unknown answer stands (tests shorten it).
     pub retry_after: Mutex<Duration>,
     cache: Mutex<ReaderCache>,
-    by_uri_inflight: Mutex<HashMap<String, LookupInflight>>,
-    inflight: Mutex<HashMap<String, Inflight>>,
+    by_uri_inflight: Mutex<HashMap<(u64, String), LookupInflight>>,
+    inflight: Mutex<HashMap<(u64, String), Inflight>>,
     last_resolve: tokio::sync::Mutex<Option<Instant>>,
 }
 
@@ -194,7 +194,7 @@ enum InflightSlot {
 }
 
 /// A read's place in an inflight map, given up when the read ends.
-struct Place(std::sync::Arc<NodeState>, InflightSlot, String);
+struct Place(std::sync::Arc<NodeState>, InflightSlot, (u64, String));
 
 impl Drop for Place {
     fn drop(&mut self) {
@@ -213,23 +213,28 @@ impl Drop for Place {
     }
 }
 
-/// Ask Pinakes `by-uri` once at a time per link so concurrent refreshes share one lookup and one
-/// retry-counter update.
-async fn lookup_by_uri(s: &std::sync::Arc<NodeState>, uri: &str) -> LookupOutcome {
+/// Ask Pinakes `by-uri` once at a time per `(epoch, link)` so concurrent refreshes share one
+/// lookup and one retry-counter update without joining stale pre-reconnect lookups.
+async fn lookup_by_uri(s: &std::sync::Arc<NodeState>, start_epoch: u64, uri: &str) -> LookupOutcome {
+    let key = (start_epoch, uri.to_string());
     let fut = {
         let mut inflight = s
             .pinakes_reader
             .by_uri_inflight
             .lock()
             .expect("reader by-uri inflight");
-        if let Some(f) = inflight.get(uri) {
+        if let Some(f) = inflight.get(&key) {
             f.clone()
         } else {
             let st = s.clone();
             let u = uri.to_string();
+            let k = key.clone();
             let lookup = tokio::spawn(async move {
-                let _place = Place(st.clone(), InflightSlot::ByUri, u.clone());
-                let (start_epoch, maybe_d) = st.discovery_snapshot();
+                let _place = Place(st.clone(), InflightSlot::ByUri, k);
+                let (cur_epoch, maybe_d) = st.discovery_snapshot();
+                if cur_epoch != start_epoch {
+                    return LookupOutcome::Error;
+                }
                 let Some(d) = maybe_d else {
                     return LookupOutcome::Error;
                 };
@@ -264,7 +269,7 @@ async fn lookup_by_uri(s: &std::sync::Arc<NodeState>, uri: &str) -> LookupOutcom
             let f: LookupInflight = async move { lookup.await.unwrap_or(LookupOutcome::Error) }
                 .boxed()
                 .shared();
-            inflight.insert(uri.to_string(), f.clone());
+            inflight.insert(key, f.clone());
             f
         }
     };
@@ -282,7 +287,7 @@ pub async fn card(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
     if let Some(c) = s.pinakes_reader.cached(&uri, start_epoch) {
         return c;
     }
-    match lookup_by_uri(s, &uri).await {
+    match lookup_by_uri(s, start_epoch, &uri).await {
         LookupOutcome::Card(c) => c,
         LookupOutcome::NotFound => resolve(s, &uri).await,
         LookupOutcome::Error => Card::Unknown,
@@ -302,7 +307,7 @@ pub async fn card_now(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
     if let Some(c) = s.pinakes_reader.cached(&uri, start_epoch) {
         return c;
     }
-    match lookup_by_uri(s, &uri).await {
+    match lookup_by_uri(s, start_epoch, &uri).await {
         LookupOutcome::Card(c) => c,
         LookupOutcome::NotFound => {
             if s.discovery().is_some() {
@@ -322,26 +327,32 @@ pub async fn card_now(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
     }
 }
 
-/// Ask Pinakes to read `uri`, once at a time per link. Never an import's search link: its
-/// words are a private playlist's.
+/// Ask Pinakes to read `uri`, once at a time per `(epoch, link)`. Never an import's search link:
+/// its words are a private playlist's.
 pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
     if crate::activity::is_search_link(uri) {
         return Card::Unknown;
     }
+    let start_epoch = s.pinakes_epoch();
+    let key = (start_epoch, uri.to_string());
     let fut = {
         let mut inflight = s.pinakes_reader.inflight.lock().expect("reader inflight");
-        if let Some(f) = inflight.get(uri) {
+        if let Some(f) = inflight.get(&key) {
             f.clone()
         } else {
             let st = s.clone();
             let u = uri.to_string();
+            let k = key.clone();
             // On a task of its own: a caller that goes away (a page's request dropped midway)
             // stops asking, and a read nobody asks for would stand still where it is, with its
             // turn in `pace` taken and its place in `inflight`, and every later read behind it
             let read = tokio::spawn(async move {
                 // (its place is given up when the read ends, however it ends)
-                let _place = Place(st.clone(), InflightSlot::Resolve, u.clone());
-                let (start_epoch, maybe_d) = st.discovery_snapshot();
+                let _place = Place(st.clone(), InflightSlot::Resolve, k);
+                let (cur_epoch, maybe_d) = st.discovery_snapshot();
+                if cur_epoch != start_epoch {
+                    return Card::Unknown;
+                }
                 let raw = match maybe_d {
                     None => Card::Unknown,
                     Some(d) => {
@@ -370,7 +381,7 @@ pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
             let f: Inflight = async move { read.await.unwrap_or(Card::Unknown) }
                 .boxed()
                 .shared();
-            inflight.insert(uri.to_string(), f.clone());
+            inflight.insert(key, f.clone());
             f
         }
     };
@@ -379,17 +390,23 @@ pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
 
 /// Resolve links in the background (rows that are not in Pinakes yet), so
 /// the next look finds their cards. Checks cache and `by-uri` first so already-resolved links do
-/// not consume the paced resolve budget.
+/// not consume the paced resolve budget, while cold `by-uri` errors still fall back to `resolve`
+/// (caching `Unknown` for `retry_after` so failed links back off).
 pub fn resolve_later(s: &std::sync::Arc<NodeState>, uris: Vec<String>) {
     if uris.is_empty() || s.discovery().is_none() {
         return;
     }
     let st = s.clone();
     tokio::spawn(async move {
-        for u in uris {
+        for raw_u in uris {
+            let u = raw_u.trim();
             let epoch = st.pinakes_epoch();
-            if st.pinakes_reader.cached(&u, epoch).is_none() {
-                card(&st, &u).await;
+            if st.pinakes_reader.cached(u, epoch).is_none()
+                && card(&st, u).await == Card::Unknown
+                && st.pinakes_epoch() == epoch
+                && st.pinakes_reader.cached(u, epoch).is_none()
+            {
+                resolve(&st, u).await;
             }
         }
     });
@@ -679,11 +696,18 @@ mod tests {
 
         let target_uri = "https://tidal.com/album/77777777";
         let pending_uri = "https://tidal.com/album/88888888";
+        let cold_fail_uri = "https://tidal.com/album/99999999";
+        let epoch_uri = "https://tidal.com/album/10101010";
         let by_uri_calls = Arc::new(AtomicUsize::new(0));
+        let cold_by_uri_calls = Arc::new(AtomicUsize::new(0));
+        let cold_resolves = Arc::new(AtomicUsize::new(0));
         let resolves = Arc::new(AtomicUsize::new(0));
         let mode = Arc::new(std::sync::Mutex::new("empty"));
-        let barrier = Arc::new(tokio::sync::Notify::new());
+        let arrived = Arc::new(tokio::sync::Semaphore::new(0));
+        let release_gate = Arc::new(tokio::sync::Semaphore::new(0));
         let gate_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let slow_arrived = Arc::new(tokio::sync::Semaphore::new(0));
+        let slow_release = Arc::new(tokio::sync::Semaphore::new(0));
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -692,30 +716,51 @@ mod tests {
                 "/v1/resources/by-uri",
                 get({
                     let by_uri_calls = by_uri_calls.clone();
+                    let cold_by_uri_calls = cold_by_uri_calls.clone();
                     let full_card = full_card.clone();
                     let empty_card = empty_card.clone();
                     let pending_card = pending_card.clone();
                     let mode = mode.clone();
-                    let barrier = barrier.clone();
+                    let arrived = arrived.clone();
+                    let release_gate = release_gate.clone();
                     let gate_next = gate_next.clone();
+                    let slow_arrived = slow_arrived.clone();
+                    let slow_release = slow_release.clone();
                     move |Query(q): Query<HashMap<String, String>>| {
                         let uri = q.get("uri").cloned().unwrap_or_default();
                         let by_uri_calls = by_uri_calls.clone();
+                        let cold_by_uri_calls = cold_by_uri_calls.clone();
                         let full_card = full_card.clone();
                         let empty_card = empty_card.clone();
                         let pending_card = pending_card.clone();
                         let mode = mode.clone();
-                        let barrier = barrier.clone();
+                        let arrived = arrived.clone();
+                        let release_gate = release_gate.clone();
                         let gate_next = gate_next.clone();
+                        let slow_arrived = slow_arrived.clone();
+                        let slow_release = slow_release.clone();
                         async move {
                             if uri == pending_uri {
                                 let mut v = pending_card;
                                 v["uri"] = json!(pending_uri);
                                 return (StatusCode::OK, v.to_string());
                             }
+                            if uri == cold_fail_uri {
+                                cold_by_uri_calls.fetch_add(1, SeqCst);
+                                return (StatusCode::BAD_GATEWAY, r#"{"error":"upstream"}"#.to_string());
+                            }
+                            if uri == epoch_uri {
+                                slow_arrived.add_permits(1);
+                                let _ = slow_release.acquire().await;
+                                return (
+                                    StatusCode::BAD_GATEWAY,
+                                    r#"{"error":"slow old server"}"#.to_string(),
+                                );
+                            }
                             by_uri_calls.fetch_add(1, SeqCst);
                             if gate_next.swap(false, SeqCst) {
-                                barrier.notified().await;
+                                arrived.add_permits(1);
+                                let _ = release_gate.acquire().await;
                             }
                             let cur = *mode.lock().unwrap();
                             match cur {
@@ -741,9 +786,17 @@ mod tests {
                 "/v1/resolve",
                 post({
                     let resolves = resolves.clone();
-                    move |Json(_body): Json<Value>| {
-                        resolves.fetch_add(1, SeqCst);
+                    let cold_resolves = cold_resolves.clone();
+                    move |Json(body): Json<Value>| {
+                        let uri = body["uri"].as_str().unwrap_or_default().to_string();
+                        let resolves = resolves.clone();
+                        let cold_resolves = cold_resolves.clone();
                         async move {
+                            if uri == cold_fail_uri {
+                                cold_resolves.fetch_add(1, SeqCst);
+                            } else {
+                                resolves.fetch_add(1, SeqCst);
+                            }
                             (
                                 StatusCode::BAD_GATEWAY,
                                 [(header::CONTENT_TYPE, "application/json")],
@@ -754,6 +807,22 @@ mod tests {
                 }),
             );
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+        // Healthy second Pinakes server to prove epoch switch does not join stale in-flight lookups.
+        let b_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let b_port = b_listener.local_addr().unwrap().port();
+        let b_mock = Router::new().route(
+            "/v1/resources/by-uri",
+            get({
+                let full_card = full_card.clone();
+                move || {
+                    let mut v = full_card.clone();
+                    v["uri"] = json!(epoch_uri);
+                    async move { (StatusCode::OK, v.to_string()) }
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(b_listener, b_mock).await.unwrap() });
 
         let dir = tempfile::tempdir().unwrap();
         let pubky = pm_pubky::config::PmPubkyConfig {
@@ -779,9 +848,14 @@ mod tests {
         let s1 = s.clone();
         let s2 = s.clone();
         let f1 = tokio::spawn(async move { card(&s1, target_uri).await });
+        tokio::time::timeout(Duration::from_secs(3), arrived.acquire())
+            .await
+            .expect("first caller must reach mock handler")
+            .unwrap()
+            .forget();
         let f2 = tokio::spawn(async move { card_now(&s2, target_uri).await });
-        tokio::time::sleep(Duration::from_millis(30)).await;
-        barrier.notify_waiters();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        release_gate.add_permits(1);
         assert!(matches!(f1.await.unwrap(), Card::Found(_)));
         assert!(matches!(f2.await.unwrap(), Card::Found(_)));
         assert_eq!(
@@ -794,7 +868,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(400)).await;
         *mode.lock().unwrap() = "502";
         resolve_later(&s, vec![target_uri.to_string()]);
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(
             resolves.load(SeqCst),
             0,
@@ -809,6 +883,28 @@ mod tests {
             3,
             "502 must preserve Found and back off"
         );
+
+        // Cold `by-uri` 502 in `resolve_later` falls back to `resolve` and caches `Unknown` so
+        // duplicate URIs and immediate re-runs back off instead of repeating `by-uri`.
+        *s.pinakes_reader.retry_after.lock().unwrap() = Duration::from_secs(2);
+        resolve_later(&s, vec![cold_fail_uri.to_string(), cold_fail_uri.to_string()]);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while s
+            .pinakes_reader
+            .cached(cold_fail_uri, s.pinakes_epoch())
+            .is_none()
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "resolve_later did not cache Unknown after cold by-uri failure"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        resolve_later(&s, vec![cold_fail_uri.to_string()]);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(cold_by_uri_calls.load(SeqCst), 1);
+        assert_eq!(cold_resolves.load(SeqCst), 1);
+        *s.pinakes_reader.retry_after.lock().unwrap() = Duration::from_millis(120);
 
         // An `Ok(None)` (`404`) from `by-uri` preserves `Found` without calling `/v1/resolve`,
         // and a direct `resolve()` failure (`502` -> `Card::Unknown`) also preserves `Found`.
@@ -828,5 +924,22 @@ mod tests {
             other => panic!("expected recovered Found card, got {other:?}"),
         }
         assert_eq!(by_uri_calls.load(SeqCst), 5);
+
+        // Switching Pinakes epoch while a `by-uri` lookup is in flight must not block or leak
+        // the old epoch's `Unknown` onto the new healthy server.
+        let s_old = s.clone();
+        let old_req = tokio::spawn(async move { card(&s_old, epoch_uri).await });
+        tokio::time::timeout(Duration::from_secs(3), slow_arrived.acquire())
+            .await
+            .expect("slow old-epoch request must hit server A")
+            .unwrap()
+            .forget();
+        s.set_pinakes_base(&format!("http://127.0.0.1:{b_port}")).unwrap();
+        let new_resp = tokio::time::timeout(Duration::from_secs(2), card(&s, epoch_uri))
+            .await
+            .expect("new-epoch lookup must query server B without waiting on server A");
+        assert!(matches!(new_resp, Card::Found(_)));
+        slow_release.add_permits(1);
+        assert_eq!(old_req.await.unwrap(), Card::Unknown);
     }
 }
