@@ -544,11 +544,12 @@ html[data-shell="phone"] .dialog:has(> #dfbox)[open] > #dfmsg:empty { margin-top
 .section-head > .btn > .ic { align-self: center; }
 /* Busy, its spinner takes the icon's place: in the middle too (on the words' baseline it sat 3-4 px high) */
 .section-head > .btn.is-spinning::after { align-self: center; }
-/* A small one (New smart collection, offline Downloads' Play and Shuffle) is 40 px tall on a phone
-   or a touch screen: with its words on the baseline they sat at its top, 5.5 px above its middle and
-   its icon. The words' line is the button's height instead (as Select's, below): in its middle. */
-html[data-shell="phone"] .section-head > .btn.sm:not(.selstart) { min-height: 0; padding-top: 0; padding-bottom: 0; line-height: 38px; }
-@media (pointer: coarse) { .section-head > .btn.sm:not(.selstart) { min-height: 0; padding-top: 0; padding-bottom: 0; line-height: 38px; } }
+/* A small one (New smart collection, Done, offline Downloads' Play and Shuffle) is 40 px tall on a
+   phone or a touch screen: wrap+align-content:center centers the flex line inside min-height: 40px
+   while keeping align-items: baseline on the text (not .ic) and line-height: 1.45 (>= 18 px icon
+   and spinner) so words don't shift when busy and height stays compact across 100-200% text zoom. */
+html[data-shell="phone"] .section-head > .btn.sm:not(.selstart) { min-height: 40px; padding-top: var(--sp-1); padding-bottom: var(--sp-1); line-height: 1.45; flex-wrap: wrap; align-content: center; flex-shrink: 0; }
+@media (pointer: coarse) { .section-head > .btn.sm:not(.selstart) { min-height: 40px; padding-top: var(--sp-1); padding-bottom: var(--sp-1); line-height: 1.45; flex-wrap: wrap; align-content: center; flex-shrink: 0; } }
 /* On a phone New smart collection goes under Smart collections when the row has no room for both
    (with a larger font size it ran past the screen and slid the page sideways); with room they share
    the row as before */
