@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-29
 
+- **When you reopen a newly resolved link whose *Also on* list was empty, Odeion asks Pinakes again shortly instead of waiting an hour,** so delayed matches on other services appear soon while links that stay without matches settle without repeated requests. Test: `crates/pm-api/src/pinakes_reader.rs`.
 - **Returning to Odeion or unlocking your phone now refreshes the active zone and keeps live updates running even when the browser or WebView does not emit a visibility event.** Test: `tools/ui-wake-sync.js`.
 
 ### 2026-12-28
