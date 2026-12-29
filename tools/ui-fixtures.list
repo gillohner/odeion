@@ -259,6 +259,7 @@ ui-search-top-art.js search-top-art-shots
 ui-item-about-empty.js item-about-empty-shots
 ui-song-album-row.js song-album-row-shots
 ui-bookmarks-shuffle.js bookmarks-shuffle-shots
+ui-bookmarks-artist-rows.js bookmarks-artist-rows-shots
 ui-playlist-description.js playlist-description-shots
 ui-search-tile-wait.js search-tile-wait-shots
 ui-collection-gone.js collection-gone-shots

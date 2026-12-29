@@ -458,6 +458,23 @@
     return `<section class="section"><div class="section-head"><h3>New releases from your artists</h3><span class="muted small">${sub}</span>${nr.refreshing ? '' : `<button class="link" id="nrrefresh">Refresh</button>`}</div>${rows ? `<div class="list">${rows}</div>` : `<p class="muted">Nothing from the last year yet${nr.artists_checked < nr.artists_total ? ' (still checking)' : ''}.</p>`}</section>`;
   };
   const albumGrid = (albums) => `<div class="grid">${albums.map(tile).join('')}</div>`;
+  // An artist the same way wherever a list of them shows (Library › Artists, Bookmarks): initials, name and how
+  // much of them is here. A click opens the artist (the page's [data-artist] binding); a right click has Tag….
+  const artistRow = (a) => `<div class="list-row clickable" data-artist="${a.id}"><div class="avatar" style="background:hsl(${hue(a.name)} 35% 28%)">${esc(initials(a.name))}</div><div class="grow"><div class="name">${esc(a.name)}</div><div class="sub">${[a.albums ? countOf(a.albums, 'albums') : '', a.tracks != null ? countOf(a.tracks, 'songs') : ''].filter(Boolean).join(' · ')}</div></div>${icon('chevron', 'ic right')}</div>`;
+  const bindArtistRows = (box) => $$('[data-artist]', box).forEach((el) => {
+    el.onclick = () => setView('artist', Number(el.dataset.artist));
+    el.oncontextmenu = (e) => {
+      if (!canTag()) return;
+      e.preventDefault();
+      const id = Number(el.dataset.artist);
+      const title = $('.name', el)?.textContent || 'Artist';
+      showMenu(el, [
+        { title },
+        { label: 'Go to artist', icon: 'artist', run: () => setView('artist', id) },
+        { label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog({ artist_id: id }, title) },
+      ]);
+    };
+  });
   const strip = (title, albums, more) => (!albums || !albums.length) ? '' : `<section class="section"><div class="section-head"><h3>${esc(title)}</h3>${more ? `<button class="link" data-more="${more}">See all</button>` : ''}</div><div class="strip">${albums.map(tile).join('')}</div></section>`;
   const bindTiles = () => {
     // Only library album tiles (tile()): other grids' tiles carry a list index in data-tileplay and

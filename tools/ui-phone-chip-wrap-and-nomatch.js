@@ -1,6 +1,6 @@
 // Phone wrapped chips & Search #snomatch spacing regression check:
 //   * On phone widths and Layout > Phone (320, 360, 412 Android, 360 at 200% text zoom,
-//     800 Layout > Phone), long unbroken chips in Bookmarks (#favartists), Person external links,
+//     800 Layout > Phone), a long unbroken artist row in Bookmarks (#favartists), Person external links,
 //     and Search site facets wrap inside #main without widening #main or clipping past the viewport,
 //     while horizontal chip strips (.libnav, #scopechips) stay single-line.
 //   * In Search results, #snomatch ("No exact match. The closest results are below.") keeps >= 14 px
@@ -82,15 +82,15 @@ const configs = [
       });
 
       try {
-        // 1. Bookmarks artist chip wrapping (phone / Layout > Phone)
+        // 1. A long Bookmarks artist row (phone / Layout > Phone)
         if (phone) {
           await fx.go(page, '/favourites');
           if (cfg.zoom !== 100) await textZoom(page, cfg.zoom);
-          await page.waitForSelector('#favartists .chip');
+          await page.waitForSelector('#favartists [data-artist]');
           await page.waitForTimeout(200);
           const fav = await page.evaluate(() => {
             const m = document.querySelector('#main');
-            const c = document.querySelector('#favartists .chip');
+            const c = document.querySelector('#favartists [data-artist]');
             const mb = m.getBoundingClientRect();
             const cb = c.getBoundingClientRect();
             const libChip = [...document.querySelectorAll('.libnav .chip')]
@@ -109,12 +109,12 @@ const configs = [
               mainOv: m.scrollWidth - m.clientWidth,
               fitsMain: cb.right <= mb.right - parseFloat(getComputedStyle(m).paddingRight) + 1,
               h: Math.round(cb.height),
-              textH: (() => { const r = document.createRange(); r.selectNodeContents(c); return Math.round(r.getClientRects()[0].height); })(),
+              textH: (() => { const r = document.createRange(); r.selectNodeContents(c.querySelector('.name')); return Math.round(r.getClientRects()[0].height); })(),
               libLines,
               libWrap,
             };
           });
-          check(fav.docOv <= 0 && fav.mainOv <= 0 && fav.fitsMain, `${cfg.name} Bookmarks long artist chip fits inside #main (doc=${fav.docOv}, main=${fav.mainOv}, fits=${fav.fitsMain}, h=${fav.h})`);
+          check(fav.docOv <= 0 && fav.mainOv <= 0 && fav.fitsMain, `${cfg.name} Bookmarks long artist row fits inside #main (doc=${fav.docOv}, main=${fav.mainOv}, fits=${fav.fitsMain}, h=${fav.h})`);
           check(cfg.zoom === 100 ? fav.textH < 22 : fav.textH >= 24, `${cfg.name} the text is ${cfg.zoom === 100 ? 'at its own size' : 'enlarged'} (${fav.textH} px high)`);
           check(fav.libLines === 1 && fav.libWrap === 'normal', `${cfg.name} .libnav chip stays single-line (lines=${fav.libLines}, wrap=${fav.libWrap})`);
           if (cfg.name === '320-phone' || cfg.name === '360-zoom200') await page.screenshot({ path: path.join(SHOTS, `bookmarks-chip-${cfg.name}.png`) });

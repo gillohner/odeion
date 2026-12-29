@@ -1,5 +1,5 @@
-// Phone Bookmarks filter + Play/Shuffle layout, wrapped .chips touch separation (Person Tags,
-// Bookmarks Artists, Display switches), and narrow/zoomed Person & Shared hero wrapping.
+// Phone Bookmarks filter + Play/Shuffle layout, Bookmarks Artists rows, wrapped .chips touch separation (Person Tags,
+// Display switches), and narrow/zoomed Person & Shared hero wrapping.
 // Real candidate assets, isolated responses: node tools/ui-phone-bookmarks-chips-hero.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -102,18 +102,24 @@ const fixtures = {
           await page.evaluate(() => document.querySelector('#main').scrollTo(0, 0));
           await page.screenshot({ path: path.join(SHOTS, `bookmarks-${at}.png`) });
         }
+        // Bookmarks' artists are rows, as in Library › Artists: each a full-width target of 44 px or more,
+        // one under the other, inside #main; a tap at a row's edge lands on that row
         const favArtists = await page.evaluate(() => {
-          const chips = [...document.querySelectorAll('#favartists .chip')];
-          chips[0].scrollIntoView({ block: 'center', behavior: 'instant' });
-          const b0 = chips[0].getBoundingClientRect();
-          const row2 = chips.find((c) => c.getBoundingClientRect().top > b0.bottom + 1);
-          if (!row2) return { hasRow2: false, ok: true };
-          const r2b = row2.getBoundingClientRect();
-          const hitBelow = document.elementFromPoint(b0.left + b0.width / 2, b0.bottom + 2);
-          const hitAbove = document.elementFromPoint(r2b.left + r2b.width / 2, r2b.top - 2);
-          return { hasRow2: true, ok: (hitBelow === chips[0] || chips[0].contains(hitBelow)) && (hitAbove === row2 || row2.contains(hitAbove)) };
+          const rows = [...document.querySelectorAll('#favartists [data-artist]')];
+          if (!rows.length) return { n: 0 };
+          rows[0].scrollIntoView({ block: 'center', behavior: 'instant' });
+          const m = document.querySelector('#main').getBoundingClientRect();
+          const bs = rows.map((r) => r.getBoundingClientRect());
+          const hitEdge = (r, b, y) => { const h = document.elementFromPoint(b.left + b.width / 2, y); return h === r || r.contains(h); };
+          return {
+            n: rows.length,
+            minH: Math.min(...bs.map((b) => b.height)),
+            stacked: bs.every((b, k) => !k || b.top >= bs[k - 1].bottom - 1),
+            inside: bs.every((b) => b.left >= m.left - 1 && b.right <= m.right + 1),
+            edges: hitEdge(rows[0], bs[0], bs[0].bottom - 1) && (!rows[1] || hitEdge(rows[1], bs[1], bs[1].top + 1)),
+          };
         });
-        check(favArtists.hasRow2 && favArtists.ok, `${at} Bookmarks Artists: wrapped chips split 8 px row-gap evenly`);
+        check(favArtists.n === 6 && favArtists.minH >= 44 && favArtists.stacked && favArtists.inside && favArtists.edges, `${at} Bookmarks Artists: rows of 44 px or more, one under the other, inside #main (${JSON.stringify(favArtists)})`);
 
         // Wrapped .chips in Person › Tags they use: split 8 px gap evenly without stealing row 1 bottom edge
         await fx.go(page, `/person/${USER_KEY}`);
