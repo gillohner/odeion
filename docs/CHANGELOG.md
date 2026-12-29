@@ -27,6 +27,7 @@ Newest first. Dates are when the change landed on `main`.
 - **A song in a smart collection that can't play here no longer shows a service badge on its cover.** Before, it said "From Spotify" next to "Not on your connected services". Test: `tools/ui-smart-summary.js`.
 - **An address on a machine with a bare name, like `http://tidal/song.mp3`, is no longer taken for that service or for your library,** on the cover badge or in the player's colour. Names of self-hosted servers such as Jellyfin still count. Test: `tools/ui-untitled-service.js`.
 - **A song from your library played in the app's own player says "your library" in its quality line,** not "local file", as it streams from the node. Tests: `tools/ui-native-player.js`, `tools/ui-nowplaying-phone.js`.
+- **On a phone, wrapped notices and error messages with inline action buttons keep even line spacing instead of stretching one line around a tall button,** stacking *Add it*, *Sign in*, *Open Settings › This node*, *Open Identify*, *Open on MusicBrainz*, and *Try again* cleanly beneath the text across *Discover*, *Home*, *Confirm matches*, *Comments*, item, collection, person, tag, and source screens. Tests: `tools/ui-home-contact.js`, `tools/ui-comments-unread.js`, `tools/ui-phone-inline-retry.js`.
 
 ### 2026-12-28
 

@@ -747,6 +747,11 @@ html[data-shell="phone"] .btn.lineact,
 html[data-shell="phone"] .btn.sm.lineact { min-height: 44px; max-width: 100%; white-space: normal; text-align: center; }
 /* (in a source's note the words wrap, not its two-word button) */
 html[data-shell="phone"] .snote .btn.sm.lineact { flex: none; white-space: nowrap; }
+/* Phone: 44 px inline .lineact/.again or failed-notice .btn.sm inside wrapped prose stretch only the line they sit on; stack underneath instead */
+html[data-shell="phone"] :is(.card.small, .notice, p):not([hidden], .hfail, .srcmine-status, .copytotals):has(> .btn:is(.lineact, .again)):not(:has(> p)),
+html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry):not([hidden]):has(> .btn.sm):not(:has(> p)) { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2h); }
+html[data-shell="phone"] :is(.card.small, .notice, p):not([hidden], .hfail, .srcmine-status, .copytotals):has(> .btn:is(.lineact, .again)):not(:has(> p)) > .btn,
+html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry):not([hidden]):has(> .btn.sm):not(:has(> p)) > .btn { margin: 0; }
 /* The Android app on an old System WebView (index.html's script): only CSS such a WebView knows, so no
    gap, inset or :is() here */
 .webview-note { margin: var(--sp-3) var(--sp-4) 0; font-size: var(--fs-sm); }
