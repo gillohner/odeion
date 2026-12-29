@@ -16,6 +16,7 @@ fs.mkdirSync(shots, { recursive: true });
 const U_TIDAL = 'https://tidal.com/track/101';
 const U_QOBUZ = 'https://open.qobuz.com/track/201';
 const U_REMIX = 'https://tidal.com/track/102';
+const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7Z0W8AAAAASUVORK5CYII=', 'base64');
 
 async function runAt(browser, width, opts = {}) {
   const tagDeleted = [];
@@ -25,6 +26,7 @@ async function runAt(browser, width, opts = {}) {
   const playlistsPosted = [];
   const libTrackGets = [];
   let smartFetch = 0;
+  let smart2Fetch = 0;
   let pfFetch = 0;
   let shPfFetch = 0;
   let failTidalTagOnce = true;
@@ -37,7 +39,7 @@ async function runAt(browser, width, opts = {}) {
     album: 'Complete Album',
     image: '/v1/library/albums/7/cover',
     duration_ms: 200000,
-    playable: 'qobuz:track:201',
+    stream_uri: 'qobuz:track:201',
     plays_from: { service: 'qobuz', kind: 'track', id: '201', label: 'Qobuz', url: U_QOBUZ, mode: 'full' },
     sources: [
       { service: 'qobuz', name: 'Qobuz', url: U_QOBUZ, stream_uri: 'qobuz:track:201', label: 'Qobuz', mode: 'full', available: true, chosen: true },
@@ -55,7 +57,7 @@ async function runAt(browser, width, opts = {}) {
     artist: 'Same Artist',
     album: 'Club Mixes',
     duration_ms: 210000,
-    playable: 'tidal:track:102',
+    stream_uri: 'tidal:track:102',
     plays_from: { service: 'tidal', kind: 'track', id: '102', label: 'TIDAL', url: U_REMIX, mode: 'full' },
     sources: [
       { service: 'tidal', name: 'TIDAL', url: U_REMIX, stream_uri: 'tidal:track:102', label: 'TIDAL', mode: 'full', available: true, chosen: true },
@@ -71,6 +73,10 @@ async function runAt(browser, width, opts = {}) {
   let favSet = [U_QOBUZ, U_TIDAL];
   let releaseSmart2 = null;
   const smart2Gate = new Promise((r) => { releaseSmart2 = r; });
+  let releaseSm2Poll2 = null;
+  let sm2Poll2Started = null;
+  const sm2Poll2Gate = new Promise((r) => { releaseSm2Poll2 = r; });
+  const sm2Poll2Wait = new Promise((r) => { sm2Poll2Started = r; });
   let releaseDescribe = null;
   let describeStarted = null;
   const describeGate = new Promise((r) => { releaseDescribe = r; });
@@ -78,7 +84,10 @@ async function runAt(browser, width, opts = {}) {
 
   const fixtures = {
     '/play-order': { body: { order: ['qobuz', 'tidal', 'library'], services: [{ id: 'qobuz', name: 'Qobuz' }, { id: 'tidal', name: 'TIDAL' }] } },
-    '/smart': { body: [{ id: 'sm1', name: 'Night Mix', reach: 'me', tags: ['night'], match: 'any', items: 2 }] },
+    '/smart': { body: [
+      { id: 'sm1', name: 'Night Mix', reach: 'me', tags: ['night'], match: 'any', items: 2 },
+      { id: 'sm2', name: 'Pending Hero Mix', reach: 'me', tags: ['night'], match: 'any', items: 2 },
+    ] },
     '/playlists': { body: [{ id: 'p1', name: 'Hand Mix', items: 1, updated_at: 100, visibility: 'private', synced: true, already_has: true }] },
     '/home/tag': { body: { section: 'tag', items: [
       { ...mergedRow, in_library: { id: 99, title: 'Dawn Song', artists: [{ id: 1, name: 'Same Artist' }], album: { id: 7, title: 'Library Rip' } }, kind: 'track', site: 'Qobuz', also_on: [{ source: 'tidal', id: '101', label: 'TIDAL', url: U_TIDAL }] },
@@ -109,6 +118,30 @@ async function runAt(browser, width, opts = {}) {
       await smart2Gate;
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
         playlist: { id: 'sm1', name: 'Night Mix', reach: 'me', tags: ['night'], match: 'any' },
+        matched: 2,
+        identity_pending: false,
+        tracks: [],
+        items: [mergedRow, remixRow],
+      }) });
+    }
+    if (p === '/smart/sm2/tracks') {
+      smart2Fetch += 1;
+      if (smart2Fetch === 1) {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+          playlist: { id: 'sm2', name: 'Pending Hero Mix', reach: 'me', tags: ['night'], match: 'any' },
+          matched: 2,
+          identity_pending: true,
+          tracks: [],
+          items: [
+            { ...mergedRow, image: null, stream_uri: null, plays_from: null, sources: [{ ...mergedRow.sources[0], available: false, stream_uri: null }] },
+            { ...remixRow, image: null, stream_uri: null, plays_from: null, sources: [{ ...remixRow.sources[0], available: false, stream_uri: null }] },
+          ],
+        }) });
+      }
+      sm2Poll2Started();
+      await sm2Poll2Gate;
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        playlist: { id: 'sm2', name: 'Pending Hero Mix', reach: 'me', tags: ['night'], match: 'any' },
         matched: 2,
         identity_pending: false,
         tracks: [],
@@ -146,6 +179,9 @@ async function runAt(browser, width, opts = {}) {
         entry_uris: [U_QOBUZ, U_TIDAL],
         also_on: [{ source: 'tidal', id: '101', label: 'TIDAL', url: U_TIDAL }],
       }))) });
+    }
+    if (p === '/library/albums/7/cover') {
+      return route.fulfill({ status: 200, contentType: 'image/png', body: PNG_1PX });
     }
     if (p === '/library/tracks/99') {
       libTrackGets.push(p);
@@ -353,6 +389,25 @@ async function runAt(browser, width, opts = {}) {
     await page.waitForSelector('#shsongs .srow');
     await page.waitForFunction(() => /Qobuz/i.test((document.querySelector('#shsongs .srow .srcchip') || {}).getAttribute?.('title') || ''), null, { timeout: 6000 });
     assert.ok(shPfFetch >= 1, `shared collection polled /play-from when identity_pending was true (fetches=${shPfFetch})`);
+
+    // 6. Smart collection poll waits through active selection mode and updates hero art, #smplay, and #smshuffle when identity_pending settles!
+    await fx.go(page, '/smart/sm2');
+    await page.waitForSelector('#smsongs [data-selstart]:not(.selone)');
+    assert.ok(await page.locator('#smplay').isDisabled(), 'sm2 #smplay starts disabled when 0 playable');
+    assert.equal(await page.locator('#smshuffle').count(), 0, 'sm2 #smshuffle starts hidden when <= 1 playable');
+    assert.equal(await page.locator('.hero > .art img').count(), 0, 'sm2 hero starts without images before resolve');
+    await sm2Poll2Wait;
+    await page.click('#smsongs [data-selstart]');
+    await page.waitForSelector('[data-sel="cancel"]');
+    releaseSm2Poll2();
+    await page.waitForTimeout(300);
+    assert.ok(await page.locator('[data-sel="cancel"]').isVisible(), 'sm2 selection stays active while poll response waits');
+    assert.ok(await page.locator('#smplay').isDisabled(), 'sm2 does not redraw while selection mode is active');
+    await page.click('[data-sel="cancel"]');
+    await page.waitForFunction(() => !document.querySelector('#smplay')?.disabled && !!document.querySelector('#smshuffle'), null, { timeout: 5000 });
+    assert.ok(smart2Fetch >= 2, `sm2 applied settled poll after selection ended (fetches=${smart2Fetch})`);
+    assert.ok((await page.locator('.hero > .art img').count()) >= 1, 'sm2 hero art refreshed after resolve');
+    await page.screenshot({ path: path.join(shots, `smart2-settled-${width}.png`) });
   } finally {
     await context.close();
   }

@@ -499,7 +499,7 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
         .ok()
         .and_then(Result::ok)
         .map(|(it, isrc)| {
-            let raw_title = (!it.title.is_empty()).then(|| it.title.clone());
+            let link_url = it.url;
             let first = it.tracks.first();
             let title = if it.tracks.len() == 1 {
                 first.map(|t| t.title.clone()).unwrap_or(it.title)
@@ -511,27 +511,18 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
             let image = first.and_then(|t| t.image.clone()).or(it.image);
             let album = first.and_then(|t| t.album.clone());
             let album_id = first.and_then(|t| t.album_url.as_deref()).map(page_id);
-            p.isrc_cache.save_link(
-                &it.url,
-                isrc.as_deref(),
-                None,
-                Some(&super::song_ids::CachedLinkMeta {
-                    title: raw_title,
-                    artist: artist.clone(),
-                    album: album.clone(),
-                    album_id: album_id.clone(),
-                    image: image.clone(),
+            (
+                link_url,
+                isrc,
+                SvcTrackMeta {
+                    title,
+                    artist,
+                    image,
                     duration_ms,
-                }),
-            );
-            SvcTrackMeta {
-                title,
-                artist,
-                image,
-                duration_ms,
-                album,
-                album_id,
-            }
+                    album,
+                    album_id,
+                },
+            )
         });
 
     let same_lineage = start_lin
@@ -540,6 +531,27 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
     if !same_lineage || !p.is_source_active(svc) {
         return None;
     }
+
+    let fetched = fetched.map(|(link_url, isrc, meta)| {
+        // Persist public catalog link metadata only after checking the active source/lineage,
+        // and never write personal media-server metadata or cover URLs into global isrc-cache.
+        if !link_url.is_empty() && !super::media_servers::is_media_server(svc) {
+            p.isrc_cache.save_link(
+                &link_url,
+                isrc.as_deref(),
+                None,
+                Some(&super::song_ids::CachedLinkMeta {
+                    title: (!meta.title.is_empty()).then(|| meta.title.clone()),
+                    artist: meta.artist.clone(),
+                    album: meta.album.clone(),
+                    album_id: meta.album_id.clone(),
+                    image: meta.image.clone(),
+                    duration_ms: meta.duration_ms,
+                }),
+            );
+        }
+        meta
+    });
 
     {
         let mut cache = track_cache().lock().unwrap_or_else(|e| e.into_inner());
