@@ -733,7 +733,9 @@ html[data-shell="phone"] .empty .btn { min-height: 44px; }
 /* A list filter that matched nothing; empty (and no space) otherwise */
 .filter-none { margin: var(--sp-4) 0 0; overflow-wrap: anywhere; }
 .filter-none:empty { margin: 0; }
-.notice { padding: var(--sp-3) var(--sp-3h); border-radius: var(--r-md); background: var(--surface-2); border: 1px solid var(--line); color: var(--fg-2); }
+.notice { min-width: 0; max-width: 100%; overflow-wrap: anywhere; padding: var(--sp-3) var(--sp-3h); border-radius: var(--r-md); background: var(--surface-2); border: 1px solid var(--line); color: var(--fg-2); }
+.notice > :not(.btn) { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+html[data-shell="phone"] .notice .btn { max-width: 100%; white-space: normal; text-align: center; justify-content: center; overflow-wrap: anywhere; }
 .notice.warn { border-color: rgba(232, 178, 74, 0.4); }
 /* ---- a read that failed (failedHtml in app.js; .retry: one box of a page, a service's sign-in box in Settings or Sources, ListenBrainz, a service that switched itself off, or a list of the copy dialog / your files): its Try again is the only way on, a full target on a phone ---- */
 html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry) .btn.sm { min-height: 44px; }
@@ -768,7 +770,7 @@ html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry):not([hid
 .webview-note { margin: var(--sp-3) var(--sp-4) 0; font-size: var(--fs-sm); }
 .webview-note .btn { margin-left: var(--sp-3); vertical-align: middle; }
 .notice.resign { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; margin: var(--sp-2h) 0; }
-.notice.resign span { flex: 1 1 260px; }
+.notice.resign span { flex: 1 1 min(260px, 100%); min-width: 0; }
 .skeleton { background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2)); background-size: 200% 100%; animation: shimmer 1.2s infinite; border-radius: var(--r-sm); }
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 .sk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 18px; }

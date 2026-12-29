@@ -157,14 +157,46 @@ const inspectLibnav = async (page) => {
       });
       try {
         if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+        // Observe #main.view-in as soon as pageIn() adds it so a loaded runner cannot sleep past the 900 ms window.
+        await context.addInitScript(() => {
+          const sample = () => {
+            const main = document.querySelector('#main');
+            if (!main || !main.classList.contains('view-in')) return null;
+            return { viewIn: true, mainTf: getComputedStyle(main).transform, at: performance.now() };
+          };
+          const record = () => {
+            if (window.__viewInProbe?.done) return;
+            const main = document.querySelector('#main');
+            if (!main || !main.classList.contains('view-in')) return;
+            if (!window.__viewInProbe) {
+              window.__viewInProbe = { startedAt: performance.now(), early: null, mid: null, done: false };
+              requestAnimationFrame(() => {
+                const s = sample();
+                if (s && window.__viewInProbe) window.__viewInProbe.early = s;
+              });
+              setTimeout(() => {
+                const s = sample();
+                if (window.__viewInProbe) {
+                  if (s) window.__viewInProbe.mid = s;
+                  window.__viewInProbe.done = true;
+                }
+              }, 220);
+            }
+          };
+          new MutationObserver(record).observe(document, { subtree: true, attributes: true, attributeFilter: ['class'] });
+        });
         await page.setViewportSize({ width, height: width === 360 ? 740 : 915 });
         await page.emulateMedia({ reducedMotion: 'no-preference' });
 
         // 1. Settings: opaque background across Dark -> Light -> Dark, scrolled list, and .view-in stays layered
         await fx.go(page, '/settings');
         await page.waitForSelector('.set-nav .set-tab', { timeout: 10000 });
-        await page.waitForTimeout(350);
-        const sv = await inspect(page, '.set-nav');
+        await page.waitForFunction(() => !!window.__viewInProbe?.done || !document.querySelector('#main')?.classList.contains('view-in'), null, { timeout: 2000 });
+        const sv = await page.evaluate(() => {
+          const p = window.__viewInProbe;
+          const main = document.querySelector('#main');
+          return (p && (p.mid || p.early)) || { viewIn: !!main?.classList.contains('view-in'), mainTf: main ? getComputedStyle(main).transform : 'none' };
+        });
         check(sv.viewIn && sv.mainTf !== 'none', `${at} settings #main keeps paint layer while .view-in runs (${sv.viewIn}, ${sv.mainTf})`);
         await page.evaluate(() => { document.querySelector('#main').scrollTop = 120; });
         await page.waitForTimeout(100);
