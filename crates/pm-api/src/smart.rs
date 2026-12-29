@@ -1122,6 +1122,7 @@ fn record_owner_upsert(
     bound: &OwnerContext,
     prev_reach: Option<&str>,
     p: &SmartPlaylist,
+    dropped_feed: Option<&crate::smart_network::FeedRef>,
 ) -> Result<(), ApiError> {
     let lib = s.library.lock().expect("library poisoned");
     bound.verify_locked(s, &lib)?;
@@ -1151,15 +1152,22 @@ fn record_owner_upsert(
         st.deleted.remove(&p.id);
         st.pending.insert(p.id.clone());
     }
+    if let Some(f) = dropped_feed {
+        queue_gone_feed_lib(&lib, bound.owner.as_deref(), f.clone())?;
+    }
     save_owner_state_lib(&lib, bound.owner.as_deref(), &st)
 }
 
-fn record_owner_delete(s: &NodeState, bound: &OwnerContext, prev: &SmartPlaylist) -> Result<bool, ApiError> {
+fn record_owner_delete(
+    s: &NodeState,
+    bound: &OwnerContext,
+    prev: &SmartPlaylist,
+) -> Result<(bool, Option<crate::smart_network::FeedRef>), ApiError> {
     let lib = s.library.lock().expect("library poisoned");
     bound.verify_locked(s, &lib)?;
     let (mut st, _) = load_and_reconcile_owner_lib(&lib, bound.owner.as_deref())?;
     let prev_item = st.items.remove(&prev.id);
-    st.feeds.remove(&prev.id);
+    let removed_feed = st.feeds.remove(&prev.id).or_else(|| prev.feed.clone());
     delete_smart_row_lib(&lib, &prev.id)?;
     let was_suggested =
         prev.rules.reach == "suggested" && prev_item.as_ref().is_none_or(|it| it.rules.reach == "suggested");
@@ -1172,8 +1180,11 @@ fn record_owner_delete(s: &NodeState, bound: &OwnerContext, prev: &SmartPlaylist
     } else {
         !st.pending.is_empty() || st.needs_full
     };
+    if let Some(ref f) = removed_feed {
+        queue_gone_feed_lib(&lib, bound.owner.as_deref(), f.clone())?;
+    }
     save_owner_state_lib(&lib, bound.owner.as_deref(), &st)?;
-    Ok(queue_tombstone)
+    Ok((queue_tombstone, removed_feed))
 }
 
 pub(crate) fn merge_owner_from_remote_prefs_for_lib(
@@ -1441,7 +1452,7 @@ pub(crate) async fn create(
         feed: None,
     };
     sync_feed(&s, &bound, &mut p).await?;
-    if let Err(e) = record_owner_upsert(&s, &bound, None, &p) {
+    if let Err(e) = record_owner_upsert(&s, &bound, None, &p, None) {
         // Not kept here: its new feed would point at nothing
         if let Some(f) = p.feed {
             forget_feed(&s, &bound, f).await;
@@ -1457,8 +1468,12 @@ pub(crate) async fn create(
 }
 
 /// With tags from the network the smart playlist is also a music feed on the homeserver; back to
-/// `me` or `suggested` its feed goes.
-async fn sync_feed(s: &Arc<NodeState>, bound: &OwnerContext, p: &mut SmartPlaylist) -> Result<(), ApiError> {
+/// `me` or `suggested` its feed is detached and deleted after the local change is saved.
+async fn sync_feed(
+    s: &Arc<NodeState>,
+    bound: &OwnerContext,
+    p: &mut SmartPlaylist,
+) -> Result<Option<crate::smart_network::FeedRef>, ApiError> {
     if !matches!(p.rules.reach.as_str(), "me" | "suggested") {
         let f = crate::smart_network::save_feed_for(s, bound.sync.as_ref(), p)
             .await
@@ -1466,14 +1481,31 @@ async fn sync_feed(s: &Arc<NodeState>, bound: &OwnerContext, p: &mut SmartPlayli
         p.feed = Some(f);
         crate::test_hooks::pause(|| format!("smart.sync_feed:{}", bound.owner.as_deref().unwrap_or("")))
             .await;
+        Ok(None)
     } else if let Some(f) = p.feed.take() {
-        forget_feed(s, bound, f).await;
+        crate::test_hooks::pause(|| format!("smart.sync_feed:{}", bound.owner.as_deref().unwrap_or("")))
+            .await;
+        Ok(Some(f))
+    } else {
+        Ok(None)
     }
-    Ok(())
 }
 
-/// Deletes a feed nothing points to any more; one the homeserver doesn't delete now is kept in
-/// [`GONE_FEEDS_KEY`] under `bound.owner` to try again.
+/// Deletes a feed already queued in [`GONE_FEEDS_KEY`] under `bound.owner` after the local
+/// mutation succeeded, removing it from the queue once the homeserver delete succeeds.
+async fn delete_queued_feed(s: &NodeState, bound: &OwnerContext, f: &crate::smart_network::FeedRef) {
+    if let Err(e) = crate::smart_network::delete_feed_with(bound.sync.as_ref(), f).await {
+        tracing::warn!(error = %e, "removing a smart playlist's music feed; tried again later");
+        return;
+    }
+    let lib = s.library.lock().expect("library poisoned");
+    if let Err(e) = edit_gone_lib(&lib, bound.owner.as_deref(), |v| v.retain(|g| g.id != f.id)) {
+        tracing::warn!(error = %e.message, "keeping the music feeds left to delete");
+    }
+}
+
+/// Deletes a newly created feed whose local save failed; if the homeserver delete fails, queues it
+/// in [`GONE_FEEDS_KEY`] under `bound.owner` to try again.
 async fn forget_feed(s: &NodeState, bound: &OwnerContext, f: crate::smart_network::FeedRef) {
     if let Err(e) = crate::smart_network::delete_feed_with(bound.sync.as_ref(), &f).await {
         tracing::warn!(error = %e, "removing a smart playlist's music feed; tried again later");
@@ -1561,13 +1593,16 @@ pub(crate) async fn update(
     let had_feed = p.feed.is_some();
     p.name = b.name.trim().chars().take(100).collect();
     p.rules = b.rules;
-    sync_feed(&s, &bound, &mut p).await?;
-    if let Err(e) = record_owner_upsert(&s, &bound, Some(&prev_reach), &p) {
+    let dropped_feed = sync_feed(&s, &bound, &mut p).await?;
+    if let Err(e) = record_owner_upsert(&s, &bound, Some(&prev_reach), &p, dropped_feed.as_ref()) {
         // A feed written just now (the old one keeps its id, so the stored playlist names it)
         if let Some(f) = p.feed.filter(|_| !had_feed) {
             forget_feed(&s, &bound, f).await;
         }
         return Err(e);
+    }
+    if let Some(ref f) = dropped_feed {
+        delete_queued_feed(&s, &bound, f).await;
     }
     if prev_reach != "suggested" || p.rules.reach != "suggested" {
         if let Some(ref sync) = bound.sync {
@@ -1599,10 +1634,17 @@ pub(crate) async fn delete(
     let bound = OwnerContext::capture(&s);
     sweep_gone(&s, &bound);
     let p = load_for(&s, &bound, &id)?;
-    if let Some(f) = p.feed.clone() {
-        forget_feed(&s, &bound, f).await;
+    crate::test_hooks::pause(|| {
+        format!(
+            "smart.delete_before_save:{}",
+            bound.owner.as_deref().unwrap_or("")
+        )
+    })
+    .await;
+    let (needs_push, removed_feed) = record_owner_delete(&s, &bound, &p)?;
+    if let Some(ref f) = removed_feed {
+        delete_queued_feed(&s, &bound, f).await;
     }
-    let needs_push = record_owner_delete(&s, &bound, &p)?;
     if needs_push {
         if let Some(ref sync) = bound.sync {
             crate::prefs::settle_owner_if_signed_in_for(&s, sync).await;
@@ -1652,7 +1694,7 @@ pub(crate) async fn pin(
     }
     p.rules = normalize_rules(p.rules).map_err(ApiError::bad_request)?;
     let prev_reach = p.rules.reach.clone();
-    record_owner_upsert(&s, &bound, Some(&prev_reach), &p)?;
+    record_owner_upsert(&s, &bound, Some(&prev_reach), &p, None)?;
     if p.rules.reach != "suggested" {
         if let Some(ref sync) = bound.sync {
             crate::prefs::settle_owner_if_signed_in_for(&s, sync).await;
