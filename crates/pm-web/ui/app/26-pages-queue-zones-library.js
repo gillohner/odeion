@@ -309,8 +309,9 @@
           { const fr = $('[data-failed] [data-retry]', main); if (fr) fr.onclick = (ev) => busy(fr, () => retryPage(render, null, fr.closest('[data-failed]') || fr), ev); }
           const moveItems = () => zoneList().filter((o) => o.id !== drawnZone).map((o) => ({ label: o.name, icon: 'zone', note: deviceWords(o), run: forDrawn(() => moveTo(o.id)) }));
           // (for the zone the page was drawn for; one save at a time, a second tap while the first is
-          // on its way made a second playlist, and one the node hasn't answered yet says so)
-          const saveQueue = (zid) => saveQueueCollection(zid);
+          // on its way made a second playlist, and one the node hasn't answered yet says so. Named
+          // first, as from Collections; the page stays, and the message opens the new collection.)
+          const saveQueue = (zid) => saveQueueNamed(zid, { open: true });
           const clearQueue = async (zid) => { try { await zoneOp(zid, (t) => api('DELETE', `/zones/${encodeURIComponent(zid)}/queue`, undefined, { signal: t.signal })); refreshQueue(); } catch (e) { toast(e.message, 'error'); } };
           const qaskBtn = $('#qask'); if (qaskBtn) qaskBtn.onclick = () => openAskDialog();
           const qundoBtn = $('#qundo'); if (qundoBtn) qundoBtn.onclick = forDrawn((ev) => busy(qundoBtn, () => undoAiQueue(drawnZone), ev));
