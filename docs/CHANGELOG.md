@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **Sharing a private collection from *+ Tag…* refreshes sync status and keeps focus on the page, and copying links shows an error when the clipboard refuses instead of flashing raw addresses.** When turning a collection public from *+ Tag…* waits on sync, the phone sync note updates and focus stays on *+ Tag…*; dismissing a collection's share prompt early still updates the collection if you leave and reopen it without pulling focus back when you moved elsewhere, and closing the tag dialog restores focus cleanly. Copy buttons on shared collections, collection Pubky links, song and link rows, and Spotify setup now show *"Couldn’t copy to clipboard"* on failure instead of flashing raw addresses. Tests: `tools/ui-menu-remove-last.js`, `tools/ui-phone-playlist-empty-and-shared.js`, `tools/ui-listener-buttons.js`, `tools/ui-services-redraw.js`.
+
 ### 2026-12-28
 
 - **Homeserver listings and external service lookups cap each answer's size,** so an oversized answer stops cleanly instead of filling memory. Tests: `crates/pm-pubky/tests/list_bounds.rs`, `crates/pm-pubky/src/pinakes.rs`, `crates/pm-pubky/src/nexus.rs`, `crates/pm-sources/src/qobuz/mod.rs`, `crates/pm-sources/src/tidal/catalog.rs`, `crates/pm-sources/src/lrclib.rs`, `crates/pm-library/src/musicbrainz.rs`, `crates/pm-library/src/identify.rs`.
