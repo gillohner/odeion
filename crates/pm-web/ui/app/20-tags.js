@@ -259,7 +259,7 @@
       if (!multi && applied) {
         const body = $('#tdbody', d);
         const hsNote = hsState && (!hsState.connected || hsState.lost)
-          ? `<p class="muted small warn-text">${hsState.lost ? 'Approve this node again in Ring to save your tags.' : 'Connect your homeserver to keep your own tags.'} <button type="button" class="btn sm ghost" data-tdconnect>${hsState.lost ? 'Approve again' : 'Connect'}</button></p>`
+          ? `<p class="muted small warn-text">${hsState.lost ? 'Approve this node again in Ring to save your tags.' : 'Connect your homeserver to keep your own tags.'} <button type="button" class="btn sm ghost lineact" data-tdconnect>${hsState.lost ? 'Approve again' : 'Connect'}</button></p>`
           : '';
         body.innerHTML = hsNote + (applied.length
           ? `<div class="chips" role="list" aria-label="Current tags">${applied.map((t) => tagChip(t.label, { own: true, del: `data-tdrm="${esc(t.label)}"`, title: `Open #${t.label}`, attrs: `data-tdopen="${esc(t.label)}"` })).join('')}</div>`
@@ -463,7 +463,7 @@
       if (!hs.connected) return '<div class="notice" id="hsnote"><p>Your tags live on your own homeserver. Connect it once to keep your tags synced.</p><button class="btn primary" data-hsconnect>Connect your homeserver</button></div>';
       if (hs.lost) return '<div class="notice warn" role="alert" id="hsnote"><p>Your homeserver no longer lets this node in. Reconnect to edit your tags.</p><button class="btn" data-hsconnect>Approve again</button></div>';
       const bits = [hs.stale ? 'Not every tag has been read from your homeserver yet, so some may be missing here.' : '', hs.pending ? `${countOf(hs.pending, 'changes')} still on the way to your homeserver.` : ''].filter(Boolean);
-      if (bits.length) return `<p class="muted small" id="hsnote" role="status">${bits.join(' ')} <button type="button" class="btn sm ghost" id="ytagain">Look again</button></p>`;
+      if (bits.length) return `<p class="muted small" id="hsnote" role="status">${bits.join(' ')} <button type="button" class="btn sm ghost lineact" id="ytagain">Look again</button></p>`;
       return '';
     };
 
