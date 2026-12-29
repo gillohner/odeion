@@ -728,7 +728,7 @@
                 : act.dataset.tsugg ? { kind: 'sugg', label: act.dataset.tsugg, idx: Math.max(0, $$('[data-tsugg]', box).indexOf(act)) }
                   : act.dataset.npTag ? { kind: 'open', label: act.dataset.npTag } : null);
     const hsNote = hs && (!hs.connected || hs.lost)
-      ? `<p class="muted small warn-text">${hs.lost ? 'Approve this node again in Ring to keep saving your tags.' : 'Connect your homeserver to keep your own tags.'} <button type="button" class="btn sm ghost" data-hsconnect>${hs.lost ? 'Approve again' : 'Connect'}</button></p>`
+      ? `<p class="muted small warn-text">${hs.lost ? 'Approve this node again in Ring to keep saving your tags.' : 'Connect your homeserver to keep your own tags.'} <button type="button" class="btn sm ghost lineact" data-hsconnect>${hs.lost ? 'Approve again' : 'Connect'}</button></p>`
       : '';
     const savingHere = npFormSaving(song);
     const existingTagSet = new Set(tags.map((x) => cleanTag(x.label)).filter(Boolean));

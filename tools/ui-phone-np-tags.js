@@ -55,6 +55,7 @@ const CONFIGS = [
       let holdSugg = false;
       let releaseSugg = null;
       let dupSugg = false;
+      let hsOff = false;
       let suggAsked = 0;
       let holdGet = false;
       const releaseGets = [];
@@ -143,7 +144,7 @@ const CONFIGS = [
         if (m === 'GET' && u.search) {
           if (holdGet) await new Promise((res) => { releaseGets.push(res); });
           if (getFail) return json(r, { error: 'Node read failed' }, 500);
-          return json(r, { uri: fx.SONG, tags, homeserver: { connected: true, lost: false } });
+          return json(r, { uri: fx.SONG, tags, homeserver: { connected: !hsOff, lost: false } });
         }
         if (m === 'PUT') {
           putCalls++;
@@ -849,6 +850,37 @@ const CONFIGS = [
       if (cfg.phoneShell) {
         await page.locator('#nptagadd').scrollIntoViewIfNeeded();
         await page.screenshot({ path: path.join(SHOTS, `after-${at}-np-tags.png`) });
+      }
+      if (cfg.mobile && cfg.phoneShell) {
+        hsOff = true;
+        tags = [{ label: 'ambient', synced: true }];
+        await redraw(40, { ...second, stream_title: 'Disconnected reach' });
+        await page.waitForSelector('.np-pubky [data-hsconnect]');
+        const reachInfo = await page.evaluate(() => {
+          const reachBox = (el) => {
+            const r = el.getBoundingClientRect();
+            const st = getComputedStyle(el, '::before');
+            let top = r.top; let bottom = r.bottom;
+            if (st.content && st.content !== 'none' && st.position === 'absolute') {
+              const it = parseFloat(st.top); const ib = parseFloat(st.bottom);
+              if (!Number.isNaN(it)) top = Math.min(top, r.top + it);
+              if (!Number.isNaN(ib)) bottom = Math.max(bottom, r.bottom - ib);
+            }
+            return { h: r.height, w: r.width, top, bottom, before: st.content };
+          };
+          const hc = document.querySelector('.np-pubky [data-hsconnect]');
+          const chip = document.querySelector('.np-pubky .np-tags .ptag .chiplink');
+          const add = document.querySelector('#nptagbtn');
+          return { hc: hc && reachBox(hc), chip: chip && reachBox(chip), add: add && reachBox(add) };
+        });
+        check(
+          !!reachInfo.hc && !!reachInfo.chip && !!reachInfo.add
+          && reachInfo.hc.h >= 43.5 && reachInfo.hc.before === 'none'
+          && reachInfo.add.h >= 43.5 && reachInfo.add.w >= 43.5 && reachInfo.add.before === 'none'
+          && reachInfo.chip.top - reachInfo.hc.bottom >= 2,
+          `${at}: .np-pubky buttons drop extra ::before reach and clear .ptag::before (${JSON.stringify(reachInfo)})`,
+        );
+        hsOff = false;
       }
       const sheetOv = await page.evaluate(() => {
         const b = document.querySelector('.np-sheet-body');

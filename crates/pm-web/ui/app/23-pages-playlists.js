@@ -39,10 +39,12 @@
             const pill = stateWord ? `<span class="pill tile-pill">${stateWord}</span>` : '';
             const linkAttr = f.link ? ` data-link="${esc(f.link)}"` : '';
             const play = f.gone ? '' : `<span class="tile-play" data-fplay="${k}"${linkAttr} role="button" tabindex="0" title="Play" aria-label="Play ${esc(f.name || 'this collection')}">${icon('play')}</span>`;
-            const sub = f.gone ? 'Removed by author' : f.unchecked ? `Not checked yet · by ${shortKey(f.user)}` : f.note ? f.note : `${countOf(f.items, 'songs')} · by ${shortKey(f.user)}`;
+            const byWho = f.gone || (!f.unchecked && f.note) ? null : f.unchecked ? 'Not checked yet' : countOf(f.items, 'songs');
+            const sub = byWho == null ? (f.gone ? 'Removed by author' : f.note) : `${byWho} · by ${authorName(f.user)}`;
+            const subHtml = byWho == null ? esc(sub) : `${esc(byWho)} · by ${authorKey(f.user)}`;
             const unfollow = (f.gone || f.note || f.unchecked) && f.link ? `<button type="button" class="btn sm tile-unfollow" data-funfollow="${k}"${linkAttr} aria-label="Unfollow ${esc(f.name || 'this collection')}">Unfollow</button>` : '';
             const a11y = [f.name || 'Collection', stateWord === 'Not checked' ? 'Not checked yet' : stateWord, sub].filter(Boolean).join(', ');
-            return `<div class="tile" data-followed="${k}"${linkAttr} tabindex="0" role="button" aria-label="${esc(a11y)}">${tileArt(f.covers, f.name, pill, play)}<div class="t">${esc(f.name)}</div><div class="a">${esc(sub)}</div>${unfollow}</div>`;
+            return `<div class="tile" data-followed="${k}"${linkAttr} tabindex="0" role="button" aria-label="${esc(a11y)}">${tileArt(f.covers, f.name, pill, play)}<div class="t">${esc(f.name)}</div><div class="a">${subHtml}</div>${unfollow}</div>`;
           };
           const smartTile = (x) => {
             const play = `<span class="tile-play" data-splay="${esc(x.id)}" role="button" tabindex="0" title="Play" aria-label="Play ${esc(x.name || 'this smart collection')}">${icon('play')}</span>`;
@@ -192,6 +194,7 @@
               if (!to) to = $('#plnew', main);
               if (to) to.focus({ preventScroll: true });
             }
+            fillAuthorNames(box);
             $$('[data-followed]', box).forEach((el) => { const f = list[Number(el.dataset.followed)]; const open = () => setView('shared', { user: f.user, id: f.id }); el.onclick = (e) => { if (!e.target.closest('[data-fplay], [data-funfollow]')) open(); }; keyAct(el, open); });
             $$('[data-fplay]', box).forEach((b) => {
               b.onclick = (e) => {
@@ -541,15 +544,19 @@
           // (shown to who may save one: can('owner_music'), as Follow on a person's page).
           loading();
           const gen = state.pageGen = (state.pageGen || 0) + 1;
-          const a = state.viewArg || {}; const who = shortKey(a.user);
+          const a = state.viewArg || {}; const who = authorName(a.user);
           const live = () => gen === state.pageGen && state.view === 'shared' && state.viewArg && state.viewArg.user === a.user && (state.viewArg.id || null) === (a.id || null);
           if (!a.id) {
             let list; let partial = false; try { list = await api('GET', `/shared/${a.user}/playlists`, undefined, { onHeaders: (h) => { partial = h.get('x-partial') === '1'; } }); } catch (e) { if (!live()) return; main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); break; }
             if (!live()) return;
             state.itemTitle = `Shared by ${who}`;
             const headCount = list.length ? `<span class="count">${esc(fmtCount(list.length))}</span>` : '';
-            main.innerHTML = backBtn('playlists', 'Collections') + libNav() + `<div class="page-head"><h2>Shared by <span class="nowrap">${esc(who)}</span>${headCount}</h2><div class="actions"></div></div>` + (partial ? `<p class="muted small" role="status">${esc(SHARED_PARTIAL)}</p>` : '') + (list.length ? `<div class="list">${list.map((p) => `<div class="list-row clickable" data-shpl="${esc(p.id)}" tabindex="0" role="button"><div class="avatar" style="background:hsl(${hue(p.name)} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}${p.description ? ' · ' + esc(p.description) : ''}</div></div></div>`).join('')}</div>` : emptyState('playlist', 'Nothing shared yet', 'This person has no shared collections on Pubky.'));
+            main.innerHTML = backBtn('playlists', 'Collections') + libNav() + `<div class="page-head"><h2>Shared by <span class="nowrap">${authorKey(a.user)}</span>${headCount}</h2><div class="actions"></div></div>` + (partial ? `<p class="muted small" role="status">${esc(SHARED_PARTIAL)}</p>` : '') + (list.length ? `<div class="list">${list.map((p) => `<div class="list-row clickable" data-shpl="${esc(p.id)}" tabindex="0" role="button"><div class="avatar" style="background:hsl(${hue(p.name)} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}${p.description ? ' · ' + esc(p.description) : ''}</div></div></div>`).join('')}</div>` : emptyState('playlist', 'Nothing shared yet', 'This person has no shared collections on Pubky.'));
             $$('[data-shpl]', main).forEach((r) => r.onclick = () => setView('shared', { user: a.user, id: r.dataset.shpl }));
+            fillAuthorNames($('.page-head', main)).then(() => {
+              const n = $('.page-head [data-pkey]', main);
+              if (n && live()) { state.itemTitle = `Shared by ${n.textContent}`; pageTitle(); }
+            });
             break;
           }
           const canFollow = offers('bookmarks') && !signedOut() && !accountForgotten;
@@ -642,7 +649,7 @@
           const shHasSongs = (sp.entries || []).some((e) => !e || (e.kind !== 'link' && e.kind !== 'post'));
           let shPfDone = !phoneMode() || !shHasSongs;
           const chip = (t) => t.unavailable ? `<span class="chip srcchip none" title="${esc(t.unavailable)}">${icon('close')}<span>Unavailable</span></span>` : t.plays ? `<span class="chip srcchip${t.pinned ? ' pinned' : ''}" title="${esc(t.plays.label)}${t.pinned ? ' · the author’s pick' : ''}">${svcBadge(t.plays.service)}<span>${esc(srcName(t.plays.service))}</span>${t.pinned ? icon('pin') : ''}</span>` : '';
-          const byAuthor = /^[a-z0-9]{52}$/.test(a.user || '') ? `<a class="lnk" id="shauthor" href="/person/${esc(a.user)}" title="Open profile"><code>${esc(who)}</code></a>` : `<code>${esc(who)}</code>`;
+          const byAuthor = /^[a-z0-9]{52}$/.test(a.user || '') ? `<a class="lnk" id="shauthor" href="/person/${esc(a.user)}" title="Open profile">${authorKey(a.user, 'code')}</a>` : `<code>${esc(shortKey(a.user))}</code>`;
           const shTagsP = canTag() && sp.summary.link ? api('GET', `/tags?uri=${encodeURIComponent(sp.summary.link)}`).catch(() => null) : Promise.resolve(null);
           const shPlayTitle = (curSongs, songCount, pending) => (curSongs.some((t) => !t.unavailable && !t.card) || pending ? '' : `disabled title="${songCount ? 'None of these songs is on your services' : 'Nothing to play yet'}"`);
           let shPfP = Promise.resolve(null);
@@ -800,7 +807,7 @@
             };
           };
           shTagsP.then((res) => { if (!live()) return; shTags = (res && res.tags) || []; drawShTags(); });
-          const sha = $('#shauthor'); if (sha) sha.onclick = inAppClick(() => setView('person', a.user));
+          const sha = $('#shauthor'); if (sha) { sha.onclick = inAppClick(() => setView('person', a.user)); fillAuthorNames(sha); }
           break;
         }
         case 'playlist': {
@@ -1154,24 +1161,33 @@
           const playable = (list) => list.filter((t) => !t.unavailable && !t.card);
           // In this browser only a library song or a stream plays: a row with neither (a Spotify
           // Connect pick, a song still being found) is left out and said, as the list's Play does,
-          // never played alone in place of the rest (review of #258); a zone (Shuffle on a speaker) keeps them, as before
-          const playAll = async (shuffle, anchorEl) => {
+          // never played alone in place of the rest (review of #258); a zone (Shuffle on a speaker) keeps them, as before.
+          // `how` 'next' or 'end': the ⋯ menu's Play next / Add to queue, the same songs into the queue
+          // (before, they queued only the synced songs: none On this node only, and no listener's album)
+          const playAll = async (shuffle, anchorEl, how = 'replace') => {
             const gen = navGen;
+            const add = how === 'next' || how === 'end';
+            // (an add asks for no shuffle mode: the speaker's Shuffle stays as it is meanwhile, withTurn)
+            const mode = add ? {} : { shuffle };
             // A listener's: what the library has of each item, albums as their songs, on any zone
             // (its turn taken first, so switching zones or starting a newer Play meanwhile behaves as on shared collections)
             if (mine) {
-              return takeTurn({ shuffle, gen }, async (o) => {
+              return takeTurn({ ...mode, gen, how }, async (o) => {
                 if (!onBrowser(o) && !needZone(zoneOf(o), { play: true, gen: o.gen, ref: o.ref })) return false;
-                const rw = readWait(zoneOf(o), o.shuffle ? '' : d.summary.name || '', o.turn && o.turn.signal);
+                // (an add only has the time limit: nothing says it is starting, readWait)
+                const rw = readWait(zoneOf(o), o.shuffle ? '' : d.summary.name || '', o.turn && o.turn.signal, 20, add);
                 try {
                   const { songs: list, out } = await listenerSongs(d, rw.signal, rw.read, dLibGen);
-                  if (overtaken(o.ask)) return false;
+                  // (a Play pressed meanwhile calls off an older Play, not an add: as a row's, playPlRow)
+                  if (!add && overtaken(o.ask)) return false;
                   if (!list.length) { toast('None of its songs is in this library', 'error'); return false; }
-                  if (out) toast(`${countOf(out, 'items')} not in this library; left out of the queue`);
+                  // (an add says it in its own toast: "2 songs added (1 item not in this library left out)")
+                  const left = out ? `${countOf(out, 'items')} not in this library` : '';
+                  if (left && !add) toast(`${left}; left out of the queue`);
                   rw.keep();
-                  return await playSongs(list, 0, 'replace', null, anchorEl, undefined, o);
+                  return await playSongs(list, 0, how, null, anchorEl, undefined, add && left ? { ...o, leftOut: left } : o);
                 } catch (e) {
-                  if (e && e.name !== 'AbortError' && !overtaken(o.ask)) toast(e.message, 'error');
+                  if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) toast(e.message, 'error');
                   return false;
                 } finally { rw.drop(); }
               });
@@ -1184,18 +1200,18 @@
                 const usePf = resolved && (!resolved.items || fitsList(resolved) || pfAfterRead || pfReread) ? resolved : null;
                 useSongs = songsOf(usePf, false);
               }
-              if (overtaken(o.ask)) return false;
+              if (!add && overtaken(o.ask)) return false;
               const all = [...playable(useSongs), ...localSongs];
               const list = onBrowser(o) ? all.filter((t) => t.track_id != null || t.uri) : all;
               const out = all.length - list.length;
               if (!list.length) {
                 return toast(out ? `${countOf(out, 'songs')} ${out === 1 ? 'plays' : 'play'} only elsewhere; nothing here plays ${hereIn()}` : 'Nothing here plays on your services', 'error');
               }
-              if (out) toast(`${countOf(out, 'songs')} left out of ${hereName().toLowerCase()}'s queue: ${out === 1 ? 'it plays' : 'they play'} only elsewhere`);
-              return playSongs(list, 0, 'replace', null, anchorEl, undefined, o);
+              if (out && !add) toast(`${countOf(out, 'songs')} left out of ${hereName().toLowerCase()}'s queue: ${out === 1 ? 'it plays' : 'they play'} only elsewhere`);
+              return playSongs(list, 0, how, null, anchorEl, undefined, add && out ? { ...o, leftOut: `${countOf(out, 'songs')} that ${out === 1 ? 'plays' : 'play'} only elsewhere` } : o);
             };
-            if (!wait) return runOwner({ shuffle, gen });
-            return holdPlaySpin(anchorEl, () => takeTurn({ shuffle, gen }, runOwner));
+            if (!wait) return runOwner({ ...mode, gen });
+            return holdPlaySpin(anchorEl, () => takeTurn({ ...mode, gen, how }, runOwner));
           };
           $('#plplay').onclick = (e) => (isBrowser() ? playAll(false, e.currentTarget) : playPlaylist(d.summary.id));
           if (songsHere) stickyHead(d.summary.name, (el) => (isBrowser() ? playAll(false, el) : playPlaylist(d.summary.id)));
@@ -1270,7 +1286,7 @@
             onUndo: () => { if (state.view === 'playlist' && state.viewArg === plId) render(); },
           });
           const pm = $('#plmore');
-          const pmOpts = () => ({ kind: 'playlist', title: d.summary.name, songs, path: `/playlist/${encodeURIComponent(d.summary.id)}`, dl: { kind: 'playlist', id: d.summary.id, online: songs.filter((t) => t.track_id == null && !t.card).length }, extra: [...(pub && sharer ? [{ label: 'Copy Pubky link', icon: 'copy', run: () => copyLink() }] : []), { label: 'Rename…', icon: 'notes', own: true, run: () => editField('name', 'Name', d.summary.name) }, { label: d.playlist.description ? 'Edit description…' : 'Add a description…', icon: 'notes', own: true, run: () => editField('description', 'Description', d.playlist.description) },
+          const pmOpts = () => ({ kind: 'playlist', title: d.summary.name, songs, noPlay: !songsHere, path: `/playlist/${encodeURIComponent(d.summary.id)}`, dl: { kind: 'playlist', id: d.summary.id, online: songs.filter((t) => t.track_id == null && !t.card).length }, extra: [...(pub && sharer ? [{ label: 'Copy Pubky link', icon: 'copy', run: () => copyLink() }] : []), { label: 'Rename…', icon: 'notes', own: true, run: () => editField('name', 'Name', d.summary.name) }, { label: d.playlist.description ? 'Edit description…' : 'Add a description…', icon: 'notes', own: true, run: () => editField('description', 'Description', d.playlist.description) },
             // Delete is beside Play only in a wide desktop window (CSS, so it follows a resize); else here
             ...($('#pldel') && $('#pldel').getClientRects().length ? [] : [{ label: 'Delete collection…', icon: 'trash', own: true, out: true, run: async () => {
               if (plBusy.has('del:' + plId)) { toast('Still deleting this collection…', 'wait'); return; }
@@ -1283,7 +1299,9 @@
               });
               closed = true;
               if (ok && deleted) finishDelete();
-            } }])] });
+            } }])],
+            // (Play next / Add to queue: what Play plays, playAll)
+            playNone: (how, b) => playAll(false, b, how) });
           pm._itemMenuOpts = pmOpts;
           pm.onclick = (e) => itemMenu(e.currentTarget, pmOpts());
           // (a held Enter arms it once: its repeats don't say Really delete? yes)
