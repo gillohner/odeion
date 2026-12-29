@@ -609,6 +609,132 @@ function checkRowGaps(res, label) {
       check(state.errors.length === 0, '412px node Discover needcontact + failLine: zero page errors');
       await context.close();
     }
+
+    // Edit Home and Edit Discover keep keyboard focus across toggle, checkbox, Move up/down (including boundary arrows), Done, and PUT /me/prefs rollback
+    for (const cfg of [{ width: 360, mobile: true, label: '360px phone' }, { width: 1280, mobile: false, label: '1280px desktop' }]) {
+      const fixtures = buildNodeFixtures({ role: 'owner' });
+      let failPut = false;
+      let putCount = 0;
+      const { context, page, state } = await fx.create(browser, cfg.width, { mobile: cfg.mobile, tracks: [fx.track], fixtures });
+      await stubArt(context);
+      await context.route('**/v1/me/prefs', (r) => {
+        if (r.request().method() !== 'PUT') return r.fallback();
+        putCount++;
+        if (failPut) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'prefs save failed' }) });
+        const body = JSON.parse(r.request().postData() || '{}');
+        return r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            home_layout: { applies: 'yours', value: body.home_layout || { order: [], hidden: [] } },
+            discover_layout: { applies: 'yours', value: body.discover_layout || { order: [], hidden: [] } },
+            quality: {},
+          }),
+        });
+      });
+
+      const active = () => page.evaluate(() => {
+        const el = document.activeElement;
+        return el ? { tag: el.tagName, id: el.id, ds: { ...el.dataset }, disabled: !!el.disabled } : null;
+      });
+      const rowShowKey = (prefix, idx) => page.evaluate(({ prefix, idx }) => {
+        const rows = document.querySelectorAll('.homeedit .list-row');
+        const input = rows[idx]?.querySelector(`[data-${prefix}show]`);
+        return input ? input.dataset[`${prefix}show`] : null;
+      }, { prefix, idx });
+      const waitQuiet = async (fn) => {
+        const putP = page.waitForResponse((res) => res.url().endsWith('/v1/me/prefs') && res.request().method() === 'PUT', { timeout: 6000 });
+        await fn();
+        await putP;
+        await sleep(50);
+      };
+
+      // Home editor
+      await fx.go(page, '/');
+      await page.waitForSelector('#hedit', { timeout: 6000 });
+      await page.focus('#hedit');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('#h-edit', { timeout: 6000 });
+      let a = await active();
+      check(a && a.id === 'hedit', `${cfg.label} Edit Home: Enter on #hedit keeps focus on #hedit (${JSON.stringify(a)})`);
+
+      const homeKey1 = await rowShowKey('h', 1);
+      await page.focus(`[data-hshow="${homeKey1}"]`);
+      await waitQuiet(() => page.keyboard.press('Space'));
+      a = await active();
+      check(a && a.ds.hshow === homeKey1, `${cfg.label} Edit Home: Space on row checkbox keeps focus on ${homeKey1} (${JSON.stringify(a)})`);
+
+      // Move row 1 -> 0: up becomes disabled at 0 so focus moves to row 0's down button
+      await page.focus('#h-edit [data-hup="1"]');
+      await waitQuiet(() => page.keyboard.press('Enter'));
+      a = await active();
+      check(a && a.ds.hdown === '0' && !a.disabled && (await rowShowKey('h', 0)) === homeKey1, `${cfg.label} Edit Home: moving row 1 to top focuses enabled Move down at 0 (${JSON.stringify(a)})`);
+
+      // Move row 0 -> 1: down stays enabled at 1
+      await waitQuiet(() => page.keyboard.press('Enter'));
+      a = await active();
+      check(a && a.ds.hdown === '1' && !a.disabled && (await rowShowKey('h', 1)) === homeKey1, `${cfg.label} Edit Home: moving row 0 down keeps focus on Move down at 1 (${JSON.stringify(a)})`);
+
+      // Move second-to-last row to bottom: down becomes disabled so focus moves to Move up at last
+      const homeLen = await page.locator('#h-edit .list-row').count();
+      const homePenultKey = await rowShowKey('h', homeLen - 2);
+      await page.focus(`#h-edit [data-hdown="${homeLen - 2}"]`);
+      await waitQuiet(() => page.keyboard.press('Enter'));
+      a = await active();
+      check(a && a.ds.hup === String(homeLen - 1) && !a.disabled && (await rowShowKey('h', homeLen - 1)) === homePenultKey, `${cfg.label} Edit Home: moving row to bottom focuses enabled Move up at ${homeLen - 1} (${JSON.stringify(a)})`);
+
+      // Failed PUT /me/prefs rollback while focused on an editor control restores focus on the rolled-back row
+      failPut = true;
+      const beforeFailPuts = putCount;
+      const failResP = page.waitForResponse((res) => res.url().endsWith('/v1/me/prefs') && res.request().method() === 'PUT' && res.status() === 500, { timeout: 6000 });
+      await page.focus(`#h-edit [data-hup="${homeLen - 1}"]`);
+      await page.keyboard.press('Enter');
+      await failResP;
+      await page.waitForFunction(({ idx, want }) => {
+        const rows = document.querySelectorAll('#h-edit .list-row');
+        const input = rows[idx]?.querySelector('[data-hshow]');
+        return input && input.dataset.hshow === want;
+      }, { idx: homeLen - 1, want: homePenultKey }, { timeout: 6000 });
+      a = await active();
+      check(putCount === beforeFailPuts + 1 && a && a.ds.hup === String(homeLen - 1) && !a.disabled && (await rowShowKey('h', homeLen - 1)) === homePenultKey, `${cfg.label} Edit Home: failed PUT /me/prefs rollback reverts order and keeps focus on Move up at ${homeLen - 1} (${JSON.stringify(a)})`);
+      failPut = false;
+
+      await page.focus('#hdone');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => !document.querySelector('#h-edit'), null, { timeout: 6000 });
+      a = await active();
+      check(a && a.id === 'hedit', `${cfg.label} Edit Home: Done returns focus to #hedit (${JSON.stringify(a)})`);
+
+      // Discover editor (even while /discover/explore/* sections are still slow)
+      await context.route('**/discover/explore/*', async (r) => { await sleep(200); return r.fallback(); });
+      await fx.go(page, '/discover');
+      await page.waitForSelector('#dedit', { timeout: 6000 });
+      await page.focus('#dedit');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('#ex-edit', { timeout: 6000 });
+      a = await active();
+      check(a && a.id === 'dedit', `${cfg.label} Edit Discover: Enter on #dedit keeps focus on #dedit (${JSON.stringify(a)})`);
+
+      const discKey1 = await rowShowKey('d', 1);
+      await page.focus(`[data-dshow="${discKey1}"]`);
+      await waitQuiet(() => page.keyboard.press('Space'));
+      a = await active();
+      check(a && a.ds.dshow === discKey1, `${cfg.label} Edit Discover: Space on row checkbox keeps focus on ${discKey1} (${JSON.stringify(a)})`);
+
+      await page.focus('#ex-edit [data-dup="1"]');
+      await waitQuiet(() => page.keyboard.press('Enter'));
+      a = await active();
+      check(a && a.ds.ddown === '0' && !a.disabled && (await rowShowKey('d', 0)) === discKey1, `${cfg.label} Edit Discover: moving row 1 to top focuses enabled Move down at 0 (${JSON.stringify(a)})`);
+
+      await page.focus('#ddone');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => !document.querySelector('#ex-edit'), null, { timeout: 6000 });
+      a = await active();
+      check(a && a.id === 'dedit', `${cfg.label} Edit Discover: Done returns focus to #dedit (${JSON.stringify(a)})`);
+
+      check(state.errors.length === 0, `${cfg.label} Edit Home/Discover focus: zero page errors`);
+      await context.close();
+    }
   } finally {
     await browser.close();
   }
