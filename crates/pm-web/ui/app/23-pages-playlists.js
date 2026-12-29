@@ -603,14 +603,13 @@
                 const rt = $('#shunfollowRetry', ubox);
                 if (rt) rt.onclick = () => {
                   const had = document.activeElement === rt;
-                  return bindGoneBm(api('GET', '/bookmarks').catch((er) => ({ _err: er })).then((res) => {
-                    queueMicrotask(() => {
-                      if (!live() || !had || !lostFocus()) return;
+                  const act = watchAct(had, rt);
+                  return bindGoneBm(api('GET', '/bookmarks').catch((er) => ({ _err: er }))).then(() => {
+                    if (had && !act.acted() && live() && lostFocus()) {
                       const to = $('#shunfollowRetry', main) || $('#shunfollow', main) || $('[data-back]', main);
                       if (to) to.focus({ preventScroll: true });
-                    });
-                    return res;
-                  }));
+                    }
+                  }).finally(() => act.stop());
                 };
                 return;
               }
@@ -741,13 +740,14 @@
                 const rt = $('#shfollowRetry', main);
                 if (rt) rt.onclick = () => {
                   const had = document.activeElement === rt;
+                  const act = watchAct(had, rt);
                   return api('GET', '/bookmarks').catch((er) => ({ _err: er })).then((res) => {
                     drawFollowSlot(res);
-                    if (had && live() && lostFocus()) {
+                    if (had && !act.acted() && live() && lostFocus()) {
                       const to = $('#shfollowRetry', main) || $('#shfollow', main) || $('[data-back]', main);
                       if (to) to.focus({ preventScroll: true });
                     }
-                  });
+                  }).finally(() => act.stop());
                 };
               } else {
                 cur.remove();
@@ -795,6 +795,13 @@
                   if (p === doneWait) break;
                 }
               };
+              const restoreFocus = (hadBtn = false) => {
+                if (!live()) return;
+                if ((hadBtn || (was && active && !act.acted())) && lostFocus()) {
+                  const nt = $('#shtag', box);
+                  if (nt) nt.focus({ preventScroll: true });
+                }
+              };
               return openTagDialog({ uri: sp.summary.link }, sp.summary.name, {
                 onDone: (ch) => {
                   if (!ch || !live()) return;
@@ -804,14 +811,17 @@
                       const hadBtn = document.activeElement === $('#shtag', box);
                       shTags = res.tags || [];
                       drawShTags();
-                      if ((hadBtn || (was && active && !act.acted())) && lostFocus()) {
-                        const nt = $('#shtag', box);
-                        if (nt) nt.focus({ preventScroll: true });
-                      }
+                      restoreFocus(hadBtn);
+                    } else if (live() && readSeq === shTagsSeq) {
+                      restoreFocus();
                     }
-                  }).catch(() => {});
+                  }).catch(() => { restoreFocus(); });
                 },
-              }).finally(() => waitDone().finally(() => { active = false; act.stop(); }));
+              }).finally(() => waitDone().finally(() => {
+                if (!doneWait) restoreFocus();
+                active = false;
+                act.stop();
+              }));
             };
           };
           const initTagsSeq = shTagsSeq;
