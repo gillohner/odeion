@@ -64,7 +64,7 @@ function pageEvaluateWatch() {
   };
 }
 
-async function setupWakePage(browser, width, { mobile = false, initialTitle = 'Before Sleep', tracks = [fx.track] } = {}) {
+async function setupWakePage(browser, width, { mobile = false, initialTitle = 'Before Sleep', tracks = [fx.track], queueStatus = 200 } = {}) {
   const stateObj = {
     currentZones: [makeZone('living', 'Living Room', 'upnp:living', 'playing', makeSong(1, initialTitle))],
     outputs: [{ id: 'upnp:living', name: 'Living Room', kind: 'upnp', caps: { hw_volume: 'percent' } }],
@@ -73,7 +73,9 @@ async function setupWakePage(browser, width, { mobile = false, initialTitle = 'B
     ignorePings: false,
     holdNewWsSnapshot: false,
     failLibStatus: 0,
+    queueStatus,
     zonesFetches: 0,
+    queueFetches: 0,
     libFetches: 0,
     transportHits: [],
     lastWs: null,
@@ -85,14 +87,20 @@ async function setupWakePage(browser, width, { mobile = false, initialTitle = 'B
     tracks: stateObj.tracks,
     fixtures: {
       '/outputs': { body: stateObj.outputs },
-      '/zones/living/queue': { body: stateObj.currentZones[0].queue },
     },
   });
-  await context.route(/\/v1\/(?:zones(?:\/living\/transport)?|info|library\/tracks)(?:\?|$)/, async (r) => {
+  await context.route(/\/v1\/(?:zones(?:\/living\/(?:transport|queue))?|info|library\/tracks)(?:\?|$)/, async (r) => {
     const u = new URL(r.request().url());
     if (u.pathname === '/v1/zones') {
       stateObj.zonesFetches++;
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(stateObj.currentZones) });
+    }
+    if (u.pathname === '/v1/zones/living/queue') {
+      stateObj.queueFetches++;
+      if (stateObj.queueStatus !== 200) {
+        return r.fulfill({ status: stateObj.queueStatus, contentType: 'application/json', body: JSON.stringify({ error: 'Fixture endpoint unavailable' }) });
+      }
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(stateObj.currentZones[0].queue) });
     }
     if (u.pathname === '/v1/zones/living/transport' && r.request().method() === 'POST') {
       const b = JSON.parse(r.request().postData() || '{}');
@@ -201,6 +209,37 @@ async function setupWakePage(browser, width, { mobile = false, initialTitle = 'B
 
       await page.screenshot({ path: path.join(SHOTS, '01-phone-app-resumed.png') });
       await fx.cleanCopy(page);
+      await context.close();
+    }
+
+    // 1b) Missing /queue (404) must not trigger wake queue refetch + Now playing DOM rebuild
+    {
+      const { context, page, env } = await setupWakePage(browser, 390, { mobile: true, initialTitle: 'Queue 404 Focus', queueStatus: 404 });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await fx.go(page, '/');
+      await page.waitForFunction(() => document.querySelector('#np .np-title')?.textContent === 'Queue 404 Focus');
+      await until(() => env.queueFetches >= 1, 2000);
+      await sleep(150);
+
+      await page.click('#npart');
+      await page.waitForSelector('#nowplaying:not([hidden])');
+      await sleep(150);
+      await page.evaluate(() => {
+        const b = document.querySelector('#npclose');
+        if (b) { b.dataset.tapProbe = '1'; b.focus(); }
+      });
+      await sleep(150);
+      const zonesBefore = env.zonesFetches;
+      const queueBefore = env.queueFetches;
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+      await until(() => env.zonesFetches > zonesBefore, 2500);
+      await sleep(200);
+      const kept404 = await page.evaluate(() => {
+        const b = document.querySelector('#npclose');
+        return { sameNode: !!b && b.dataset.tapProbe === '1', focused: document.activeElement === b };
+      });
+      check(kept404.sameNode && kept404.focused && env.queueFetches === queueBefore,
+        `queue 404 focus [${ENGINE}]: unchanged wake skips 404 /queue retry and preserves #npclose (${JSON.stringify(kept404)}, q=${queueBefore}->${env.queueFetches})`);
       await context.close();
     }
 

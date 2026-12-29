@@ -404,11 +404,14 @@
     const curNp = cur && cur.now_playing;
     const prevNpId = prevNp && prevNp.item.id;
     const curNpId = curNp && curNp.item.id;
-    const npSig = (np) => (np && np.signal_path ? JSON.stringify(np.signal_path) : '');
+    const npMeta = (np) => (np ? JSON.stringify([np.stream_title, np.duration_ms, np.format, np.signal_path, np.item && np.item.title, np.item && np.item.artist, np.item && np.item.album]) : '');
     const queueChanged = isBrowser()
       ? zoneChanged
       : (zoneChanged || !prevActive || !cur || prevActive.queue_version !== cur.queue_version || prevActive.queue_index !== cur.queue_index || prevNpId !== curNpId);
-    if (zoneChanged || (!isBrowser() && ((prevActive && !cur) || (cur && (queueChanged || state.queueZone !== state.zone || state.queueError))))) {
+    const retryQueue = (state.queueZone !== state.zone || !!state.queueError)
+      && (!state.queueError || state.queueError.status !== 404)
+      && (state.view === 'queue' || overlay.hidden || overlay.dataset.sheet === 'queue');
+    if (zoneChanged || (!isBrowser() && ((prevActive && !cur) || (cur && (queueChanged || retryQueue))))) {
       refreshQueue(queueChanged || state.view === 'queue');
     } else if (isBrowser() && state.view === 'queue') {
       queueShown();
@@ -418,14 +421,11 @@
     const npChanged = zoneChanged || (!isBrowser() && ((overlay.dataset.npidle === '1') !== !curNp
       || ((prevActive || cur) && (!prevActive || !cur || prevActive.transport !== cur.transport || prevActive.error !== cur.error
         || prevNpId !== curNpId || Boolean(prevNp) !== Boolean(curNp)
-        || (prevNp && prevNp.stream_title) !== (curNp && curNp.stream_title)
-        || (prevNp && prevNp.duration_ms) !== (curNp && curNp.duration_ms)
-        || (prevNp && prevNp.item && prevNp.item.title) !== (curNp && curNp.item && curNp.item.title)
         || prevActive.name !== cur.name || prevActive.output !== cur.output
         || prevActive.queue_version !== cur.queue_version || prevActive.queue_index !== cur.queue_index
         || prevActive.repeat !== cur.repeat || prevActive.radio !== cur.radio
         || prevActive.shuffle !== cur.shuffle || prevActive.sync !== cur.sync
-        || npSig(prevNp) !== npSig(curNp)))));
+        || npMeta(prevNp) !== npMeta(curNp)))));
     if (!overlay.hidden && npChanged) {
       if ($('#npseek[data-dragging], #npvol[data-dragging]', overlay)) state.npNeedsRedraw = true;
       else renderNowPlaying();
