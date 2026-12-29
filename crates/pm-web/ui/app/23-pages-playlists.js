@@ -329,16 +329,17 @@
           const [backView, backName] = homeFallback();
           const inPage = () => main.contains(document.activeElement) && document.activeElement !== main;
           const had = inPage(); const act = watchAct(had);
-          let pg; try { pg = await api('GET', `/profiles/${pid}`); } catch (e) { act.stop(); if (!live()) return; const still = inPage(); state.drawnPage = null; if (state.placeHold) state.placeHold(); main.innerHTML = backBtn(backView, backName) + failedHtml(e); if ((still || (had && !act.acted())) && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); } break; }
-          act.stop();
-          if (!live()) return;
           // Their homeserver may not answer: said as such, with Try again, not as "no shared collections"
           const readShared = async () => {
             let err = null; let partial = false;
             const list = await api('GET', `/shared/${pid}/playlists`, undefined, { onHeaders: (h) => { partial = h.get('x-partial') === '1'; } }).catch((e) => { err = e.message; return []; });
             return { list, err, partial };
           };
-          const sh = await readShared();
+          const shP = readShared();
+          let pg; try { pg = await api('GET', `/profiles/${pid}`); } catch (e) { act.stop(); if (!live()) return; const still = inPage(); state.drawnPage = null; if (state.placeHold) state.placeHold(); main.innerHTML = backBtn(backView, backName) + failedHtml(e); if ((still || (had && !act.acted())) && lostFocus()) { const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main); if (to) to.focus({ preventScroll: true }); } break; }
+          act.stop();
+          if (!live()) return;
+          const sh = await shP;
           if (!live()) return;
           let curPg = pg;
           state.itemTitle = pg.name;

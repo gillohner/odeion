@@ -18,6 +18,9 @@ Newest first. Dates are when the change landed on `main`.
 - **On a phone (and narrow windows) with *Now playing* open, notifications (*Added to queue*, *Added to Bookmarks*, and errors) now appear above the song title over the cover instead of covering *Up next*, *Lyrics*, *More*, or the volume slider.** Tests: `tools/ui-toasts.js`, `tools/ui-np-one-transport.js`.
 - **When you reopen a newly resolved link whose *Also on* list was empty, Odeion asks Pinakes again shortly instead of waiting an hour,** so delayed matches on other services appear soon while links that stay without matches settle without repeated requests. Test: `crates/pm-api/src/pinakes_reader.rs`.
 - **Returning to Odeion or unlocking your phone now refreshes the active zone and keeps live updates running even when the browser or WebView does not emit a visibility event.** Test: `tools/ui-wake-sync.js`.
+- **Shared collections on tag pages and Home Discover now show their creator’s name** instead of leaving the creator blank when Pubky knows who shared them. Test: `crates/pm-api/src/home.rs`.
+- **Opening a person’s page loads their shared collections alongside their profile** instead of waiting for the profile answer first. Test: `tools/ui-person-shared-focus.js`.
+- **Writing fixed tags into your library files restores keyboard focus once the list updates**—onto the write button when more files remain or onto *Check my files* once finished—while ignoring duplicate *Enter* presses across background scan updates. Test: `tools/ui-library-add-steady.js`.
 
 ### 2026-12-28
 
