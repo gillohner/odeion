@@ -146,7 +146,8 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -
             Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         };
         let col = l.playlists.get(&post_id);
-        let known_collection = col.is_some() || l.bookmarks.contains_key(&url);
+        let known_collection =
+            col.is_some() || l.bookmarks.keys().any(|k| data::bookmark_key(k).as_ref() == url);
         if !known_collection {
             return err(
                 StatusCode::CONFLICT,

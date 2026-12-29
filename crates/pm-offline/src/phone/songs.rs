@@ -13,7 +13,6 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -186,7 +185,7 @@ impl Songs {
             let Some(raw) = s.canonical.as_deref() else {
                 continue;
             };
-            let key = canonical_key(raw);
+            let key = super::data::bookmark_key(raw);
             if keys.contains(key.as_ref()) {
                 out.entry(key.into_owned()).or_insert_with(|| s.clone());
             } else if keys.contains(raw) {
@@ -748,27 +747,22 @@ pub(crate) async fn cover(State(p): State<Arc<Phone>>, Path(id): Path<i64>, head
     }
 }
 
-/// Normalize MusicBrainz and ISRC URLs to their canonical `MusicUri::to_url()` form so stored
-/// bookmark keys (which may keep `http://`, `www.`, or hyphenated ISRCs) match `Song::canonical`.
-fn canonical_key(raw: &str) -> Cow<'_, str> {
-    match pm_model::MusicUri::parse(raw) {
-        Ok(uri) => Cow::Owned(uri.to_url()),
-        Err(_) => Cow::Borrowed(raw),
-    }
-}
-
-/// The ids of the songs whose canonical URL is bookmarked.
-fn favourite_ids(songs: &[Song], bookmarks: &std::collections::BTreeMap<String, i64>) -> Vec<i64> {
+/// The ids of the songs whose canonical URL matches a bookmarked URI (normalized via
+/// `data::bookmark_key`).
+pub(crate) fn favourite_ids(songs: &[Song], bookmarks: &std::collections::BTreeMap<String, i64>) -> Vec<i64> {
     if bookmarks.is_empty() {
         return Vec::new();
     }
-    let keys: HashSet<String> = bookmarks.keys().map(|k| canonical_key(k).into_owned()).collect();
+    let keys: HashSet<String> = bookmarks
+        .keys()
+        .map(|k| super::data::bookmark_key(k).into_owned())
+        .collect();
     songs
         .iter()
         .filter(|s| {
-            s.canonical
-                .as_deref()
-                .is_some_and(|c| keys.contains(canonical_key(c).as_ref()) || bookmarks.contains_key(c))
+            s.canonical.as_deref().is_some_and(|c| {
+                keys.contains(super::data::bookmark_key(c).as_ref()) || bookmarks.contains_key(c)
+            })
         })
         .map(|s| s.id)
         .collect()
