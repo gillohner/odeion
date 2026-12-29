@@ -187,7 +187,8 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       const r2 = await open(browser, w, { nativePlayer: true, len: 60000 });
       await r2.page.evaluate((q) => window.pmPlayer.play(q), queue(1)); await sleep(500); await detailsOutput(r2.page);
       const own = await r2.page.evaluate(() => { const o = document.querySelector('#nowplaying'); return { pill: (o.querySelector('#npquality') || {}).textContent, details: (o.querySelector('[data-npfrom]') || {}).textContent }; });
-      check(/ · local file$/.test(own.pill || '') && own.details === 'Your library', `${at}: a library song says so (${JSON.stringify(own)})`);
+      // (the app's player streams a library song from the node: "your library", before "local file")
+      check(/ · your library$/.test(own.pill || '') && own.details === 'Your library', `${at}: a library song says so (${JSON.stringify(own)})`);
       await r2.context.close();
     }
     {

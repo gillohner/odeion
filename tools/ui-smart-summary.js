@@ -330,6 +330,29 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
       check(!state.errors.length, `360-phone smart-edit preview retry: no page error (${state.errors.join(' | ') || 'none'})`);
       await context.close();
     }
+    // ---- A song that can't play here has no "From …" badge --------------------------------------
+    // (before: "From Spotify" on its cover, from its Spotify address, beside "Not on your connected services")
+    {
+      const MIXED = { id: 's5', name: 'Mixed sources', rules: [], matches: 'all', reach: 'following', tags: ['chill'] };
+      const items = [
+        { uri: 'https://open.spotify.com/track/playsx', title: 'Plays here', artist: 'Sefa', image: '/v1/library/albums/7/art', plays_from: { service: 'spotify', label: 'Spotify' }, stream_uri: 'spotify:track:playsx' },
+        { uri: 'https://open.spotify.com/track/nowhere', title: 'Nowhere here', artist: 'Sefa', image: '/v1/library/albums/7/art', plays_from: null, reason: 'Not on your connected services' },
+      ];
+      const fixtures = { ...FIXTURES, '/smart': { body: [MIXED] }, '/smart/s5': { body: MIXED }, '/smart/s5/tracks': { body: { playlist: MIXED, tracks: [], items, matched: 2 } } };
+      for (const [width, phone] of [[1280, false], [768, false], [360, true]]) {
+        const at = `${width}px`;
+        const { context, page, state } = await fx.create(browser, width, { mobile: phone, tracks: [fx.track], fixtures });
+        await fx.go(page, '/smart/s5');
+        await page.waitForSelector('[data-srow="1"]', { timeout: 8000 }).catch(() => {});
+        const rows = await page.evaluate(() => [...document.querySelectorAll('[data-srow]')].map((r) => ({ name: (r.querySelector('.name') || {}).textContent, badge: [...r.querySelectorAll('.src-badge')].map((b) => b.title), sub: (r.querySelector('.sub:last-child') || {}).textContent })));
+        const plays = rows.find((r) => /Plays here/.test(r.name || '')); const none = rows.find((r) => /Nowhere here/.test(r.name || ''));
+        check(!!plays && plays.badge.includes('From Spotify'), `${at} smart collection: a song that plays from Spotify says so on its cover (${JSON.stringify(plays)})`);
+        check(!!none && none.badge.length === 0 && rows.some((r) => /Not on your connected services/.test(JSON.stringify(r))), `${at} smart collection: a song that can't play here has no "From …" badge (${JSON.stringify(none)})`);
+        await page.screenshot({ path: path.join(SHOTS, `smart-unavailable-badge-${width}.png`) });
+        check(!state.errors.length, `${at} smart unavailable badge: no page error (${state.errors.join(' | ') || 'none'})`);
+        await context.close();
+      }
+    }
   } finally { await browser.close(); }
   console.log(failed ? `${failed} FAIL` : 'all ok');
   process.exit(failed ? 1 : 0);

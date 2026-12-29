@@ -4,6 +4,12 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **A song in a smart collection that can't play here no longer shows a service badge on its cover.** Before, it said "From Spotify" next to "Not on your connected services". Test: `tools/ui-smart-summary.js`.
+- **An address on a machine with a bare name, like `http://tidal/song.mp3`, is no longer taken for that service or for your library,** on the cover badge or in the player's colour. Names of self-hosted servers such as Jellyfin still count. Test: `tools/ui-untitled-service.js`.
+- **A song from your library played in the app's own player says "your library" in its quality line,** not "local file", as it streams from the node. Tests: `tools/ui-native-player.js`, `tools/ui-nowplaying-phone.js`.
+
 ### 2026-12-28
 
 - **Homeserver listings and external service lookups cap each answer's size,** so an oversized answer stops cleanly instead of filling memory. Tests: `crates/pm-pubky/tests/list_bounds.rs`, `crates/pm-pubky/src/pinakes.rs`, `crates/pm-pubky/src/nexus.rs`, `crates/pm-sources/src/qobuz/mod.rs`, `crates/pm-sources/src/tidal/catalog.rs`, `crates/pm-sources/src/lrclib.rs`, `crates/pm-library/src/musicbrainz.rs`, `crates/pm-library/src/identify.rs`.
