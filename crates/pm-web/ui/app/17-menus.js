@@ -679,7 +679,8 @@
   // Where a row, tile or queue item plays from: what it says itself (a service, a source, a site, a
   // "plays from" answer), else its library id, else the service in its id or uri.
   const coverSvc = (x) => {
-    if (!x) return null;
+    // (a song that can't play here plays from nowhere: no "From Spotify" beside "Not on your connected services")
+    if (!x || x.unavailable) return null;
     const said = x.service || x.site || (typeof x.source === 'string' ? x.source : null) || x._svc || (x.plays && x.plays.service);
     const k = said && knownSvc(srcSvc(said)); if (k) return k;
     if (x.track_id != null) return 'library';
@@ -689,7 +690,7 @@
     // 'tidal:…' or an id 'tidal-41' (as svcOfItem), not a host 'spotify-1.com/x' or a server's
     // name and port 'spotify:8080/x'
     m = /^([a-z]+)(?::(?!\d+\/)|-[^./:]+$)/.exec(u); if (m && !/^https?$/.test(m[1])) return knownSvc(m[1]);
-    if (/^https?:/.test(u)) { try { return knownSvc(srcSvc(new URL(u).host)); } catch { return null; } } // (with its port: http://spotify:8080/x is that server)
+    if (/^https?:/.test(u)) return knownSvc(urlSvc(u)); // (with its port: http://spotify:8080/x is that server)
     return null;
   };
   // Now playing: the node's own word on the service once it carries it (#94), else the item.

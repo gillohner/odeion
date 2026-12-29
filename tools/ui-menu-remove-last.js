@@ -86,14 +86,40 @@ async function runCollectionDialogRetry(browser) {
   });
   try {
     let pub = false;
+    let visSynced = true;
+    let phoneModeOn = false;
+    let infoSyncErr = null;
+    let infoReads = 0;
     let visStatus = 500;
     let delStatus = 500;
     let visGate = null;
     let delGate = null;
     let visSeen = null;
     let delSeen = null;
+    let getPlGate = null;
+    let getPlSeen = null;
+    let putTagGate = null;
+    let putTagSeen = null;
+    let postTags = [];
     let sock = null;
     await context.routeWebSocket(/\/v1\/events/, (ws) => { sock = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] })); });
+    await context.route('**/v1/me', (r) => r.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ role: 'owner', key: KEY, ...(phoneModeOn ? { pubky: KEY } : {}), zones: null }),
+    }));
+    await context.route('**/v1/info', (r) => {
+      infoReads++;
+      return r.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          name: 'Fixture node',
+          ...(phoneModeOn ? { mode: 'phone', capabilities: ['search', 'items', 'sources', 'library', 'collections', 'tags', 'bookmarks'], ...(infoSyncErr ? { sync_error: infoSyncErr } : {}) } : { offline: false }),
+          library: { tracks: 1, albums: 1, artists: 1, files: 1, missing_files: 0 },
+        }),
+      });
+    });
     await context.route('**/v1/playlists/c1', async (r) => {
       if (r.request().method() === 'DELETE') {
         if (delSeen) delSeen();
@@ -101,10 +127,12 @@ async function runCollectionDialogRetry(browser) {
         if (delStatus >= 400) return r.fulfill({ status: delStatus, contentType: 'application/json', body: JSON.stringify({ error: 'homeserver offline' }) });
         return r.fulfill({ status: 204, body: '' });
       }
+      if (getPlSeen) getPlSeen();
+      if (getPlGate) await getPlGate;
       return r.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ ...fx.detail, summary: { ...fx.summary, visibility: pub ? 'public' : 'private', synced: true } }),
+        body: JSON.stringify({ ...fx.detail, summary: { ...fx.summary, visibility: pub ? 'public' : 'private', synced: visSynced } }),
       });
     });
     await context.route('**/v1/playlists/c1/visibility', async (r) => {
@@ -116,10 +144,19 @@ async function runCollectionDialogRetry(browser) {
       return r.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ ...fx.detail, summary: { ...fx.summary, visibility: pub ? 'public' : 'private', synced: true } }),
+        body: JSON.stringify({ ...fx.detail, summary: { ...fx.summary, visibility: pub ? 'public' : 'private', synced: visSynced } }),
       });
     });
-    await context.route('**/v1/tags**', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: `pubky://${KEY}/pub/social/v1/posts/c1`, tags: [] }) }));
+    await context.route('**/v1/tags**', async (r) => {
+      if (r.request().method() === 'PUT') {
+        if (putTagSeen) putTagSeen();
+        if (putTagGate) await putTagGate;
+        const b = JSON.parse(r.request().postData() || '{}');
+        if (b.label && !postTags.some((t) => t.label === b.label)) postTags.push({ label: b.label, mine: true, count: 1 });
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: `pubky://${KEY}/pub/social/v1/posts/c1`, label: b.label }) });
+      }
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: `pubky://${KEY}/pub/social/v1/posts/c1`, tags: postTags }) });
+    });
 
     // 1. #plshare (Share): dialog stays open & busy during PUT /visibility and on error, then 1-tap retry marks Public
     await fx.go(page, '/playlist/c1');
@@ -206,7 +243,165 @@ async function runCollectionDialogRetry(browser) {
     await page.waitForSelector('dialog.tagdialog #tdinput', { timeout: 5000 });
     check(true, '360 #pltag: 1-tap retry opens Tag dialog');
     await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && document.querySelector('#plshare')?.getAttribute('aria-pressed') === 'true');
+
+    // 1b. #pltag synced: true via keyboard restores focus to #pltag when closing Tag dialog after render
+    await makePrivate();
+    await page.focus('#pltag');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('dialog[open] button.primary');
+    await page.click('dialog[open] button.primary');
+    await page.waitForSelector('dialog.tagdialog #tdinput', { timeout: 5000 });
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && document.querySelector('#plshare')?.getAttribute('aria-pressed') === 'true');
+    const tagSyncedFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+    check(tagSyncedFocus === 'pltag', `360 #pltag: Escape from Tag dialog redraws Public and restores focus to #pltag (${tagSyncedFocus})`);
+
+    // 1b2. #pltag on already-public collection: closing Tag dialog while PUT /tags is still in flight
+    // renders the new tag later without stealing focus back from the user's later click elsewhere
+    await page.focus('#pltag');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('dialog.tagdialog #tdinput', { timeout: 5000 });
+    let relPutTag; putTagGate = new Promise((res) => { relPutTag = res; });
+    const waitPutTag = new Promise((res) => { putTagSeen = res; });
+    await page.fill('dialog.tagdialog #tdinput', 'ambient');
+    await page.click('dialog.tagdialog #tdadd');
+    await Promise.race([waitPutTag, sleep(5000).then(() => { throw new Error('PUT /tags not sent'); })]);
+    await page.keyboard.press('Escape');
     await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+    await page.evaluate(() => {
+      document.activeElement?.blur();
+      document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    });
+    relPutTag(); putTagGate = null; putTagSeen = null;
+    await page.waitForSelector('[data-pltag-open="ambient"]', { timeout: 5000 });
+    const postTagFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+    check(postTagFocus !== 'pltag', `360 #pltag: post-close PUT /tags completion draws tag chip without stealing focus back to #pltag (${postTagFocus})`);
+    postTags = [];
+
+    // 1b3. Holding post-Tag-dialog render(): #pltag stays busy/disabled and neither #pltag nor #plshare opens a stale Share prompt
+    await makePrivate();
+    await page.click('#pltag');
+    await page.waitForSelector('dialog[open] button.primary');
+    await page.click('dialog[open] button.primary');
+    await page.waitForSelector('dialog.tagdialog #tdinput', { timeout: 5000 });
+    let relPl; getPlGate = new Promise((res) => { relPl = res; });
+    const waitPlRead = new Promise((res) => { getPlSeen = res; });
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+    await Promise.race([waitPlRead, sleep(5000).then(() => { throw new Error('GET /playlists/c1 not sent'); })]);
+    const busyTagMid = await page.evaluate(() => {
+      const tb = document.querySelector('#pltag');
+      return { busy: tb?.getAttribute('aria-busy'), dis: tb?.getAttribute('aria-disabled') };
+    });
+    await page.click('#pltag', { force: true });
+    await page.click('#plshare', { force: true });
+    const midDialogs = await page.evaluate(() => document.querySelectorAll('dialog[open]').length);
+    check(busyTagMid.busy === 'true' && busyTagMid.dis === 'true' && midDialogs === 0, `360 #pltag: while post-dialog render waits, #pltag stays busy/disabled and neither #pltag nor #plshare opens Share (${JSON.stringify({ busyTagMid, midDialogs })})`);
+    relPl(); getPlGate = null; getPlSeen = null;
+    await page.waitForFunction(() => document.querySelector('#plshare')?.getAttribute('aria-pressed') === 'true');
+
+    // 1b4. Dismissing Share dialog early still holds vis lock during applyVis's post-PUT GET /playlists redraw
+    await makePrivate();
+    const visWaitHold = new Promise((res) => { visSeen = res; });
+    visGate = new Promise((res) => { relVis = res; });
+    let relPostVisPl; getPlGate = new Promise((res) => { relPostVisPl = res; });
+    const waitPostVisPl = new Promise((res) => { getPlSeen = res; });
+    await page.click('#plshare');
+    await page.waitForSelector('dialog[open] button.primary');
+    await page.click('dialog[open] button.primary');
+    await Promise.race([visWaitHold, sleep(5000).then(() => { throw new Error('PUT /visibility not sent'); })]);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && !history.state?.transient);
+    relVis(); visGate = null;
+    await Promise.race([waitPostVisPl, sleep(5000).then(() => { throw new Error('post-PUT GET /playlists/c1 not sent'); })]);
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+    await page.click('#plshare');
+    const heldDuringApplyVis = await page.waitForFunction(() => (document.querySelector('dialog[open]') ? 'dialog' : /Still updating sharing/.test(document.querySelector('#toast')?.textContent || '') ? 'said' : null), null, { timeout: 5000 }).then((h) => h.jsonValue(), () => 'none');
+    check(heldDuringApplyVis === 'said', `360 #plshare: closed-dialog applyVis keeps vis lock during redraw (${heldDuringApplyVis})`);
+    relPostVisPl(); getPlGate = null; getPlSeen = null;
+    await page.waitForFunction(() => document.querySelector('#plshare')?.getAttribute('aria-pressed') === 'true');
+
+    // 1c. #pltag in phoneMode when synced=false goes through applyVis: re-reads /info, updates #plsyncnote, and restores focus to #pltag
+    await makePrivate();
+    phoneModeOn = true; visSynced = true; infoSyncErr = null;
+    await fx.go(page, '/playlist/c1');
+    await page.waitForSelector('#pltag');
+    visSynced = false; infoSyncErr = 'Sync timed out';
+    const infoBefore = infoReads;
+    await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+    await page.focus('#pltag');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('dialog[open] button.primary');
+    await page.click('dialog[open] button.primary');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && document.querySelector('#plshare')?.getAttribute('aria-pressed') === 'true');
+    const unsyncState = await page.evaluate((delta) => ({
+      infoDelta: delta,
+      syncNote: (document.querySelector('#plsyncnote')?.textContent || '').trim(),
+      toastText: (document.querySelector('#toast')?.textContent || '').trim(),
+      focusedId: document.activeElement?.id || document.activeElement?.tagName,
+    }), infoReads - infoBefore);
+    check(unsyncState.infoDelta >= 1 && /Sync timed out/.test(unsyncState.syncNote), `360 #pltag phoneMode !synced: refreshes GET /info and updates #plsyncnote (${JSON.stringify(unsyncState)})`);
+    check(/Sharing on Pubky\. You can tag it once synced\./.test(unsyncState.toastText), `360 #pltag phoneMode !synced: toast explains sync pending (${unsyncState.toastText})`);
+    check(unsyncState.focusedId === 'pltag', `360 #pltag phoneMode !synced: restores keyboard focus to #pltag (${unsyncState.focusedId})`);
+    phoneModeOn = false; visSynced = true; infoSyncErr = null;
+    await fx.go(page, '/playlist/c1');
+    await page.waitForSelector('#plshare');
+
+    // 1d. #plshare dialog closed mid-flight: watchAct stays active until PUT /visibility finishes so clicking elsewhere isn't stolen back
+    await makePrivate();
+    const visWaitAct = new Promise((res) => { visSeen = res; });
+    visGate = new Promise((res) => { relVis = res; });
+    await page.focus('#plshare');
+    await page.keyboard.press('Enter');
+    await page.waitForSelector('dialog[open] button.primary');
+    await page.click('dialog[open] button.primary');
+    await Promise.race([visWaitAct, sleep(5000).then(() => { throw new Error('PUT /visibility not sent'); })]);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && !history.state?.transient);
+    await page.mouse.click(2, 2);
+    relVis(); visGate = null;
+    await page.waitForFunction(() => document.querySelector('#plshare')?.getAttribute('aria-pressed') === 'true');
+    const keptOtherFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+    check(keptOtherFocus !== 'plshare', `360 #plshare: closed dialog still watches activity while PUT runs so focus isn’t stolen back to #plshare (${keptOtherFocus})`);
+
+    // 1e. Leave collection and reopen it while PUT /visibility is in flight: still redraws to Public once PUT answers
+    await makePrivate();
+    const visWaitReopen = new Promise((res) => { visSeen = res; });
+    visGate = new Promise((res) => { relVis = res; });
+    await page.click('#plshare');
+    await page.waitForSelector('dialog[open] button.primary');
+    await page.click('dialog[open] button.primary');
+    await Promise.race([visWaitReopen, sleep(5000).then(() => { throw new Error('PUT /visibility not sent'); })]);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && !history.state?.transient);
+    await page.click('[data-back]');
+    await page.waitForSelector('[data-pl="c1"]');
+    await page.click('[data-pl="c1"]');
+    await page.waitForSelector('#plshare');
+    relVis(); visGate = null;
+    const redrawnOnReopen = await page.waitForFunction(() => document.querySelector('#plshare')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 }).then(() => true, () => false);
+    check(redrawnOnReopen, '360 #plshare: leaving and reopening the collection mid-PUT still updates it to Public');
+
+    // 1f. Copy Pubky link in #plshare menu when clipboard is refused shows error toast without leaking pubky:// link
+    if ((await page.getAttribute('#plshare', 'aria-pressed')) !== 'true') {
+      await page.click('#plshare');
+      await page.click('dialog[open] button.primary');
+      await page.waitForFunction(() => document.querySelector('#plshare')?.getAttribute('aria-pressed') === 'true');
+    }
+    await page.evaluate(() => {
+      document.querySelector('#toast').textContent = '';
+      Object.defineProperty(navigator, 'clipboard', { value: { writeText: () => Promise.reject(new Error('denied')) }, configurable: true });
+      document.execCommand = () => false;
+    });
+    await page.click('#plshare');
+    await page.locator(`${OPEN} .pop-item`, { hasText: 'Copy Pubky link' }).click();
+    const copyFail = await page.waitForFunction(() => {
+      const el = document.querySelector('#toast');
+      const t = (el?.textContent || '').trim();
+      return t ? { text: t, err: el.classList.contains('error') } : null;
+    }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
+    check(copyFail && copyFail.err && copyFail.text === 'Couldn’t copy to clipboard' && !/pubky:\/\//.test(copyFail.text), `360 Copy Pubky link: refused clipboard shows error toast without leaking URI (${JSON.stringify(copyFail)})`);
 
     // 2. ⋯ › Delete collection…: Delete dialog stays open & busy while DELETE runs and on error, then succeeds in 1 tap
     // Its dialog closed while the DELETE is out: chosen again it says so and opens no second dialog
@@ -260,7 +455,7 @@ async function runCollectionDialogRetry(browser) {
     for (const w of [360, 412, 1280]) {
       try { await run(browser, w); } catch (e) { failed++; console.log(`FAIL ${w}: ${e.message.split('\n')[0]}`); }
     }
-    try { await runCollectionDialogRetry(browser); } catch (e) { failed++; console.log(`FAIL retry: ${e.message.split('\n')[0]}`); }
+    try { await runCollectionDialogRetry(browser); } catch (e) { failed++; console.log(`FAIL retry: ${e.message}`, e.stack || ''); }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);

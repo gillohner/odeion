@@ -231,8 +231,10 @@ const fixtures = {
       // lookalike host (spotify-1.com/track/a: before, Spotify's green) or a server's name and port
       // (spotify:8080/track/x: before, Spotify's green, badge and name; http://spotify:8080/track/y too)
       const hostOf = (u) => { try { return new URL(u).host || u; } catch { return u; } };
-      // The bar's cover badge follows the same rule: Spotify's on open.spotify.com, none on a lookalike
-      for (const [uri, want, badge] of [['https://open.spotify.com/track/abc', 'spotify', 'From Spotify'], ['https://spotify-1.com/track/a', null, null], ['https://spotify.xyz/track/b', null, null], ['spotify-1.com/track/a', null, null], ['spotify:8080/track/x', null, null], ['http://spotify:8080/track/y', null, null], ['http://spotify./track/z', null, null], ['https://www.tidal/track/z', null, null], ['tidal-41', 'tidal', 'From TIDAL']]) {
+      // The bar's cover badge follows the same rule: Spotify's on open.spotify.com, none on a lookalike.
+      // A bare host name is a machine on the network: http://tidal/x.mp3 isn't TIDAL, http://library/x.mp3
+      // isn't your library (before: "From TIDAL", "From your library")
+      for (const [uri, want, badge] of [['https://open.spotify.com/track/abc', 'spotify', 'From Spotify'], ['https://spotify-1.com/track/a', null, null], ['https://spotify.xyz/track/b', null, null], ['spotify-1.com/track/a', null, null], ['spotify:8080/track/x', null, null], ['http://spotify:8080/track/y', null, null], ['http://spotify./track/z', null, null], ['https://www.tidal/track/z', null, null], ['http://tidal/x.mp3', null, null], ['http://library/x.mp3', null, null], ['tidal-41', 'tidal', 'From TIDAL']]) {
         const it = song(uri); const Zc = { ...Z, now_playing: { item: it, index: 0, position_ms: 30000, duration_ms: 60000 }, queue: [it] };
         const { page, context, state } = await fx.create(browser, w, { fixtures: { ...fixtures, '/zones': { body: [Zc] }, '/zones/z1': { body: Zc } }, ...(w < 600 ? { mobile: true } : {}) });
         await context.addInitScript(() => localStorage.setItem('pm.zone', 'z1'));

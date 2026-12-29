@@ -107,7 +107,9 @@
       }
       return ok;
     }
+    // (o.leftOut: what the caller left out before, said in the same toast as what was added)
     const leftParts = [
+      ...(o.leftOut ? [o.leftOut] : []),
       ...(spOnly ? [`${countOf(spOnly, 'songs')} only on Spotify`] : []),
       ...(skipped ? [`${countOf(skipped, 'songs')} that can’t join this queue`] : []),
     ];
@@ -162,7 +164,7 @@
     if (ok && leftMsg && (add || !overtaken(o.ask))) toast(add ? `${addedCount === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(addedCount, 'songs')} added`} (${leftMsg})` : leftMsg);
     return ok;
   };
-  const copyLink = async (path) => { const u = location.origin + path; toast(await copyText(u) ? 'Link copied' : u); };
+  const copyLink = (path) => copyWithToast(location.origin + path);
   // Your collections, read when none are known yet (`again`: read even so); a read that fails keeps
   // the list as it was and is remembered (state.playlistsFailed), so the picker can tell it apart
   // from having none
@@ -478,8 +480,11 @@
     const colCheck = song ? colCheckOf(song) : (col.trackIds.length === 1 ? { has_track_id: col.trackIds[0] } : col.uris.length === 1 ? { has_uri: col.uris[0] } : null);
     const sourcesList = menuSourcesOf(song || (o.sources ? { ...o, sources: o.sources } : null));
     showMenu(anchorEl, [{ title: songTitle(o) },
-      { label: 'Play next', icon: 'playnext', run: () => (o.playNone ? o.playNone('next', liveBtn()) : playSongs(o.songs || [], 0, 'next', o.plays_from, liveBtn(), o.fallback)) },
-      { label: 'Add to queue', icon: 'plus', run: () => (o.playNone ? o.playNone('end', liveBtn()) : playSongs(o.songs || [], 0, 'end', o.plays_from, liveBtn(), o.fallback)) },
+      // (a collection with nothing that plays: nothing to queue, as its Play can't be pressed)
+      ...(o.noPlay ? [] : [
+        { label: 'Play next', icon: 'playnext', run: () => (o.playNone ? o.playNone('next', liveBtn()) : playSongs(o.songs || [], 0, 'next', o.plays_from, liveBtn(), o.fallback)) },
+        { label: 'Add to queue', icon: 'plus', run: () => (o.playNone ? o.playNone('end', liveBtn()) : playSongs(o.songs || [], 0, 'end', o.plays_from, liveBtn(), o.fallback)) },
+      ]),
       ...(offers('collections') && col.added > 0 ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepItemFocus(() => {
         if (song && song.track_id != null) return pickTrackCollection(song.track_id, song.title || o.title, { skipRead: true, uri: song.page || song.uri });
         return playlistPicker(addTo, o.title || 'New collection', async (name) => { try { await createCollectionWith(name, col); } catch (e) { toast(e.message, 'error'); } }, colCheck ? { check: colCheck } : {});
@@ -965,7 +970,7 @@
       e.stopPropagation(); const k = Number(b.dataset.cmore); const t = all[k]; const web = webUrl(t.page);
       const row = b.closest('.srow'); const title = (row && $('.name', row)?.textContent) || t.title;
       showMenu(b, [{ title }, ...(web ? [{ label: 'Open', icon: 'external', run: () => window.open(web, '_blank', 'noopener') }] : []),
-        { label: 'Copy link', icon: 'copy', run: async () => { toast(await copyText(t.page) ? 'Link copied' : t.page); } },
+        { label: 'Copy link', icon: 'copy', run: () => copyWithToast(t.page) },
         ...(ctx.rowExtra ? ctx.rowExtra(k, b.closest('.srow')) : [])]);
     });
     // A song's copies: the default first; picking one plays that copy from this row on (the default stays)

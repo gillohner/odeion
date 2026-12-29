@@ -91,6 +91,22 @@
     row.focus({ preventScroll: true });
     if (mark && document.activeElement !== row) { row.removeEventListener('blur', unmark); unmark(); }
   };
+  // A Discover answer's items as drawn, for homeBody and bindHome alike (a tile's or a row's number is its place in its
+  // own group). A whole page of several kinds (full) has one group per kind, in this order, a shared collection's post
+  // with the other collections; a Home row keeps one grid and one list.
+  const KIND_ORDER = ['Songs', 'Albums', 'Artists', 'Podcasts', 'Collections', 'People', 'Concerts', 'Links'];
+  const TILE_NAMES = { album: 'Albums', artist: 'Artists', podcast: 'Podcasts', playlist: 'Collections', Collection: 'Collections' };
+  const homeParts = (sec, full) => {
+    const items = sec.items || [];
+    const tiles = items.filter((it) => TILE_KINDS.includes(it.kind)).slice(0, full ? 60 : 12);
+    const events = items.filter((it) => it.kind === 'concert' || it.kind === 'other').slice(0, full ? 60 : 6);
+    const by = (list, nameOf) => (full ? KIND_ORDER.map((n) => [n, list.filter((it) => nameOf(it) === n)]).filter(([, l]) => l.length) : list.length ? [['', list]] : []);
+    return {
+      songs: items.filter((it) => it.kind === 'track'),
+      tileGroups: by(tiles, (it) => TILE_NAMES[it.kind]),
+      eventGroups: by(events, (it) => (sharedOf(it) ? 'Collections' : it.kind === 'concert' ? 'Concerts' : 'Links')),
+    };
+  };
   const homeBody = (sec, name, full) => {
     // (the reason is the Pinakes client's own words, a request URL or an HTTP body, the same on
     // every row when Pubky is down: it is the line's tooltip, so each row is one line with Try again;
@@ -106,9 +122,7 @@
     const cols = sec.collections || [];
     const people = sec.people || [];
     if (!sec.items.length && !cols.length && !people.length) return `<p class="muted small">${esc(sec.note || 'Nothing yet.')}</p>${partialLine(sec)}`;
-    const songs = sec.items.filter((it) => it.kind === 'track');
-    const tiles = sec.items.filter((it) => TILE_KINDS.includes(it.kind));
-    const events = sec.items.filter((it) => it.kind === 'concert' || it.kind === 'other');
+    const { songs, tileGroups, eventGroups } = homeParts(sec, full);
     const colHtml = cols.length ? `<div class="grid hcols">${cols.slice(0, full ? 60 : 8).map((c, k) => {
       const sub = c.reason || `${countOf(c.items, 'songs')} · ${shortKey(c.user)}`;
       return `<div class="tile" data-hcol="${k}" tabindex="0" role="button" aria-label="${esc([c.name, sub].filter(Boolean).join(', '))}">${mosaic(c.covers || [], c.name)}<div class="t">${esc(c.name)}</div><div class="a">${esc(sub)}</div></div>`;
@@ -120,11 +134,21 @@
       const followBtn = !p.you && p.follow_known !== false && can('owner_music') ? `<button class="btn sm ${p.following ? '' : 'primary'}" type="button" data-hfollow="${esc(p.id)}" data-hpname="${esc(p.name)}" aria-pressed="${!!p.following}" aria-label="${esc(followLabel)}">${p.following ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>` : '';
       return `<div class="list-row clickable hperson-row" data-hperson="${esc(p.id)}" tabindex="0" role="button" aria-label="${esc(rowLabel)}"><div class="avatar hperson-av" style="background:hsl(${hue(p.id)} 35% 28%)">${p.avatar ? `<img src="${esc(imgSrc(p.avatar))}" alt="" loading="lazy" data-err="hide">` : ''}${esc(initials(p.name))}</div><div class="grow"><div class="name">${esc(p.name)}${p.you ? ' <span class="muted small">(you)</span>' : ''}</div><div class="sub">${esc(p.reason || '')}</div>${chips ? `<div class="chips hperson-tags">${chips}</div>` : ''}</div>${followBtn}</div>`;
     }).join('')}</div>` : '';
-    return (songs.length ? songRows(songs.slice(0, full ? 60 : 6).map(asRow), { numbers: 'index', ...(name === 'tag' ? { badge: true } : {}), under: reasonLine }) : '')
-      + (tiles.length ? `<div data-hgrid>${itemTileGrid(tiles.slice(0, full ? 60 : 12).map(asTile), 'album')}</div>` : '')
-      + colHtml
-      + peopleHtml
-      + (events.length ? `<div class="list">${events.slice(0, full ? 60 : 6).map((it, k) => `<div class="list-row clickable" data-hopen="${k}" tabindex="0" role="${sharedOf(it) ? 'button' : 'link'}"><div class="grow"><div class="name">${esc(itemName(it))}</div><div class="sub">${esc([it.reason, it.description, it.site].filter(Boolean).join(' · '))}</div></div>${sharedOf(it) ? icon('chevron', 'ic right') : (webUrl(it.page || it.uri) ? icon('external') : '')}</div>`).join('')}</div>` : '')
+    const groups = [
+      ['Songs', songs.length ? songRows(songs.slice(0, full ? 60 : 6).map(asRow), { numbers: 'index', ...(name === 'tag' ? { badge: true } : {}), under: reasonLine }) : ''],
+      ...tileGroups.map(([n, list], g) => [n, `<div data-hgrid="${g}">${itemTileGrid(list.map(asTile), 'album')}</div>`]),
+      ['Collections', colHtml],
+      ['People', peopleHtml],
+      ...eventGroups.map(([n, list], g) => [n, `<div class="list" data-hevents="${g}">${list.map((it, k) => `<div class="list-row clickable" data-hopen="${k}" tabindex="0" role="${sharedOf(it) ? 'button' : 'link'}"><div class="grow"><div class="name">${esc(itemName(it))}</div><div class="sub">${esc([it.reason, it.description, it.site].filter(Boolean).join(' · '))}</div></div>${sharedOf(it) ? icon('chevron', 'ic right') : (webUrl(it.page || it.uri) ? icon('external') : '')}</div>`).join('')}</div>`]),
+    ].filter(([, h]) => h);
+    // A whole page of several kinds (a tag page, a Home row's See all) names each kind above its
+    // own rows, so an album's tile and a shared collection's don't look alike; a Home row keeps them
+    // unnamed under its own title. (Every collection, a tile, a shared one or a post, under one heading.)
+    if (!full) return groups.map(([, h]) => h).join('') + partialLine(sec);
+    groups.sort(([a], [b]) => KIND_ORDER.indexOf(a) - KIND_ORDER.indexOf(b));
+    const named = groups.reduce((acc, [l, h]) => { const last = acc[acc.length - 1]; if (last && last[0] === l) last[1] += h; else acc.push([l, h]); return acc; }, []);
+    if (named.length < 2) return named.map(([, h]) => h).join('') + partialLine(sec);
+    return named.map(([l, h]) => `<section class="section hkind"><div class="section-head"><h3>${esc(l)}</h3></div>${h}</section>`).join('')
       + partialLine(sec);
   };
   // Tiles of discovered items (an item page's "Tagged alike on Pubky"), bound to the list they were
@@ -163,13 +187,15 @@
       ? { nav: navGen, val: ci.value, focused: document.activeElement === ci, s: ci.selectionStart, e: ci.selectionEnd, dir: ci.selectionDirection, held: true }
       : null;
   };
-  const bindHome = (el, sec) => {
-    const songs = sec.items.filter((it) => it.kind === 'track'); const tiles = sec.items.filter((it) => TILE_KINDS.includes(it.kind)); const events = sec.items.filter((it) => it.kind === 'concert' || it.kind === 'other');
+  // (`full` as homeBody was given it: the same groups, so a tile's number finds its item)
+  const bindHome = (el, sec, full = false) => {
+    const { songs, tileGroups, eventGroups } = homeParts(sec, full);
+    const tileOf = (b, n) => { const g = tileGroups[Number(b.closest('[data-hgrid]').dataset.hgrid)]; return g && g[1][n]; };
     const cols = sec.collections || [];
     if (songs.length) bindSongRows(el, songs.map(asRow), {});
     // Only this section's own tiles (an item page has other tile grids with their own handlers)
-    $$('[data-hgrid] [data-tile]', el).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const it = tiles[Number(b.dataset.tile)]; if (it) openDiscovered(it); });
-    $$('[data-hgrid] [data-tileplay]', el).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = tiles[Number(b.dataset.tileplay)]; if (!it) return undefined; return phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b); });
+    $$('[data-hgrid] [data-tile]', el).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const it = tileOf(b, Number(b.dataset.tile)); if (it) openDiscovered(it); });
+    $$('[data-hgrid] [data-tileplay]', el).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = tileOf(b, Number(b.dataset.tileplay)); if (!it) return undefined; return phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b); });
     $$('[data-hcol]', el).forEach((b) => {
       const open = () => { const c = cols[Number(b.dataset.hcol)]; if (c) setView('shared', { user: c.user, id: c.id }); };
       b.onclick = open; keyAct(b, open);
@@ -191,7 +217,7 @@
         toast(on ? `Following ${who}` : `Not following ${who} any more`);
       } catch (er) { toast(er.message, 'error'); }
     });
-    $$('[data-hopen]', el).forEach((r) => r.onclick = () => { const it = events[Number(r.dataset.hopen)]; const shared = sharedOf(it); if (shared) setView('shared', shared); else openWebOrTell(it.page || it.uri); });
+    $$('[data-hopen]', el).forEach((r) => r.onclick = () => { const g = eventGroups[Number(r.closest('[data-hevents]').dataset.hevents)]; const it = g && g[1][Number(r.dataset.hopen)]; if (!it) return; const shared = sharedOf(it); if (shared) setView('shared', shared); else openWebOrTell(it.page || it.uri); });
     $$('[data-tag-open]', el).forEach((b) => b.onclick = (e) => { e.stopPropagation(); setView('tag', b.dataset.tagOpen); });
     $$('[data-home-signin]', el).forEach((b) => b.onclick = () => settingsAt('accounts', 'resign'));
     const cs = $('[data-city-save]', el);
