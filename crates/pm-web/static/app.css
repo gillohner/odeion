@@ -2919,9 +2919,11 @@ html[data-shell="phone"] .smmore > summary { padding-block: var(--sp-3h); }
 .smmore-body { padding-top: var(--sp-2); }
 .smmeta-tags { margin: var(--sp-2) 0 var(--sp-1); align-items: center; }
 .smtaghits { min-width: 0; max-width: 100%; }
-.smtaghits .chips { margin-bottom: var(--sp-1); max-width: 100%; }
-.smtaghits .chip { max-width: 100%; flex-wrap: wrap; text-align: left; overflow-wrap: anywhere; }
-.smtaghits .chip .count { margin: 0; }
+.smtaghits .chips { align-items: center; margin-bottom: var(--sp-1); max-width: 100%; }
+.smtaghits .chips > span { margin-bottom: 0; }
+.smtaghits .chip { max-width: 100%; flex-wrap: wrap; border-radius: var(--r-lg); text-align: left; overflow-wrap: anywhere; }
+.smtaghits .chip span { display: inline; margin-bottom: 0; font-size: inherit; color: inherit; }
+.smtaghits .chip .count { margin: 0; font-size: var(--fs-xs); color: var(--muted); }
 html[data-shell="phone"] .smtaghits .chip { min-height: 44px; }
 #smtagq { flex: 1 1 160px; min-width: 0; max-width: 100%; }
 #smseedq { flex: 1 1 220px; min-width: 0; max-width: 100%; }
