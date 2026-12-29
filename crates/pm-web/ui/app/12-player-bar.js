@@ -765,22 +765,27 @@
           ? `${hsNote}<div class="np-tags"><span class="eyebrow">Tags</span>${npChipsAll}<form class="np-tagform" id="nptagform"><input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" enterkeyhint="done" autocomplete="off" aria-label="Add a tag to this song"${savingHere ? ' readonly aria-busy="true"' : ''}><button class="btn sm${savingHere ? ' is-busy is-spinning' : ''}" type="submit" id="nptagbtn"${savingHere ? ' aria-disabled="true" aria-busy="true"' : ''}>Add</button><button class="btn sm ghost" type="button" id="nptagai"${aiReady() ? '' : ' hidden'}>${icon('ai')} Tag these</button></form></div>${tagsErr ? `<p class="muted small warn-text">Couldn’t read your tags: ${esc(tagsErr.message)} <button type="button" class="btn sm ghost again" id="nptagretry">Try again</button></p>` : ''}${tagNoticeHtml()}<div class="np-tagsugg" id="nptagsugg">${sugWas}</div>`
           : t ? '<p class="muted small">Pick which song this is (the ? on its row) to tag it and keep it in collections.</p>'
             : `<p class="muted">Nothing to tag here: ${it.stream || np2Stream(it) ? 'this is a live stream' : 'this song has no page yet'}.</p>`);
-    const openNpTagSheet = (focusLabel = null, returnFocus = null) => openTagSheet({
-      title: itemName(it),
-      kind: 'song',
-      groups: [{ scope: 'song', name: 'On this song', ref: target, own: canTag() ? tags : null, unread: !!tagsErr, pub: pubData || { state: 'ok', tags: [], faces: {} } }],
-      suggested: npSugg,
-      canEdit: npTagEdit,
-      focusLabel,
-      returnFocus,
-      fallbackFocus: () => {
-        const cur = $('#nppubky', overlay);
-        if (!cur) return null;
-        return (focusLabel && $(`[data-np-tag="${CSS.escape(focusLabel)}"]`, cur))
-          || $('[data-npsugg-more], [data-np-tag], #nptagadd', cur);
-      },
-      onMutate: () => { if (npTagSong === song) return fillNpPubky(it, npGen); },
-    });
+    const openNpTagSheet = (focusLabel = null, returnFocus = null) => {
+      const sheetNavGen = navGen; const openNpGen = npGen;
+      return openTagSheet({
+        title: itemName(it),
+        kind: 'song',
+        groups: [{ scope: 'song', name: 'On this song', ref: target, own: canTag() ? tags : null, unread: !!tagsErr, pub: pubData || { state: 'ok', tags: [], faces: {} } }],
+        suggested: npSugg,
+        canEdit: npTagEdit,
+        focusLabel,
+        returnFocus,
+        isLive: () => sheetNavGen === navGen && npTagSong === song && openNpGen === npGen && !overlay.hidden,
+        fallbackFocus: (unLbl = null) => {
+          const cur = $('#nppubky', overlay);
+          if (!cur) return null;
+          const key = focusLabel || unLbl;
+          return (key && $(`[data-np-tag="${CSS.escape(key)}"]`, cur))
+            || $('[data-npsugg-more], [data-np-tag], #nptagadd', cur);
+        },
+        onMutate: () => { if (sheetNavGen === navGen && npTagSong === song && openNpGen === npGen) return fillNpPubky(it, npGen); },
+      });
+    };
     const npWrap = $('.np-tags', box);
     if (npWrap) bindTagLongPress(npWrap, openNpTagSheet);
     const npsm = $('[data-npsugg-more]', box);

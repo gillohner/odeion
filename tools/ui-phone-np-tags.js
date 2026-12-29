@@ -869,7 +869,7 @@ const CONFIGS = [
             return { h: r.height, w: r.width, top, bottom, before: st.content };
           };
           const hc = document.querySelector('.np-pubky [data-hsconnect]');
-          const chip = document.querySelector('.np-pubky .np-tags .ptag .chiplink');
+          const chip = document.querySelector('.np-pubky .np-tags .ptag[data-np-tag]');
           const add = document.querySelector('#nptagbtn');
           return { hc: hc && reachBox(hc), chip: chip && reachBox(chip), add: add && reachBox(add) };
         });

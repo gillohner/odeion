@@ -604,8 +604,10 @@
   ).mine.slice(0, 200).map(({ label: l }) => `<option value="${esc(l)}"></option>`).join('');
   // Full tag sheet: everything removed from the small view (identity headings, who tagged each,
   // remove, move between identities, add, and open each tag's /tag/<label> page).
-  const openTagSheet = ({ title = '', kind = 'song', linkName = 'source', groups = [], suggested = [], canEdit = false, readOnlyCounts = false, focusLabel = null, returnFocus = null, fallbackFocus = null, onMutate = null } = {}) => {
+  const openTagSheet = ({ title = '', kind = 'song', linkName = 'source', groups = [], suggested = [], canEdit = false, readOnlyCounts = false, focusLabel = null, returnFocus = null, fallbackFocus = null, isLive = null, onMutate = null } = {}) => {
     const active = groups.filter((g) => !(g.pub && g.pub.unknown));
+    const openGen = navGen;
+    const sameCtx = () => (typeof isLive === 'function' ? isLive() : openGen === navGen);
     const d = document.createElement('dialog');
     d.className = 'dialog tagdialog tagsheet';
     d.innerHTML = `<div class="tagdlg-head"><h2>Tags${title ? ` · ${esc(title)}` : ''}</h2><button type="button" class="icon-btn" id="tsheetclose" aria-label="Close" title="Close">${icon('close')}</button></div><div class="tsheet-body" id="tsheetbody"></div>`;
@@ -622,7 +624,7 @@
       if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); }
       d.remove();
       if (fromBack !== true) popTransient();
-      if (!keepFocus && lostFocus()) {
+      if (!keepFocus && lostFocus() && sameCtx()) {
         const to = (prevFocus && prevFocus.isConnected && prevFocus)
           || (mutated && typeof fallbackFocus === 'function' && fallbackFocus())
           || (typeof returnFocus === 'function' && returnFocus())
@@ -798,9 +800,9 @@
                   mutateLocal(primary, lbl, false);
                   drawSheet(had && lostFocus() ? () => $(`[data-tsheet-sugg="${CSS.escape(lbl)}"]`, body) || $('#tsheetclose', d) : null);
                 }
-                if (onMutate) await onMutate();
-                if (had && (closed || !d.open) && lostFocus() && !document.querySelector('dialog[open]')) {
-                  const backEl = typeof fallbackFocus === 'function' ? fallbackFocus() : null;
+                if (onMutate && (!closed || sameCtx())) await onMutate();
+                if (had && (closed || !d.open) && sameCtx() && lostFocus() && !document.querySelector('dialog[open]')) {
+                  const backEl = typeof fallbackFocus === 'function' ? fallbackFocus(lbl) : null;
                   if (backEl) backEl.focus({ preventScroll: true });
                 }
               },
@@ -1244,7 +1246,7 @@
     return first([...(pub ? retry.reverse() : retry), `[data-htag-plus="${scope}"]`, '[data-htag-plus]', ...(pub ? rest.reverse() : rest)]);
   };
   const openHeroTagSheet = (ht, focusLabel = null, returnFocus = null) => {
-    const gen = navGen;
+    const gen = navGen; const pageKey = ht.page;
     return openTagSheet({
       title: ht.title || state.itemTitle || '',
       kind: ht.kind,
@@ -1254,13 +1256,22 @@
       canEdit: ht.canEdit,
       focusLabel,
       returnFocus,
-      fallbackFocus: () => {
+      isLive: () => gen === navGen && !!heroNow && heroNow.page === pageKey,
+      fallbackFocus: (unLbl = null) => {
         const nb = $('#htags'); if (!nb) return heroFallbackFocus();
-        return (focusLabel && firstShown(`[data-htag-chip="${CSS.escape(focusLabel)}"], .ptag[data-htag-sugg="${CSS.escape(focusLabel)}"]`, nb))
+        const key = focusLabel || unLbl;
+        return (key && firstShown(`[data-htag-chip="${CSS.escape(key)}"], .ptag[data-htag-sugg="${CSS.escape(key)}"]`, nb))
           || firstShown('[data-htag-more], [data-htag-plus], .tgroup [data-htag-chip]', nb)
           || heroFallbackFocus();
       },
-      onMutate: () => { render().catch(() => {}); return latestDraw(gen); },
+      onMutate: async () => {
+        if (gen !== navGen || !heroNow || heroNow.page !== pageKey) return;
+        await render().catch(() => {});
+        await latestDraw(gen);
+        if (gen === navGen && heroNow && heroNow.page === pageKey) {
+          await Promise.all(heroNow.groups.map((g) => g.pubAsking).filter(Boolean)).catch(() => {});
+        }
+      },
     });
   };
   const bindHeroTags = (box, ht) => {
@@ -1324,8 +1335,11 @@
               else await api('PUT', '/tags', { ...writeGroup.ref, label: exactLabel });
               invalidateTagCaches(); forgetHeroPub();
               if (undoGen !== navGen) return;
-              render().catch(() => {});
+              await render().catch(() => {});
               await latestDraw(undoGen);
+              if (undoGen === navGen && heroNow && heroNow.page === pageKey) {
+                await Promise.all(heroNow.groups.map((g) => g.pubAsking).filter(Boolean)).catch(() => {});
+              }
               if (had && undoGen === navGen && lostFocus() && !document.querySelector('dialog[open]') && heroNow && heroNow.page === pageKey) {
                 const nb = $('#htags');
                 if (nb) {

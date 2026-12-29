@@ -822,10 +822,12 @@
               canEdit: edit,
               focusLabel: lbl,
               returnFocus: anchor,
-              fallbackFocus: () => {
+              isLive: () => live() && !!$('#shtags', main),
+              fallbackFocus: (unLbl = null) => {
                 const cur = $('#shtags', main);
                 if (!cur) return null;
-                return (lbl && $(`[data-shtag-open="${CSS.escape(lbl)}"]`, cur)) || $('[data-shtag-open], #shtag', cur);
+                const key = lbl || unLbl;
+                return (key && $(`[data-shtag-open="${CSS.escape(key)}"]`, cur)) || $('[data-shtag-open], #shtag', cur);
               },
               onMutate: refreshSh,
             });
@@ -1679,10 +1681,12 @@
                 canEdit: edit,
                 focusLabel: lbl,
                 returnFocus: anchor,
-                fallbackFocus: () => {
+                isLive: () => tagsGen === navGen && state.view === 'playlist' && state.viewArg === plId && tagsBox.isConnected,
+                fallbackFocus: (unLbl = null) => {
                   const cur = $('#pltags', main);
                   if (!cur) return null;
-                  return (lbl && $(`[data-pltag-open="${CSS.escape(lbl)}"]`, cur)) || $('[data-pltag-open], #pltag', cur);
+                  const key = lbl || unLbl;
+                  return (key && $(`[data-pltag-open="${CSS.escape(key)}"]`, cur)) || $('[data-pltag-open], #pltag', cur);
                 },
                 onMutate: () => { plTagsSeq++; return refreshPl(); },
               });

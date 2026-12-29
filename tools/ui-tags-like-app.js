@@ -207,6 +207,14 @@ const setupScenario = async (browser, width, opts = {}) => {
     if (v === '/sources') return json([{ id: 'tidal', name: 'TIDAL', description: 'TIDAL', status: 'signed in', enabled: true, features: ['search', 'stream'], stage: 'stable', healthy: true }]);
     if (v === '/play-order') return json({ order: state.phoneNode ? ['tidal'] : ['library', 'tidal'], services: [{ id: 'tidal', name: 'TIDAL', connected: true }] });
 
+    if (v === '/item/artist/tidal-1') {
+      return json({
+        source: 'TIDAL', source_id: 'tidal', kind: 'artist', id: 'tidal-1', title: 'Dr. Peacock', section: 'artists',
+        target: { uri: 'https://musicbrainz.org/artist/a1b2c3d4' }, uri: 'https://musicbrainz.org/artist/a1b2c3d4', song_uri: 'https://musicbrainz.org/artist/a1b2c3d4',
+        songs: [{ no: 1, title: 'Illusion of Time', artist: 'Dr. Peacock', duration_ms: 240000, uri: 'tidal:track:224104660' }],
+        albums: [], versions: [], also_on: [], about: [], open_on: [], connect: [], on_pubky: null, suggested_tags: [],
+      });
+    }
     if (v === '/item/song/tidal-224104660') {
       return json({
         source: 'TIDAL', source_id: 'tidal', kind: 'song', id: 'tidal-224104660', title: 'Illusion of Time', section: 'tracks',
@@ -285,6 +293,7 @@ const setupScenario = async (browser, width, opts = {}) => {
         return json({ uri: uriForKey(k), label, tagged: true, synced: true });
       }
       if (m === 'DELETE') {
+        if (state.holdWrite) await state.holdWrite;
         const k = keyForParams(u);
         const label = String(u.searchParams.get('label') || '').trim().toLowerCase();
         state.writes.push({ m: 'DELETE', k, label });
@@ -743,8 +752,38 @@ const setupScenario = async (browser, width, opts = {}) => {
             && document.activeElement?.dataset?.tsheetSugg === 'euphoric'));
           check(await page.evaluate(() => document.activeElement?.dataset?.tsheetSugg === 'euphoric'),
             `${at}: Tag sheet Genres & styles add provides Undo and restores focus on sheet chip`);
+          // Closed-sheet Undo: same page restores focus inside #htags; navigated away does not steal focus onto new page
+          await page.click('dialog.tagsheet [data-tsheet-sugg="euphoric"]');
+          await page.waitForSelector('dialog.tagsheet [data-tsheet-del="song"][data-label="euphoric"]');
           await page.keyboard.press('Escape');
-          await until(() => page.evaluate(() => !document.querySelector('dialog.tagsheet[open]')));
+          await until(() => page.evaluate(() => !document.querySelector('dialog.tagsheet[open]') && !!document.querySelector('#toast .toast-act')));
+          await page.focus('#toast .toast-act');
+          await page.keyboard.press('Enter');
+          await until(() => page.evaluate(() => {
+            const box = document.querySelector('#htags');
+            const ae = document.activeElement;
+            return !!box && box.contains(ae) && (ae.dataset?.htagSugg === 'euphoric' || ae.dataset?.htagMore != null)
+              && !document.querySelector('#htags [data-htag-chip="euphoric"]');
+          }));
+          check(await page.evaluate(() => !!document.querySelector('#htags')?.contains(document.activeElement)),
+            `${at}: closed-sheet Undo on same page restores focus onto #htags`);
+          await page.locator('#htags .tgroup').first().dispatchEvent('contextmenu');
+          await page.waitForSelector('dialog.tagsheet[open] [data-tsheet-sugg="euphoric"]');
+          await page.click('dialog.tagsheet [data-tsheet-sugg="euphoric"]');
+          await page.waitForSelector('dialog.tagsheet [data-tsheet-del="song"][data-label="euphoric"]');
+          await page.keyboard.press('Escape');
+          await until(() => page.evaluate(() => !document.querySelector('dialog.tagsheet[open]') && !!document.querySelector('#toast .toast-act')));
+          let relDel; state.holdWrite = new Promise((res) => { relDel = res; });
+          const delBase = state.writes.filter((w) => w.m === 'DELETE').length;
+          await page.focus('#toast .toast-act');
+          await page.keyboard.press('Enter');
+          await until(() => state.writes.filter((w) => w.m === 'DELETE').length > delBase);
+          await page.click('#iartist');
+          await page.waitForSelector('#htags .ptag-add');
+          relDel(); state.holdWrite = null;
+          await sleep(120);
+          check(await page.evaluate(() => !document.querySelector('#htags')?.contains(document.activeElement)),
+            `${at}: closed-sheet Undo after navigating away does not steal focus onto new page`);
           state.sugg[fx.SONG] = [];
 
           let relWrite; state.holdWrite = new Promise((res) => { relWrite = res; });
@@ -760,6 +799,7 @@ const setupScenario = async (browser, width, opts = {}) => {
           await sleep(100);
           check(state.writes.slice(wsDbl).filter((w) => w.m === 'PUT' && w.label === 'peacock').length === 1,
             `${at}: rapid double-click in Tag sheet sends only 1 PUT /tags`);
+          await page.waitForSelector('dialog.tagsheet [data-tsheet-del="song"][data-label="peacock"]');
           await page.keyboard.press('Escape');
           await until(() => page.evaluate(() => !document.querySelector('dialog.tagsheet[open]')));
           check(await page.evaluate(() => !!document.activeElement && document.activeElement !== document.body && !!document.querySelector('#htags')?.contains(document.activeElement)),
