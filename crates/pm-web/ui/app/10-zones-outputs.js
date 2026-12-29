@@ -411,7 +411,7 @@
     const retryQueue = (state.queueZone !== state.zone || !!state.queueError)
       && (!state.queueError || state.queueError.status !== 404)
       && (state.view === 'queue' || overlay.hidden || overlay.dataset.sheet === 'queue');
-    if (zoneChanged || (!isBrowser() && ((prevActive && !cur) || (cur && (queueChanged || retryQueue))))) {
+    if (zoneChanged || (!isBrowser() && (reason === 'snapshot' || (prevActive && !cur) || (cur && (queueChanged || retryQueue))))) {
       refreshQueue(queueChanged || state.view === 'queue');
     } else if (isBrowser() && state.view === 'queue') {
       queueShown();
@@ -426,7 +426,7 @@
         || prevActive.repeat !== cur.repeat || prevActive.radio !== cur.radio
         || prevActive.shuffle !== cur.shuffle || prevActive.sync !== cur.sync
         || npMeta(prevNp) !== npMeta(curNp)))));
-    if (!overlay.hidden && npChanged) {
+    if (!overlay.hidden && (npChanged || (!isBrowser() && reason === 'snapshot'))) {
       if ($('#npseek[data-dragging], #npvol[data-dragging]', overlay)) state.npNeedsRedraw = true;
       else renderNowPlaying();
     }
