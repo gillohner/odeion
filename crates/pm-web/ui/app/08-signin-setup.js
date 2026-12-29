@@ -10,7 +10,7 @@
     const f = $('#spotapp'); if (!f) return;
     const save = async (client_id, msg) => { try { await api('PUT', '/sources/spotify/app', { client_id }); const inp = $('#spotid', f); if (inp) inp.defaultValue = inp.value; toast(msg); render(); } catch (e) { toast(e.message, 'error'); } };
     f.onsubmit = (e) => { e.preventDefault(); return save(String(new FormData(f).get('id') || '').trim(), 'Spotify app saved. Now connect Spotify'); };
-    const cp = $('#spotcopy'); if (cp) cp.onclick = () => { const t = f.querySelector('code').textContent; return copyText(t).then((ok) => toast(ok ? 'Redirect URI copied' : t)); };
+    const cp = $('#spotcopy'); if (cp) cp.onclick = () => copyWithToast(f.querySelector('code').textContent, 'Redirect URI copied');
     const ch = $('#spotappchange'); if (ch) ch.onclick = () => { f.hidden = false; $('#spotid').focus(); };
     const ca = $('#spotappcancel'); if (ca) ca.onclick = () => { f.hidden = true; };
     const fg = $('#spotappforget'); if (fg) fg.onclick = () => save('', 'Spotify app forgotten');

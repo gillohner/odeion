@@ -539,6 +539,11 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
           tags.push({ id: `t-${putCount}`, uri: fx.SONG, label: body.label, created_at: 100 + putCount, synced_at: 100 + putCount });
           return route.fulfill({ json: { uri: fx.SONG, label: body.label, tagged: true } });
         }
+        if (u.pathname === '/v1/tags' && req.method() === 'DELETE') {
+          const lbl = u.searchParams.get('label');
+          tags = tags.filter((t) => t.label !== lbl);
+          return route.fulfill({ json: { uri: fx.SONG, label: lbl, removed: true } });
+        }
         if (tagReadDelay) await tagReadDelay;
         return route.fulfill({ json: { uri: fx.SONG, tags, homeserver: { connected: true, lost: false, pending: 0, stale: false } } });
       });
@@ -626,6 +631,60 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       check(dlgRedrawnI.busy === 'true' && dlgRedrawnI.dis === 'true' && dlgRedrawnI.focused, `${at} 3b: Tag dialog İndie keeps busy and focus across loadDlg redraw (${JSON.stringify(dlgRedrawnI)})`);
       await putDlgI.release();
       await page.waitForSelector('.tagdialog [data-tdopen="i\u0307ndie"], .tagdialog [data-tdopen]');
+      await page.click('#tdclose');
+      await page.waitForFunction(() => !document.querySelector('.tagdialog'));
+
+      // openTagDialog: when a redraw normalizes a focused suggestion's "#" prefix / casing, focus stays on it and advances cleanly after save
+      tags = [{ id: 't-rock', uri: fx.SONG, label: 'rock', created_at: 10, synced_at: 10 }];
+      sugList = {
+        mine: [{ label: 'Chill', origin: 'mine', count: 1, by: [] }, { label: '#Ambient', origin: 'mine', count: 1, by: [] }, { label: 'İndie', origin: 'mine', count: 1, by: [] }],
+        following: [],
+        genres: [],
+      };
+      await page.locator('[data-act="more"]').first().click({ force: true });
+      await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
+      await page.waitForSelector('.tagdialog [data-tdrm="rock"]');
+      await page.waitForSelector('.tagdialog [data-tsugg="#Ambient"]');
+      let relSugNorm; sugDelay = new Promise((r) => { relSugNorm = r; });
+      await page.click('.tagdialog [data-tdrm="rock"]');
+      await page.waitForFunction(() => !document.querySelector('.tagdialog [data-tdrm="rock"]'));
+      sugList = {
+        mine: [{ label: 'Chill', origin: 'mine', count: 1, by: [] }, { label: 'ambient', origin: 'mine', count: 1, by: [] }, { label: 'İndie', origin: 'mine', count: 1, by: [] }],
+        following: [],
+        genres: [],
+      };
+      const putDlgNorm = await holdTagPut(page);
+      await page.focus('.tagdialog [data-tsugg="#Ambient"]');
+      await page.keyboard.press('Enter');
+      sugDelay = null; relSugNorm();
+      await page.waitForSelector('.tagdialog [data-tsugg="ambient"]');
+      const dlgNormKept = await page.evaluate(() => ({
+        focused: document.activeElement?.dataset?.tsugg || null,
+        busy: document.querySelector('.tagdialog [data-tsugg="ambient"]')?.getAttribute('aria-busy'),
+      }));
+      check(dlgNormKept.focused === 'ambient' && dlgNormKept.busy === 'true', `${at} 3b: Tag dialog keeps focus and busy on ambient after #Ambient -> ambient redraw (${JSON.stringify(dlgNormKept)})`);
+      await putDlgNorm.release();
+      await page.waitForSelector('.tagdialog [data-tdopen="ambient"]');
+      const dlgNormNext = await page.evaluate(() => document.activeElement?.dataset?.tsugg || document.activeElement?.id || null);
+      check(dlgNormNext === 'İndie', `${at} 3b: Tag dialog advances focus to İndie after #Ambient -> ambient save (${dlgNormNext})`);
+      await page.click('#tdclose');
+      await page.waitForFunction(() => !document.querySelector('.tagdialog'));
+
+      // Grouped duplicate tag in a later section (exact same label "late-night" in mine and genres): pressing genres advances past genres ("techno"), not back into mine ("chill")
+      tags = [];
+      sugList = {
+        mine: [{ label: 'late-night', origin: 'mine', count: 1, by: [] }, { label: 'chill', origin: 'mine', count: 1, by: [] }],
+        following: [],
+        genres: [{ label: 'late-night', origin: 'genre', count: 1, by: [] }, { label: 'techno', origin: 'genre', count: 1, by: [] }],
+      };
+      await page.locator('[data-act="more"]').first().click({ force: true });
+      await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
+      await page.waitForSelector('.tagdialog [data-torigin="genre"] [data-tsugg="late-night"]');
+      await page.focus('.tagdialog [data-torigin="genre"] [data-tsugg="late-night"]');
+      await page.keyboard.press('Enter');
+      await page.waitForSelector('.tagdialog [data-tdopen="late-night"]');
+      const dlgDupNext = await page.evaluate(() => document.activeElement?.dataset?.tsugg || document.activeElement?.id || null);
+      check(dlgDupNext === 'techno', `${at} 3b: Tag dialog grouped duplicate late-night advances focus to techno (${dlgDupNext})`);
       await page.click('#tdclose');
       await page.waitForFunction(() => !document.querySelector('.tagdialog'));
 

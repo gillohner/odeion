@@ -167,12 +167,25 @@ const clean = async (page, state, where) => {
           noHoles(row, `${at}: the shared collection's buttons`);
           assert.deepEqual((await controls(page)).filter((t) => /save a copy|duplicate/i.test(t)), [], `${at}: nothing offers a copy`);
           await page.screenshot({ path: path.join(OUT, `${width}-${c.tag}-shared.png`) });
-          // What stays still answers: Copy link (the link itself where this browser has no clipboard)
+          // What stays still answers: Copy link (`Link copied`, and error toast without leaking link when clipboard refuses)
           await page.locator('#shlink').click();
           const said = await until(async () => { const t = (await page.locator('#toast').textContent()).trim(); return t || null; }, `${at}: Copy link answers`);
-          assert.ok(said === 'Link copied' || said === LINK, `${at}: Copy link answers (“${said}”)`);
+          assert.equal(said, 'Link copied', `${at}: Copy link answers (“${said}”)`);
           await clean(page, state, `${at}: the shared collection's page`);
           assert.deepEqual(sent, [], `${at}: nothing the node would refuse was asked for`);
+          await page.evaluate(() => {
+            document.querySelector('#toast').textContent = '';
+            Object.defineProperty(navigator, 'clipboard', { value: { writeText: () => Promise.reject(new Error('denied')) }, configurable: true });
+            document.execCommand = () => false;
+          });
+          await page.locator('#shlink').click();
+          const denied = await until(() => page.evaluate(() => {
+            const el = document.querySelector('#toast');
+            const t = (el?.textContent || '').trim();
+            return t ? { text: t, err: el.classList.contains('error') } : null;
+          }), `${at}: refused clipboard answers`);
+          assert.equal(denied.text, 'Couldn’t copy to clipboard', `${at}: refused Copy link shows error text`);
+          assert.ok(denied.err, `${at}: refused Copy link marks toast as error`);
         }
 
         // ---- a song's page: its Comments ----
