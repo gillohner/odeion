@@ -1542,6 +1542,7 @@ pub(crate) async fn musicbrainz_contents(
                             "https://coverartarchive.org/release-group/{id}/front-250"
                         )),
                         page,
+                        upc: None,
                         release: crate::releases::musicbrainz(x),
                     });
                 }
@@ -1940,6 +1941,7 @@ async fn fetch_contents(
                                         year: r.hit.year,
                                         image: r.hit.image.clone(),
                                         page: r.hit.url.clone(),
+                                        upc: r.hit.upc.clone(),
                                         release: r.release.clone(),
                                     })
                                     .collect();

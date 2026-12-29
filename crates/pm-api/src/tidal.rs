@@ -1981,6 +1981,38 @@ pub(crate) async fn track_album(
     ))
 }
 
+/// What an album is on TIDAL: with the node's TIDAL app, else with the person's own full-tracks
+/// sign-in.
+pub(crate) async fn album_facts(s: &NodeState, id: &str) -> Option<crate::one_page::AlbumFacts> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if !endpoints(s).creds.configured() {
+        return crate::tidal_unofficial::album_facts(s, id).await;
+    }
+    let v = get_json(
+        s,
+        &format!("/albums/{id}"),
+        &[("countryCode", country(s)), ("include", "artists".into())],
+    )
+    .await
+    .ok()?;
+    let inc = included(&v);
+    let a = &v["data"];
+    let artist = rel_ids(a, "artists").into_iter().find_map(|(aid, _)| {
+        let name = inc.get(&("artists".to_string(), aid.clone()))?["attributes"]["name"].as_str()?;
+        Some((name.to_string(), tidal_url("artist", &aid)))
+    });
+    Some(crate::one_page::AlbumFacts {
+        title: a["attributes"]["title"].as_str()?.to_string(),
+        upc: a["attributes"]["barcodeId"].as_str().map(str::to_string),
+        quality: a["attributes"]["mediaTags"]
+            .is_array()
+            .then(|| format_label(a).trim_end_matches(" (TIDAL)").to_string()),
+        artist,
+    })
+}
+
 /// A TIDAL track's ISRC (needs the node's TIDAL app).
 pub(crate) async fn track_isrc(s: &NodeState, id: &str) -> Option<String> {
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) || !endpoints(s).creds.configured() {

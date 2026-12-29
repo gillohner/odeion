@@ -4,6 +4,11 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **An artist or album has one page, whichever source you open it from.** Your library, TIDAL and Qobuz are put together when their ids say it is the same artist or album (MusicBrainz, the links Pinakes keeps, the barcode), never by name alone. An artist lists your albums first, then what the services have beyond them, each release and top song once. An album says *Available in* with each source's quality; a press plays it from that one, this time. A deluxe or remastered edition stays a release of its own. Not yet in the app without a node. Tests: `crates/pm-api/src/tests/one_page.rs`, `tools/ui-one-page.js`.
+- ***Search* shows fewer source marks:** the top result has none, a song one at most. An artist named exactly like the search comes first (*Queen* gave *Mahotella Queens* as the top result) and one that only came with it last, and a heading says *more on Pubky* instead of "9 of 31 on Pubky". Test: `tools/ui-one-page.js`.
+
 ### 2026-12-28
 
 - **A result in *Search* that several sources have opens your library's page again, not Qobuz's.** Qobuz was missing from the order the sources are sorted in and came before all others. Test: `tools/ui-search-top-once.js`.

@@ -208,6 +208,9 @@ pub struct ItemAlbum {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
     pub page: String,
+    /// Its barcode, when the service says it: the same release elsewhere has it too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upc: Option<String>,
     /// What the service says the release is (artist pages).
     #[serde(flatten)]
     pub release: ReleaseKind,

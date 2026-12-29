@@ -265,6 +265,21 @@ impl StreamingService for Qobuz {
     }
 }
 
+/// What an album is on Qobuz, with the asking person's own sign-in. A refusal here never signs anyone
+/// out.
+pub(crate) async fn facts_of_album(s: &NodeState, id: &str) -> Option<crate::one_page::AlbumFacts> {
+    let (app, sess) = ready(s, &crate::accounts::asking()).ok()?;
+    let http = s.http_client();
+    let asked = pm_sources::qobuz::album_facts(&http, &app, &sess.token, id);
+    let f = tokio::time::timeout(NAME_FOR, asked).await.ok()?.ok()?;
+    Some(crate::one_page::AlbumFacts {
+        title: f.title,
+        upc: f.upc,
+        quality: f.quality,
+        artist: f.artist,
+    })
+}
+
 /// How long an item is waited for when only its name and cover are wanted.
 const NAME_FOR: Duration = Duration::from_secs(5);
 /// How long an item Qobuz gave no answer about isn't asked for again, and all of them after Qobuz

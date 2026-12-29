@@ -281,7 +281,7 @@
           const g = relGroups(pg.albums); const list = g[key];
           const name = pg.title || 'Artist'; const title = relTitle(key, g);
           // (the tab and the next page's Back say whose: "Albums by Sefa", not the library's Albums)
-          state.relTitle = pg.title ? `${title} by ${pg.title}` : title; state.itemSection = 'artists';
+          state.relTitle = pg.title ? (key === 'mine' ? `${pg.title} in your library` : `${title} by ${pg.title}`) : title; state.itemSection = 'artists';
           const pages = Math.max(1, Math.ceil(list.length / REL_PAGE));
           const page = Math.min(Math.max(1, Math.floor(Number(state.viewArg.page) || 1)), pages);
           const shown = list.slice((page - 1) * REL_PAGE, page * REL_PAGE);

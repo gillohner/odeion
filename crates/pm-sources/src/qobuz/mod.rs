@@ -1491,6 +1491,39 @@ pub async fn artist(
     })
 }
 
+/// What tells an album apart: its title, barcode, best quality, and its artist's name and page.
+#[derive(Debug, Clone, Default)]
+pub struct AlbumFacts {
+    pub title: String,
+    pub upc: Option<String>,
+    pub quality: Option<String>,
+    pub artist: Option<(String, String)>,
+}
+
+pub async fn album_facts(
+    http: &reqwest::Client,
+    app: &App,
+    token: &str,
+    id: &str,
+) -> Result<AlbumFacts, CallError> {
+    let query = [("album_id", album_id(id)?.to_string())];
+    let a = get_json(http, app, token, "album/get", &query).await?;
+    let quality = a["maximum_bit_depth"]
+        .as_u64()
+        .zip(a["maximum_sampling_rate"].as_f64())
+        .map(|(bits, khz)| format!("FLAC {bits}/{khz}"));
+    let by = &a["artist"];
+    Ok(AlbumFacts {
+        title: a["title"].as_str().unwrap_or_default().to_string(),
+        upc: a["upc"].as_str().map(str::to_string),
+        quality,
+        artist: by["name"]
+            .as_str()
+            .zip(by["id"].as_u64())
+            .map(|(name, aid)| (name.to_string(), page_url("artist", &aid.to_string()))),
+    })
+}
+
 /// An artist's most played songs (`artist:<id>` or the bare id), as the web player's artist page
 /// lists them: one call. It was never tried with a real account, so a 401 from it is only a failed
 /// read, never the end of the session: the calls beside it (`artist/get`, a song's file) say that.

@@ -30,9 +30,11 @@ pub(crate) async fn page(
     let lang = crate::about::language(q.lang.as_deref(), &headers);
     let refresh = q.refresh == Some(1);
     let mut pg = raw_page(&s, &kind, &id, &lang, refresh).await?;
+    // An artist or album is one page, whichever of its sources it was opened from
+    let joined = crate::one_page::join(&s, &mut pg, &lang, refresh, q.from.as_deref()).await?;
     // A generic id (`isrc-…`, `mb-…`) is the item's global page: platform-neutral, every source
     // a row (the library's copy too), tags on the item's own id (STEWARD-UX-INSTANCES item 8)
-    if id.starts_with("isrc-") || id.starts_with("mb-") {
+    if !joined && (id.starts_with("isrc-") || id.starts_with("mb-")) {
         let generic = url_of_page(&kind, &id);
         // What the generic page lacks (cover, album, title) comes from the best source
         if pg.image.is_none() || pg.title.is_none() || (kind == "song" && pg.album.is_none()) {
@@ -103,6 +105,9 @@ pub(crate) async fn page(
     // Sources switched off on Sources are not offered anywhere on the page
     pg.versions.retain(|v| s.source_enabled(&v.source));
     split_sources(&mut pg, &order);
+    if joined {
+        crate::one_page::leave_out_joined(&mut pg);
+    }
     if kind == "song" {
         decide_play(&s, &mut pg).await;
     }
@@ -147,6 +152,7 @@ pub(crate) async fn page(
                     year,
                     image,
                     page: url,
+                    upc: None,
                     release: Default::default(),
                 });
                 break;
@@ -181,9 +187,13 @@ pub(crate) struct LangQuery {
     /// `1`: the page's Retry: fetch the service's lists again instead of what is cached.
     #[serde(default)]
     pub refresh: Option<u8>,
+    /// An album's songs from this one of its sources (`library`, `tidal`, `qobuz`) instead of the
+    /// first in the play order.
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
-async fn raw_page(
+pub(crate) async fn raw_page(
     s: &Arc<NodeState>,
     kind: &str,
     id: &str,
@@ -1068,6 +1078,7 @@ async fn library_song(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPage
                 year: a.year,
                 image: a.id.map(cover),
                 page: String::new(),
+                upc: None,
                 release: Default::default(),
             })
         })
@@ -1110,6 +1121,7 @@ async fn library_song(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPage
         open_on: open_on(&versions),
         versions,
         also_on: Vec::new(),
+        joined: Vec::new(),
         opened_as: None,
         plays_note: None,
         unavailable: None,
@@ -1250,6 +1262,7 @@ async fn library_album(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPag
         open_on: open_on(&versions),
         versions,
         also_on: Vec::new(),
+        joined: Vec::new(),
         opened_as: None,
         plays_note: None,
         unavailable: None,
@@ -1400,6 +1413,7 @@ async fn library_artist(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPa
                         year: al.year,
                         image: al.id.map(cover),
                         page: String::new(),
+                        upc: None,
                         release: Default::default(),
                     })
                 })
@@ -1411,6 +1425,7 @@ async fn library_artist(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPa
         // MusicBrainz's and Pinakes' links become sources: "Also on" and "Open on"
         versions: info.iter().flat_map(|i| i.links.iter().cloned()).collect(),
         also_on: Vec::new(),
+        joined: Vec::new(),
         opened_as: None,
         plays_note: None,
         unavailable: None,
@@ -1598,6 +1613,7 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
         open_on: open_on(&versions),
         versions,
         also_on: Vec::new(),
+        joined: Vec::new(),
         opened_as: None,
         plays_note: None,
         unavailable: c.unavailable.clone(),

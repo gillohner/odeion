@@ -264,7 +264,7 @@
     }
     // (an item id as pathFor wrote it, encoded; one that doesn't decode is no page)
     const seg = (x) => { try { return decodeURIComponent(x); } catch { return ''; } };
-    let m = p.match(/^\/artist\/([^/]+)\/releases\/(albums|eps-singles|other)$/); let id = m && seg(m[1]);
+    let m = p.match(/^\/artist\/([^/]+)\/releases\/(library|albums|eps-singles|other)$/); let id = m && seg(m[1]);
     if (id && (id.startsWith('lib-') || uriOf('artist', id))) { const pg = Number(new URLSearchParams(location.search).get('page')) || 1; return { v: 'releases', arg: pg > 1 ? { id, section: m[2], page: pg } : { id, section: m[2] } }; }
     m = p.match(/^\/(song|album|artist)\/([^/]+)$/); id = m && seg(m[2]);
     if (id && (id.startsWith('lib-') || uriOf(m[1], id))) return { v: 'item', arg: { kind: m[1], id } };
