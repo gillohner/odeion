@@ -438,9 +438,12 @@ async fn listener_home_handles_disconnected_older_grant_down_and_revoke() {
     assert_eq!(st, StatusCode::OK, "disconnected prefs put: {p}");
     assert_eq!(p["saved_on"], "node", "{p}");
 
-    // 2. Connected with older grant (no PREFS_CAPABILITY): works locally, no Ring error
+    // 2. Connected with older grant (no PREFS_CAPABILITY): works locally, older_grant is reported, no Ring error
     fake.connected.lock().unwrap().insert(ANN.to_string());
     fake.no_prefs.lock().unwrap().insert(ANN.to_string());
+    let (st, hs_old) = call(&app, &ann, "GET", "/v1/me/homeserver", None).await;
+    assert_eq!(st, StatusCode::OK, "homeserver status: {hs_old}");
+    assert_eq!(hs_old["older_grant"], true, "older_grant flag: {hs_old}");
     let (st, p2) = call(&app, &ann, "GET", "/v1/me/prefs", None).await;
     assert_eq!(st, StatusCode::OK, "no_prefs get: {p2}");
     assert_eq!(p2["saved_on"], "node");
@@ -448,6 +451,12 @@ async fn listener_home_handles_disconnected_older_grant_down_and_revoke() {
 
     // 3. Grant upgraded + homeserver down: Home still opens
     fake.no_prefs.lock().unwrap().remove(ANN);
+    let (st, hs_new) = call(&app, &ann, "GET", "/v1/me/homeserver", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        hs_new.get("older_grant").is_none() || hs_new["older_grant"] == false,
+        "upgraded grant clears older_grant: {hs_new}"
+    );
     fake.down.store(true, Ordering::SeqCst);
     let (st, h_down) = call(&app, &ann, "GET", "/v1/library/home", None).await;
     assert_eq!(st, StatusCode::OK, "hs down home: {h_down}");

@@ -3139,10 +3139,9 @@ html[data-shell="phone"] .stickyhead [data-sticky-play] { height: 44px; padding-
 }
 /* (a playing row's bars keep their 12 px beside a long title) */
 .track .title:has(> .lnk)::before { flex: none; }
-/* A listener (#46) plays the shared library; they have their own tags, bookmarks and collections */
-body.listener .nav-item[data-view="home"],
-body.listener .nav-item[data-view="radio"], body.listener .nav-item[data-view="sources"], body.listener .nav-item[data-view="identify"],
-body.listener .bnav[data-bnav="home"], body.listener #jobchip, body.listener #h-setup, body.listener #zgroup,
+/* A listener (#46) plays the shared library; they keep their own Home, tags, bookmarks, collections and services */
+body.listener .nav-item[data-view="radio"], body.listener .nav-item[data-view="identify"],
+body.listener #jobchip, body.listener #h-setup, body.listener #zgroup,
 body.listener .idmark { display: none !important; }
 /* Library › Add music */
 .addm { padding: 18px 20px; }

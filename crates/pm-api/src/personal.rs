@@ -142,6 +142,10 @@ pub trait PersonalHomeserver: Send + Sync {
     async fn may_listens(&self, _key: &str) -> bool {
         true
     }
+    /// Whether an already-connected grant is from an earlier build missing optional capabilities.
+    async fn older_grant(&self, _key: &str) -> bool {
+        false
+    }
 }
 
 /// Where grants are kept: `<data>/grants/`, next to the library.
@@ -450,6 +454,14 @@ impl PersonalHomeserver for Grants {
             .is_empty(),
             Err(_) => self.connected(key),
         }
+    }
+
+    async fn older_grant(&self, key: &str) -> bool {
+        let Some(session) = sessions().lock().expect("sessions").get(key).cloned() else {
+            return false;
+        };
+        let caps = pm_pubky::homeserver::session_capabilities(&session);
+        !pm_pubky::homeserver::missing_capabilities(&caps, PERSONAL_CAPABILITIES).is_empty()
     }
 
     async fn list(&self, key: &str, dir: &str, expected: bool) -> Result<Vec<String>, PersonalError> {
@@ -815,6 +827,7 @@ pub(crate) async fn bookmark_uris(
         lost: c.lost,
         pending: c.pending.len(),
         stale,
+        older_grant: false,
     };
     Ok((items.into_iter().map(|i| i.uri).collect(), state))
 }
@@ -1318,7 +1331,8 @@ pub(crate) async fn status(
     axum::Extension(c): axum::Extension<crate::accounts::Caller>,
 ) -> Result<Json<PersonalState>, ApiError> {
     let key = listener_key(&c)?;
-    let connected = backend(&s).connected(&key);
+    let b = backend(&s);
+    let connected = b.connected(&key);
     let copy = load(&s, &key)?;
     Ok(Json(PersonalState {
         connected,
@@ -1333,6 +1347,7 @@ pub(crate) async fn status(
                 || crate::personal_tags::behind(&s, &key)?
                 || crate::personal_smart::behind(&s, &key)?
                 || crate::personal_listens::behind(&s, &key)?),
+        older_grant: connected && !copy.lost && b.older_grant(&key).await,
     }))
 }
 
@@ -1365,6 +1380,7 @@ pub(crate) async fn disconnect(
             + crate::personal_smart::pending(&s, &key)?
             + crate::personal_listens::pending(&s, &key)?,
         stale: false,
+        older_grant: false,
     }))
 }
 

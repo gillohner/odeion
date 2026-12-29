@@ -1,6 +1,6 @@
         case 'home': {
           // Home = mine, unified across node and phone mode (only rows whose source offers it)
-          const sourcesDone = ((phoneMode() ? offers('sources') : can('owner_music')) && !state.sources) ? readHomeSources('home') : Promise.resolve();
+          const sourcesDone = ((phoneMode() ? offers('sources') : (can('library') || can('owner_music'))) && !state.sources) ? readHomeSources('home') : Promise.resolve();
           await pubkyUser();
           if (!state.homeLayout) {
             const lays = await loadLayoutPrefs();
@@ -8,7 +8,7 @@
             state.homeLayout = lays.home; state.homeSaved = lays.home;
           }
           const lay = state.homeLayout;
-          const svcAllowed = (phoneMode() || can('owner_music')) && offers('service-library');
+          const svcAllowed = (phoneMode() || can('own_play') || can('owner_music')) && offers('service-library');
           const homeDefs = HOME_ROW_DEFS.filter(([k]) => (k !== 'listening' || !phoneMode())
             && (k !== 'collections' || offers('collections'))
             && (!['svc-lists', 'svc-albums', 'svc-new'].includes(k) || svcAllowed));
@@ -29,7 +29,7 @@
           const editPanel = state.homeEdit ? renderLayoutEditor('h-edit', 'Rows on Home', ordered, homeDefs, lay, 'h') : '';
           const visible = ordered.filter(showRow);
           main.innerHTML = pageHead('Home', null, `<button class="btn sm" id="h-ask" ${aiReady() ? '' : 'hidden'}>${icon('ai')} Ask</button><button class="btn ghost sm" id="hedit" aria-pressed="${!!state.homeEdit}">${icon('settings')} Edit Home</button>` + shuffleMineBtn())
-            + editPanel + '<div id="h-setup"></div><div id="h-aireview"></div><div id="h-none" hidden></div>'
+            + editPanel + '<div id="h-hsline" hidden></div><div id="h-setup"></div><div id="h-aireview"></div><div id="h-none" hidden></div>'
             + visible.map(rowHtml).join('')
             + `<div class="h-discover-foot"><button class="btn ghost sm" type="button" id="h-discover-link">${icon('search')} Discover more music</button></div>`;
           { const ha = $('#h-ask', main); if (ha) ha.onclick = () => openAskDialog(); }
@@ -44,6 +44,23 @@
           const here = () => hedit?.isConnected && state.view === 'home';
           const setupDrawn = phoneMode() ? Promise.resolve() : renderSetup().catch((e) => console.error(e));
           if (!phoneMode()) { renderListening(); refreshAlong(); }
+          if (!phoneMode() && isListener()) {
+            api('GET', '/me/homeserver').then((hs) => {
+              const slot = $('#h-hsline', main);
+              if (!slot || !here() || !hs) return;
+              if (hs.connected && !hs.lost && !hs.older_grant) { slot.hidden = true; slot.innerHTML = ''; return; }
+              const msg = hs.lost
+                ? 'Your homeserver no longer lets this node in: reconnect to sync bookmarks, collections and listen history.'
+                : hs.older_grant
+                  ? 'Reconnect your homeserver so your Home layout and listen history sync across devices.'
+                  : 'Your bookmarks, collections and listen history sync once you connect your homeserver.';
+              const btn = (hs.lost || hs.older_grant) ? 'Approve again' : 'Connect';
+              slot.innerHTML = `<p class="muted small" style="margin:0 0 var(--sp-3)">${esc(msg)} <button class="link" type="button" id="h-hsgo">${esc(btn)}</button></p>`;
+              slot.hidden = false;
+              const goHs = $('#h-hsgo', slot);
+              if (goHs) goHs.onclick = async () => { if (await homeserverDialog(!!(hs.lost || hs.older_grant))) { loadFavourites().catch(() => {}); homeCache.clear(); render(); } };
+            }).catch(() => {});
+          }
           $$('[data-seeall]', main).forEach((b) => b.onclick = () => setView('home-section', { section: b.dataset.seeall, from: 'home' }));
 
           const rowChecks = [];
@@ -146,9 +163,9 @@
                 fe.innerHTML = songRows(songs, { numbers: 'index' }); fe.parentElement.hidden = false; fe.parentElement.classList.add('fadein'); bindSongRows(fe, songs, {});
               }
             }
-          }).catch(() => {
+          }).catch((er) => {
             if (!here()) return;
-            if (phoneMode()) { for (const k of ['played', 'added', 'forgotten']) { const s = $('#h-' + k, main); if (s) s.remove(); } return; }
+            if (phoneMode() || (isListener() && er && er.status === 403)) { for (const k of ['played', 'added', 'forgotten']) { const s = $('#h-' + k, main); if (s) s.remove(); } return; }
             let said = false;
             for (const sect of $$('#h-played, #h-added, #h-forgotten', main)) {
               const el = $('.hbody', sect);
@@ -163,7 +180,7 @@
 
           // Yours on Pubky (only when signed in with Pubky AND non-empty, or failed)
           if (visible.includes('yours')) {
-            if (state.pubkyUser || (state.me && state.me.pubky)) {
+            if (state.pubkyUser || (state.me && (state.me.pubky || state.me.key))) {
               const loadYours = (kept) => loadHomeSection('yours').then((sc) => {
                 const el = $('#h-yours .hbody', main); if (!el || !here()) return;
                 if (sc.error) {
@@ -191,11 +208,16 @@
             const anyMine = ['listening', 'played', 'collections', 'added', 'svc-lists', 'svc-albums', 'forgotten', 'yours']
               .some((k) => { const el = document.getElementById('h-' + k); return el && !el.hidden && (el.innerHTML || '').trim().length > 0 && !(k === 'yours' && el.querySelector('.hfail')); });
             const hasSetup = !!$('#h-setup .card', main);
-            const hasSrc = (phoneMode() ? offers('sources') : can('owner_music')) && (state.sources || []).some((x) => !['archive', 'audius', 'jamendo', 'podcasts', 'radio', 'library'].includes(x.id) && srcHealthy(x) && !/^(previews|browser)/.test(String(x.status || '')));
+            const hasSrc = (phoneMode() ? offers('sources') : (can('own_play') || can('owner_music'))) && (state.sources || []).some((x) => !['archive', 'audius', 'jamendo', 'podcasts', 'radio', 'library'].includes(x.id) && srcHealthy(x) && !/^(previews|browser)/.test(String(x.status || '')));
             if (anyMine || hasSetup || hasSrc) { n.innerHTML = ''; n.className = ''; n.hidden = true; return; }
             n.className = 'section fadein';
             const srcBtns = (!phoneMode() || offers('sources')) ? '<button class="btn primary" type="button" data-connect-svc="tidal">TIDAL</button><button class="btn" type="button" data-connect-svc="qobuz">Qobuz</button>' : '';
-            n.innerHTML = `<div class="card setup-card connect-music-card"><div class="section-head"><h3>Connect your music</h3></div><p class="muted small">${phoneMode() ? 'Sign in to a streaming service or add songs to start listening here.' : 'Sign in to a streaming service or add a folder to start listening here.'}</p><div class="connect-music-btns">${srcBtns}${!phoneMode() && can('library_manage') ? '<button class="btn" type="button" id="setupadd">Add a folder</button>' : ''}</div></div>`;
+            const noneLead = phoneMode()
+              ? 'Sign in to a streaming service or add songs to start listening here.'
+              : can('library_manage')
+                ? 'Sign in to a streaming service or add a folder to start listening here.'
+                : 'Sign in to a streaming service to start listening here.';
+            n.innerHTML = `<div class="card setup-card connect-music-card"><div class="section-head"><h3>Connect your music</h3></div><p class="muted small">${noneLead}</p><div class="connect-music-btns">${srcBtns}${!phoneMode() && can('library_manage') ? '<button class="btn" type="button" id="setupadd">Add a folder</button>' : ''}</div></div>`;
             n.hidden = false;
             $$('[data-connect-svc]', n).forEach((b) => b.onclick = () => setView('settings', { tab: 'services', source: b.dataset.connectSvc }));
             const sa = $('#setupadd', n); if (sa) sa.onclick = () => settingsAt('library', 'folders');
@@ -1267,7 +1289,7 @@
               state.drawnPage = 'search';
               break;
             }
-            if ((phoneMode() ? offers('sources') : can('owner_music')) && !state.sources) readHomeSources('search');
+            if ((phoneMode() ? offers('sources') : (can('library') || can('owner_music'))) && !state.sources) readHomeSources('search');
             if (!state.discoverLayout) {
               const lays = await loadLayoutPrefs();
               if (state.view !== 'search' || (state.viewArg && state.viewArg.q)) return;

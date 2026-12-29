@@ -299,19 +299,20 @@ function checkRowGaps(res, label) {
       } finally { await context.close(); }
     }
 
-    // 2. Node listener: Discover shows public rows without services, lb, or Concerts city prompt, and Edit Discover hides unavailable rows
+    // 2. Node listener: Discover shows public + personal-service rows without lb or Concerts city prompt, and Edit Discover hides lb
     {
       const fixtures = buildNodeFixtures({ role: 'listener' });
       const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track], fixtures });
       await fx.go(page, '/discover');
       await page.waitForSelector('#ex-trending-songs .srow', { timeout: 6000 });
+      await page.waitForSelector('#ex-svc-discover .srow', { timeout: 6000 });
       await sleep(200);
       const discIds = await page.evaluate(() => [...document.querySelectorAll('#sexplore section.section:not([hidden])')].map((s) => s.id));
-      check(!discIds.includes('ex-svc-new') && !discIds.includes('ex-svc-discover') && !discIds.includes('ex-lb') && !discIds.includes('ex-concerts'), `listener Discover omits svc/lb/empty concerts (${discIds.join(', ')})`);
+      check(discIds.includes('ex-svc-new') && discIds.includes('ex-svc-discover') && !discIds.includes('ex-lb') && !discIds.includes('ex-concerts'), `listener Discover includes personal svc rows and omits lb/empty concerts (${discIds.join(', ')})`);
       check((await page.locator('#ex-concerts [data-city]').count()) === 0, `listener Discover omits city prompt`);
       await page.click('#dedit');
       await page.waitForSelector('#ex-edit');
-      check((await page.locator('#ex-edit [data-dshow="svc-new"]').count()) === 0 && (await page.locator('#ex-edit [data-dshow="lb"]').count()) === 0, 'listener Edit Discover hides owner-only svc/lb rows');
+      check((await page.locator('#ex-edit [data-dshow="svc-new"]').count()) === 1 && (await page.locator('#ex-edit [data-dshow="lb"]').count()) === 0, 'listener Edit Discover keeps personal svc rows and hides owner-only lb');
       check(state.errors.length === 0, `listener Discover: zero page errors`);
       await context.close();
     }

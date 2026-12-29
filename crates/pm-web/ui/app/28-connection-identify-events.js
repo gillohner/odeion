@@ -741,13 +741,13 @@
       if (state.zonesSeen && !state.alongPending && state.presenceVisible == null && state.me) refreshAlong({ ifIdle: true });
       // Usage insights (usage.js): off unless the owner turned them on; asks the node once
       if (window.PM_USAGE) PM_USAGE.mount({ token: () => state.token, view: () => state.view, shell: shellMode, offline: isOffline, open: () => setView('settings', { tab: 'accounts', adv: true, jump: 'privacy' }), ask: (title, text, label, danger) => choiceDialog({ title, text, choices: [{ label, value: true, primary: true, danger: !!danger }] }).then((v) => v === true) });
+      if (isOwner() || isListener()) loadSources().catch(() => {});
       if (isOwner()) {
         loadFavourites().catch(() => {});
-        loadSources().catch(() => {});
         // The outputs, so the bar names a zone's device (a phone's USB DAC) without the picker first
         refreshOutputs();
       } else {
-        state.favUris = new Set(); state.sources = [];
+        state.favUris = new Set();
         // A listener's own bookmarks, from their homeserver (none until they connect it)
         loadFavourites().catch(() => {});
       }

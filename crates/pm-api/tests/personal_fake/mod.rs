@@ -280,6 +280,9 @@ impl PersonalHomeserver for Fake {
     async fn may_listens(&self, key: &str) -> bool {
         !self.no_listens.lock().unwrap().contains(key)
     }
+    async fn older_grant(&self, key: &str) -> bool {
+        self.no_prefs.lock().unwrap().contains(key) || self.no_listens.lock().unwrap().contains(key)
+    }
 }
 
 pub async fn call_with_headers(

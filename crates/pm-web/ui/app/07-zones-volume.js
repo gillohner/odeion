@@ -213,7 +213,7 @@
   const phoneView = (v) => v === 'queue' || v === 'settings' || Object.entries(PHONE_VIEWS).some(([c, vs]) => offers(c) && vs.includes(v));
   const canOpenShared = () => (phoneMode() ? phoneView('shared') : offers('pubky'));
   const phoneHome = () => (offers('home') ? 'home' : offers('search') ? 'search' : offers('library') ? 'tracks' : 'settings');
-  const LISTENER_VIEWS_OFF = new Set(['home', 'radio', 'sources', 'source-item', 'identify', 'dashboard', 'add-music']);
+  const LISTENER_VIEWS_OFF = new Set(['radio', 'identify', 'dashboard', 'add-music']);
   // "No zone" as a node before that choice keeps it: a list of one zone without a name
   const noZoneList = (l) => Array.isArray(l) && l.length > 0 && l.every((id) => id === '');
   const zoneOpen = (z) => !isListener() || !state.me.zones || z.id === BROWSER || state.me.zones.includes(z.id);

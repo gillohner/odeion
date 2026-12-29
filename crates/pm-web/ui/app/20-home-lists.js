@@ -243,7 +243,7 @@
   ];
   const DISCOVER_ROW_IDS = DISCOVER_ROW_DEFS.map(([k]) => k);
   const discoverDefs = () => {
-    const svcOk = (phoneMode() || can('owner_music')) && offers('service-library');
+    const svcOk = (phoneMode() || can('own_play') || can('owner_music')) && offers('service-library');
     const ownerNode = !phoneMode() && can('owner_music');
     return DISCOVER_ROW_DEFS.filter(([k]) => (!phoneMode() || k !== 'concerts') && (!k.startsWith('svc-') || svcOk) && (k !== 'lb' || ownerNode));
   };

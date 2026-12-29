@@ -363,6 +363,9 @@ pub struct PersonalState {
     /// It didn't answer just now: this is the node's copy.
     #[serde(default)]
     pub stale: bool,
+    /// Connected grant is from an earlier build and lacks newer optional capabilities.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub older_grant: bool,
 }
 
 /// A tag on a canonical URL or a library object (one target field), with its label.
