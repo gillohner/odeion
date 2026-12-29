@@ -3484,7 +3484,6 @@ async fn evaluate_pool_inner(
                 .insert(norm_tag(&tr.label));
         }
         let lib = s.library.lock().expect("library poisoned");
-        let f = facts(&lib)?;
         network.retain(|it| {
             let in_library = MusicUri::parse(&it.uri)
                 .ok()
@@ -3525,7 +3524,7 @@ async fn evaluate_pool_inner(
                         playable: None,
                         also_on: Vec::new(),
                     };
-                    entry_keeps(r, &excl_artists, &e, &f) == Check::Yes
+                    entry_keeps(r, &excl_artists, &e, &pool_facts) == Check::Yes
                 }
                 None => network_keeps(r, it, &utags),
             }

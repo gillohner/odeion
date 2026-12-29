@@ -52,6 +52,26 @@ pub struct NetworkItem {
     pub taggers_count: usize,
     #[serde(skip)]
     pub also_on: Vec<pm_sources::types::Version>,
+    #[serde(skip)]
+    pub(crate) in_library: Option<pm_model::Track>,
+    #[serde(skip)]
+    pub(crate) taggers_hint: Option<u32>,
+}
+
+fn re_resolve_network_items(s: &NodeState, items: &mut [NetworkItem]) {
+    let acc = crate::discover::service_access(s);
+    for it in items.iter_mut() {
+        let di = crate::types::DiscoverItem {
+            kind: it.kind.clone(),
+            taggers: it.taggers_hint,
+            in_library: it.in_library.clone(),
+            also_on: it.also_on.clone(),
+            page: it.page.clone(),
+            ..Default::default()
+        };
+        it.plays_from = crate::discover::resolve(&acc, &di, None).plays_from;
+    }
+    items.sort_by_key(|it| it.plays_from.is_none());
 }
 
 /// The smart playlist's music feed on the homeserver.
@@ -157,8 +177,9 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<NetworkAnsw
         r.reach.clone(),
         viewer.clone(),
     );
-    if let Some((at, items, trunc)) = cache().lock().expect("network cache").get(&key).cloned() {
+    if let Some((at, mut items, trunc)) = cache().lock().expect("network cache").get(&key).cloned() {
         if at.elapsed() < CACHE {
+            re_resolve_network_items(s, &mut items);
             let sliced: Vec<NetworkItem> = items.iter().take(limit).cloned().collect();
             let note = if items.len() > limit || trunc.is_some() {
                 trunc.or_else(|| {
@@ -316,6 +337,8 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<NetworkAnsw
             tagged_by: shown,
             taggers_count,
             also_on: it.also_on,
+            in_library: it.in_library,
+            taggers_hint: it.taggers,
         });
     }
     // Names, in one call
@@ -957,6 +980,97 @@ mod tests {
                 .unwrap_or("")
                 .contains("can\u{2019}t fill"),
             "{body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn reach_all_cache_does_not_leak_owner_plays_from_to_listener() {
+        use axum::{routing::get, Json};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const TIDAL_TRACK: &str = "https://tidal.com/track/999001";
+        let hits = Arc::new(AtomicUsize::new(0));
+        let mock = axum::Router::new()
+            .route(
+                "/v1/search",
+                get({
+                    let hits = hits.clone();
+                    move || {
+                        let hits = hits.clone();
+                        async move {
+                            hits.fetch_add(1, Ordering::SeqCst);
+                            Json(serde_json::json!({
+                                "items": [{
+                                    "id": "t999",
+                                    "uri": TIDAL_TRACK,
+                                    "status": "ok",
+                                    "type": "MusicRecording",
+                                    "name": "Tidal Only",
+                                    "artist": "Producer",
+                                    "site": "TIDAL"
+                                }]
+                            }))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/nexus/v0/resource/by-uri",
+                get(|| async {
+                    Json(serde_json::json!({
+                        "resource": { "id": "r999", "uri": TIDAL_TRACK },
+                        "tags": []
+                    }))
+                }),
+            );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), None, cfg).await;
+        s.set_contact("test@example.org").unwrap();
+        // Owner has a TIDAL sign-in; listener Ann has none.
+        crate::tidal_unofficial::update(&s, &crate::accounts::Who::Owner, |st| {
+            st.enabled = true;
+            st.session = Some(pm_sources::tidal::full::Session {
+                access_token: "tok".into(),
+                expires_at: 4_000_000_000,
+                country: "CH".into(),
+                ..Default::default()
+            });
+        });
+        let rules: Rules = serde_json::from_value(json!({
+            "reach": "all",
+            "tags": ["cacheleak999"]
+        }))
+        .unwrap();
+
+        let owner_ans = crate::accounts::ASKING
+            .scope(crate::accounts::Who::Owner, network(&s, &rules))
+            .await
+            .unwrap();
+        assert_eq!(
+            owner_ans.items[0].plays_from.as_ref().map(|p| p.service.as_str()),
+            Some("tidal")
+        );
+
+        let ann_who =
+            crate::accounts::Who::Listener("o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy".into());
+        let ann_ans = crate::accounts::ASKING
+            .scope(ann_who, network(&s, &rules))
+            .await
+            .unwrap();
+        assert!(
+            ann_ans.items[0].plays_from.is_none(),
+            "owner's TIDAL plays_from must never leak via reach=all cache to listener: {:?}",
+            ann_ans.items[0]
         );
     }
 }

@@ -364,6 +364,13 @@ pub(crate) async fn create(s: &Arc<NodeState>, key: &str, b_save: SaveSmart) -> 
         return Ok(resp);
     }
     let mut c = load(s, key)?;
+    let synced_kind = b_save.rules.reach != "suggested";
+    if synced_kind {
+        let st = sync_prefs(s, key, started, b.as_ref(), &mut c).await?;
+        if st.lost {
+            return Ok(needs_connect(true));
+        }
+    }
     let id = crate::tidal::random_urlsafe(9);
     let at = next_timestamp(0);
     let item = StoredSmart {
@@ -372,7 +379,6 @@ pub(crate) async fn create(s: &Arc<NodeState>, key: &str, b_save: SaveSmart) -> 
         rules: b_save.rules,
         updated_at: at,
     };
-    let synced_kind = item.rules.reach != "suggested";
     c.items.insert(id.clone(), item.clone());
     if synced_kind {
         c.deleted.remove(&id);
@@ -380,10 +386,7 @@ pub(crate) async fn create(s: &Arc<NodeState>, key: &str, b_save: SaveSmart) -> 
     }
     save(s, key, &c, started)?;
     if synced_kind {
-        let st = sync_prefs(s, key, started, b.as_ref(), &mut c).await?;
-        if st.lost {
-            return Ok(needs_connect(true));
-        }
+        let _ = sync_prefs(s, key, started, b.as_ref(), &mut c).await?;
     }
     let out = c
         .items
@@ -447,10 +450,7 @@ pub(crate) async fn update(
     }
     save(s, key, &c, started)?;
     if needs_push {
-        let st = sync_prefs(s, key, started, b.as_ref(), &mut c).await?;
-        if st.lost {
-            return Ok(needs_connect(true));
-        }
+        let _ = sync_prefs(s, key, started, b.as_ref(), &mut c).await?;
     }
     let out = c
         .items
@@ -486,10 +486,7 @@ pub(crate) async fn delete(s: &Arc<NodeState>, key: &str, id: &str) -> Result<Re
     }
     save(s, key, &c, started)?;
     if needs_push {
-        let st = sync_prefs(s, key, started, b.as_ref(), &mut c).await?;
-        if st.lost {
-            return Ok(needs_connect(true));
-        }
+        let _ = sync_prefs(s, key, started, b.as_ref(), &mut c).await?;
     }
     Ok(Json(json!({ "deleted": id })).into_response())
 }
@@ -534,10 +531,7 @@ pub(crate) async fn pin(
     }
     save(s, key, &c, started)?;
     if synced_kind {
-        let st = sync_prefs(s, key, started, b.as_ref(), &mut c).await?;
-        if st.lost {
-            return Ok(needs_connect(true));
-        }
+        let _ = sync_prefs(s, key, started, b.as_ref(), &mut c).await?;
     }
     let out = c
         .items

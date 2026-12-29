@@ -2704,9 +2704,14 @@ async fn a_comment_is_a_note_with_the_song_as_parent() {
     );
 }
 
-/// A GET with a bearer token: its status, and its body as JSON when it is.
-async fn call_as(app: &axum::Router, uri: &str, token: &str) -> (StatusCode, serde_json::Value) {
+async fn call_as_method(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    token: &str,
+) -> (StatusCode, serde_json::Value) {
     let req = Request::builder()
+        .method(method)
         .uri(uri)
         .header("authorization", format!("Bearer {token}"))
         .body(Body::empty())
@@ -2715,6 +2720,11 @@ async fn call_as(app: &axum::Router, uri: &str, token: &str) -> (StatusCode, ser
     let status = resp.status();
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// A GET with a bearer token: its status, and its body as JSON when it is.
+async fn call_as(app: &axum::Router, uri: &str, token: &str) -> (StatusCode, serde_json::Value) {
+    call_as_method(app, "GET", uri, token).await
 }
 
 /// A node with a token, made by the node itself (`made`) or set in its config.
@@ -3278,7 +3288,7 @@ async fn listener_smart_collections_round_trip_on_testnet() {
     let connect_grant = |node_app: axum::Router, token: String| {
         let signer = ann_signer.clone();
         async move {
-            let (st, start) = call_as(&node_app, "/v1/me/homeserver/connect", &token).await;
+            let (st, start) = call_as_method(&node_app, "POST", "/v1/me/homeserver/connect", &token).await;
             assert_eq!(st, StatusCode::OK, "{start}");
             let poll_id = start["id"].as_str().unwrap().to_string();
             let auth_url = start["url"].as_str().unwrap().to_string();
@@ -3304,7 +3314,11 @@ async fn listener_smart_collections_round_trip_on_testnet() {
     };
 
     let dir = tempfile::tempdir().unwrap();
-    let a = node(dir.path(), "list_a");
+    let dir_a = dir.path().join("node_a");
+    let dir_b = dir.path().join("node_b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    let a = node(&dir_a, "list_a");
     a.library
         .lock()
         .unwrap()
@@ -3340,7 +3354,7 @@ async fn listener_smart_collections_round_trip_on_testnet() {
     let sc_id = created["id"].as_str().unwrap().to_string();
 
     // Second node with fresh database, Ann connects grant -> pulls Listener Testnet Dub from prefs.json.
-    let b = node(dir.path(), "list_b");
+    let b = node(&dir_b, "list_b");
     b.library
         .lock()
         .unwrap()
