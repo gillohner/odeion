@@ -23,6 +23,249 @@ const RELEASES: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/downloa
 /// The audio formats the decoder reads: AAC in MP4 first.
 const FORMAT: &str = "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]";
 const RESOLVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+const SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const MAX_YTDLP_STDOUT: usize = 8 * 1024 * 1024;
+const MAX_YTDLP_STDERR: usize = 512 * 1024;
+
+fn drain_pipe<R: std::io::Read + Send + 'static>(
+    mut pipe: R,
+    cap: usize,
+) -> std::thread::JoinHandle<std::io::Result<(Vec<u8>, bool)>> {
+    std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        let mut limited = (&mut pipe).take((cap + 1) as u64);
+        limited.read_to_end(&mut buf)?;
+        let too_big = buf.len() > cap;
+        if too_big {
+            buf.truncate(cap);
+        }
+        Ok((buf, too_big))
+    })
+}
+
+fn run_ytdlp(
+    bin: &Path,
+    args: &[&str],
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    let mut cmd = std::process::Command::new(bin);
+    // Do not load another application's config (which may name a browser or a cookie jar).
+    cmd.args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("yt-dlp did not start: {e}"))?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "yt-dlp missing stdout pipe".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "yt-dlp missing stderr pipe".to_string())?;
+    // Drain stdout and stderr concurrently so large --dump-single-json answers never deadlock on OS pipe buffers.
+    let out_h = drain_pipe(stdout, MAX_YTDLP_STDOUT);
+    let err_h = drain_pipe(stderr, MAX_YTDLP_STDERR);
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) if started.elapsed() > timeout => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_h.join();
+                let _ = err_h.join();
+                return Err("yt-dlp took too long".into());
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(50)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = out_h.join();
+                let _ = err_h.join();
+                return Err(format!("yt-dlp: {e}"));
+            }
+        }
+    };
+    let (stdout, out_big) = out_h
+        .join()
+        .map_err(|_| "yt-dlp stdout reader stopped".to_string())?
+        .map_err(|e| format!("yt-dlp: {e}"))?;
+    let (stderr, _) = err_h
+        .join()
+        .map_err(|_| "yt-dlp stderr reader stopped".to_string())?
+        .map_err(|e| format!("yt-dlp: {e}"))?;
+    if out_big {
+        return Err("yt-dlp answer exceeded size limit".into());
+    }
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+fn format_ytdlp_err(stderr: &[u8]) -> String {
+    let err = String::from_utf8_lossy(stderr);
+    let last = err
+        .lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("no answer")
+        .trim();
+    let classified = pm_sources::youtube::classify_refusal(last);
+    if classified.starts_with("YouTube refused") && !last.is_empty() {
+        classified
+    } else {
+        format!("yt-dlp: {}", last.trim_start_matches("ERROR: "))
+    }
+}
+
+fn parse_search_entry(v: &serde_json::Value, music_site: bool) -> Option<pm_sources::youtube::SearchEntry> {
+    let raw_id = v["id"].as_str().or_else(|| v["url"].as_str()).unwrap_or_default();
+    let id = pm_sources::youtube::valid_video(raw_id).ok()?.to_string();
+    let title = v["title"].as_str()?.trim().to_string();
+    if title.is_empty() {
+        return None;
+    }
+    let artist = v["artists"]
+        .as_array()
+        .and_then(|arr| {
+            let names: Vec<&str> = arr.iter().filter_map(|x| x.as_str()).collect();
+            (!names.is_empty()).then(|| names.join(", "))
+        })
+        .or_else(|| v["artist"].as_str().map(str::to_string))
+        .or_else(|| v["channel"].as_str().map(str::to_string))
+        .or_else(|| v["uploader"].as_str().map(str::to_string))
+        .map(|s| s.trim_end_matches(" - Topic").to_string())
+        .filter(|s| !s.is_empty());
+    let duration_ms = v["duration"]
+        .as_f64()
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .map(|d| (d * 1000.0).round() as u64);
+    let thumbnail = v["thumbnail"]
+        .as_str()
+        .or_else(|| {
+            v["thumbnails"]
+                .as_array()
+                .and_then(|arr| arr.last())
+                .and_then(|t| t["url"].as_str())
+        })
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .map(str::to_string);
+    Some(pm_sources::youtube::SearchEntry {
+        id,
+        title,
+        artist,
+        album: v["album"].as_str().map(str::to_string),
+        duration_ms,
+        thumbnail,
+        year: v["release_year"].as_i64().map(|y| y as i32),
+        music_site,
+    })
+}
+
+fn percent_encode_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(*b as char),
+            _ => {
+                use std::fmt::Write;
+                let _ = write!(&mut out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
+/// Keyless YouTube / YouTube Music search through `yt-dlp` (never uses cookies or external config).
+pub fn search_blocking(
+    bin: &Path,
+    term: &str,
+    limit: u32,
+) -> Result<Vec<pm_sources::types::SourceHit>, String> {
+    let lim = limit.clamp(1, 25) as usize;
+    let music_url = format!(
+        "https://music.youtube.com/search?q={}&sp=EgWKAQIIAWoKEAoQAxAEEAkQBQ%3D%3D",
+        percent_encode_component(term.trim())
+    );
+    let fallback_url = format!("ytsearch{}:{term}", lim);
+    for (music_site, target) in [(true, music_url), (false, fallback_url)] {
+        let playlist_end = lim.to_string();
+        let out = run_ytdlp(
+            bin,
+            &[
+                "--ignore-config",
+                "--no-warnings",
+                "--dump-single-json",
+                "--flat-playlist",
+                "--playlist-end",
+                &playlist_end,
+                "--skip-download",
+                "--",
+                &target,
+            ],
+            SEARCH_TIMEOUT,
+        );
+        let Ok(out) = out else {
+            if !music_site {
+                return Err(out.unwrap_err());
+            }
+            continue;
+        };
+        if !out.status.success() {
+            let msg = format_ytdlp_err(&out.stderr);
+            if !music_site {
+                return Err(msg);
+            }
+            continue;
+        }
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+            continue;
+        };
+        let entries = v["entries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| parse_search_entry(e, music_site)?.into_hit())
+            .take(lim)
+            .collect::<Vec<_>>();
+        if !entries.is_empty() || !music_site {
+            return Ok(entries);
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// Keyless YouTube video metadata lookup through `yt-dlp` when the node has no Data API key.
+pub fn item_blocking(bin: &Path, id: &str) -> Result<pm_sources::types::SourceItem, String> {
+    let vid = pm_sources::youtube::valid_video(id).map_err(|e| e.message)?;
+    let url = pm_sources::youtube::watch_url(vid);
+    let out = run_ytdlp(
+        bin,
+        &[
+            "--ignore-config",
+            "--no-playlist",
+            "--no-warnings",
+            "--dump-single-json",
+            "--skip-download",
+            "--",
+            &url,
+        ],
+        SEARCH_TIMEOUT,
+    )?;
+    if !out.status.success() {
+        return Err(format_ytdlp_err(&out.stderr));
+    }
+    let v: serde_json::Value =
+        serde_json::from_slice(&out.stdout).map_err(|e| format!("yt-dlp JSON parse: {e}"))?;
+    let entry = parse_search_entry(&v, false).ok_or_else(|| "YouTube has no such video".to_string())?;
+    entry
+        .into_item()
+        .ok_or_else(|| "YouTube has no such video".to_string())
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Health {
@@ -201,9 +444,7 @@ fn resolve_with_cookies(bin: &Path, id: &str, cookies: Option<&Path>) -> Result<
         },
         None => None,
     };
-    let mut cmd = std::process::Command::new(bin);
-    // Do not load another application's config (which may name a browser or a cookie jar).
-    cmd.args([
+    let mut args = vec![
         "--ignore-config",
         "--no-playlist",
         "--no-warnings",
@@ -211,32 +452,16 @@ fn resolve_with_cookies(bin: &Path, id: &str, cookies: Option<&Path>) -> Result<
         "-f",
         FORMAT,
         "-g",
-    ]);
-    if let Some(c) = &copy {
-        cmd.arg("--cookies").arg(&c.0);
+    ];
+    let cookie_arg = copy.as_ref().map(|c| c.0.to_string_lossy().into_owned());
+    if let Some(c) = cookie_arg.as_deref() {
+        args.push("--cookies");
+        args.push(c);
     }
-    let mut child = cmd
-        .arg("--")
-        .arg(format!("https://www.youtube.com/watch?v={id}"))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("yt-dlp did not start: {e}"))?;
-    let started = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() > RESOLVE_TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("yt-dlp took too long".into());
-            }
-            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
-            Err(e) => return Err(format!("yt-dlp: {e}")),
-        }
-    }
-    let out = child.wait_with_output().map_err(|e| format!("yt-dlp: {e}"))?;
+    let watch = format!("https://www.youtube.com/watch?v={id}");
+    args.push("--");
+    args.push(&watch);
+    let out = run_ytdlp(bin, &args, RESOLVE_TIMEOUT)?;
     let stdout = String::from_utf8_lossy(&out.stdout);
     let url = stdout
         .lines()
@@ -247,16 +472,7 @@ fn resolve_with_cookies(bin: &Path, id: &str, cookies: Option<&Path>) -> Result<
         _ if copy.is_some() => {
             Err("yt-dlp could not play with the saved cookies. Export a new file or try another way".into())
         }
-        _ => {
-            let err = String::from_utf8_lossy(&out.stderr);
-            let last = err
-                .lines()
-                .rev()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or("no audio URL")
-                .trim();
-            Err(format!("yt-dlp: {}", last.trim_start_matches("ERROR: ")))
-        }
+        _ => Err(format_ytdlp_err(&out.stderr)),
     }
 }
 
@@ -558,5 +774,73 @@ printf 'https://example.org/audio\n'
         let err = super::install(State(s)).await.unwrap_err();
         let needle = format!("longer than {} KiB", crate::capped::SMALL_JSON_MAX >> 10);
         assert!(err.message.contains(&needle), "{}", err.message);
+    }
+
+    #[test]
+    fn keyless_search_and_item_lookup_use_ignore_config_without_cookies() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("yt-dlp");
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+[ "$1" = "--ignore-config" ] || exit 11
+has_cookies=0
+for a in "$@"; do
+  [ "$a" = "--cookies" ] && has_cookies=1
+  last="$a"
+done
+[ "$has_cookies" = 0 ] || exit 12
+case "$last" in
+  https://music.youtube.com/search*)
+    printf '{"entries":[{"id":"5NV6Rdv1a3I","title":"Get Lucky","artists":["Daft Punk"],"album":"RAM","duration":248.0}]}\n'
+    ;;
+  https://www.youtube.com/watch?v=5NV6Rdv1a3I)
+    printf '{"id":"5NV6Rdv1a3I","title":"Get Lucky","artist":"Daft Punk","duration":248.0}\n'
+    ;;
+  https://www.youtube.com/watch?v=botblock123)
+    printf "ERROR: [youtube] botblock123: Sign in to confirm you're not a bot.\n" >&2
+    exit 1
+    ;;
+  *)
+    printf '{"entries":[]}\n'
+    ;;
+esac
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hits = search_blocking(&bin, "get lucky", 5).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].uri.as_deref(), Some("youtube:video:5NV6Rdv1a3I"));
+        assert_eq!(hits[0].url, "https://music.youtube.com/watch?v=5NV6Rdv1a3I");
+        assert_eq!(hits[0].duration_ms, Some(248_000));
+        let item = item_blocking(&bin, "5NV6Rdv1a3I").unwrap();
+        assert_eq!(item.title, "Get Lucky");
+        assert_eq!(item.tracks[0].url, "youtube:video:5NV6Rdv1a3I");
+        let err = item_blocking(&bin, "botblock123").unwrap_err();
+        assert_eq!(err, "YouTube refused this request");
+    }
+
+    #[test]
+    fn large_stdout_above_pipe_buffer_does_not_deadlock() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("yt-dlp");
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+printf '{"entries":['
+i=0
+while [ "$i" -lt 800 ]; do
+  [ "$i" -gt 0 ] && printf ','
+  printf '{"id":"5NV6Rdv1a3I","title":"Track Number %04d With Extra Padding To Exceed OS Pipe Buffer Capacity Cleanly","artist":"Daft Punk","duration":248.0}' "$i"
+  i=$((i + 1))
+done
+printf ']}\n'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let hits = search_blocking(&bin, "get lucky", 25).unwrap();
+        assert_eq!(hits.len(), 25);
     }
 }

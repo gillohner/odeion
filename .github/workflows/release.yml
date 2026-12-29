@@ -226,7 +226,13 @@ jobs:
       # committed, so generate it, then apply our changes to it.
       - name: generate the Android project
         run: |
-          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          sysroot="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          {
+            echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=--sysroot=$sysroot"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android=--sysroot=$sysroot"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_armv7_linux_androideabi=--sysroot=$sysroot"
+          } >> "$GITHUB_ENV"
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           npm ci --no-audit --no-fund
           npx tauri android init --ci --skip-targets-install
@@ -240,15 +246,15 @@ jobs:
           PM_TIDAL_DEVICE_CLIENT_SECRET: ${{ secrets.PM_TIDAL_DEVICE_CLIENT_SECRET }}
           # The feed the app checks at start, as on desktops (src/update.rs)
           ODEION_UPDATE_CHANNEL: ${{ needs.meta.outputs.update_channel }}
-        # The APKs update themselves from the release page; the .aab is built without the updater
-        # (tools/release/android-patch.py --without-updater, and no update channel): an app from
-        # Google Play may update only through Play. The version is the desktop app's, so an edge
-        # build's update question names two different versions (0.3.0-412, not 0.3.0 twice).
+        # The APKs include the updater and Option B YouTube (`--features phone-youtube`); the .aab is
+        # built without either (`android-patch.py --without-updater --without-youtube`, no update
+        # channel, and no `phone-youtube` feature) per Google Play policy. The version is the desktop
+        # app's, so an edge build's update question names two different versions.
         run: |
           echo '{"version":"${{ needs.meta.outputs.app_version }}","bundle":{"android":{"versionCode":${{ needs.meta.outputs.android_version_code }}}}}' > release.conf.json
-          npx tauri android build --ci --apk \
+          npx tauri android build --ci --apk --features phone-youtube \
             --target aarch64 --target armv7 --target x86_64 --config release.conf.json
-          python3 -I ../../tools/release/android-patch.py . --without-updater
+          python3 -I ../../tools/release/android-patch.py . --without-updater --without-youtube
           ODEION_UPDATE_CHANNEL= npx tauri android build --ci --aab \
             --target aarch64 --target armv7 --target x86_64 --config release.conf.json
           python3 -I ../../tools/release/aab-check.py gen/android/app/build/outputs \

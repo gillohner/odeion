@@ -56,6 +56,7 @@ on:
       - tools/android-*.py
       - tools/release/android/**
       - tools/release/android-patch.py
+      - tools/release/android-python-bundle.py
       - tools/release/updater-manifest.py
       - tools/release/aab-check.py
       - tools/release/android-sign.sh
@@ -138,10 +139,10 @@ jobs:
           }
           zone=$(covers 'crates/(pm-offline|pm-app-player|pm-audio|pm-desktop|pm-discovery|pm-remote|pm-endpoint|pm-stream|pm-out-net|pm-out-local|pm-usb-audio|pm-api|pm-web|pm-zones|pm-node)/|Cargo\.(toml|lock)$|tools/android-(endpoint|ui-tour|native-pages)(-test)?\.py$|tools/fixtures/android-ui-tour/|tools/release/android-patch\.py$|tools/release/android/')
           ring=$(covers 'crates/(pm-desktop|pm-pubky)/|tools/android-ring-probe\.py$|tools/release/android-patch\.py$')
-          update=$(covers 'crates/pm-desktop/|crates/pm-web/ui/app/(06-engines|27-pages-settings)\.js$|tools/android-update-probe\.py$|tools/release/(android-patch\.py|android/|updater-manifest\.py|aab-check\.py|android-sign\.sh)|\.github/workflows/release\.yml$')
+          update=$(covers 'crates/pm-desktop/|crates/pm-web/ui/app/(06-engines|27-pages-settings)\.js$|tools/android-update-probe\.py$|tools/release/(android-patch\.py|android-python-bundle\.py|android/|updater-manifest\.py|aab-check\.py|android-sign\.sh)|\.github/workflows/release\.yml$')
           background=$(covers 'crates/(pm-desktop|pm-app-player|pm-audio)/|tools/release/android/|tools/release/android-patch\.py$|tools/android-background-probe\.py$|tools/android-endpoint\.py$')
           sources=$(covers 'crates/(pm-sources|pm-appdata|pm-model)/|Cargo\.(toml|lock)$')
-          phone=$(covers 'crates/(pm-desktop|pm-offline|pm-sources|pm-pubky|pm-appdata|pm-library|pm-model|pm-discovery|pm-remote|pm-app-player|pm-audio|pm-web)/|tools/android-phone-mode\.py$|tools/release/android-patch\.py$|tools/release/android/')
+          phone=$(covers 'crates/(pm-desktop|pm-offline|pm-sources|pm-pubky|pm-appdata|pm-library|pm-model|pm-discovery|pm-remote|pm-app-player|pm-audio|pm-web)/|tools/android-phone-mode\.py$|tools/release/(android-patch\.py|android-python-bundle\.py)|tools/release/android/')
           node=false
           if [ "$zone" = true ] || [ "$background" = true ]; then node=true; fi
           one='{"include":[{"api":"35","target":"google_apis"}]}'
@@ -241,7 +242,13 @@ jobs:
       - name: generate the Android project
         working-directory: crates/pm-desktop
         run: |
-          echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+          sysroot="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          {
+            echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=--sysroot=$sysroot"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android=--sysroot=$sysroot"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_armv7_linux_androideabi=--sysroot=$sysroot"
+          } >> "$GITHUB_ENV"
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           npm ci --no-audit --no-fund
           npx tauri android init --ci --skip-targets-install
@@ -311,7 +318,7 @@ jobs:
       - name: the APK (x86_64), for phone-as-zone and background playback
         if: env.PLAIN == 'true'
         run: |
-          (cd crates/pm-desktop && bash "$RUNNER_TEMP/tauri.sh" --ci --apk --target x86_64)
+          (cd crates/pm-desktop && bash "$RUNNER_TEMP/tauri.sh" --ci --apk --target x86_64 --features phone-youtube)
           bash "$RUNNER_TEMP/sign.sh" "$(bash "$RUNNER_TEMP/built.sh")" out/plain/app.apk
           # The APK's size and its largest parts, so a change that grows the app shows in the run
           {
@@ -327,12 +334,12 @@ jobs:
         env:
           ODEION_PHONE_FIXTURE_TIDAL: http://127.0.0.1:18490
         run: |
-          (cd crates/pm-desktop && bash "$RUNNER_TEMP/tauri.sh" --ci --apk --target x86_64 --features phone-mode-fixture)
+          (cd crates/pm-desktop && bash "$RUNNER_TEMP/tauri.sh" --ci --apk --target x86_64 --features phone-mode-fixture,phone-youtube)
           bash "$RUNNER_TEMP/sign.sh" "$(bash "$RUNNER_TEMP/built.sh")" out/phone/app.apk
       - name: the APK with the Ring transport probe (x86_64)
         if: env.RING == 'true'
         run: |
-          (cd crates/pm-desktop && bash "$RUNNER_TEMP/tauri.sh" --ci --apk --target x86_64 --features ring-transport-probe)
+          (cd crates/pm-desktop && bash "$RUNNER_TEMP/tauri.sh" --ci --apk --target x86_64 --features ring-transport-probe,phone-youtube)
           bash "$RUNNER_TEMP/sign.sh" "$(bash "$RUNNER_TEMP/built.sh")" out/ring/app.apk
           cp "$RUNNER_TEMP"/fixture/{ca.pem,leaf.pem,leaf.key} out/ring/
       - name: N and N+1 with the fixture update feed (x86_64)
@@ -348,21 +355,20 @@ jobs:
           for build in "1000 0.0.1-1 old" "1001 0.0.1-2 new"; do
             read -r code version name <<< "$build"
             echo "{\"version\":\"$version\",\"bundle\":{\"android\":{\"versionCode\":$code}}}" > update.conf.json
-            bash "$RUNNER_TEMP/tauri.sh" --ci --apk --target x86_64 --features update-feed-fixture,phone-mode-fixture --config update.conf.json
+            bash "$RUNNER_TEMP/tauri.sh" --ci --apk --target x86_64 --features update-feed-fixture,phone-mode-fixture,phone-youtube --config update.conf.json
             (cd "$GITHUB_WORKSPACE" && bash "$RUNNER_TEMP/sign.sh" "$(bash "$RUNNER_TEMP/built.sh")" "out/update/$name.apk")
           done
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$bt/aapt2" dump badging "$GITHUB_WORKSPACE/out/update/old.apk" | grep -E "^package|REQUEST_INSTALL_PACKAGES"
           "$bt/aapt2" dump badging "$GITHUB_WORKSPACE/out/update/new.apk" | grep -E "^package"
-      # As release.yml builds it: the APKs have the updater, the .aab has none. Last: it patches the
-      # project without the updater.
-      - name: the .aab has no updater
+      # As release.yml builds it: the APKs have the updater and Option B YouTube, the .aab has neither.
+      - name: the .aab has neither updater nor Option B YouTube
         if: env.UPDATE == 'true'
         working-directory: crates/pm-desktop
         env:
           ODEION_UPDATE_FEED: http://127.0.0.1:18480/latest.json
         run: |
-          python3 -I ../../tools/release/android-patch.py . --without-updater
+          python3 -I ../../tools/release/android-patch.py . --without-updater --without-youtube
           ODEION_UPDATE_CHANNEL= bash "$RUNNER_TEMP/tauri.sh" --ci --aab --target x86_64 --features update-feed-fixture \
             --config update.conf.json
           python3 -I ../../tools/release/aab-check.py gen/android/app/build/outputs "$GITHUB_WORKSPACE/out/update/old.apk"

@@ -35,6 +35,7 @@ pub mod tags;
 pub mod tidal;
 pub mod ui;
 pub mod vault;
+pub mod youtube;
 
 #[cfg(test)]
 mod stalled;
@@ -233,6 +234,23 @@ pub struct Phone {
     pub(crate) guarded_radio_http: reqwest::Client,
     guarded_blocking_http: GuardedBlockingClient,
     pub(crate) plex_tv_base: std::sync::RwLock<String>,
+    youtube_backend: std::sync::RwLock<Option<Arc<dyn pm_sources::youtube::Backend>>>,
+    youtube_bases: std::sync::RwLock<pm_sources::youtube::SearchBases>,
+    pub(crate) youtube_update_lock: tokio::sync::Mutex<()>,
+    youtube_ops: std::sync::Mutex<Vec<(u64, pm_sources::youtube::Cancel)>>,
+    youtube_op_seq: std::sync::atomic::AtomicU64,
+}
+
+pub(crate) struct YoutubeOpGuard<'a> {
+    phone: &'a Phone,
+    id: u64,
+}
+
+impl Drop for YoutubeOpGuard<'_> {
+    fn drop(&mut self) {
+        let mut ops = self.phone.youtube_ops.lock().unwrap_or_else(|e| e.into_inner());
+        ops.retain(|(id, _)| *id != self.id);
+    }
 }
 
 /// Offloads `reqwest::blocking::Client::drop` (`h.join()`) off Tokio async worker threads.
@@ -290,6 +308,7 @@ pub(crate) struct ActiveSources {
     pub plex: bool,
     pub podcasts: bool,
     pub radio: bool,
+    pub youtube: bool,
 }
 
 impl ActiveSources {
@@ -305,6 +324,7 @@ impl ActiveSources {
             "plex" => self.plex,
             "podcasts" => self.podcasts,
             "radio" => self.radio,
+            "youtube" => self.youtube,
             _ => false,
         }
     }
@@ -320,11 +340,12 @@ impl ActiveSources {
             || self.plex
             || self.podcasts
             || self.radio
+            || self.youtube
     }
 
     pub(crate) fn cache_key(&self) -> String {
         format!(
-            "{}{}{}{}{}{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}{}{}",
             u8::from(self.tidal),
             u8::from(self.qobuz),
             u8::from(self.jamendo),
@@ -334,7 +355,8 @@ impl ActiveSources {
             u8::from(self.jellyfin),
             u8::from(self.plex),
             u8::from(self.podcasts),
-            u8::from(self.radio)
+            u8::from(self.radio),
+            u8::from(self.youtube)
         )
     }
 }
@@ -472,6 +494,11 @@ impl Phone {
             guarded_radio_http,
             guarded_blocking_http: Default::default(),
             plex_tv_base: std::sync::RwLock::new(pm_sources::plex::PLEX_TV.into()),
+            youtube_backend: Default::default(),
+            youtube_bases: Default::default(),
+            youtube_update_lock: Default::default(),
+            youtube_ops: Default::default(),
+            youtube_op_seq: Default::default(),
         });
         if p.songs.needs_repair() {
             // Songs kept before their length could be read (they showed 0:00): worked out beside
@@ -563,11 +590,80 @@ impl Phone {
         *self.plex_tv_base.write().unwrap() = base.trim().trim_end_matches('/').to_string();
     }
 
+    pub fn set_youtube_backend(&self, backend: Option<Arc<dyn pm_sources::youtube::Backend>>) {
+        self.cancel_youtube_ops();
+        self.names.set_youtube_available(backend.is_some());
+        *self.youtube_backend.write().unwrap() = backend;
+    }
+
+    pub(crate) fn register_youtube_op(&self, cancel: &pm_sources::youtube::Cancel) -> YoutubeOpGuard<'_> {
+        let id = self
+            .youtube_op_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.youtube_ops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id, cancel.clone()));
+        YoutubeOpGuard { phone: self, id }
+    }
+
+    pub(crate) fn cancel_youtube_ops(&self) {
+        let ops: Vec<pm_sources::youtube::Cancel> = self
+            .youtube_ops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(_, c)| c.clone())
+            .collect();
+        for c in ops {
+            c.cancel();
+        }
+    }
+
+    pub fn set_youtube_bases(&self, bases: pm_sources::youtube::SearchBases) {
+        if let Some(u) = &bases.music_base {
+            self.test_origins.allow_origin(u);
+        }
+        if let Some(u) = &bases.web_base {
+            self.test_origins.allow_origin(u);
+        }
+        if let Some(u) = &bases.watch_base {
+            self.test_origins.allow_origin(u);
+        }
+        if let Some(u) = &bases.releases_base {
+            self.test_origins.allow_origin(u);
+        }
+        *self.youtube_bases.write().unwrap() = bases;
+    }
+
+    pub fn youtube_override_path(&self) -> PathBuf {
+        youtube::override_zip_path(self)
+    }
+
+    pub fn test_origins(&self) -> &pm_sources::guarded::TestAllow {
+        &self.test_origins
+    }
+
+    pub(crate) fn youtube_available(&self) -> bool {
+        self.youtube_backend.read().unwrap().is_some()
+    }
+
+    pub(crate) fn youtube_backend(&self) -> Option<Arc<dyn pm_sources::youtube::Backend>> {
+        self.youtube_backend.read().unwrap().clone()
+    }
+
+    pub(crate) fn youtube_bases(&self) -> pm_sources::youtube::SearchBases {
+        self.youtube_bases.read().unwrap().clone()
+    }
+
     pub(crate) fn jamendo_configured(&self) -> bool {
         self.jamendo.read().unwrap().creds.configured()
     }
 
     pub(crate) fn source_enabled(&self, id: &str) -> bool {
+        if id == pm_sources::youtube::SOURCE_ID {
+            return youtube::is_enabled(self);
+        }
         if !PHONE_SOURCES.contains(&id) {
             return false;
         }
@@ -578,6 +674,11 @@ impl Phone {
     }
 
     pub(crate) fn set_source_enabled(&self, id: &str, enabled: bool) -> Result<(), pm_sources::SourceError> {
+        if id == pm_sources::youtube::SOURCE_ID {
+            youtube::set_enabled(self, enabled)?;
+            home::clear_cache();
+            return Ok(());
+        }
         if !PHONE_SOURCES.contains(&id) {
             return Err(pm_sources::SourceError::not_found(format!("unknown source {id}")));
         }
@@ -615,6 +716,11 @@ impl Phone {
                 "this build has no built-in Jamendo app",
             ));
         }
+        if id == pm_sources::youtube::SOURCE_ID && !self.youtube_available() {
+            return Err(pm_sources::SourceError::not_found(
+                "YouTube runtime is not included in this build",
+            ));
+        }
         if self.source_enabled(id) {
             Ok(())
         } else {
@@ -635,7 +741,7 @@ impl Phone {
             "subsonic" => media_servers::subsonic_streams(self),
             "jellyfin" => media_servers::jellyfin_streams(self),
             "plex" => media_servers::plex_streams(self),
-            "audius" | "archive" | "podcasts" | "radio" => true,
+            "audius" | "archive" | "podcasts" | "radio" | "youtube" => true,
             _ => false,
         }
     }
@@ -652,6 +758,7 @@ impl Phone {
             plex: self.is_source_active("plex"),
             podcasts: self.is_source_active("podcasts"),
             radio: self.is_source_active("radio"),
+            youtube: self.is_source_active("youtube"),
         }
     }
 
@@ -667,6 +774,7 @@ impl Phone {
             "plex" => Some(media_servers::plex_source_row(self)),
             "podcasts" => Some(radio_podcasts::podcasts_source_row(self)),
             "radio" => Some(radio_podcasts::radio_source_row(self)),
+            "youtube" => self.youtube_available().then(|| youtube::source_row(self)),
             _ => None,
         }
     }
@@ -795,6 +903,8 @@ impl Phone {
         self.life.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
         *self.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.plex_pins.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.cancel_youtube_ops();
+        self.streams.cancel_source(pm_sources::youtube::SOURCE_ID);
         // A sync waiting for its next pass sees it now
         self.sync_now.notify_one();
     }
@@ -1217,6 +1327,15 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/sources/radio/stream/{id}", get(stream::radio))
         .route("/v1/sources/podcasts/stream/{id}", get(stream::podcasts))
         .route(
+            "/v1/sources/youtube/unofficial",
+            get(youtube::get_status).put(youtube::put_status),
+        )
+        .route(
+            "/v1/sources/youtube/unofficial/ytdlp",
+            post(youtube::install_update).delete(youtube::remove_update),
+        )
+        .route("/v1/sources/youtube/stream/{id}", get(stream::youtube))
+        .route(
             "/v1/sources/subsonic/server",
             get(media_servers::subsonic_get)
                 .put(media_servers::subsonic_set)
@@ -1415,13 +1534,17 @@ async fn info(State(p): State<Arc<Phone>>) -> Json<Value> {
     let sync_error = p.sync_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let missing_capabilities = p.missing_caps.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let sync_pending = data::load(&p).map_or(0, |l| l.pending.len());
+    let mut capabilities: Vec<&'static str> = CAPABILITIES.to_vec();
+    if p.youtube_available() {
+        capabilities.push("youtube-stream");
+    }
     Json(json!({
         "id": Value::Null,
         "name": "This phone",
         "version": p.version,
         "api": "v1",
         "mode": "phone",
-        "capabilities": CAPABILITIES,
+        "capabilities": capabilities,
         "offline": false,
         "sync_pending": sync_pending,
         "sync_error": sync_error,
@@ -1443,11 +1566,12 @@ async fn me(State(p): State<Arc<Phone>>) -> Json<Value> {
 
 const PLAY_ORDER_KEY: &str = "phone.play_order";
 const SOURCES_OFF_KEY: &str = "sources.off";
-const PHONE_SOURCES: [&str; 10] = [
+const PHONE_SOURCES: [&str; 11] = [
     "tidal", "qobuz", "jamendo", "audius", "archive", "subsonic", "jellyfin", "plex", "podcasts", "radio",
+    "youtube",
 ];
-const DEFAULT_PLAY_ORDER: [&str; 8] = [
-    "tidal", "qobuz", "jamendo", "audius", "archive", "subsonic", "jellyfin", "plex",
+const DEFAULT_PLAY_ORDER: [&str; 9] = [
+    "tidal", "qobuz", "jamendo", "audius", "archive", "subsonic", "jellyfin", "plex", "youtube",
 ];
 
 pub(crate) fn stored_play_order(store: &store::FileStore) -> Vec<String> {
@@ -1472,6 +1596,9 @@ pub(crate) fn stored_play_order(store: &store::FileStore) -> Vec<String> {
 pub(crate) fn visible_play_order(p: &Phone, mut order: Vec<String>) -> Vec<String> {
     if !p.jamendo_configured() {
         order.retain(|id| id != pm_sources::jamendo::SOURCE_ID);
+    }
+    if !p.youtube_available() {
+        order.retain(|id| id != pm_sources::youtube::SOURCE_ID);
     }
     order
 }

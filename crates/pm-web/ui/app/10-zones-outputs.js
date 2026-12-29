@@ -176,7 +176,7 @@
   // The browser takes over a queue at a song and a position; paused stays paused.
   const browserResumeAt = (index, posMs, paused) => {
     const it = state.browserQueue[index]; if (!it) { state.browserIndex = -1; renderBar(); return; }
-    if (ytOf(it.uri)) { browserPlay(index); return; } // YouTube's player starts from the top
+    if (!offers('youtube-stream') && ytOf(it.uri)) { browserPlay(index); return; } // YouTube's player starts from the top
     if (state.ytOn) { yt.stop(); state.ytOn = false; ytPanel(null); }
     if (!paused) {
       // The seek is for this song only: a later song (this one never loaded) is not moved

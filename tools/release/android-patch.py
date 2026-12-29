@@ -62,16 +62,24 @@ silently cannot connect.
    odeion://ring VIEW/DEFAULT/BROWSABLE filter): brings the running activity to the front without
    opening a second activity, and passes only done/cancel/error back to Rust.
 
-Usage: android-patch.py <crates/pm-desktop> [--without-updater]
+17. Coarse local-network fingerprint (`tools/release/android/NetworkId.kt`) without location permission.
+18. Phone-mode YouTube (Option B, APKs only): `YoutubeAssets.kt` + bundled PEP 738 Python 3.14
+   + pure-Python yt-dlp (`android-python-bundle.py`). `--without-youtube` takes all three out
+   for `.aab` builds.
+
+Usage: android-patch.py <crates/pm-desktop> [--without-updater] [--without-youtube]
 """
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
-args = [a for a in sys.argv[1:] if a != "--without-updater"]
+args = [a for a in sys.argv[1:] if a not in ("--without-updater", "--without-youtube")]
 without_updater = "--without-updater" in sys.argv[1:]
-root = Path(args[0] if args else "crates/pm-desktop")
-app = root / "gen" / "android" / "app"
+without_youtube = "--without-youtube" in sys.argv[1:]
+desktop_root = Path(args[0] if args else "crates/pm-desktop")
+app = desktop_root / "gen" / "android" / "app"
 gradle = app / "build.gradle.kts"
 proguard = app / "proguard-rules.pro"
 MARK = "// pubky-music: patched"
@@ -86,20 +94,40 @@ if not gradle.exists():
     die(f"{gradle} missing: run `tauri android init` first")
 text = gradle.read_text()
 INSTALL_PERM = '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />'
-if without_updater:
-    # 10, undone: for the .aab
+if without_updater or without_youtube:
+    # 10 / 17, undone: for the .aab
     if MARK not in text:
-        die("not patched yet: run android-patch.py without --without-updater first")
-    manifest = app / "src" / "main" / "AndroidManifest.xml"
-    mtext = manifest.read_text()
-    if mtext.count(INSTALL_PERM) != 1:
-        die(f"expected one `{INSTALL_PERM}` in {manifest}")
-    manifest.write_text(mtext.replace("\n    " + INSTALL_PERM, "").replace(INSTALL_PERM, ""))
-    found = list((app / "src" / "main" / "java").rglob("AppUpdate.kt"))
-    if len(found) != 1:
-        die(f"expected one AppUpdate.kt, found {len(found)}")
-    found[0].unlink()
-    print("android-patch: without the updater (no AppUpdate, no REQUEST_INSTALL_PACKAGES)")
+        die("not patched yet: run android-patch.py without --without-* first")
+    if without_updater:
+        manifest = app / "src" / "main" / "AndroidManifest.xml"
+        mtext = manifest.read_text()
+        if mtext.count(INSTALL_PERM) != 1:
+            die(f"expected one `{INSTALL_PERM}` in {manifest}")
+        manifest.write_text(mtext.replace("\n    " + INSTALL_PERM, "").replace(INSTALL_PERM, ""))
+        found = list((app / "src" / "main" / "java").rglob("AppUpdate.kt"))
+        if len(found) != 1:
+            die(f"expected one AppUpdate.kt, found {len(found)}")
+        found[0].unlink()
+        print("android-patch: without the updater (no AppUpdate, no REQUEST_INSTALL_PACKAGES)")
+    if without_youtube:
+        for kt in (app / "src" / "main" / "java").rglob("YoutubeAssets.kt"):
+            kt.unlink()
+        py_assets = app / "src" / "main" / "assets" / "python"
+        if py_assets.exists():
+            shutil.rmtree(py_assets)
+        jni_dir = app / "src" / "main" / "jniLibs"
+        if jni_dir.is_dir():
+            for so in jni_dir.rglob("*.so"):
+                if so.name.startswith(("libpython", "libpy_")):
+                    so.unlink()
+        if proguard.exists():
+            p_lines = [
+                l
+                for l in proguard.read_text().splitlines()
+                if "YoutubeAssets" not in l and "Phone-mode YouTube Python asset prep" not in l
+            ]
+            proguard.write_text("\n".join(p_lines) + "\n")
+        print("android-patch: without YouTube runtime (no YoutubeAssets, no Python/yt-dlp assets or libs)")
     sys.exit(0)
 if MARK in text:
     print("android-patch: already patched")
@@ -112,7 +140,7 @@ if text.count(old) != 1:
 text = text.replace(old, 'manifestPlaceholders["usesCleartextTraffic"] = "true"')
 
 # 2. the verifier's Kotlin component, version from Cargo.lock
-lock = (root / "Cargo.lock").read_text()
+lock = (desktop_root / "Cargo.lock").read_text()
 m = re.search(r'name = "rustls-platform-verifier-android"\nversion = "([^"]+)"', lock)
 if not m:
     die("rustls-platform-verifier-android not in Cargo.lock")
@@ -145,6 +173,7 @@ media_control = "-keep class **.MediaControl { public static *; }"
 custom_tab = "-keep class **.CustomTab { public static *; }"
 ring_return = "-keep class **.RingReturn { public static *; }"
 network_id = "-keep class **.NetworkId { *; }"
+yt_assets = "-keep class **.YoutubeAssets { public static *; }"
 if player not in existing:
     existing = existing.rstrip("\n") + "\n\n# The player service's start/stop (called over JNI from src/android.rs)\n" + player + "\n"
 if crash.split("\n")[0] not in existing:
@@ -165,6 +194,8 @@ if ring_return not in existing:
     existing = existing.rstrip("\n") + "\n\n# Pubky Ring return link handler: take() is called over JNI from src/android.rs\n" + ring_return + "\n"
 if network_id not in existing:
     existing = existing.rstrip("\n") + "\n\n# Network fingerprint: current() is called over JNI from src/android.rs\n" + network_id + "\n"
+if yt_assets not in existing:
+    existing = existing.rstrip("\n") + "\n\n# Phone-mode YouTube Python asset prep (called over JNI from src/youtube_py.rs)\n" + yt_assets + "\n"
 proguard.write_text(existing)
 
 # 4. multicast permission
@@ -407,6 +438,18 @@ nid_kt, n = re.subn(r"^package [\w.]+", f"package {pkg.group(1)}", nid_kt, count
 if n != 1:
     die("NetworkId.kt has no package line")
 (activities[0].parent / "NetworkId.kt").write_text(nid_kt)
+
+# 18. Option B phone-mode YouTube Python/yt-dlp assets & native libraries (APKs only)
+if not without_youtube:
+    ya_kt = (Path(__file__).parent / "android" / "YoutubeAssets.kt").read_text()
+    ya_kt, n = re.subn(r"^package [\w.]+", f"package {pkg.group(1)}", ya_kt, count=1, flags=re.M)
+    if n != 1:
+        die("YoutubeAssets.kt has no package line")
+    (activities[0].parent / "YoutubeAssets.kt").write_text(ya_kt)
+    subprocess.run(
+        [sys.executable, "-I", str(Path(__file__).parent / "android-python-bundle.py"), str(desktop_root)],
+        check=True,
+    )
 mtext = manifest.read_text()
 audio_perm = '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />'
 if audio_perm not in mtext:
