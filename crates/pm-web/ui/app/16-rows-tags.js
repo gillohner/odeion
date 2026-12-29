@@ -290,8 +290,20 @@
   }, true);
   // (a song's row as the list has it now: in its place, else wherever it is)
   const trackRowNow = (tid, k) => { const s = `.track[data-tid="${CSS.escape(String(tid))}"]`; return $(`${s}[data-i="${k}"]`, main) || $(s, main); };
+  const pendingMenus = new Set();
   const bindTrackRows = (container, pageLists) => {
     rowLists = pageLists; if (rowsBound) return; rowsBound = true;
+    if (typeof main !== 'undefined' && main) {
+      new MutationObserver(() => {
+        for (const m of pendingMenus) {
+          if (m.done || m.gen !== navGen) { pendingMenus.delete(m); continue; }
+          const next = liveMenuAnchor(m.cur);
+          if (!next || next === m.cur || !next.isConnected) continue;
+          m.cur = next;
+          busy(next, () => m.p, { type: 'redrawn' });
+        }
+      }).observe(main, { childList: true, subtree: true });
+    }
     // A song row's second click of a double click selects no word of it (the first one plays). This
     // stays on every row: a word selected on the next row would hold that row's click
     container.addEventListener('mousedown', (e) => { if (e.detail > 1 && e.target.closest('[data-list] .track') && !e.target.closest('a, button, input, select, textarea, label')) e.preventDefault(); });
@@ -354,7 +366,26 @@
       if (act === 'play') playTracks(tracksFrom(list, tracks, i), true);
       else if (act === 'next') playTracks([tracks[i]], false, 'next');
       else if (act === 'add') playTracks([tracks[i]], false, 'end');
-      else if (act === 'more') trackMenu(btn, [tracks[i]], { live: () => { const a = liveMenuAnchor(btn); return a && a.isConnected ? a : null; } });
+      else if (act === 'more') {
+        const seed = tracks[i];
+        const tracksNow = () => {
+          const curBtn = liveMenuAnchor(btn);
+          const r = curBtn && curBtn.closest ? curBtn.closest('.track') : null;
+          const l = r && r.closest('[data-list]');
+          const nowList = rowLists[l ? l.dataset.list : list.dataset.list] || [];
+          const k = r ? Number(r.dataset.i) : -1;
+          if (k >= 0 && nowList[k] && (seed.id == null || nowList[k].id === seed.id)) return [nowList[k]];
+          const found = seed && seed.id != null ? nowList.find((t) => t && t.id === seed.id) : null;
+          return [found || seed];
+        };
+        const m = { cur: btn, gen: navGen, done: false, p: null };
+        m.p = trackMenu(btn, [seed], {
+          tracksNow,
+          live: () => { const a = liveMenuAnchor(btn); return a && a.isConnected ? a : null; },
+        }).finally(() => { m.done = true; pendingMenus.delete(m); });
+        pendingMenus.add(m);
+        return m.p;
+      }
       else if (act === 'fav') {
         const on = btn.classList.contains('on');
         try { if (await setFavourite({ track_id: tracks[i].id }, !on)) setHeart(btn, !on, tracks[i].title); }
@@ -700,8 +731,8 @@
       }
       const at = document.activeElement;
       const tr = trackHeroFocus(from && suggEl.contains(from) ? from : (suggEl.contains(at) ? at : inp), ht.page);
-      if (!fromSugg) { inp.disabled = true; if (inp.value.trim()) heroDrafts.set(dk, label); heroSending.add(jobKey); }
-      const sel = `[data-tsugg="${CSS.escape(label)}" i]`;
+      if (!fromSugg) { inp.readOnly = true; inp.setAttribute('aria-busy', 'true'); inp.classList.add('is-busy'); if (inp.value.trim()) heroDrafts.set(dk, label); heroSending.add(jobKey); }
+      const sel = (root) => tagSuggsOf(root, label);
       const tok = {};
       const out = trackBusyJob(heroTagJobs, jobKey, sel, ev, async () => {
         try {
@@ -719,11 +750,11 @@
           if (!fromSugg) heroSending.delete(jobKey);
           toast(er.message, 'error');
           if (suggEl.isConnected) {
-            if (!fromSugg) inp.disabled = false;
+            if (!fromSugg) { inp.readOnly = false; inp.removeAttribute('aria-busy'); inp.classList.remove('is-busy'); }
             if (!fromSugg && tr.active() && lostFocus()) inp.focus({ preventScroll: true });
             tr.clear();
             if (ht.later && !hasHeroJob(dk)) { ht.later = false; drawHeroTags(ht); }
-            else if (!inp.value.trim() && !inp.disabled && !hasHeroJob(dk) && document.activeElement !== inp && !suggEl.contains(document.activeElement)) close();
+            else if (!inp.value.trim() && !inp.readOnly && !hasHeroJob(dk) && document.activeElement !== inp && !suggEl.contains(document.activeElement)) close();
           } else {
             // The page was drawn again meanwhile (the other group's tag landed): what was typed comes back there
             // (a redraw this page held won't come now)
@@ -743,10 +774,10 @@
     };
     inp.onkeydown = async (e) => {
       if (escKey(e)) { e.preventDefault(); e.stopPropagation(); close(); b.focus(); return; }
-      if (e.key !== 'Enter' || e.repeat || e.isComposing || e.keyCode === 229 || inp.disabled) return; // (held down, it would send a refused tag again and again)
+      if (e.key !== 'Enter' || e.repeat || e.isComposing || e.keyCode === 229 || inp.readOnly) return; // (held down or saving, it would send a refused tag again and again)
       await submitLabel(inp.value.trim());
     };
-    inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.disabled && !hasHeroJob(dk) && !pickingSugg && document.activeElement !== inp && !suggEl.contains(document.activeElement)) close(); pickingSugg = false; }, 220);
+    inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.readOnly && !hasHeroJob(dk) && !pickingSugg && document.activeElement !== inp && !suggEl.contains(document.activeElement)) close(); pickingSugg = false; }, 220);
     suggEl.onkeydown = (e) => { if (!escKey(e)) return; e.preventDefault(); e.stopPropagation(); close(); b.focus(); };
     suggEl.addEventListener('focusout', inp.onblur);
     const own = (g.own || []).map((t) => t.label);
@@ -771,7 +802,7 @@
           bindTagSuggestions(suggEl, (lbl, btn, ev) => submitLabel(lbl, true, btn, ev));
           reapplyBusyJobs(suggEl, heroTagJobs, (j) => j.dk === dk);
           if (suggFocus !== null && !acted && lostFocus()) {
-            const sf = (suggFocus && $(`[data-tsugg="${CSS.escape(suggFocus)}" i]`, suggEl)) || $('[data-tsugg]', suggEl);
+            const sf = (suggFocus && tagSuggsOf(suggEl, suggFocus)[0]) || $('[data-tsugg]', suggEl);
             if (sf) { sf.focus({ preventScroll: true }); focused = true; }
           }
         }
@@ -981,7 +1012,7 @@
     // redraw waits for its answer
     heroNow = ht;
     const typing = $$('input[data-htag-add]', box);
-    if (typing.some((t) => t.disabled || hasHeroJob(`${ht.page}|${t.dataset.htagAdd}`))) { ht.later = true; return ht.held || (ht.held = new Promise((res) => { ht.release = res; })); }
+    if (typing.some((t) => t.readOnly || hasHeroJob(`${ht.page}|${t.dataset.htagAdd}`))) { ht.later = true; return ht.held || (ht.held = new Promise((res) => { ht.release = res; })); }
     const ae = document.activeElement;
     const open = new Map(typing.map((t) => {
       const sc = t.dataset.htagAdd;

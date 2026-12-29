@@ -100,11 +100,20 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
       // (the editor's own first preview is there before anything is counted)
       await page.waitForSelector('#smprev [data-srow]', { timeout: 10000 });
       const prevBeforeSeed = previewReqs;
-      // Typing in #smseedq searches seeds without firing POST /smart/preview until a seed is picked
+      // Typing or blurring #smseedq, #smtagq, or #smname searches/edits text without firing POST /smart/preview
       await page.locator('#smseedq').fill('Se');
       await page.waitForSelector('[data-smseed="0"]');
       await page.evaluate(() => new Promise((r) => setTimeout(r, 500))); // (a timer of the page's own, set after its 350 ms one and longer)
       check(prevBeforeSeed > 0 && previewReqs === prevBeforeSeed, `${at}: typing in #smseedq does not trigger POST /smart/preview (${prevBeforeSeed} -> ${previewReqs})`);
+      await page.locator('#smtagq').focus(); // commits #smseedq (change on blur) without changing seeds
+      await page.locator('#smtagq').fill('amb');
+      await page.locator('#smname').focus(); // commits #smtagq (change on blur) without adding a tag
+      await page.locator('#smtagq').fill('');
+      await page.locator('#smname').fill('Nineties edited');
+      await page.locator('#smseedq').focus(); // commits #smname (change on blur)
+      await page.locator('#smname').fill(RULED.name);
+      await page.evaluate(() => new Promise((r) => setTimeout(r, 500)));
+      check(previewReqs === prevBeforeSeed, `${at}: blurring #smseedq, #smtagq, or #smname without a pick does not trigger POST /smart/preview (${prevBeforeSeed} -> ${previewReqs})`);
       await page.click('[data-smseed="0"]');
       for (let i = 0; i < 100 && previewReqs === prevBeforeSeed; i++) await page.waitForTimeout(50);
       check(previewReqs > prevBeforeSeed, `${at}: picking a seed triggers POST /smart/preview (${prevBeforeSeed} -> ${previewReqs})`);

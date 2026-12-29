@@ -130,9 +130,52 @@ def flac(seconds=30, rate=44100, block=4096, freq=440, level=2000):
 # ---- the stand-in TIDAL --------------------------------------------------------------------------
 
 ASKED = []
+FREE_ASKED = []
 STATE_LOCK = threading.Lock()
 PLAYBACKINFO_STARTED = {}
 MEDIA_FINISHED = {}
+JAMENDO_TRACK = 1369762
+JAMENDO_TITLE = "Jamendo Fixture Tone"
+JAMENDO_SECS = 14
+
+
+def free_answers(path, query):
+    """Jamendo, Internet Archive, and Audius answers (separate from authenticated TIDAL ASKED)."""
+    base = f"http://127.0.0.1:{PORT}"
+    if path in ("/albums/", "/tracks/"):
+        with STATE_LOCK:
+            FREE_ASKED.append(path)
+        if query.get("id") == [str(JAMENDO_TRACK)] or "jamendo" in (query.get("search") or [""])[0].lower():
+            return 200, {
+                "headers": {"status": "success"},
+                "results": [{
+                    "id": str(JAMENDO_TRACK),
+                    "name": JAMENDO_TITLE,
+                    "duration": JAMENDO_SECS,
+                    "artist_name": "Fixture Composer",
+                    "album_name": "Jamendo Fixture Album",
+                    "album_id": "164070",
+                    "releasedate": "2026-11-21",
+                    "position": 1,
+                    "audio": f"{base}/media/jamendo-{JAMENDO_TRACK}.flac",
+                    "license_ccurl": "https://creativecommons.org/licenses/by/4.0/",
+                    "shareurl": f"https://www.jamendo.com/track/{JAMENDO_TRACK}",
+                }],
+            }
+        return 200, {"headers": {"status": "success"}, "results": []}
+    if path == "/advancedsearch.php":
+        with STATE_LOCK:
+            FREE_ASKED.append(path)
+        return 200, {"response": {"docs": []}}
+    if path.startswith("/metadata/"):
+        with STATE_LOCK:
+            FREE_ASKED.append(path)
+        return 404, {"error": "not found"}
+    if path == "/v1/tracks/search":
+        with STATE_LOCK:
+            FREE_ASKED.append(path)
+        return 200, {"data": []}
+    return None
 
 
 def answers(path, query, auth):
@@ -221,7 +264,7 @@ def serve(tracks_audio):
 
         def do_GET(self):
             u = urlsplit(self.path)
-            m = re.fullmatch(r"/media/tone-(\d+)\.flac", u.path)
+            m = re.fullmatch(r"/media/(?:tone|jamendo)-(\d+)\.flac", u.path)
             if m and int(m.group(1)) in tracks_audio:
                 tid = int(m.group(1))
                 data = tracks_audio[tid]
@@ -242,7 +285,9 @@ def serve(tracks_audio):
                 with STATE_LOCK:
                     MEDIA_FINISHED[tid] = time.time()
                 return
-            r = answers(u.path, parse_qs(u.query), self.headers.get("Authorization", ""))
+            r = free_answers(u.path, parse_qs(u.query))
+            if r is None:
+                r = answers(u.path, parse_qs(u.query), self.headers.get("Authorization", ""))
             status, body = r if r else (404, {"userMessage": "not found"})
             data = json.dumps(body).encode()
             self.send_response(status)
@@ -924,7 +969,7 @@ def run_slow_load_bg(label, tid, track_title, album_title, search_term, expect_p
 
 
 def run():
-    all_tracks = [*TRACKS, TRACK_IDLE, TRACK_SWITCH, TRACK_STEADY, TRACK_TAP]
+    all_tracks = [*TRACKS, TRACK_IDLE, TRACK_SWITCH, TRACK_STEADY, TRACK_TAP, (JAMENDO_TRACK, JAMENDO_TITLE, JAMENDO_SECS)]
     tracks_audio = {tid: flac(seconds=secs, freq=330 + i * 110) for i, (tid, _, secs) in enumerate(all_tracks)}
     (out / "tone.flac").write_bytes(tracks_audio[TRACK])
     srv = serve(tracks_audio)
@@ -1038,6 +1083,31 @@ def run():
             timeout=60,
         )
         run_slow_load_bg("BG-B-tap", TRACK_TAP[0], TRACK_TAP[1], "Slow Tap Album", "Tap", True, "6b-after-bg-b-tap")
+
+        # Free source (Jamendo) search + background playback via AppPlayer
+        log("Free-source BG: searching Jamendo and confirming background playback")
+        search_for("Jamendo")
+        into_view(labelled(JAMENDO_TITLE), f"{JAMENDO_TITLE} in search results")
+        mark_jam = len(logcat())
+        tap(labelled(JAMENDO_TITLE), JAMENDO_TITLE)
+        jm = until(
+            "the app's own player playing the Jamendo song",
+            lambda: next((m for m in NATIVE.finditer(logcat()[mark_jam:])
+                          if m.group(1) == "playing"
+                          and m.group(2).startswith(f"/v1/sources/jamendo/stream/{JAMENDO_TRACK}")
+                          and "path " in m.group(3)), None),
+            timeout=60,
+        )
+        log(f"the app's own player (Jamendo): {jm.group(0).strip()}")
+        assert service_foreground(), "PlayerService must be foreground for Jamendo playback"
+        adb("shell", "input", "keyevent", "3")
+        screen(False)
+        time.sleep(5)
+        assert service_foreground(), "Jamendo PlayerService stopped while screen off"
+        screen(True)
+        adb("shell", "wm", "dismiss-keyguard", check=False)
+        adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
+        shot("6c-jamendo-bg")
 
         # Background scenario C: Recents swipe -> onTaskRemoved stops phone mode PlayerService
         log("BG-C: swiping app from Recents (onTaskRemoved)")

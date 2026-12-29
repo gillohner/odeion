@@ -448,8 +448,7 @@
   // its library, the owner's) ----
   // Only what the service sends unencrypted is saved (the server refuses the rest).
   const svcDlOk = () => !isOffline() && offers('service-downloads') && isOwner();
-  // A TIDAL or Qobuz song's queue address, or a page link of one, as `{svc, id}` (`track:1`,
-  // `album:2`, `playlist:…`)
+  // A TIDAL, Qobuz, or (in phone mode) Internet Archive song/album/playlist ref as `{svc, id}`.
   const svcRefOf = (u) => {
     if (!u) return null;
     let m = /^(tidal|qobuz):track:([A-Za-z0-9]+)$/.exec(u);
@@ -458,6 +457,21 @@
     if (m) return { svc: 'tidal', id: `${m[1]}:${m[2]}` };
     m = /^https:\/\/(?:open|play)\.qobuz\.com\/(track|album|playlist)\/([A-Za-z0-9]+)/.exec(u);
     if (m) return { svc: 'qobuz', id: `${m[1]}:${m[2]}` };
+    if (phoneMode()) {
+      m = /^archive:track:([A-Za-z0-9_-]+)$/.exec(u);
+      if (m) return { svc: 'archive', id: `track:${m[1]}` };
+      m = /^https:\/\/(?:www\.)?archive\.org\/details\/([A-Za-z0-9._-]+)/.exec(u);
+      if (m) return { svc: 'archive', id: m[1] };
+      m = /^https:\/\/(?:www\.)?archive\.org\/download\/([A-Za-z0-9._-]+)\/([^?#]+)/.exec(u);
+      if (m) {
+        try {
+          const file = decodeURIComponent(m[2]);
+          if (file && !file.startsWith('/') && !file.split('/').includes('..')) {
+            return { svc: 'archive', id: `track:${b64u(`${m[1]}\0${file}`)}` };
+          }
+        } catch { /* bad percent encoding */ }
+      }
+    }
     return null;
   };
   const svcDlJobsSeen = new Set();

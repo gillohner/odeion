@@ -79,7 +79,7 @@
     const index = new Map();
     // (a merged row plays from its first source: in the app without a node, the one that is first in
     // Settings › Playback; the phone's own songs before both)
-    const own = !phoneMode() ? SOURCE_RANK : ['library', ...(state.svcRank && !state.svcRank.failed && state.svcRank.order.length ? state.svcRank.order : ['tidal', 'qobuz']).filter((x) => x !== 'library')];
+    const own = !phoneMode() ? SOURCE_RANK : ['library', ...(state.svcRank && !state.svcRank.failed && state.svcRank.order.length ? state.svcRank.order : ['tidal', 'qobuz', 'jamendo', 'audius', 'archive']).filter((x) => x !== 'library')];
     // (a source not named there comes after those that are, Pubky last: a merged row opens the page of
     // its first source, and an unlisted Qobuz used to come before your library)
     const at = (src) => { const i = own.indexOf(src); return src === 'pubky' ? 99 : i < 0 ? 98 : i; };

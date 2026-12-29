@@ -231,7 +231,7 @@ async function runSending(browser, width, status = 500) {
   if (!s || !s.pub || !s.plus) { check(false, `${where}: Try again and + to start from (${JSON.stringify(s)})`); await ctx.context.close(); return; }
   await page.click(`${GROUP} [data-htag-plus]`);
   await page.fill(`${GROUP} input[data-htag-add]`, 'swing'); await page.press(`${GROUP} input[data-htag-add]`, 'Enter');
-  check(await page.waitForFunction((sel) => document.querySelector(`${sel} input[data-htag-add]`)?.disabled, GROUP, { timeout: 2000 }).then(() => puts === 1, () => false), `${where}: the tag is being sent`);
+  check(await page.waitForFunction((sel) => { const inp = document.querySelector(`${sel} input[data-htag-add]`); return !!inp && !inp.disabled && inp.readOnly && inp.getAttribute('aria-busy') === 'true'; }, GROUP, { timeout: 2000 }).then(() => puts === 1, () => false), `${where}: the tag is being sent`);
   ctx.pub = 200; const was = ctx.pubAsks;
   const answered = page.waitForResponse((r) => /\/v1\/discover\/uri\?/.test(r.url()), { timeout: 4000 });
   await page.focus(PUB); await page.keyboard.press('Enter');

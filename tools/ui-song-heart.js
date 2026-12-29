@@ -262,6 +262,19 @@ async function phone(browser, width) {
     assert.equal(s.display, 'none', `${width}: the phone's song row is unchanged (display ${s.display})`);
     const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(over <= 0, `${width}: no horizontal overflow (${over})`);
+    // Bookmarking an unmatched song on phone via ⋯ points to ⋯ › Which song is this?…, never "the ? on its row".
+    const un = { ...fx.track, id: 2, title: 'Local Unmatched Song', mbid: null, canonical_uri: null };
+    const unRow = { no: 1, title: un.title, artist: 'Sefa', artist_id: 'lib-11', album_id: 'lib-7', duration_ms: 240000, track_id: 2, id: 'lib-2' };
+    state.fixtures['/item/album/lib-7'] = { body: { ...albumPage, songs: [unRow] } };
+    state.fixtures['/favourites'] = { body: { uri: 'track:2', uris: ['track:1'], tracks: [], albums: [], artists: [], other: [] } };
+    await fx.go(page, '/album/lib-7');
+    await page.waitForSelector(`${ROW} [data-smore]`);
+    await page.click(`${ROW} [data-smore]`);
+    await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+    await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to Bookmarks' }).click();
+    await page.waitForFunction(() => /Added to Bookmarks/.test((document.querySelector('#toast') || {}).textContent || ''), null, { timeout: 4000 });
+    const bmToast = (await page.locator('#toast').textContent()).trim();
+    assert.ok(bmToast.includes('⋯ › Which song is this?…') && !bmToast.includes('the ?'), `${width} phone: bookmarking unmatched song points to ⋯ › Which song is this?… (${bmToast})`);
     await page.screenshot({ path: path.join(shots, `album-${width}-phone.png`) });
     assert.deepEqual(state.errors, []);
     ok(`${width} px: the phone shell keeps its two-control song row`);

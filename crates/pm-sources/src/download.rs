@@ -159,23 +159,36 @@ pub fn write_new(
     Ok(n)
 }
 
-/// A cover picture (https only, at most [`MAX_COVER_BYTES`], within 10 s): its bytes and media
-/// type. A cover that doesn't come leaves the song without one, never the download waiting.
+/// A cover picture (https only, public addresses & guarded redirects, at most [`MAX_COVER_BYTES`],
+/// within 10 s): its bytes and media type. A cover that doesn't come leaves the song without one,
+/// never the download waiting.
 pub fn fetch_cover_blocking(url: &str) -> Option<(Vec<u8>, String)> {
-    static C: std::sync::OnceLock<Option<reqwest::blocking::Client>> = std::sync::OnceLock::new();
-    let client = C
-        .get_or_init(|| {
-            reqwest::blocking::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(5))
-                .timeout(std::time::Duration::from_secs(10))
-                .build()
-                .ok()
+    fetch_cover_blocking_guarded(url, &crate::guarded::TestAllow::default())
+}
+
+/// [`fetch_cover_blocking`] with an explicit test origin allowlist (`&Phone::test_origins`).
+pub fn fetch_cover_blocking_guarded(
+    url: &str,
+    allow: &crate::guarded::TestAllow,
+) -> Option<(Vec<u8>, String)> {
+    static PROD_CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    let parsed = crate::guarded::parse_public_http_url(url, allow).ok()?;
+    let client_owned;
+    let client = if parsed.scheme() == "https" && crate::guarded::is_public_url(&parsed) {
+        PROD_CLIENT.get_or_init(|| {
+            crate::guarded::blocking_client(
+                std::time::Duration::from_secs(10),
+                crate::guarded::TestAllow::default(),
+            )
         })
-        .as_ref()?;
-    if !url.starts_with("https://") {
-        return None;
-    }
-    let resp = client.get(url).send().ok()?.error_for_status().ok()?;
+    } else {
+        if !allow.has_origin(&parsed) {
+            return None;
+        }
+        client_owned = crate::guarded::blocking_client(std::time::Duration::from_secs(10), allow.clone());
+        &client_owned
+    };
+    let resp = client.get(parsed).send().ok()?.error_for_status().ok()?;
     let mime = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -530,5 +543,64 @@ mod tests {
         assert_eq!(audio_len(&path), before, "the audio is all there, as it was");
         assert!(!path.with_extension("tagging").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fetch_cover_blocking_guarded_blocks_unallowed_redirect() {
+        use std::io::{Read, Write};
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let evil = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let evil_port = evil.local_addr().unwrap().port();
+        evil.set_nonblocking(true).unwrap();
+        let evil_hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let evil_hits_c = evil_hits.clone();
+        let stop_c = stop.clone();
+        let evil_thread = std::thread::spawn(move || {
+            while !stop_c.load(Ordering::Relaxed) {
+                match evil.accept() {
+                    Ok((mut sock, _)) => {
+                        evil_hits_c.fetch_add(1, Ordering::SeqCst);
+                        let _ = sock.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 4\r\nConnection: close\r\n\r\nABCD",
+                        );
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let src = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let src_port = src.local_addr().unwrap().port();
+        let src_thread = std::thread::spawn(move || {
+            if let Ok((mut sock, _)) = src.accept() {
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{evil_port}/cover.jpg\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = sock.write_all(resp.as_bytes());
+            }
+        });
+
+        let allow = crate::guarded::TestAllow::default();
+        allow.allow_origin(&format!("http://127.0.0.1:{src_port}"));
+        let got = fetch_cover_blocking_guarded(&format!("http://127.0.0.1:{src_port}/cover.jpg"), &allow);
+        stop.store(true, Ordering::Relaxed);
+        let _ = src_thread.join();
+        let _ = evil_thread.join();
+
+        assert!(
+            got.is_none(),
+            "cover redirect to unallowed origin must be blocked"
+        );
+        assert_eq!(evil_hits.load(Ordering::SeqCst), 0);
     }
 }

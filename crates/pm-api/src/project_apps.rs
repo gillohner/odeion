@@ -43,11 +43,7 @@ pub fn tidal_client_id() -> Option<&'static str> {
 
 /// The project's Jamendo app (public client id; streaming and the catalogue need nothing more).
 pub fn jamendo_client_id() -> Option<&'static str> {
-    build_env(
-        option_env!("ODEION_PROJECT_JAMENDO_CLIENT_ID"),
-        option_env!("PM_PROJECT_JAMENDO_CLIENT_ID"),
-    )
-    .filter(|v| !v.trim().is_empty())
+    pm_sources::jamendo::built_in_client_id()
 }
 
 /// The project's AcoustID application key (meant to ship inside the application).

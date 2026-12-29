@@ -139,7 +139,7 @@ for f in ("crates/pm-node/src/main.rs", "crates/pm-endpoint/src/main.rs"):
 check(channel_reads_new_first(text("crates/pm-desktop/src/update.rs")),
       "the app's update channel takes ODEION_UPDATE_CHANNEL first")
 check("option_env!(\"ODEION_NODE_VERSION\")" in text("crates/pm-node/src/main.rs"), "the node's version takes ODEION_NODE_VERSION first")
-pa = text("crates/pm-api/src/project_apps.rs")
+pa = text("crates/pm-api/src/project_apps.rs") + "\n" + text("crates/pm-sources/src/jamendo.rs")
 for k in ("TIDAL_CLIENT_ID", "JAMENDO_CLIENT_ID", "ACOUSTID_KEY", "FANART_KEY", "AUDIODB_KEY", "GOOGLE_CLIENT_ID", "ONEDRIVE_CLIENT_ID"):
     check(f'option_env!("ODEION_PROJECT_{k}")' in pa and f'option_env!("PM_PROJECT_{k}")' in pa,
           f"the build value PROJECT_{k} takes ODEION_ first and PM_ still")

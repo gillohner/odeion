@@ -5,12 +5,12 @@
 //! Each section is kept a few minutes, as on the node. The answer has the node's shape
 //! (`HomeSection`: `{section, items, note?, error?}`).
 
-use super::{data, err, qobuz, tidal, Phone};
+use super::{data, err, ActiveSources, Phone};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use pm_pubky::pinakes::{Card, SearchQuery};
+use pm_pubky::pinakes::{Card, PinakesClient, SearchQuery};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -170,6 +170,15 @@ pub(crate) struct HomeQuery {
     labels: Option<String>,
 }
 
+fn client(p: &Phone) -> Option<PinakesClient> {
+    let (_, base) = p.pinakes_snapshot();
+    if base != pm_pubky::config::DEFAULT_PINAKES_BASE {
+        return super::suggested::pinakes_client_for_base(&base);
+    }
+    super::data::discovery()
+        .map(|d| d.pinakes().clone())
+        .or_else(|| super::suggested::pinakes_client_for_base(&base))
+}
 type Kept = Mutex<HashMap<String, (Instant, Value)>>;
 
 fn kept() -> &'static Kept {
@@ -188,15 +197,13 @@ fn service_link(
     c: &Card,
     kind: &str,
     order: &[String],
-    tidal_on: bool,
-    qobuz_on: bool,
+    active: ActiveSources,
 ) -> Option<(&'static str, String, String)> {
     std::iter::once(c.uri.as_str())
         .chain(c.also_on.iter().map(|a| a.uri.as_str()))
         .filter_map(|u| {
             let (svc, skind, id) = super::item::service_item_of_url(u)?;
-            let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
-            (on && skind == kind).then(|| (svc, id, u.to_string()))
+            (active.has(svc) && skind == kind).then(|| (svc, id, u.to_string()))
         })
         .min_by_key(|(svc, _, _)| order.iter().position(|o| o == svc).unwrap_or(usize::MAX))
 }
@@ -211,9 +218,9 @@ fn kind_of(c: &Card) -> Option<&'static str> {
 }
 
 /// A card as a Home item (the node's `DiscoverItem` fields the page reads).
-pub(crate) fn item_of(c: &Card, order: &[String], tidal_on: bool, qobuz_on: bool) -> Option<Value> {
+pub(crate) fn item_of(c: &Card, order: &[String], active: ActiveSources) -> Option<Value> {
     let kind = kind_of(c)?;
-    let (svc, id, page) = service_link(c, kind, order, tidal_on, qobuz_on)?;
+    let (svc, id, page) = service_link(c, kind, order, active)?;
     let image = c.image.as_deref().filter(|u| u.starts_with("https://"));
     Some(json!({
         "uri": page,
@@ -225,7 +232,7 @@ pub(crate) fn item_of(c: &Card, order: &[String], tidal_on: bool, qobuz_on: bool
         "kind": kind,
         "site": c.site,
         "pinakes_id": c.id,
-        "playable": (kind == "track").then(|| format!("{svc}:track:{id}")),
+        "playable": super::item::playable_uri(svc, kind, &id),
         "also_on": [],
     }))
 }
@@ -408,7 +415,7 @@ pub(crate) async fn section(
     if !SECTIONS.contains(&name.as_str()) {
         return err(StatusCode::NOT_FOUND, "no such Home row on this phone");
     }
-    let (tidal_on, qobuz_on) = (tidal::streams(&p), qobuz::ready(&p).is_ok());
+    let active = p.active_sources();
     let order = super::stored_play_order(p.store.as_ref());
     let default_limit = if name == "tags" { 24 } else { 12 };
     let limit = q.limit.unwrap_or(default_limit).clamp(1, 60);
@@ -417,7 +424,6 @@ pub(crate) async fn section(
         .filter(|w| ["24h", "7d", "30d"].contains(&w.as_str()))
         .unwrap_or_else(|| "7d".into());
     let disc = data::discovery();
-    let pinakes = disc.as_ref().map(|d| d.pinakes());
     if name == "similar-people" {
         return Json(json!({ "section": "similar-people", "people": [] })).into_response();
     }
@@ -427,13 +433,13 @@ pub(crate) async fn section(
             return Json(json!({ "section": "tag", "items": [], "tags": [], "note": "No tag given." }))
                 .into_response();
         }
-        let key = format!("tag|{labels}|{limit}|{tidal_on}|{qobuz_on}|{}", order.join(","));
+        let key = format!("tag|{labels}|{limit}|{}|{}", active.cache_key(), order.join(","));
         if let Some((at, v)) = kept().lock().expect("home kept").get(&key) {
             if at.elapsed() < TTL {
                 return Json(v.clone()).into_response();
             }
         }
-        let Some(c) = pinakes else {
+        let Some(c) = client(&p) else {
             return Json(json!({
                 "section": "tag",
                 "items": [],
@@ -461,7 +467,7 @@ pub(crate) async fn section(
                     .items
                     .iter()
                     .filter(|c| c.is_ok())
-                    .filter_map(|c| item_of(c, &order, tidal_on, qobuz_on))
+                    .filter_map(|c| item_of(c, &order, active))
                     .take(limit)
                     .collect();
                 let note = if items.is_empty() {
@@ -500,14 +506,14 @@ pub(crate) async fn section(
     if matches!(
         name.as_str(),
         "trending-songs" | "trending-albums" | "trending-artists" | "new"
-    ) && !tidal_on
-        && !qobuz_on
+    ) && !active.any()
     {
         return Json(json!({"section": name, "items": []})).into_response();
     }
     let cache_ok = !matches!(name.as_str(), "trending-songs" | "new" | "following" | "yours");
     let key = format!(
-        "{name}|{window}|{limit}|{tidal_on}|{qobuz_on}|{}|{}",
+        "{name}|{window}|{limit}|{}|{}|{}",
+        active.cache_key(),
         order.join(","),
         me.as_deref().unwrap_or("")
     );
@@ -562,7 +568,7 @@ pub(crate) async fn section(
         }
         return Json(v).into_response();
     }
-    let Some(c) = pinakes else {
+    let Some(c) = client(&p) else {
         return Json(
             json!({"section": name, "items": [], "error": "Pinakes can't be reached from this phone"}),
         )
@@ -637,7 +643,7 @@ pub(crate) async fn section(
                         !(dedup && kind_of(c) == Some("track") && is_known_song(c, &owned_uris, &owned_pairs))
                     })
                     .filter_map(|c| {
-                        item_of(c, &order, tidal_on, qobuz_on).or_else(|| {
+                        item_of(c, &order, active).or_else(|| {
                             (name == "yours")
                                 .then(|| card_matches_phone_song(c, &owned_uris))
                                 .flatten()
@@ -662,6 +668,7 @@ pub(crate) async fn section(
 
 #[cfg(test)]
 mod tests {
+    use super::super::tidal;
     use super::*;
 
     fn card(v: Value) -> Card {
@@ -670,57 +677,60 @@ mod tests {
 
     #[test]
     fn a_card_shows_with_a_link_on_a_service_the_phone_plays() {
+        let active = |tidal: bool, qobuz: bool| ActiveSources {
+            tidal,
+            qobuz,
+            jamendo: false,
+            audius: false,
+            archive: false,
+        };
         let song = card(
             json!({"id": "r1", "uri": "https://musicbrainz.org/recording/x", "status": "ok", "type": "MusicRecording",
             "name": "Says", "image": "https://img/x.jpg",
             "also_on": [{"uri": "https://tidal.com/browse/track/42"}, {"uri": "https://open.qobuz.com/track/7"}]}),
         );
         let order: Vec<String> = vec!["tidal".into(), "qobuz".into()];
-        let it = item_of(&song, &order, true, false).unwrap();
+        let it = item_of(&song, &order, active(true, false)).unwrap();
         assert_eq!(it["playable"], "tidal:track:42");
         assert_eq!(it["kind"], "track");
-        let it = item_of(&song, &order, false, true).unwrap();
+        let it = item_of(&song, &order, active(false, true)).unwrap();
         assert_eq!(it["playable"], "qobuz:track:7");
-        let it = item_of(&song, &["qobuz".into(), "tidal".into()], true, true).unwrap();
+        let it = item_of(&song, &["qobuz".into(), "tidal".into()], active(true, true)).unwrap();
         assert_eq!(
             it["playable"], "qobuz:track:7",
             "phone play order prefers Qobuz when placed before TIDAL"
         );
-        let it = item_of(&song, &order, true, true).unwrap();
+        let it = item_of(&song, &order, active(true, true)).unwrap();
         assert_eq!(
             it["playable"], "tidal:track:42",
             "phone play order prefers TIDAL when placed before Qobuz"
         );
         assert!(
-            item_of(&song, &order, false, false).is_none(),
+            item_of(&song, &order, active(false, false)).is_none(),
             "no service here: not shown"
         );
-        // An album card whose only link is a song is not an album here
         let album = card(
             json!({"id": "a1", "uri": "https://musicbrainz.org/release-group/y", "status": "ok", "type": "MusicAlbum",
             "name": "Spaces", "also_on": [{"uri": "https://tidal.com/browse/track/42"}]}),
         );
-        assert!(item_of(&album, &order, true, true).is_none());
-        // ... and with an album link on the other service it is that one, whatever the order
+        assert!(item_of(&album, &order, active(true, true)).is_none());
         let both = card(
             json!({"id": "a2", "uri": "https://musicbrainz.org/release-group/z", "status": "ok", "type": "MusicAlbum",
             "name": "Spaces", "also_on": [{"uri": "https://open.qobuz.com/track/7"}, {"uri": "https://tidal.com/browse/album/5"}]}),
         );
         let first_qobuz = ["qobuz".into(), "tidal".into()];
-        let it = item_of(&both, &first_qobuz, true, true).unwrap();
+        let it = item_of(&both, &first_qobuz, active(true, true)).unwrap();
         assert_eq!(it["page"], "https://tidal.com/browse/album/5");
-        // Not music: never
         let other = card(
             json!({"id": "o", "uri": "https://tidal.com/browse/track/1", "status": "ok", "type": "Movie"}),
         );
-        assert!(item_of(&other, &order, true, true).is_none());
-        // A picture that isn't https is left out
+        assert!(item_of(&other, &order, active(true, true)).is_none());
         let plain = card(
             json!({"id": "p", "uri": "https://tidal.com/browse/album/5", "status": "ok", "type": "MusicAlbum",
             "name": "A", "image": "http://img/a.jpg"}),
         );
         assert_eq!(
-            item_of(&plain, &order, true, false).unwrap()["image"],
+            item_of(&plain, &order, active(true, false)).unwrap()["image"],
             Value::Null
         );
     }

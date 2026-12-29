@@ -91,9 +91,58 @@ async function run(browser, width) {
   }
 }
 
+async function runPopovers(browser) {
+  const song = { uri: fx.SONG, title: 'Journey Through Time', artist: 'Sefa', album: 'Journey', duration_ms: 240000 };
+  const kitchen = { id: 'kitchen', name: 'Kitchen', output: 'upnp:k', transport: 'playing', now_playing: { item: song, index: 0, position_ms: 10000, duration_ms: 240000, signal_path: { stages: [{ name: 'Source', in_format: { sample_rate: 44100, bits: 16, channels: 2, codec: 'flac' }, out_format: { sample_rate: 44100, bits: 16, channels: 2, codec: 'pcm' }, quality: 'lossless' }] } }, queue: [song], queue_index: 0, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 0, volume: { percent: 40, muted: false } };
+  const job = { id: 'j1', kind: 'copy', state: 'running', total: 10, done: 3, failed: 0, skipped: 0, bytes_total: 100e6, bytes_done: 30e6, errors: [], errors_count: 0, current_folder: '/music' };
+  const { context, page, state } = await fx.create(browser, 1024, {
+    tracks,
+    zone: 'kitchen',
+    fixtures: {
+      ...fixtures,
+      '/zones': { body: [kitchen] },
+      '/outputs': { body: [{ id: 'upnp:k', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+      '/zones/kitchen/queue': { body: kitchen.queue },
+      '/pubky/files/jobs': { body: { current: job, queued: [], last: null } },
+    },
+  });
+  await context.routeWebSocket(/\/v1\/events/, (ws) => {
+    ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+    ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchen] }));
+  });
+  try {
+    for (const [name, trigger, panelSel, q] of [
+      ['#qpanel', '#quality', '#qpanel', 'sefa-q'],
+      ['#volpop', '#volbtn', '#volpop', 'sefa-v'],
+      ['#jobpop', '#jobchip', '#jobpop', 'sefa-j'],
+    ]) {
+      await fx.go(page, '/album/lib-7');
+      await page.locator(trigger).waitFor({ state: 'visible', timeout: 5000 });
+      await page.locator(trigger).click();
+      await page.locator(`${panelSel}:not([hidden])`).waitFor({ timeout: 5000 });
+      const opened = await page.evaluate((sel) => ({
+        open: !document.querySelector(sel)?.hidden,
+        scrim: !document.getElementById('scrim')?.hidden,
+        transient: !!history.state?.transient,
+      }), panelSel);
+      check(opened.open && opened.scrim && opened.transient, `1024 ${name}: opens with scrim and transient history (${JSON.stringify(opened)})`);
+      await page.evaluate((val) => { const s = document.getElementById('search'); s.value = val; s.dispatchEvent(new Event('input', { bubbles: true })); }, q);
+      await page.waitForFunction(() => location.pathname === '/search', null, { timeout: 5000 });
+      await page.waitForTimeout(100);
+      const after = await page.evaluate((sel) => ({
+        hidden: !!document.querySelector(sel)?.hidden,
+        scrimHidden: !!document.getElementById('scrim')?.hidden,
+        transient: !!history.state?.transient,
+      }), panelSel);
+      check(after.hidden && after.scrimHidden && !after.transient, `1024 ${name}: non-menu setView closes panel and hides scrim (${JSON.stringify(after)})`);
+    }
+    check(state.errors.length === 0, `1024 popovers: no page errors (${state.errors.join('; ')})`);
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
-  try { for (const w of [1280, 1024, 768]) await run(browser, w); } finally { await browser.close(); }
+  try { for (const w of [1280, 1024, 768]) await run(browser, w); await runPopovers(browser); } finally { await browser.close(); }
   console.log(`\n${ok} ok, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();

@@ -1813,24 +1813,42 @@ const ZONES = [{
         entries: [{ kind: 'track', uri: fx.SONG }],
         local_tracks: [],
       };
+      const pubUnsynced = {
+        summary: { ...fx.summary, id: 'cpub_unsync', name: 'Public Unsynced', visibility: 'public', synced: false },
+        playlist: { ...fx.detail.playlist, id: 'cpub_unsync', name: 'Public Unsynced', visibility: 'public', synced: false },
+        tracks: [fx.track],
+        entries: [{ kind: 'track', uri: fx.SONG }],
+        local_tracks: [],
+      };
       const { page, context, state: pState } = await fx.create(browser, 360, {
         mobile: true,
         touch: true,
         role: 'owner',
         tracks: [fx.track],
-        collections: [pubCol.summary],
+        collections: [pubCol.summary, pubUnsynced.summary],
         fixtures: {
           '/pubky': { body: { user: null } },
           '/playlists/cpub': { body: pubCol },
           '/playlists/cpub/play-from': { body: fx.pf },
+          '/playlists/cpub_unsync': { body: pubUnsynced },
+          '/playlists/cpub_unsync/play-from': { body: fx.pf },
         },
       });
+      await fx.go(page, '/playlist/cpub_unsync');
+      await page.locator('#pltag').click();
+      await page.locator('dialog.dialog[open] button', { hasText: 'Open Account' }).waitFor({ timeout: 2500 }).catch(() => {});
+      const unsyncText = await page.locator('dialog.dialog[open] p').innerText().catch(() => '');
+      check(/Sign in with Pubky Ring first \(Settings › Account\); the collection stays on this node until then\./.test(unsyncText), `360px public unsynced collection + Tag… when signed out keeps local stay note (${unsyncText})`);
+      await page.locator('dialog.dialog[open] button', { hasText: 'Cancel' }).click();
+      await page.waitForFunction(() => !document.querySelector('dialog.dialog[open]'), null, { timeout: 3000 });
       await fx.go(page, '/playlist/cpub');
       await page.locator('#pltag').focus();
       await page.keyboard.press('Enter');
       const dlgOpen = await page.locator('dialog.dialog[open] button', { hasText: 'Open Account' }).waitFor({ timeout: 2500 }).then(() => true, () => false);
       const toastShown = await page.locator('#toast.show').count();
+      const pubText = dlgOpen ? await page.locator('dialog.dialog[open] p').innerText() : '';
       check(dlgOpen && toastShown === 0, `360px public collection + Tag… when signed out opens Open Account dialog without error toast (dlgOpen=${dlgOpen}, toastShown=${toastShown})`);
+      check(!/stays on this/.test(pubText) && /Sign in with Pubky Ring first \(Settings › Account\)\./.test(pubText), `360px public synced collection + Tag… when signed out omits stays-on-phone note (${pubText})`);
       if (dlgOpen) {
         await page.locator('dialog.dialog[open] button', { hasText: 'Cancel' }).click();
         await page.waitForFunction(() => !document.querySelector('dialog.dialog[open]'), null, { timeout: 3000 });

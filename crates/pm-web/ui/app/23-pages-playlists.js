@@ -207,9 +207,9 @@
                 const link = f && f.link;
                 if (!link) return;
                 const sel = `[data-funfollow][data-link="${CSS.escape(link)}"]`;
+                const had = document.activeElement === b;
                 const cur = unfollowJobs.get(link);
                 if (cur && cur.p) return cur.p;
-                const had = document.activeElement === b;
                 const act = watchAct(had, sel);
                 return trackBusyJob(unfollowJobs, link, sel, { type: 'redrawn' }, async () => {
                   try {
@@ -217,16 +217,31 @@
                     state.followedGen = (state.followedGen || 0) + 1;
                     state.followedReq = null;
                     const curList = Array.isArray(state.followedCache) ? state.followedCache : list;
+                    const liveIdx = curList.findIndex((x) => x.link === link);
+                    const useIdx = liveIdx >= 0 ? liveIdx : idx;
                     const next = curList.filter((x) => x.link !== link);
                     state.followedCache = next;
                     homeCache.clear();
                     toast(`Unfollowed “${f.name || 'collection'}”`);
-                    const nextItem = next[Math.min(idx, Math.max(0, next.length - 1))];
-                    if (navGen === plNavGen && state.view === 'playlists') renderFollowed(next, null, had && !act.acted() ? { link: (nextItem && nextItem.link) || null, kind: 'tile' } : null);
+                    const nextItem = next[Math.min(useIdx, Math.max(0, next.length - 1))];
+                    const liveBox = $('#plfollowedBox', main);
+                    const curFocus = followedFocusOf(liveBox);
+                    const nextFocus = navGen === plNavGen
+                      ? (had && !act.acted()
+                        ? { link: (nextItem && nextItem.link) || null, kind: 'tile' }
+                        : (curFocus && curFocus.link !== link ? curFocus : null))
+                      : (!curFocus ? null : curFocus.link === link
+                        ? { link: (nextItem && nextItem.link) || null, kind: 'tile' }
+                        : curFocus);
+                    if (navGen === plNavGen && state.view === 'playlists') renderFollowed(next, null, nextFocus);
+                    else if (state.view === 'playlists') {
+                      if (state.plFollow && state.plFollow.gen === navGen) state.plFollow.draw(next, nextFocus);
+                      else render();
+                    }
                   } catch (er) {
                     toast(er.message, 'error');
                     if (navGen === plNavGen && had && !act.acted() && lostFocus()) {
-                      const nb = b.isConnected ? b : $(sel, main);
+                      const nb = $(sel, main) || (b.isConnected ? b : null);
                       if (nb) nb.focus({ preventScroll: true });
                     }
                   } finally {
@@ -237,6 +252,7 @@
             });
             reapplyBusyJobs(box, unfollowJobs);
           };
+          state.plFollow = { gen: plNavGen, draw: (rows, nextFocus) => renderFollowed(rows, null, nextFocus) };
           const loadFollowed = async (fresh, hadFocus = null) => {
             const box = $('#plfollowedBox', main);
             if (fresh) {
@@ -334,8 +350,10 @@
             if (shared) return { view: 'shared', arg: shared };
             const kind = h.kind === 'artist' ? 'artist' : h.kind === 'album' ? 'album' : (!h.kind || h.kind === 'song' || h.kind === 'track') ? 'song' : null;
             const id = kind && (h.id || ((h.page || h.uri) && idOf(h.page || h.uri)));
-            if (kind && id) return { view: 'item', arg: { kind, id } };
-            return { url: h.page || h.uri || '' };
+            const u = h.page || h.uri || (kind && h.id && uriOf(kind, h.id)) || '';
+            const inLib = h.track_id != null || /^lib-/.test(String(h.id || ''));
+            if (kind && id && !phoneWebOnly(u, { inLib, kind })) return { view: 'item', arg: { kind, id } };
+            return { url: u };
           };
           const taggedTargets = tagged.map(taggedTarget);
           const sharedHtml = ({ list, err, partial }) => `<div class="section-head"><h3>Collections they share</h3><span class="muted small">${list.length || ''}</span></div>${list.length ? `<div class="list">${list.map((p) => `<div class="list-row clickable" data-pshared="${esc(p.id)}" tabindex="0" role="button"><div class="avatar" style="background:hsl(${hue(p.name)} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}</div></div></div>`).join('')}</div>` : err ? `<div class="notice warn small retry" role="status">${esc(err)} <button type="button" class="btn sm again" id="pshretry">Try again</button></div>` : '<p class="muted small">No shared collections.</p>'}${partial ? `<p class="muted small" role="status">${esc(SHARED_PARTIAL)}</p>` : ''}`;
@@ -1029,7 +1047,7 @@
             // (a collection whose songs are all on this node only lists them below: no Songs card
             // saying "This collection is empty" over them; it stays in the page, hidden, for its bindings)
             + `<section class="section" id="plsongs"${!songs.length && localSongs.length ? ' hidden' : ''}><div class="section-head"><h3>Songs</h3></div>${summaryBar}${pfNote}${songs.length ? songRows(songs, { numbers: 'index', rowClass: (t) => `${t.unavailable ? 'unavail' : ''}${filt && !t.pending && (t.unavailable ? 'none' : t.plays && t.plays.service) !== filt ? ' filtered' : ''}`, extra: (t, k) => `${sourceChip(t, k)}<span class="row-actions q-actions"><button class="icon-btn" data-pup="${k}" data-wd="up" title="Move up" aria-label="${esc(rowWords.up(t.title))}" ${k === 0 ? 'disabled' : ''}>${icon('chevron', 'ic up')}</button><button class="icon-btn" data-pdown="${k}" data-wd="down" title="Move down" aria-label="${esc(rowWords.down(t.title))}" ${k === songs.length - 1 ? 'disabled' : ''}>${icon('chevron')}</button><button class="icon-btn" data-rm="${k}" data-wd="unlist" title="Remove" aria-label="${esc(rowWords.unlist(t.title))}">${icon('close')}</button></span>` }) : emptyState('playlist', 'This collection is empty', (mine || phoneMode()) ? 'Add songs from any ⋯\u00a0menu.' : 'Add songs from any ⋯\u00a0menu, or import a file.')}</section>`
-            + (localSongs.length ? `<section class="section" id="pllocal"><div class="section-head"><h3>On this node only</h3><span class="muted small">${countOf(localSongs.length, 'songs')}</span></div><p class="muted small">Not identified yet, so they stay on this node and aren't synced. Pick which song each one is (the ? in its menu) and it joins the collection on your homeserver.</p>${songRows(localSongs, { numbers: 'index', extra: (t, k) => `<button class="icon-btn" data-lrm="${k}" title="Remove from this collection" aria-label="Remove ${esc(t.title)} from this collection">${icon('close')}</button>` })}</section>` : '')
+            + (localSongs.length ? `<section class="section" id="pllocal"><div class="section-head"><h3>On this node only</h3><span class="muted small">${countOf(localSongs.length, 'songs')}</span></div><p class="muted small">Not identified yet, so they stay on this node and aren't synced. Pick which song each one is (⋯ › Which song is this?…) and it joins the collection on your homeserver.</p>${songRows(localSongs, { numbers: 'index', extra: (t, k) => `<button class="icon-btn" data-lrm="${k}" title="Remove from this collection" aria-label="Remove ${esc(t.title)} from this collection">${icon('close')}</button>` })}</section>` : '')
             // (no description, no Description section: adding one is ⋯ › Add a description…)
             + (d.playlist.description ? `<section class="section" id="pldescsec"><div class="section-head"><h3>Description</h3><button class="link" id="pldesc" aria-label="Edit description">Edit</button></div><p>${esc(d.playlist.description)}</p></section>` : '')
             + '<section class="section" id="plsuggest"></section>';
@@ -1353,7 +1371,7 @@
             }
             const go = await choiceDialog({
               title: needShare ? (forTag ? `Share “${d.summary.name}” to tag it?` : `Share “${d.summary.name}”?`) : `Sign in to tag “${d.summary.name}”?`,
-              text: `${needShare ? 'You aren’t signed in to Pubky yet, so there is nowhere to share it from.' : 'You aren’t signed in to Pubky yet, so you can’t add public tags yet.'} Sign in with Pubky Ring first (Settings › Account); the collection stays on this ${phoneMode() ? 'phone' : 'node'} until then.`,
+              text: `${needShare ? 'You aren’t signed in to Pubky yet, so there is nowhere to share it from.' : 'You aren’t signed in to Pubky yet, so you can’t add public tags yet.'} Sign in with Pubky Ring first (Settings › Account)${needShare || !d.summary.synced ? `; the collection stays on this ${phoneMode() ? 'phone' : 'node'} until then` : ''}.`,
               choices: [{ label: 'Open Account', value: 'accounts', primary: true }],
             });
             if (gen === navGen && state.view === 'playlist' && state.viewArg === plId && go === 'accounts') {
@@ -1475,13 +1493,18 @@
                 busy(btn, () => activeRetry.p.catch(() => {}), { type: 'redrawn' });
                 if (Date.now() - activeRetry.at >= 150) btn.classList.add('is-spinning');
               }
+              btn.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
               btn.onclick = () => {
                 if (state.plSyncRetry && state.plSyncRetry.id === plId && state.plSyncRetry.gen === syncGen) return state.plSyncRetry.p;
                 const had = document.activeElement === btn;
                 const act = watchAct(had, '#plsyncretry');
                 const p = (async () => {
                   try {
-                    await api('POST', '/pubky/sync').catch(() => null);
+                    try {
+                      await inAMinute('Pubky sync', 'POST', '/pubky/sync');
+                    } catch (e) {
+                      if (syncGen === navGen && state.view === 'playlist' && state.viewArg === plId) toast(e.message, 'error');
+                    }
                     const [gotInf, cur] = await Promise.all([
                       readPlInfo(),
                       api('GET', `/playlists/${encodeURIComponent(plId)}`).catch(() => null),

@@ -145,6 +145,153 @@ const ADDED = /^Added to (favourites|Bookmarks)/;
         check(!wfx.state.errors.length, `1280px wait-toast page: no page error (${wfx.state.errors.join(' | ') || 'none'})`);
       } finally { await wfx.context.close(); }
     }
+    if (width === 390) {
+      // ---- phone & narrow compact Now playing: a toast clears .np-top, title/heart, quality, seek, transport, volume, and the bottom dock,
+      //      and drops back near the bottom when a sheet opens over the dock
+      const npZone = { ...zone, transport: 'playing', queue: [{ id: 1, uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock' }], queue_index: 0, now_playing: { item: { id: 1, uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', album: 'Journey', duration_ms: 240000 }, index: 0, position_ms: 10000, duration_ms: 240000, format: { codec: 'FLAC', lossless: true, service: 'library', preview: false } } };
+      const npRects = () => {
+        const el = document.getElementById('toast');
+        return {
+          shown: !!el && el.classList.contains('show'),
+          t: el.getBoundingClientRect(),
+          vh: innerHeight,
+          vw: innerWidth,
+          controls: [
+            ['top', '#nowplaying .np-top'],
+            ['title', '#nowplaying .np-titlerow'],
+            ['quality', '#nowplaying .np-quality'],
+            ['seek', '#nowplaying #npseek'],
+            ['transport', '#nowplaying .np-transport'],
+            ['mute', '#nowplaying #npmute'],
+            ['vol', '#nowplaying #npvol'],
+            ['dock', '#nowplaying .np-dock'],
+          ].map(([name, q]) => {
+            const c = document.querySelector(q);
+            if (!c || !c.getClientRects().length) return null;
+            const r = c.getBoundingClientRect();
+            return { name, top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right) };
+          }).filter(Boolean),
+        };
+      };
+      const hitsAny = (snap) => {
+        const t = { top: Math.round(snap.t.top), bottom: Math.round(snap.t.bottom), left: Math.round(snap.t.left), right: Math.round(snap.t.right) };
+        return snap.controls.filter((c) => t.left < c.right && t.right > c.left && t.top < c.bottom && t.bottom > c.top);
+      };
+      for (const [nw, nh, mobile] of [[360, 640, true], [390, 844, true], [412, 915, true], [680, 844, false]]) {
+        const npFx = await fx.create(browser, nw, { mobile, zone: 'kitchen', tracks, fixtures: { '/zones': { body: [npZone] }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: npZone.queue } } });
+        try {
+          await npFx.page.setViewportSize({ width: nw, height: nh });
+          const npSock = { ws: null, seq: 0 };
+          await npFx.context.routeWebSocket(/\/v1\/events/, (ws) => {
+            npSock.ws = ws;
+            ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+            ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [npZone] }));
+          });
+          await fx.go(npFx.page, '/tracks');
+          await npFx.page.waitForSelector('#np');
+          await until(async () => !!npSock.ws);
+          await npFx.page.click(mobile ? '#np' : '#npart');
+          await npFx.page.waitForSelector('#nowplaying:not([hidden]) .np-dock');
+          await sleep(300);
+          await npFx.page.click('#npfav');
+          const npToast = await until(async () => { const t = await now(npFx.page); return t.shown && ADDED.test(t.text) ? t : null; }, 4000);
+          const snap = await npFx.page.evaluate(npRects);
+          const over = hitsAny(snap);
+          if (nw === 390) await npFx.page.screenshot({ path: path.join(SHOTS, 'toast-over-np-dock-390.png') });
+          check(!!npToast && snap.shown && snap.t.top >= 8 && snap.t.bottom <= snap.vh - 8 && !over.length && snap.controls.some((c) => c.name === 'vol') && snap.controls.some((c) => c.name === 'dock'),
+            `${nw}x${nh} Now playing: toast clears top, title, quality, seek, transport, volume, and dock (${JSON.stringify({ tTop: Math.round(snap.t.top), tBottom: Math.round(snap.t.bottom), over, controls: snap.controls })})`);
+          if (nw === 390) {
+            await until(async () => !(await now(npFx.page)).shown, 6000);
+            await npFx.page.click('.np-dock [data-npsheet="queue"]');
+            await npFx.page.waitForSelector('#nowplaying .np-bsheet:not([hidden])');
+            await sleep(300);
+            npSock.ws.send(JSON.stringify({ type: 'zone_event', seq: ++npSock.seq, zone: 'kitchen', event: { type: 'error', message: 'Sheet check' } }));
+            const shToast = await until(async () => { const t = await now(npFx.page); return t.shown && /Sheet check/.test(t.text) ? t : null; }, 4000);
+            const shPos = await npFx.page.evaluate(() => {
+              const t = document.getElementById('toast').getBoundingClientRect();
+              return { tBottom: Math.round(t.bottom), vh: innerHeight };
+            });
+            check(!!shToast && shPos.vh - shPos.tBottom <= 24, `390px Now playing sheet: toast rests near screen bottom (${JSON.stringify(shPos)})`);
+            await npFx.page.click('#npgrab');
+            await npFx.page.waitForFunction(() => !document.querySelector('#nowplaying .np-bsheet:not([hidden])'), null, { timeout: 3000 });
+            await sleep(100);
+            const liftSnap = await npFx.page.evaluate(npRects);
+            const liftOver = hitsAny(liftSnap);
+            check(liftSnap.shown && !liftOver.length && liftSnap.t.bottom < liftSnap.controls.find((c) => c.name === 'title').top,
+              `390px Now playing sheet closed: shown toast lifts clear of controls (${JSON.stringify({ shown: liftSnap.shown, tTop: Math.round(liftSnap.t.top), tBottom: Math.round(liftSnap.t.bottom), liftOver })})`);
+            await npFx.page.click('.np-dock [data-npsheet="queue"]');
+            await npFx.page.waitForSelector('#nowplaying .np-bsheet:not([hidden])');
+            await sleep(100);
+            const dropPos = await npFx.page.evaluate(() => {
+              const t = document.getElementById('toast').getBoundingClientRect();
+              return { tBottom: Math.round(t.bottom), vh: innerHeight, shown: document.getElementById('toast').classList.contains('show') };
+            });
+            check(dropPos.shown && dropPos.vh - dropPos.tBottom <= 24, `390px Now playing sheet opened: shown toast drops near screen bottom (${JSON.stringify(dropPos)})`);
+            // Narrow desktop (680px) compact Now playing lifts a shown toast clear on sheet close
+            await npFx.page.setViewportSize({ width: 680, height: 844 });
+            await npFx.page.click('#npgrab');
+            await npFx.page.waitForFunction(() => document.documentElement.dataset.shell === 'desktop' && !document.querySelector('#nowplaying .np-bsheet:not([hidden])'), null, { timeout: 3000 });
+            await sleep(100);
+            const tabSnap = await npFx.page.evaluate(npRects);
+            const tabOver = hitsAny(tabSnap);
+            check(tabSnap.shown && !tabOver.length && tabSnap.t.bottom < tabSnap.controls.find((c) => c.name === 'title').top,
+              `680px compact Now playing sheet closed: shown toast lifts clear of controls (${JSON.stringify({ shown: tabSnap.shown, tTop: Math.round(tabSnap.t.top), tBottom: Math.round(tabSnap.t.bottom), tabOver })})`);
+            // Short landscape screen (560x320): unscrolled clears every control, and scrolling while a toast is shown keeps it clear of seek, transport, volume, and dock
+            await npFx.page.setViewportSize({ width: 560, height: 320 });
+            await sleep(150);
+            npSock.ws.send(JSON.stringify({ type: 'zone_event', seq: ++npSock.seq, zone: 'kitchen', event: { type: 'error', message: 'Landscape check' } }));
+            await until(async () => { const t = await now(npFx.page); return t.shown && /Landscape check/.test(t.text) ? t : null; }, 4000);
+            const land0 = await npFx.page.evaluate(npRects);
+            const land0Over = hitsAny(land0);
+            check(land0.shown && land0.t.top >= 8 && land0.t.bottom <= land0.vh - 8 && !land0Over.length,
+              `560x320 unscrolled Now playing: toast clears top, title, quality, seek, transport, volume, and dock (${JSON.stringify({ shown: land0.shown, tTop: Math.round(land0.t.top), tBottom: Math.round(land0.t.bottom), land0Over })})`);
+            await npFx.page.evaluate(() => { const pg = document.querySelector('#nowplaying .np2.compact'); if (pg) pg.scrollTop = pg.scrollHeight; });
+            await sleep(100);
+            const landSnap = await npFx.page.evaluate(npRects);
+            const landLow = landSnap.controls.filter((c) => ['seek', 'transport', 'mute', 'vol', 'dock'].includes(c.name));
+            const landHit = landLow.filter((c) => landSnap.t.top < c.bottom && landSnap.t.bottom > c.top);
+            check(landSnap.shown && landSnap.t.top >= 8 && landSnap.t.bottom <= landSnap.vh - 8 && !landHit.length,
+              `560x320 scrolled Now playing: shown toast clears seek, transport, volume, and dock (${JSON.stringify({ shown: landSnap.shown, tTop: Math.round(landSnap.t.top), tBottom: Math.round(landSnap.t.bottom), landHit })})`);
+            // Modal dialog opened over 390px Now playing and closed while a toast is shown: toast lifts clear of controls
+            await npFx.page.setViewportSize({ width: 390, height: 844 });
+            await sleep(150);
+            await npFx.page.evaluate(() => { const d = document.createElement('dialog'); d.className = 'dialog'; d.innerHTML = '<h3>Dialog</h3>'; document.body.appendChild(d); d.showModal(); });
+            npSock.ws.send(JSON.stringify({ type: 'zone_event', seq: ++npSock.seq, zone: 'kitchen', event: { type: 'error', message: 'Dialog over NP' } }));
+            await until(async () => { const t = await now(npFx.page); return t.shown && /Dialog over NP/.test(t.text) ? t : null; }, 4000);
+            await npFx.page.evaluate(() => { for (const d of document.querySelectorAll('dialog[open]')) { d.close(); d.remove(); } });
+            await sleep(100);
+            const afterDlgSnap = await npFx.page.evaluate(npRects);
+            const afterDlgOver = hitsAny(afterDlgSnap);
+            check(afterDlgSnap.shown && !afterDlgOver.length && afterDlgSnap.t.bottom < afterDlgSnap.controls.find((c) => c.name === 'title').top,
+              `390px Now playing dialog closed: shown toast lifts clear of controls (${JSON.stringify({ shown: afterDlgSnap.shown, tTop: Math.round(afterDlgSnap.t.top), tBottom: Math.round(afterDlgSnap.t.bottom), afterDlgOver })})`);
+          }
+          check(!npFx.state.errors.length, `${nw}x${nh} Now playing toast check: no page error (${npFx.state.errors.join(' | ') || 'none'})`);
+        } finally { await npFx.context.close(); }
+      }
+      // Speaker without volume control (hw_volume: null): toast still clears top, title, quality, seek, transport, and dock
+      const fixedOutputs = [{ id: 'upnp:kitchen', name: 'kitchen', kind: 'upnp', caps: { hw_volume: null, max_pcm_bits: 24, pcm_rates: [44100] } }];
+      const fixedZone = { ...npZone, volume: null };
+      const fxNoVol = await fx.create(browser, 390, { mobile: true, zone: 'kitchen', tracks, fixtures: { '/zones': { body: [fixedZone] }, '/outputs': { body: fixedOutputs }, '/zones/kitchen/queue': { body: fixedZone.queue } } });
+      try {
+        await fxNoVol.page.setViewportSize({ width: 390, height: 844 });
+        await fxNoVol.context.routeWebSocket(/\/v1\/events/, (ws) => {
+          ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+          ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [fixedZone] }));
+        });
+        await fx.go(fxNoVol.page, '/tracks');
+        await fxNoVol.page.waitForSelector('#np');
+        await fxNoVol.page.click('#np');
+        await fxNoVol.page.waitForSelector('#nowplaying:not([hidden]) .np-dock');
+        await sleep(300);
+        await fxNoVol.page.click('#npfav');
+        const noVolToast = await until(async () => { const t = await now(fxNoVol.page); return t.shown && ADDED.test(t.text) ? t : null; }, 4000);
+        const noVolSnap = await fxNoVol.page.evaluate(npRects);
+        const noVolOver = hitsAny(noVolSnap);
+        check(!!noVolToast && noVolSnap.shown && noVolSnap.t.top >= 8 && noVolSnap.t.bottom <= noVolSnap.vh - 8 && !noVolOver.length && !noVolSnap.controls.some((c) => c.name === 'vol'),
+          `390x844 Now playing (no volume): toast clears top, title, quality, seek, transport, and dock (${JSON.stringify({ tTop: Math.round(noVolSnap.t.top), tBottom: Math.round(noVolSnap.t.bottom), noVolOver })})`);
+        check(!fxNoVol.state.errors.length, `390x844 Now playing (no volume): no page error (${fxNoVol.state.errors.join(' | ') || 'none'})`);
+      } finally { await fxNoVol.context.close(); }
+    }
     check(!state.errors.length, `${at}: no page error (${state.errors.join(' | ') || 'none'})`);
     await context.close();
   }

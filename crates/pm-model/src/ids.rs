@@ -806,12 +806,16 @@ mod service {
                 Some(id),
                 format!("https://archive.org/details/{id}"),
             ),
-            ["download", id, file] if ok_id(id) && !file.is_empty() => link(
-                Service::InternetArchive,
-                ServiceLinkKind::Track,
-                Some(id),
-                format!("https://archive.org/download/{id}/{file}"),
-            ),
+            ["download", id, rest @ ..]
+                if ok_id(id) && !rest.is_empty() && rest.iter().all(|s| !s.is_empty()) =>
+            {
+                link(
+                    Service::InternetArchive,
+                    ServiceLinkKind::Track,
+                    Some(id),
+                    format!("https://archive.org/download/{id}/{}", rest.join("/")),
+                )
+            }
             _ => None,
         }
     }
@@ -1009,6 +1013,13 @@ mod tests {
         assert_eq!(
             file.url,
             "https://archive.org/download/cornellgem/1.%20Minglewood%20Blues.mp3"
+        );
+        let nested = svc("https://archive.org/download/gd1977-05-08.sbd/set%201/track%2001.flac");
+        assert_eq!(nested.kind, ServiceLinkKind::Track);
+        assert_eq!(nested.id.as_deref(), Some("gd1977-05-08.sbd"));
+        assert_eq!(
+            nested.url,
+            "https://archive.org/download/gd1977-05-08.sbd/set%201/track%2001.flac"
         );
         assert!(MusicUri::parse("https://archive.org/search?query=x").is_err());
         assert_eq!(Service::InternetArchive.label(), "internet-archive");

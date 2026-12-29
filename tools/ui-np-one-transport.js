@@ -162,15 +162,32 @@ const say = (s) => JSON.stringify(s);
     check(s.focus === 'npvol', `1000 → 800: the focus in the popover moves to Now playing's slider (${s.focus})`);
     await context.close();
   }
-  // 4c. A message (the heart pressed: Bookmarks) over Now playing without the bar sits at the foot,
-  //     under the transport and the volume, not over them
+  // 4c. A message (the bookmark button pressed) over Now playing without the bar: at 768 px it
+  //     sits at the foot under the transport and volume; at 700 px (.np2.compact with the bottom dock)
+  //     it sits above the title row so it covers neither the dock, volume, transport, seek, nor title
   for (const w of [768, 700]) {
     const { context, page } = await start(w);
     await openNp(page);
     const heart = page.locator('#npheart');
     if (await heart.count()) await heart.click();
-    const t = await until(() => page.evaluate(() => { const e = document.querySelector('.toast.show'); if (!e) return null; const r = e.getBoundingClientRect(); const p = document.querySelector('#nowplaying [data-npt="toggle"]').getBoundingClientRect(); const v = document.querySelector('#npvol'); return { top: Math.round(r.top), bottom: Math.round(r.bottom), play: Math.round(p.bottom), vol: v ? Math.round(v.getBoundingClientRect().bottom) : null }; }), 3000);
-    check(!!t && t.vol != null && t.top >= Math.max(t.play, t.vol) && t.bottom <= 900, `${w}: a message over Now playing sits under its transport and volume ${say(t)}`);
+    const t = await until(() => page.evaluate(() => {
+      const e = document.querySelector('.toast.show'); if (!e) return null;
+      const r = e.getBoundingClientRect();
+      const box = (q) => { const el = document.querySelector(q); if (!el || !el.getClientRects().length) return null; const b = el.getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(b.bottom) }; };
+      return {
+        top: Math.round(r.top), bottom: Math.round(r.bottom),
+        play: box('#nowplaying [data-npt="toggle"]')?.bottom ?? null,
+        vol: box('#npvol')?.bottom ?? null,
+        controls: [['top', '#nowplaying .np-top'], ['title', '#nowplaying .np-titlerow'], ['quality', '#nowplaying .np-quality'], ['seek', '#nowplaying #npseek'], ['transport', '#nowplaying .np-transport'], ['mute', '#nowplaying #npmute'], ['vol', '#npvol'], ['dock', '#nowplaying .np-dock']].map(([k, q]) => { const b = box(q); return b ? { k, ...b } : null; }).filter(Boolean),
+      };
+    }), 3000);
+    if (w > 720) {
+      check(!!t && t.vol != null && t.top >= Math.max(t.play, t.vol) && t.bottom <= 900, `${w}: a message over Now playing sits under its transport and volume ${say(t)}`);
+    } else {
+      await page.screenshot({ path: path.join(shots, `toast-np-${w}.png`) });
+      const hit = t ? t.controls.filter((c) => t.top < c.bottom && t.bottom > c.top) : ['missing'];
+      check(!!t && t.vol != null && t.top >= 8 && t.bottom <= 892 && !hit.length, `${w}: a message over compact Now playing clears top, title, quality, seek, transport, volume, and dock ${say({ top: t && t.top, bottom: t && t.bottom, hit })}`);
+    }
     await context.close();
   }
 

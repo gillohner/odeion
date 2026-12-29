@@ -1063,7 +1063,7 @@
           try { d = await api('GET', `/library/genres/${state.viewArg}`); } catch (e) {
             // (drawn already and only this read again failed: the page and its ticks stay, with the reason said)
             if (e.status === 404 || !redrawing('genre') || listStale('genre', mine)) throw e;
-            toast(e.message, 'error'); return;
+            state.redrawFailed = true; toast(e.message, 'error'); return;
           }
           if (listStale('genre', mine)) return; // (an older answer after a newer one)
           pageShown.genre = mine;
@@ -1133,6 +1133,7 @@
             // Drawn again in place and the read failed: the page stays as it is and says why (the
             // error page would take the list and its place); a change that waited is read a second later
             if (!reading || drawStale()) { if (reading && reading.againRes) reading.againRes(); throw e; }
+            state.redrawFailed = true;
             toast(e.message, 'error');
             if (reading.again) setTimeout(finishAgain, 1000);
             return;

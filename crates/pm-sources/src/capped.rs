@@ -57,7 +57,7 @@ impl fmt::Display for JsonError {
 }
 
 /// The body of `resp` as text (UTF-8, anything else replaced); an error when it says, or turns
-/// out, to be longer than `max` bytes, or takes longer than [`BLOCKING_WAIT`] to arrive.
+/// out, to be longer than `max` bytes, or takes longer than `BLOCKING_WAIT` to arrive.
 pub(crate) fn text_blocking(resp: reqwest::blocking::Response, max: usize) -> Result<String, String> {
     bytes_blocking(resp, max)
         .map(|b| String::from_utf8_lossy(&b).into_owned())

@@ -19,42 +19,143 @@ pub(crate) fn service_item(kind: &str, id: &str) -> Option<(&'static str, &'stat
     service_item_of_url(&url_of_page(kind, id)?)
 }
 
-/// Which service item a TIDAL or Qobuz page link names (`(service, kind, id)`).
+/// Which service item a service page link names (`(service, kind, id)`).
 pub(crate) fn service_item_of_url(url: &str) -> Option<(&'static str, &'static str, String)> {
-    pm_sources::pages::service_item(url).filter(|(svc, _, _)| matches!(*svc, "tidal" | "qobuz"))
+    pm_sources::pages::service_link(url)
+        .filter(|(svc, _, _)| matches!(*svc, "tidal" | "qobuz" | "jamendo" | "audius" | "archive"))
 }
 
-/// The service page of a queue URI (`qobuz:track:1` → its open.qobuz.com page).
+/// Builds a self-describing queue URI for an Audius track (encoding its permalink when known so
+/// restored queues across restarts retain listens and collection saves).
+pub(crate) fn audius_queue_uri(id_or_path: &str, page: Option<&str>) -> String {
+    if let Some(path) = page
+        .and_then(|u| u.strip_prefix("https://audius.co/"))
+        .filter(|p| !p.is_empty())
+    {
+        return pm_sources::audius::track_uri(&pm_sources::audius::permalink_track_token(path));
+    }
+    if id_or_path.contains('/') {
+        return pm_sources::audius::track_uri(&pm_sources::audius::permalink_track_token(id_or_path));
+    }
+    pm_sources::audius::track_uri(id_or_path)
+}
+
+/// Queue stream URI for a service track (`audius` permalinks encode as `audius:track:u-<b64url>`).
+pub(crate) fn playable_uri(svc: &str, kind: &str, id: &str) -> Option<String> {
+    if kind != "track" {
+        return None;
+    }
+    match svc {
+        "audius" => Some(audius_queue_uri(id, None)),
+        "tidal" | "qobuz" | "jamendo" | "archive" => Some(format!("{svc}:track:{id}")),
+        _ => None,
+    }
+}
+
+/// The service page of a queue URI (`qobuz:track:1` → `https://open.qobuz.com/track/1`).
 pub(crate) fn song_page(uri: &str) -> Option<String> {
     let (svc, rest) = uri.split_once(':')?;
     let (kind, id) = rest.split_once(':')?;
     match svc {
         "tidal" => Some(pm_sources::tidal::catalog::page_url(kind, id)),
         "qobuz" => Some(pm_sources::qobuz::page_url(kind, id)),
+        "jamendo" => Some(pm_sources::jamendo::page_url(kind, id)),
+        "audius" | "archive" => pm_sources::pages::page_of_queue_uri(uri),
         _ => None,
     }
 }
 
 pub(crate) fn label(svc: &str) -> &'static str {
-    if svc == "tidal" {
-        "TIDAL"
+    match svc {
+        "tidal" => "TIDAL",
+        "qobuz" => "Qobuz",
+        "jamendo" => "Jamendo",
+        "audius" => "Audius",
+        "archive" => "Internet Archive",
+        "library" => "This phone",
+        _ => "Another service",
+    }
+}
+
+pub(crate) fn unplayable_reason(p: &Phone, svc: &str) -> String {
+    let label = label(svc);
+    if !p.source_enabled(svc) {
+        format!("Turn on {label} in Settings › Music services to play")
+    } else if svc == "jamendo" && !p.jamendo_configured() {
+        "Not set up in this build".to_string()
     } else {
-        "Qobuz"
+        format!("Connect {label} in Sources to play")
     }
 }
 
 pub(crate) async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<SourceItem, SourceError> {
+    p.ensure_source_on(svc)?;
     match svc {
         "tidal" => {
             let sess = tidal::session(p).await?;
             pm_sources::tidal::catalog::item(&p.http, &p.tidal.v1_base, &sess, id).await
         }
-        _ => {
+        "qobuz" => {
             let (app, sess) = qobuz::ready(p)?;
             pm_sources::qobuz::item(&p.http, &app, &sess.token, id)
                 .await
                 .map_err(|e| qobuz::failed(p, e))
         }
+        "jamendo" => {
+            let e = p.jamendo.read().unwrap().clone();
+            pm_sources::jamendo::item(&p.guarded_http, &e, id).await
+        }
+        "audius" => {
+            let raw = id.strip_prefix("track:").unwrap_or(id);
+            let target_id = if raw.contains('/') {
+                format!("{}{raw}", pm_sources::audius::PERMALINK)
+            } else if let Some(enc) = raw.strip_prefix("u-") {
+                let Ok(pm_sources::audius::ItemTarget::Permalink(url)) =
+                    pm_sources::audius::parse_stream_id(&format!("u-{enc}"))
+                else {
+                    return Err(SourceError::bad_request("bad Audius track link"));
+                };
+                let path = url.strip_prefix("https://audius.co/").unwrap_or("");
+                format!("{}{path}", pm_sources::audius::PERMALINK)
+            } else {
+                raw.to_string()
+            };
+            let base = p.audius_base.read().unwrap().clone();
+            let mut it = pm_sources::audius::item(&p.guarded_http, &base, &target_id).await?;
+            let q_uri = audius_queue_uri(&it.id, Some(&it.url));
+            for t in &mut it.tracks {
+                t.url = q_uri.clone();
+            }
+            Ok(it)
+        }
+        "archive" => {
+            let base = p.archive_base.read().unwrap().clone();
+            if let Some(tok) = id.strip_prefix("track:") {
+                let (item_id, file) = pm_sources::archive::parse_track_token(tok)
+                    .ok_or_else(|| SourceError::bad_request("bad Archive track link"))?;
+                let (mut it, files) =
+                    pm_sources::archive::item_with_files(&p.guarded_http, &base, &item_id).await?;
+                let idx = files
+                    .iter()
+                    .position(|f| f == &file)
+                    .ok_or_else(|| SourceError::not_found(format!("no track {file} in {item_id}")))?;
+                let mut tr = it.tracks.swap_remove(idx);
+                tr.url = pm_sources::archive::track_uri(&item_id, &file);
+                it.title = tr.title.clone();
+                it.tracks = vec![tr];
+                it.url = pm_sources::archive::stream_url(pm_sources::archive::DEFAULT_BASE, &item_id, &file);
+                Ok(it)
+            } else {
+                let item_id = id.strip_prefix("album:").unwrap_or(id);
+                let (mut it, files) =
+                    pm_sources::archive::item_with_files(&p.guarded_http, &base, item_id).await?;
+                for (t, file) in it.tracks.iter_mut().zip(files.iter()) {
+                    t.url = pm_sources::archive::track_uri(item_id, file);
+                }
+                Ok(it)
+            }
+        }
+        _ => Err(SourceError::not_found("not on this phone")),
     }
 }
 
@@ -131,8 +232,7 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
         }
     }
 
-    let ok = (svc == "tidal" && tidal::streams(p)) || (svc == "qobuz" && qobuz::streams(p));
-    if !ok {
+    if !p.is_source_active(svc) {
         return None;
     }
 
@@ -196,13 +296,18 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
         .and_then(Result::ok)
         .map(|it| {
             let first = it.tracks.first();
+            let title = if it.tracks.len() == 1 {
+                first.map(|t| t.title.clone()).unwrap_or(it.title)
+            } else {
+                it.title
+            };
             let duration_ms = first.and_then(|t| t.duration_ms).filter(|&d| d > 0);
             let artist = first.and_then(|t| t.artist.clone()).or(it.creator);
             let image = first.and_then(|t| t.image.clone()).or(it.image);
             let album = first.and_then(|t| t.album.clone());
             let album_id = first.and_then(|t| t.album_url.as_deref()).map(page_id);
             SvcTrackMeta {
-                title: it.title,
+                title,
                 artist,
                 image,
                 duration_ms,
@@ -233,17 +338,19 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
 }
 
 pub(crate) async fn read_artist(p: &Arc<Phone>, svc: &str, id: &str) -> Result<SourceArtist, SourceError> {
+    p.ensure_source_on(svc)?;
     match svc {
         "tidal" => {
             let sess = tidal::session(p).await?;
             pm_sources::tidal::catalog::artist(&p.http, &p.tidal.v1_base, &sess, id).await
         }
-        _ => {
+        "qobuz" => {
             let (app, sess) = qobuz::ready(p)?;
             pm_sources::qobuz::artist(&p.http, &app, &sess.token, id)
                 .await
                 .map_err(|e| qobuz::failed(p, e))
         }
+        _ => Err(SourceError::not_found("artist pages are on TIDAL and Qobuz")),
     }
 }
 
@@ -299,6 +406,7 @@ pub(crate) fn item_page(kind: &str, id: &str, svc: &str, skind: &str, sid: &str,
         "link": it.url,
         "about": [],
         "blurb": it.description,
+        "licence": it.licence,
         "unavailable": it.tracks.is_empty().then(|| format!("{} lists nothing playable here", label(svc))),
         "section": "home",
         "suggested_tags": [],
@@ -420,15 +528,72 @@ pub(crate) async fn item(
     let Some((svc, skind, sid)) = service_item(&kind, &id) else {
         return err(
             StatusCode::NOT_FOUND,
-            "On a phone without a node, pages come from TIDAL and Qobuz",
+            "On a phone without a node, pages come from TIDAL, Qobuz, Jamendo, Audius and Internet Archive",
         );
     };
+    if svc == "jamendo" && !p.jamendo_configured() {
+        return err(StatusCode::NOT_FOUND, "this build has no built-in Jamendo app");
+    }
+    if !p.source_enabled(svc) {
+        let url = url_of_page(&kind, &id).unwrap_or_default();
+        let canonical = canonical_link(&url);
+        let page = json!({
+            "kind": kind,
+            "id": id,
+            "uri": canonical,
+            "target": { "uri": canonical },
+            "title": label(svc),
+            "image": null,
+            "source": label(svc),
+            "source_id": svc,
+            "plays_from": null,
+            "songs": [],
+            "total_ms": 0,
+            "albums": [],
+            "versions": [],
+            "also_on": [],
+            "open_on": [],
+            "link": url,
+            "about": [],
+            "unavailable": format!("{} is turned off in Settings › Music services", label(svc)),
+            "section": "home",
+            "suggested_tags": [],
+        });
+        return Json(attach_suggested(&p, page, &kind)).into_response();
+    }
     let page = if skind == "artist" {
         super::artist::page(&p, &id, svc, &sid, q.play.is_some(), q.refresh.is_some()).await
     } else {
-        read_item(&p, svc, &format!("{skind}:{sid}"))
-            .await
-            .map(|it| item_page(&kind, &id, svc, skind, &sid, &it))
+        match read_item(&p, svc, &format!("{skind}:{sid}")).await {
+            Ok(it) => Ok(item_page(&kind, &id, svc, skind, &sid, &it)),
+            Err(e) if e.status == StatusCode::FORBIDDEN => {
+                let url = url_of_page(&kind, &id).unwrap_or_default();
+                let canonical = canonical_link(&url);
+                Ok(json!({
+                    "kind": kind,
+                    "id": id,
+                    "uri": canonical,
+                    "target": { "uri": canonical },
+                    "title": sid,
+                    "image": null,
+                    "source": label(svc),
+                    "source_id": svc,
+                    "plays_from": null,
+                    "songs": [],
+                    "total_ms": 0,
+                    "albums": [],
+                    "versions": [],
+                    "also_on": [],
+                    "open_on": [{ "source": svc, "id": format!("{skind}:{sid}"), "label": label(svc), "url": url }],
+                    "link": url,
+                    "about": [],
+                    "unavailable": e.message,
+                    "section": "home",
+                    "suggested_tags": [],
+                }))
+            }
+            Err(e) => Err(e),
+        }
     };
     match page {
         Ok(v) => Json(attach_suggested(&p, v, &kind)).into_response(),
@@ -525,7 +690,12 @@ fn own_source(source: &str) -> Result<&'static str, SourceError> {
     match source {
         "tidal" => Ok("tidal"),
         "qobuz" => Ok("qobuz"),
-        _ => Err(SourceError::not_found("phone mode has TIDAL and Qobuz")),
+        "jamendo" => Ok("jamendo"),
+        "audius" => Ok("audius"),
+        "archive" => Ok("archive"),
+        _ => Err(SourceError::not_found(
+            "phone mode has TIDAL, Qobuz, Jamendo, Audius and Internet Archive",
+        )),
     }
 }
 
@@ -538,6 +708,9 @@ pub(crate) async fn source_item(
         Ok(s) => s,
         Err(e) => return source_err(e),
     };
+    if let Err(e) = p.ensure_source_on(svc) {
+        return source_err(e);
+    }
     match read_item(&p, svc, &id).await {
         Ok(it) => Json(it).into_response(),
         Err(e) => source_err(e),

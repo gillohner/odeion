@@ -233,10 +233,20 @@ pub(crate) fn for_caller(s: &NodeState, c: &Caller, ev: &ApiEvent) -> Option<Api
     }
 }
 
+struct EventStreamLog(crate::accounts::Role);
+
+impl Drop for EventStreamLog {
+    fn drop(&mut self) {
+        tracing::debug!(role = ?self.0, "event stream closed");
+    }
+}
+
 async fn event_stream(socket: WebSocket, s: Arc<NodeState>, c: Caller, token: Option<String>) {
+    let _stream_log = EventStreamLog(c.role);
     let _watching = s.events.watch();
     let (mut tx, mut rx) = socket.split();
     let (mut events, seq) = s.events.subscribe_at();
+    tracing::debug!(role = ?c.role, seq, "event stream opened");
     // A listener sees file names, not where the owner keeps files, and the node's links without
     // a sign-in (as in every JSON answer)
     let seen = (c.role != crate::accounts::Role::Owner)
@@ -323,6 +333,7 @@ async fn event_stream(socket: WebSocket, s: Arc<NodeState>, c: Caller, token: Op
                         Ok(ClientMsg::Resync) => {
                             let (fresh, seq) = s.events.subscribe_at();
                             events = fresh;
+                            tracing::debug!(seq, "event stream resynced");
                             if send_for(&mut tx, hide, &snapshot(&s, &c, seq)).await.is_err() {
                                 break;
                             }
