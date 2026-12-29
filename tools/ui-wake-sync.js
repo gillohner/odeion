@@ -173,6 +173,32 @@ async function setupWakePage(browser, width, { mobile = false, initialTitle = 'B
       const liveUpdated = await until(() => page.evaluate(() => document.querySelector('#np .np-title')?.textContent === 'Live After App Resume'), 2500);
       check(!!liveUpdated, `app resume [${ENGINE}]: reopened event stream delivers live zone updates`);
 
+      // Opening Now playing and focusing #npclose must keep its DOM node & focus on an unchanged wake
+      await page.click('#npart');
+      await page.waitForSelector('#nowplaying:not([hidden])');
+      await sleep(150);
+      await page.evaluate(() => {
+        const b = document.querySelector('#npclose');
+        if (b) { b.dataset.tapProbe = '1'; b.focus(); }
+      });
+      await sleep(150);
+      const zonesUnchanged = env.zonesFetches;
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+      await until(() => env.zonesFetches > zonesUnchanged, 2500);
+      await sleep(150);
+      const kept = await page.evaluate(() => {
+        const b = document.querySelector('#npclose');
+        return { sameNode: !!b && b.dataset.tapProbe === '1', focused: document.activeElement === b };
+      });
+      check(kept.sameNode && kept.focused, `app resume [${ENGINE}]: unchanged focus wake preserves #npclose DOM & focus (${JSON.stringify(kept)})`);
+
+      env.currentZones = [makeZone('living', 'Living Room', 'upnp:living', 'playing', makeSong(13, 'Updated While Open'))];
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+      const npChangedUpdated = await until(() => page.evaluate(() => document.querySelector('#nowplaying h1')?.textContent === 'Updated While Open'), 2500);
+      check(!!npChangedUpdated, `app resume [${ENGINE}]: changed song on wake redraws open Now playing`);
+      await page.click('#npclose');
+      await page.waitForSelector('#nowplaying', { state: 'hidden' });
+
       await page.screenshot({ path: path.join(SHOTS, '01-phone-app-resumed.png') });
       await fx.cleanCopy(page);
       await context.close();
