@@ -143,7 +143,7 @@ async fn play_plan_resolves_through_connected_services() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     let app = router(s.clone());
     let q = "/v1/discover/play?uri=https%3A%2F%2Ftidal.com%2Ftrack%2F534050211";
@@ -253,7 +253,7 @@ async fn describe_names_links_outside_the_library() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     let app = router(s.clone());
     let body = serde_json::json!({"uris": ["https://tidal.com/track/534050211", "https://tidal.com/album/338204560"]});
@@ -330,7 +330,7 @@ async fn an_unknown_link_is_resolved_never_an_error() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     let app = router(s.clone());
     let q = "/v1/discover/item?uri=https%3A%2F%2Fwww.deezer.com%2Falbum%2F41839661";
@@ -413,7 +413,7 @@ async fn a_page_that_goes_away_does_not_hold_up_the_link_reader() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     let link = |n: u32| format!("https://www.deezer.com/album/{n}");
     let (two, three) = (link(2), link(3));
@@ -480,7 +480,7 @@ async fn item_pages_list_songs_for_every_source() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     *s.deezer_base.write().unwrap() = format!("http://127.0.0.1:{port}");
     let app = router(s.clone());
@@ -634,7 +634,7 @@ async fn search_finds_songs_by_their_pubky_tags() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     let tid = {
         let lib = s.library.lock().unwrap();
@@ -750,7 +750,7 @@ async fn a_pasted_link_on_a_pinakes_without_by_uri_takes_two_requests() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     let resp = router(s.clone())
         .oneshot(
@@ -822,7 +822,7 @@ async fn profiles_come_from_nexus_and_tags_show_faces() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     let app = router(s.clone());
     let (st, cards) = call(&app, "GET", &format!("/v1/profiles?ids={A},{B},nonsense"), None).await;
@@ -1109,7 +1109,7 @@ async fn search_streams_each_source_as_it_answers() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     *s.deezer_base.write().unwrap() = format!("http://127.0.0.1:{port}");
     {
@@ -1233,7 +1233,7 @@ async fn home_sections_answer_items_reasons_or_their_own_error() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     *s.nominatim_base.write().unwrap() = format!("http://127.0.0.1:{port}");
     let app = router(s.clone());
@@ -1394,7 +1394,7 @@ async fn versions_include_pinakes_also_on_links() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     let tid = {
         let lib = s.library.lock().unwrap();
@@ -1676,7 +1676,7 @@ async fn comments_are_read_from_nexus_by_parent() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     let app = router(s.clone());
     let q = format!(
@@ -1835,7 +1835,7 @@ async fn a_web_link_has_its_pinakes_card() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     let app = router(s.clone());
     let (st, c) = call(
@@ -1976,7 +1976,7 @@ async fn smart_playlists_take_tags_from_the_network() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     let app = router(s.clone());
     let rules = serde_json::json!({"reach": "all", "tags": ["Techno", "house"], "network_limit": 5});
@@ -4020,7 +4020,7 @@ async fn search_lists_playlists_people_posts_and_formats() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     let tid = {
         let lib = s.library.lock().unwrap();
@@ -4444,7 +4444,7 @@ async fn an_avatar_that_is_no_picture_is_not_kept() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     // An older picture kept a day ago
     let kept = s.art_dir.join("people").join(A);
@@ -4511,7 +4511,7 @@ async fn owner_tag_suggestions_rename_merge_and_label_delete() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     let (t1, t2, t_pend) = {
         let lib = s.library.lock().unwrap();
@@ -6733,7 +6733,7 @@ async fn describe_names_shared_pubky_collection_cards() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     s.set_test_owner(Some("ugjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo"));
     let app = router(s);
@@ -6842,7 +6842,7 @@ async fn describe_does_not_cache_shared_collection_without_creator_when_nexus_fa
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     let app = router(s);
     let body = serde_json::json!({"uris": [known_uri]});
@@ -6899,7 +6899,7 @@ async fn searches_by_tags_ask_only_for_what_people_tagged() {
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     let app = router(s.clone());
     let types = pm_pubky::pinakes::music_types().replace(',', "%2C");
@@ -7010,17 +7010,27 @@ async fn node_song_identity_pr1_merges_smart_tag_page_and_bookmarks_by_exact_id_
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let pinakes_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tidal_103_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let down2 = down.clone();
+    let pinakes_calls2 = pinakes_calls.clone();
+    let pinakes_calls3 = pinakes_calls.clone();
+    let tidal_103_calls2 = tidal_103_calls.clone();
     let mock = Router::new()
         .route(
             "/tracks/{id}",
             get({
                 let down = down2.clone();
+                let tidal_103 = tidal_103_calls2.clone();
                 move |Path(id): Path<String>| {
                     let down = down.clone();
+                    let tidal_103 = tidal_103.clone();
                     async move {
                         if down.load(std::sync::atomic::Ordering::SeqCst) {
                             return (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({}))).into_response();
+                        }
+                        if id == "103" {
+                            tidal_103.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         }
                         let (title, album, cover, isrc) = match id.as_str() {
                             "101" => ("Song One", "Single EP", "1111-1111", Some(ISRC_1)),
@@ -7102,58 +7112,78 @@ async fn node_song_identity_pr1_merges_smart_tag_page_and_bookmarks_by_exact_id_
         )
         .route(
             "/v1/search",
-            get(|| async {
-                Json(serde_json::json!({
-                    "items": [
-                        {
-                            "id": "card-t1",
-                            "uri": "https://tidal.com/track/101",
-                            "status": "ok",
-                            "type": "MusicRecording",
-                            "name": "Song One",
-                            "artist": "Same Artist",
-                            "album": "Single EP",
-                            "image": "https://resources.tidal.com/images/1111/1111/640x640.jpg",
-                            "isrc": ISRC_1,
-                            "site": "TIDAL",
-                            "also_on": []
-                        },
-                        {
-                            "id": "card-q1",
-                            "uri": "https://open.qobuz.com/track/201",
-                            "status": "ok",
-                            "type": "MusicRecording",
-                            "name": "Song One",
-                            "artist": "Same Artist",
-                            "album": "Full Album",
-                            "image": "https://static.qobuz.com/images/201.jpg",
-                            "isrc": ISRC_1,
-                            "site": "Qobuz",
-                            "also_on": []
-                        },
-                        {
-                            "id": "card-no-isrc-1",
-                            "uri": "https://tidal.com/track/103",
-                            "status": "ok",
-                            "type": "MusicRecording",
-                            "name": "Song One",
-                            "artist": "Same Artist",
-                            "site": "TIDAL",
-                            "also_on": []
-                        },
-                        {
-                            "id": "card-no-isrc-2",
-                            "uri": "https://open.qobuz.com/track/203",
-                            "status": "ok",
-                            "type": "MusicRecording",
-                            "name": "Song One",
-                            "artist": "Same Artist",
-                            "site": "Qobuz",
-                            "also_on": []
-                        }
-                    ],
-                    "facets": { "tags": [] }
-                }))
+            get({
+                let pc = pinakes_calls2.clone();
+                move || {
+                    let pc = pc.clone();
+                    async move {
+                        pc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Json(serde_json::json!({
+                            "items": [
+                                {
+                                    "id": "card-t1",
+                                    "uri": "https://tidal.com/track/101",
+                                    "status": "ok",
+                                    "type": "MusicRecording",
+                                    "name": "Song One",
+                                    "artist": "Same Artist",
+                                    "album": "Single EP",
+                                    "image": "https://resources.tidal.com/images/1111/1111/640x640.jpg",
+                                    "isrc": ISRC_1,
+                                    "site": "TIDAL",
+                                    "also_on": []
+                                },
+                                {
+                                    "id": "card-q1",
+                                    "uri": "https://open.qobuz.com/track/201",
+                                    "status": "ok",
+                                    "type": "MusicRecording",
+                                    "name": "Song One",
+                                    "artist": "Same Artist",
+                                    "album": "Full Album",
+                                    "image": "https://static.qobuz.com/images/201.jpg",
+                                    "isrc": ISRC_1,
+                                    "site": "Qobuz",
+                                    "also_on": []
+                                },
+                                {
+                                    "id": "card-no-isrc-1",
+                                    "uri": "https://tidal.com/track/103",
+                                    "status": "ok",
+                                    "type": "MusicRecording",
+                                    "name": "Song One",
+                                    "artist": "Same Artist",
+                                    "site": "TIDAL",
+                                    "also_on": []
+                                },
+                                {
+                                    "id": "card-no-isrc-2",
+                                    "uri": "https://open.qobuz.com/track/203",
+                                    "status": "ok",
+                                    "type": "MusicRecording",
+                                    "name": "Song One",
+                                    "artist": "Same Artist",
+                                    "site": "Qobuz",
+                                    "also_on": []
+                                }
+                            ],
+                            "facets": { "tags": [] }
+                        }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/resources/lookup",
+            axum::routing::post({
+                let pc = pinakes_calls3.clone();
+                move || {
+                    let pc = pc.clone();
+                    async move {
+                        pc.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        Json(serde_json::json!([]))
+                    }
+                }
             }),
         );
     tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
@@ -7166,7 +7196,7 @@ async fn node_song_identity_pr1_merges_smart_tag_page_and_bookmarks_by_exact_id_
         user_agent_contact: "test@example.org".into(),
         ..Default::default()
     };
-    let s = state_with(dir.path(), None, pubky).await;
+    let s = state_with(dir.path(), None, pubky.clone()).await;
     s.set_contact("test@example.org").unwrap();
     *s.mb_base.write().unwrap() = format!("{base}/ws/2");
     {
@@ -7227,12 +7257,21 @@ async fn node_song_identity_pr1_merges_smart_tag_page_and_bookmarks_by_exact_id_
     );
     assert_eq!(t_items[0]["plays_from"]["service"], "qobuz", "{tag_pg}");
     assert_eq!(t_items[0]["album"], "Full Album", "{tag_pg}");
+    assert_eq!(t_items[0]["playable"], "qobuz:track:201", "{tag_pg}");
+    assert_eq!(
+        t_items[0]["sources"]
+            .as_array()
+            .and_then(|a| a.iter().find(|s| s["service"] == "qobuz"))
+            .and_then(|s| s["stream_uri"].as_str()),
+        Some("qobuz:track:201"),
+        "{tag_pg}"
+    );
     assert_eq!(
         t_items[0]["image"], "https://static.qobuz.com/images/201.jpg",
         "{tag_pg}"
     );
 
-    // 2. Bookmarks merge 101+201 once ISRCs cached, preserving both in uris.
+    // 2. Bookmarks stay unmerged without ?merge=1, merge 101+201 with ?merge=1, and NEVER ask Pinakes.
     let _ = call(
         &app,
         "POST",
@@ -7242,7 +7281,19 @@ async fn node_song_identity_pr1_merges_smart_tag_page_and_bookmarks_by_exact_id_
         ),
     )
     .await;
-    let (st, bm) = call(&app, "GET", "/v1/bookmarks", None).await;
+    pinakes_calls.store(0, std::sync::atomic::Ordering::SeqCst);
+    let (st, bm_legacy) = call(&app, "GET", "/v1/bookmarks", None).await;
+    assert_eq!(st, StatusCode::OK, "{bm_legacy}");
+    assert_eq!(
+        bm_legacy["other"].as_array().unwrap().len(),
+        2,
+        "default unmerged bookmarks keep legacy rows: {bm_legacy}"
+    );
+    assert!(
+        bm_legacy["groups"].is_null(),
+        "default unmerged bookmarks omit groups: {bm_legacy}"
+    );
+    let (st, bm) = call(&app, "GET", "/v1/bookmarks?merge=1", None).await;
     assert_eq!(st, StatusCode::OK, "{bm}");
     assert_eq!(bm["other"].as_array().unwrap().len(), 1, "merged bookmarks: {bm}");
     assert_eq!(
@@ -7250,8 +7301,15 @@ async fn node_song_identity_pr1_merges_smart_tag_page_and_bookmarks_by_exact_id_
         2,
         "all underlying URIs preserved: {bm}"
     );
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    assert_eq!(
+        pinakes_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "bookmarks must never query Pinakes"
+    );
 
-    // 3. Smart collection merges 101+201 asynchronously or on next read, picks Qobuz album/cover, joins tags & keeps remix + no-ISRC separate
+    // 3. Smart collection (reach=me) NEVER asks Pinakes, settles without retrying no-ISRC track 103, and merges 101+201.
+    pinakes_calls.store(0, std::sync::atomic::Ordering::SeqCst);
     let (st, sm) = call(
         &app,
         "POST",
@@ -7262,16 +7320,41 @@ async fn node_song_identity_pr1_merges_smart_tag_page_and_bookmarks_by_exact_id_
     assert!(st == StatusCode::OK || st == StatusCode::CREATED, "{sm}");
     let sid = sm["id"].as_str().unwrap().to_string();
     let mut got = serde_json::Value::Null;
-    for _ in 0..25 {
+    for _ in 0..30 {
         let (_, v) = call(&app, "GET", &format!("/v1/smart/{sid}/tracks"), None).await;
         got = v;
-        if got["items"].as_array().is_some_and(|a| a.len() == 4) {
+        if got["items"].as_array().is_some_and(|a| a.len() == 4)
+            && !got["identity_pending"].as_bool().unwrap_or(false)
+        {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let items = got["items"].as_array().unwrap();
     assert_eq!(items.len(), 4, "101+201 merged + 102 + 103 + 203 = 4: {got}");
+    assert!(
+        !got["identity_pending"].as_bool().unwrap_or(false),
+        "smart collection settles cleanly without looping: {got}"
+    );
+    assert_eq!(
+        pinakes_calls.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "reach=me smart collection must never query Pinakes"
+    );
+    let calls_103_before = tidal_103_calls.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        calls_103_before <= 2,
+        "no-ISRC track 103 should only be fetched once (got {calls_103_before})"
+    );
+    for _ in 0..3 {
+        let (_, _) = call(&app, "GET", &format!("/v1/smart/{sid}/tracks"), None).await;
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    }
+    assert_eq!(
+        tidal_103_calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls_103_before,
+        "no-ISRC track 103 must not retry-storm on repeated opens"
+    );
     let winner = items
         .iter()
         .find(|it| {
@@ -7321,13 +7404,22 @@ async fn node_song_identity_pr1_merges_smart_tag_page_and_bookmarks_by_exact_id_
     )
     .await;
     assert!(st == StatusCode::OK || st == StatusCode::CREATED, "{sm2}");
-    let (_, ch) = call(
-        &app,
-        "GET",
-        &format!("/v1/smart/{}/tracks", sm2["id"].as_str().unwrap()),
-        None,
-    )
-    .await;
+    let sm2_id = sm2["id"].as_str().unwrap().to_string();
+    let mut ch = serde_json::Value::Null;
+    for _ in 0..30 {
+        let (_, v) = call(&app, "GET", &format!("/v1/smart/{sm2_id}/tracks"), None).await;
+        ch = v;
+        if ch["items"].as_array().is_some_and(|a| a.len() == 4)
+            && !ch["identity_pending"].as_bool().unwrap_or(false)
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    }
+    assert!(
+        !ch["identity_pending"].as_bool().unwrap_or(false),
+        "non-chaining background lookup settles before final check: {ch}"
+    );
     let ch_items = ch["items"].as_array().unwrap();
     assert_eq!(
         ch_items.len(),
@@ -7344,4 +7436,286 @@ async fn node_song_identity_pr1_merges_smart_tag_page_and_bookmarks_by_exact_id_
         1,
         "{ch}"
     );
+
+    // 5. Reopen a fresh NodeState on the same DB with upstreams down: cached identities persist across restarts!
+    down.store(true, std::sync::atomic::Ordering::SeqCst);
+    drop(app);
+    drop(s);
+    let s2 = state_with(dir.path(), None, pubky).await;
+    let app2 = router(s2.clone());
+    let (st, reopened_smart) = call(&app2, "GET", &format!("/v1/smart/{sid}/tracks"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        reopened_smart["items"].as_array().unwrap().len(),
+        4,
+        "{reopened_smart}"
+    );
+    let (st, reopened_chain) = call(&app2, "GET", &format!("/v1/smart/{sm2_id}/tracks"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        reopened_chain["items"].as_array().unwrap().len(),
+        4,
+        "{reopened_chain}"
+    );
+}
+
+#[tokio::test]
+async fn node_song_identity_bookmarks_winner_groups_listener_tags_and_ambig_pinakes() {
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    const ISRC_1: &str = "GBSIN0000050";
+    const R1: &str = "31111111-1111-4111-8111-111111111101";
+    const R2: &str = "31111111-1111-4111-8111-111111111102";
+    const R3: &str = "31111111-1111-4111-8111-111111111103";
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mock = Router::new()
+        .route(
+            "/ws/2/isrc/{code}",
+            get(|Path(_code): Path<String>| async move {
+                (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({}))).into_response()
+            }),
+        )
+        .route(
+            "/v1/search",
+            get(|| async move {
+                Json(serde_json::json!({
+                    "items": [
+                        {
+                            "id": "card-ambig-1",
+                            "uri": "https://tidal.com/track/999",
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Ambig Song",
+                            "artist": "Same Artist",
+                            "mbid": R1,
+                            "recordings": [R1, R2],
+                            "isrc": "GBA000000099",
+                            "site": "TIDAL",
+                            "also_on": []
+                        },
+                        {
+                            "id": "card-ambig-2",
+                            "uri": "https://open.qobuz.com/track/888",
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Ambig Song",
+                            "artist": "Same Artist",
+                            "mbid": R2,
+                            "recordings": [R2, R3],
+                            "isrc": "GBA000000088",
+                            "site": "Qobuz",
+                            "also_on": []
+                        }
+                    ],
+                    "facets": { "tags": [] }
+                }))
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        pinakes_base: base.clone(),
+        nexus_base: format!("{base}/nexus"),
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), Some("s3cret"), pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    *s.mb_base.write().unwrap() = format!("{base}/ws/2");
+
+    let u_tidal = "https://tidal.com/track/101";
+    let u_qobuz = "https://open.qobuz.com/track/201";
+    let u_mb = format!("https://musicbrainz.org/recording/{R1}");
+    let lib_track_id: i64;
+    let listener_key = "tbepfp8fisyiqpskbmxsmpub47gxb7xdsh5x9ut9qrb97gcq9phy";
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            qobuz::APP_KEY,
+            r#"{"id": "100000000", "secret": "s3cret", "from": "settings"}"#,
+        )
+        .unwrap();
+        lib.set_setting(
+            qobuz::STATE_KEY,
+            r#"{"enabled": true, "quality": "max", "session": {"token": "tq", "hires": true}}"#,
+        )
+        .unwrap();
+        lib.set_setting(
+            "tidal.user",
+            r#"{"access_token": "tt", "expires_at": 4000000000, "country": "DE"}"#,
+        )
+        .unwrap();
+        lib.set_setting(
+            "people",
+            &serde_json::json!({"people": [{"key": listener_key, "access": "music", "music_enabled": true, "added_at": 1}]})
+                .to_string(),
+        )
+        .unwrap();
+
+        let tr = pm_model::Track {
+            id: None,
+            title: "Library Version".into(),
+            artists: vec![],
+            album: Some(pm_model::Album {
+                id: None,
+                title: "Lib Album".into(),
+                album_artist: None,
+                release_mbid: None,
+                release_group_mbid: None,
+                year: None,
+                upc: None,
+                total_discs: None,
+            }),
+            track_no: Some(1),
+            disc_no: None,
+            duration_ms: Some(180_000),
+            file: pm_model::AudioFile {
+                path: dir.path().join("music/lib.flac"),
+                size_bytes: 1,
+                mtime_unix: 0,
+                container: "flac".into(),
+                format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                duration_ms: Some(180_000),
+            },
+            recording_mbid: pm_model::Mbid::parse(R1).ok(),
+            isrc: pm_model::Isrc::parse(ISRC_1).ok(),
+            acoustid: None,
+            canonical: pm_model::MusicUri::parse(&u_mb)
+                .ok()
+                .map(|u| (u, pm_model::Confidence::TaggedMbid)),
+            replaygain_track_gain_db: None,
+            replaygain_album_gain_db: None,
+            genres: vec![],
+        };
+        let tid = lib.upsert_track(&tr).unwrap();
+        lib_track_id = tid.0;
+
+        // Warm exact link identities across 3 entries matching `lib_track` & each other.
+        crate::song_identity::save_link_identity(&lib, u_tidal, Some(ISRC_1), Some(R1), None);
+        crate::song_identity::save_link_identity(&lib, u_qobuz, Some(ISRC_1), Some(R1), None);
+        lib.add_bookmark("bm1", &u_mb, 1).unwrap();
+        lib.add_bookmark("bm2", u_tidal, 2).unwrap();
+        lib.add_bookmark("bm3", u_qobuz, 3).unwrap();
+        lib.set_setting("me.prefs", r#"{"play_order": ["qobuz", "library", "tidal"]}"#)
+            .unwrap();
+
+        // Owner-only tag on track 999 (must NOT leak onto a listener's /v1/home/tag response).
+        lib.add_tag("ot1", "https://tidal.com/track/999", "ownerprivate", 10)
+            .unwrap();
+    }
+    let app = router(s.clone());
+    let l_tok = accounts::mint(&s, listener_key).unwrap();
+
+    // Finding #3a: Qobuz beats Library -> groups[qobuz] keeps all 3 URIs (`mb` inserted first!).
+    let (st, bm_qobuz, _) = send_as(&app, "GET", "/v1/bookmarks?merge=1", Some("s3cret"), &[], None).await;
+    assert_eq!(st, StatusCode::OK, "{bm_qobuz}");
+    assert!(bm_qobuz["tracks"].as_array().unwrap().is_empty(), "{bm_qobuz}");
+    assert_eq!(bm_qobuz["other"], serde_json::json!([u_qobuz]), "{bm_qobuz}");
+    let q_grp: Vec<String> = serde_json::from_value(bm_qobuz["groups"][u_qobuz].clone()).unwrap();
+    assert!(
+        q_grp.contains(&u_mb.clone())
+            && q_grp.contains(&u_tidal.to_string())
+            && q_grp.contains(&u_qobuz.to_string()),
+        "Qobuz winner group preserves all 3 stored URIs regardless of order: {q_grp:?}"
+    );
+
+    // Reverse bookmark insertion order (`qobuz` first, `mb` last) -> identical 3-URI group.
+    {
+        let lib = s.library.lock().unwrap();
+        lib.remove_bookmark(&u_mb).unwrap();
+        lib.remove_bookmark(u_tidal).unwrap();
+        lib.remove_bookmark(u_qobuz).unwrap();
+        lib.add_bookmark("bm3", u_qobuz, 1).unwrap();
+        lib.add_bookmark("bm2", u_tidal, 2).unwrap();
+        lib.add_bookmark("bm1", &u_mb, 3).unwrap();
+    }
+    let (st, bm_qobuz2, _) = send_as(&app, "GET", "/v1/bookmarks?merge=1", Some("s3cret"), &[], None).await;
+    assert_eq!(st, StatusCode::OK, "{bm_qobuz2}");
+    let q_grp2: Vec<String> = serde_json::from_value(bm_qobuz2["groups"][u_qobuz].clone()).unwrap();
+    assert_eq!(
+        q_grp2.len(),
+        3,
+        "reversed insertion order still keeps all 3: {bm_qobuz2}"
+    );
+
+    // Finding #3b: Library beats Qobuz -> `tracks` has lib track & `groups["track:<id>"]` has all 3 URIs.
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting("me.prefs", r#"{"play_order": ["library", "qobuz", "tidal"]}"#)
+        .unwrap();
+    let (st, bm_lib, _) = send_as(&app, "GET", "/v1/bookmarks?merge=1", Some("s3cret"), &[], None).await;
+    assert_eq!(st, StatusCode::OK, "{bm_lib}");
+    assert_eq!(bm_lib["tracks"].as_array().unwrap().len(), 1, "{bm_lib}");
+    assert!(bm_lib["other"].as_array().unwrap().is_empty(), "{bm_lib}");
+    let lib_grp: Vec<String> =
+        serde_json::from_value(bm_lib["groups"][format!("track:{lib_track_id}")].clone()).unwrap();
+    assert_eq!(
+        lib_grp.len(),
+        3,
+        "library winner group keeps all 3 URIs: {bm_lib}"
+    );
+
+    // Finding #5 & #6: Call /v1/home/tag as Owner vs Listener:
+    // - Owner sees `"ownerprivate"` tag; Listener sees NO owner tag!
+    // - Multi-recording Pinakes cards (`999` with `[R1,R2]`, `888` with `[R2,R3]`) persist `id.ambig.link.*`
+    //   and NEVER persist `R1` or `R2` into `mbid.of.link.*` or falsely coalesce!
+    let (st, owner_tag_pg, _) =
+        send_as(&app, "GET", "/v1/home/tag?labels=rock", Some("s3cret"), &[], None).await;
+    assert_eq!(st, StatusCode::OK, "{owner_tag_pg}");
+    assert_eq!(
+        owner_tag_pg["items"].as_array().unwrap().len(),
+        2,
+        "ambiguous Pinakes cards must not chain/merge: {owner_tag_pg}"
+    );
+    let card999_owner = owner_tag_pg["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["uri"] == "https://tidal.com/track/999")
+        .unwrap_or_else(|| panic!("missing 999 in owner_tag_pg: {owner_tag_pg}"));
+    assert!(
+        card999_owner["tags"]
+            .as_array()
+            .is_some_and(|t| t.iter().any(|x| x == "ownerprivate")),
+        "owner sees owner tag: {card999_owner}"
+    );
+
+    let (st, listener_tag_pg, _) =
+        send_as(&app, "GET", "/v1/home/tag?labels=rock", Some(&l_tok), &[], None).await;
+    assert_eq!(st, StatusCode::OK, "{listener_tag_pg}");
+    let card999_listener = listener_tag_pg["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["uri"] == "https://tidal.com/track/999")
+        .unwrap_or_else(|| panic!("missing 999 in listener_tag_pg: {listener_tag_pg}"));
+    assert!(
+        card999_listener["tags"].as_array().is_none_or(|t| t.is_empty()),
+        "listener tag page must NOT expose owner tags: {card999_listener}"
+    );
+
+    {
+        let lib = s.library.lock().unwrap();
+        assert_eq!(
+            lib.get_setting("id.ambig.link.https://tidal.com/track/999")
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            lib.get_setting("mbid.of.link.https://tidal.com/track/999")
+                .unwrap(),
+            None,
+            "ambiguous Pinakes card must not cache card.mbid as mbid.of.link"
+        );
+        let keys999 =
+            crate::song_identity::keys_for_entry(&lib, "https://tidal.com/track/999", None, None, None);
+        assert!(
+            keys999.recording.is_none(),
+            "keys_for_entry must ignore ambiguous card MBID even with MB down: {keys999:?}"
+        );
+    }
 }

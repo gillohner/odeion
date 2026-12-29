@@ -303,6 +303,7 @@ async fn answer(
 ) -> SourceAnswer {
     let started = Instant::now();
     if source == "library" {
+        super::song_ids::schedule_song_probes(&p, p.songs.list());
         let hits = if !labels.is_empty() {
             library_tagged(&p, &labels, limit, include_suggested)
         } else {

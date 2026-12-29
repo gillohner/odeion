@@ -554,6 +554,7 @@ impl Phone {
     pub fn close(&self) {
         self.life.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
         *self.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.isrc_cache.flush();
         // A sync waiting for its next pass sees it now
         self.sync_now.notify_one();
     }

@@ -50,6 +50,24 @@ pub fn card_duration_ms(card: &crate::pinakes::Card) -> Option<u64> {
     }
 }
 
+/// Extract validated recording MBIDs declared in a Pinakes card's `recordings` field.
+pub fn card_recordings(card: &crate::pinakes::Card) -> Vec<String> {
+    card.extra
+        .get("recordings")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| item.as_str().and_then(norm_mbid))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether a Pinakes card declares multiple distinct recording MBIDs.
+pub fn card_is_multi_recording(card: &crate::pinakes::Card) -> bool {
+    is_multi_recording(&card_recordings(card))
+}
+
 /// Build exact non-chaining keys for a Pinakes card. If any of the card's or supplied ISRCs maps
 /// to more than one MusicBrainz recording, or the card itself carries multiple recordings, no
 /// `mb:` recording key or derived `also_on` link is attached so ambiguous ISRCs never join
@@ -82,16 +100,8 @@ pub fn card_keys(
                 }
             }
         }
-        if let Some(arr) = c.extra.get("recordings").and_then(|v| v.as_array()) {
-            let mut recs = Vec::new();
-            for item in arr {
-                if let Some(s) = item.as_str() {
-                    recs.push(s);
-                }
-            }
-            if is_multi_recording(&recs) {
-                multi = true;
-            }
+        if card_is_multi_recording(c) {
+            multi = true;
         }
     }
     for i in &all_isrcs {

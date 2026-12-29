@@ -229,7 +229,7 @@
     $('#tdclose', d).onclick = () => finish();
     d.addEventListener('cancel', (e) => { e.preventDefault(); finish(); });
 
-    let applied = null; let sugg = null; let hsState = null; let blocked = false; let dlgGen = 0; let sugGen = 0;
+    let applied = null; let sugg = null; let hsState = null; let blocked = false; let partialErr = null; let dlgGen = 0; let sugGen = 0;
     const tagBuckets = new Map();
     const saving = new Map();
     // What a change came to: in the dialog, or as a toast once it is closed (nothing is lost unsaid)
@@ -264,15 +264,33 @@
         const hsNote = hsState && (!hsState.connected || hsState.lost)
           ? `<p class="muted small warn-text">${hsState.lost ? 'Approve this node again in Ring to save your tags.' : 'Connect your homeserver to keep your own tags.'} <button type="button" class="btn sm ghost" data-tdconnect>${hsState.lost ? 'Approve again' : 'Connect'}</button></p>`
           : '';
-        body.innerHTML = hsNote + (applied.length
-          ? `<div class="chips" role="list" aria-label="Current tags">${applied.map((t) => tagChip(t.label, { own: true, del: `data-tdrm="${esc(t.label)}"`, title: `Open #${t.label}`, attrs: `data-tdopen="${esc(t.label)}"` })).join('')}</div>`
+        const partialNote = partialErr
+          ? `<div class="notice warn retry" role="alert"><p class="small">${esc(partialErr)}</p><button type="button" class="btn sm again" id="tdretry">Try again</button></div>`
+          : '';
+        body.innerHTML = hsNote + partialNote + (applied.length
+          ? `<div class="chips" role="list" aria-label="Current tags">${applied.map((t) => tagChip(t.label, { own: true, del: partialErr ? `data-tdrm="${esc(t.label)}" disabled title="Load all entries before removing tags"` : `data-tdrm="${esc(t.label)}"`, title: `Open #${t.label}`, attrs: `data-tdopen="${esc(t.label)}"` })).join('')}</div>`
           : `<p class="muted small">${blocked ? 'This needs a MusicBrainz match before it can be tagged.' : 'No tags on this yet. Pick one below or type your own.'}</p>`);
         $('#tdform', d).hidden = blocked;
+        const dr = $('#tdretry', body);
+        if (dr) dr.onclick = () => {
+          const hadRetry = document.activeElement === dr;
+          const wa = hadRetry ? watchAct(true, dr) : null;
+          body.innerHTML = '<p class="muted small"><span class="spin"></span> Loading tags…</p>';
+          if (!sugg) loadSugg();
+          loadDlg().then(() => {
+            if (closed || (wa && wa.acted())) return;
+            if (hadRetry && lostFocus()) {
+              const to = $('#tdretry', d) || $('[data-tdrm]:not(:disabled)', d) || $('[data-tsugg]', d) || (keyedLast && !blocked ? $('#tdinput', d) : null) || $('#tdclose', d);
+              if (to) to.focus({ preventScroll: true });
+            }
+          }).finally(() => { if (wa) wa.stop(); });
+        };
         const dc = $('[data-tdconnect]', body);
         if (dc) dc.onclick = async () => { if (await homeserverDialog(!!(hsState && hsState.lost))) loadDlg(); };
         $$('[data-tdopen]', body).forEach((b) => b.onclick = () => { const lbl = b.dataset.tdopen; finish(); setView('tag', lbl); });
         $$('[data-tdrm]', body).forEach((b) => {
           b.onclick = (e) => {
+            if (partialErr || b.disabled) return;
             // (busy() in 01-toast-busy-api.js sets aria-disabled/aria-busy during the request)
             const lbl = b.dataset.tdrm;
             const sel = `[data-tdrm="${CSS.escape(lbl)}"]`;
@@ -343,6 +361,10 @@
     };
 
     const applyLabel = (raw, from, ev) => {
+      if (!multi && partialErr) {
+        say('Some entries couldn\u2019t be read. Try again before changing tags.', true);
+        return false;
+      }
       const clean = cleanTag(raw);
       const key = clean ? `tsugg:${clean}` : (from ? `tsugg:${raw}` : null);
       const sel = clean || from ? (root) => tagSuggsOf(root, clean || raw) : null;
@@ -438,6 +460,7 @@
           tagBuckets.clear();
           for (const t of applied) tagBuckets.set(t.label, [target]);
           hsState = cur.homeserver || null;
+          partialErr = null;
           // (the owner's songs wait for their match; an album, an artist and a listener's song can't)
           blocked = !!cur.needs_match && (isListener() || target.track_id == null);
           paint();
@@ -448,12 +471,18 @@
             resList = await Promise.allSettled(entryTargets.map((ref) => api('GET', `/tags?${tagTargetQs(ref)}`)));
           } while (!closed && at !== dlgGen);
           if (closed) return;
-          const okRes = []; let firstErr = null;
+          const okRes = []; const failedRefs = []; let firstErr = null;
           resList.forEach((r, idx) => {
             if (r.status === 'fulfilled') okRes.push({ ref: entryTargets[idx], cur: r.value });
-            else if (!firstErr) firstErr = r.reason;
+            else {
+              failedRefs.push(entryTargets[idx]);
+              if (!firstErr) firstErr = r.reason;
+            }
           });
           if (!okRes.length && firstErr) throw firstErr;
+          partialErr = failedRefs.length
+            ? `Couldn\u2019t read tags for ${failedRefs.length} of ${entryTargets.length} entries${firstErr && firstErr.message ? ` (${firstErr.message})` : ''}. Try again before changing tags.`
+            : null;
           const byLabel = new Map();
           tagBuckets.clear();
           let anyHs = null; let allBlocked = okRes.length > 0;

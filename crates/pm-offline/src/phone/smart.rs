@@ -2062,19 +2062,14 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         for card in song_cards {
                             let k = norm_url(&card.uri);
                             record_sched(&card.uri);
-                            let raw_isrc = card
-                                .isrc
-                                .as_deref()
-                                .and_then(|s| pm_pubky::song_identity::isrcs_from_raw(s).into_iter().next());
                             let img_opt = card
                                 .image
                                 .as_deref()
                                 .filter(|i| i.starts_with("https://"))
                                 .map(str::to_string);
-                            p.isrc_cache.save_link(
+                            p.isrc_cache.save_card(
                                 &card.uri,
-                                raw_isrc.as_deref(),
-                                card.mbid.as_deref(),
+                                &card,
                                 Some(&super::song_ids::CachedLinkMeta {
                                     title: card.name.clone(),
                                     artist: card.artist_hint(),
@@ -2588,8 +2583,10 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         });
     }
 
-    let bg_links_pending = super::song_ids::schedule_links(p, sched_uris);
-    let identity_pending = bg_links_pending || has_bg_remaining;
+    let allow_pinakes = rules.reach != "me";
+    let bg_links_pending = super::song_ids::schedule_links(p, sched_uris, allow_pinakes);
+    let bg_probes_pending = super::song_ids::schedule_song_probes(p, local_songs);
+    let identity_pending = bg_links_pending || bg_probes_pending || has_bg_remaining;
     let order = super::stored_play_order(p.store.as_ref());
     let mut full_order = vec!["library".to_string()];
     for o in &order {

@@ -810,10 +810,18 @@ fn fold_bookmarks(entries: impl IntoIterator<Item = (String, i64)>) -> BTreeMap<
     normalized
 }
 
-/// `GET /v1/favourites`: the Bookmarks (the node's shape; on a phone they are links, no library,
-/// plus `track:<id>` aliases in `uris` for local songs matching any normalized bookmark). Merged by
-/// exact identity and play order in `other` while returning every bookmarked URI in `uris`.
-pub(crate) async fn bookmarks(State(p): State<Arc<Phone>>) -> Response {
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct BookmarksQuery {
+    #[serde(default)]
+    merge: Option<String>,
+}
+
+/// `GET /v1/favourites` (and `/v1/bookmarks`): the Bookmarks (the node's shape; on a phone they
+/// are links, no library, plus `track:<id>` aliases in `uris` for local songs matching any
+/// normalized bookmark). With `?merge=1`, merges duplicates by exact identity and play order in
+/// `other` while returning every bookmarked URI in `uris`.
+pub(crate) async fn bookmarks(State(p): State<Arc<Phone>>, Query(q): Query<BookmarksQuery>) -> Response {
+    let merge = matches!(q.merge.as_deref(), Some("1" | "true"));
     let l = match load(&p) {
         Ok(l) => l,
         Err(e) => return super::err(axum::http::StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -840,46 +848,50 @@ pub(crate) async fn bookmarks(State(p): State<Arc<Phone>>) -> Response {
         .filter(|u| u.starts_with("http"))
         .cloned()
         .collect();
-    let identity_pending = super::song_ids::schedule_links(&p, sched_uris);
+    let identity_pending = super::song_ids::schedule_links(&p, sched_uris, false);
 
-    let active = p.active_sources();
-    let order = super::stored_play_order(p.store.as_ref());
-    let mut grouper: pm_pubky::song_identity::IdentityGrouper<Vec<String>> =
-        pm_pubky::song_identity::IdentityGrouper::new();
-    for u in raw_other {
-        let keys = super::song_ids::keys_for_uri(&p, Some(&l), &u, None);
-        grouper.insert_with(&keys, vec![u], |kept, inc| {
-            for x in inc {
-                if !kept.contains(&x) {
-                    kept.push(x);
-                }
-            }
-        });
-    }
-
-    let rank_url = |u: &str| -> (usize, usize) {
-        if let Some((svc, _, _)) = super::item::service_item_of_url(u) {
-            let tier = if active.has(svc) { 0usize } else { 1usize };
-            let pos = order.iter().position(|o| o == svc).unwrap_or(usize::MAX);
-            return (tier, pos);
-        }
-        (2, usize::MAX)
-    };
     let mut other: Vec<String> = Vec::new();
     let mut groups: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-    for mut g in grouper.finish() {
-        let mut ranked = g.clone();
-        ranked.sort_by_key(|u| rank_url(u));
-        let winner = ranked.into_iter().next().unwrap_or_default();
-        if winner.is_empty() {
-            continue;
+    if merge {
+        let active = p.active_sources();
+        let order = super::stored_play_order(p.store.as_ref());
+        let mut grouper: pm_pubky::song_identity::IdentityGrouper<Vec<String>> =
+            pm_pubky::song_identity::IdentityGrouper::new();
+        for u in raw_other {
+            let keys = super::song_ids::keys_for_uri(&p, Some(&l), &u, None);
+            grouper.insert_with(&keys, vec![u], |kept, inc| {
+                for x in inc {
+                    if !kept.contains(&x) {
+                        kept.push(x);
+                    }
+                }
+            });
         }
-        if g.len() > 1 {
-            g.sort();
-            g.dedup();
-            groups.insert(winner.clone(), g);
+
+        let rank_url = |u: &str| -> (usize, usize) {
+            if let Some((svc, _, _)) = super::item::service_item_of_url(u) {
+                let tier = if active.has(svc) { 0usize } else { 1usize };
+                let pos = order.iter().position(|o| o == svc).unwrap_or(usize::MAX);
+                return (tier, pos);
+            }
+            (2, usize::MAX)
+        };
+        for mut g in grouper.finish() {
+            let mut ranked = g.clone();
+            ranked.sort_by_key(|u| rank_url(u));
+            let winner = ranked.into_iter().next().unwrap_or_default();
+            if winner.is_empty() {
+                continue;
+            }
+            if g.len() > 1 {
+                g.sort();
+                g.dedup();
+                groups.insert(winner.clone(), g);
+            }
+            other.push(winner);
         }
-        other.push(winner);
+    } else {
+        other = raw_other;
     }
 
     let mut body = json!({
@@ -3505,7 +3517,10 @@ mod tests {
         assert!(load(&p).unwrap().pending.is_empty());
         let wait = std::time::Duration::from_millis(50);
         assert!(tokio::time::timeout(wait, p.data_now.notified()).await.is_err());
-        assert_eq!(body(bookmarks(State(p.clone())).await).await["uris"], json!([]));
+        assert_eq!(
+            body(bookmarks(State(p.clone()), Query(Default::default())).await).await["uris"],
+            json!([])
+        );
     }
 
     async fn body(r: Response) -> Value {
@@ -3549,7 +3564,7 @@ mod tests {
         .await;
         assert_eq!(r.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(std::fs::read(path(&p)).unwrap(), cut);
-        let r = bookmarks(State(p.clone())).await;
+        let r = bookmarks(State(p.clone()), Query(Default::default())).await;
         assert_eq!(r.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
         // The sync neither writes nor reads the person's data meanwhile (nothing replaces it)
         let s = super::super::stalled::homeserver().await;
@@ -3895,7 +3910,7 @@ mod tests {
         let off = body(super::super::songs::listing(State(p.clone())).await).await;
         assert_eq!(off["favourites"]["track_ids"], json!([1, 2]));
 
-        let favs = body(bookmarks(State(p.clone())).await).await;
+        let favs = body(bookmarks(State(p.clone()), Query(Default::default())).await).await;
         let uris: Vec<&str> = favs["uris"]
             .as_array()
             .unwrap()
@@ -3948,7 +3963,7 @@ mod tests {
 
         let after_off = body(super::super::songs::listing(State(p.clone())).await).await;
         assert_eq!(after_off["favourites"]["track_ids"], json!([]));
-        let after_favs = body(bookmarks(State(p.clone())).await).await;
+        let after_favs = body(bookmarks(State(p.clone()), Query(Default::default())).await).await;
         assert_eq!(after_favs["uris"], json!([]));
         let after_local = load(&p).unwrap();
         assert!(after_local.bookmarks.is_empty());
@@ -4011,7 +4026,7 @@ mod tests {
         .unwrap();
 
         // GET /v1/favourites normalizes legacy post aliases as well as MB/ISRC links.
-        let favs = body(bookmarks(State(p.clone())).await).await;
+        let favs = body(bookmarks(State(p.clone()), Query(Default::default())).await).await;
         assert_eq!(favs["posts"], json!([post_norm]));
         let uris: Vec<&str> = favs["uris"]
             .as_array()

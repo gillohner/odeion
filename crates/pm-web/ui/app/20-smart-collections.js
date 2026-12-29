@@ -356,7 +356,12 @@
           const cnt = $('#smcounts', main);
           if (cnt) cnt.textContent = `${countOf(songs.length, 'songs')}${fresh.matched > songs.length ? ` of ${fresh.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${smartWhat}` : ''}`;
           if (anchorUri) {
-            const matchedRow = $$('.srow', box).find((r) => (r.dataset.suri || r.dataset.tid) === anchorUri);
+            const matchSong = next.songs.find((s) => s && (String(s.track_id || '') === anchorUri || s.uri === anchorUri || s.page === anchorUri || (Array.isArray(s.entry_uris) && s.entry_uris.includes(anchorUri))));
+            const matchKey = matchSong ? (matchSong.uri || matchSong.page || (matchSong.track_id != null ? String(matchSong.track_id) : anchorUri)) : anchorUri;
+            const matchedRow = $$('.srow', box).find((r) => {
+              const k = r.dataset.suri || r.dataset.tid;
+              return k === anchorUri || k === matchKey;
+            });
             if (matchedRow) {
               const delta = matchedRow.getBoundingClientRect().top - beforeTop;
               if (delta) main.scrollTop += delta;

@@ -388,8 +388,16 @@
       }
       else if (act === 'fav') {
         const on = btn.classList.contains('on');
-        try { if (await setFavourite({ track_id: tracks[i].id }, !on)) setHeart(btn, !on, tracks[i].title); }
-        catch (er) { toast(er.message, 'error'); }
+        const t = tracks[i];
+        try {
+          if (on && Array.isArray(t.entry_uris) && t.entry_uris.length > 1) {
+            const refs = t.entry_uris.map((u) => (/^track:(\d+)$/.test(u) ? { track_id: Number(u.slice(6)) } : { uri: u }));
+            await removeFavourites(refs, true);
+            setHeart(btn, songFav(t), t.title);
+          } else if (await setFavourite({ track_id: t.id }, !on)) {
+            setHeart(btn, !on, t.title);
+          }
+        } catch (er) { toast(er.message, 'error'); }
       }
     });
   };

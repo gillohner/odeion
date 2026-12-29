@@ -13,25 +13,37 @@
   };
   const homeKind = (it) => (it.kind === 'track' ? 'song' : it.kind === 'playlist' || it.kind === 'Collection' ? 'collection' : it.kind);
   // A Discover item as a shared song row or tile.
-  const asRow = (it) => ({
-    title: itemName(it),
-    artist: it.artist,
-    album: it.album || (it.versions ? `${it.versions + 1} versions` : null),
-    album_id: it.album_id || null,
-    id: idOf(it.page || it.uri),
-    page: it.page || it.uri,
-    uri: it.in_library ? null : (it.playable || it.stream_uri || null),
-    track_id: it.in_library ? it.in_library.id : null,
-    image: it.image,
-    duration_ms: it.duration_ms || null,
-    plays: it.plays_from || null,
-    sources: Array.isArray(it.sources) && it.sources.length ? it.sources : null,
-    entry_uris: Array.isArray(it.entry_uris) ? it.entry_uris : [],
-    tags: it.tags || [],
-    tagged_by: it.tagged_by || [],
-    reason: it.reason || null,
-    actor: it.actor || null,
-  });
+  const asRow = (it) => {
+    const pf = it.plays_from || null;
+    const winSrc = pf && Array.isArray(it.sources)
+      ? (it.sources.find((s) => s && s.service === pf.service && (!pf.url || s.url === pf.url))
+         || it.sources.find((s) => s && s.service === pf.service))
+      : null;
+    const libWins = !pf ? !!it.in_library : pf.service === 'library';
+    const libId = (it.in_library && it.in_library.id != null)
+      ? it.in_library.id
+      : (winSrc && winSrc.track_id != null ? winSrc.track_id : null);
+    const winUri = (winSrc && winSrc.stream_uri) || it.playable || it.stream_uri || null;
+    return {
+      title: itemName(it),
+      artist: it.artist,
+      album: it.album || (it.versions ? `${it.versions + 1} versions` : null),
+      album_id: it.album_id || null,
+      id: idOf(it.page || it.uri),
+      page: it.page || it.uri,
+      uri: libWins ? null : winUri,
+      track_id: libWins ? libId : null,
+      image: it.image,
+      duration_ms: it.duration_ms || (winSrc && winSrc.duration_ms) || null,
+      plays: it.plays_from || null,
+      sources: Array.isArray(it.sources) && it.sources.length ? it.sources : null,
+      entry_uris: Array.isArray(it.entry_uris) ? it.entry_uris : [],
+      tags: it.tags || [],
+      tagged_by: it.tagged_by || [],
+      reason: it.reason || null,
+      actor: it.actor || null,
+    };
+  };
   const asTile = (it) => ({ id: idOf(it.page || it.uri), title: itemName(it), image: it.image, year: [it.artist, it.reason].filter(Boolean).join(' · ') });
   const reasonLine = (it) => {
     if (!it.reason) return '';
@@ -704,15 +716,17 @@
       const tagTarget = songTagTarget(it) || (it.in_library && it.in_library.id != null ? { track_id: it.in_library.id } : it.uri ? { uri: it.uri } : null);
       const also = (it.also_on || []).filter((v) => v.uri); const music = ['track', 'album', 'artist'].includes(it.kind);
       const sourcesList = menuSourcesOf(it, also);
-      const localPhone = !!(it.plays_from && it.plays_from.service === 'library');
-      const add = (how) => () => (it.in_library ? playTracks([it.in_library], false, how) : localPhone && phoneMode() ? playItemPage(it, b, { how }) : discoverPlay(it, null, b, { how }));
+      const pf = it.plays_from || null;
+      const libWins = !pf ? !!it.in_library : pf.service === 'library';
+      const localPhone = !!(pf && pf.service === 'library');
+      const add = (how) => () => (libWins && it.in_library ? playTracks([it.in_library], false, how) : localPhone && phoneMode() ? playItemPage(it, b, { how }) : discoverPlay(it, null, b, { how }));
       const openSharedHere = sharedOf(it);
       const siteLabel = it.site ? siteName(it.site) : '';
       const itemUri = itemUriOf(it);
       showMenu(b, [
         { title: itemName(it) },
         // (the phone without a node has no /discover/play: only its own songs go into a queue from here)
-        ...(it.in_library || (localPhone && phoneMode()) || (!phoneMode() && (it.playable || also.length || music)) ? [{ label: 'Play next', icon: 'playnext', run: add('next') }, { label: 'Add to queue', icon: 'plus', run: add('end') }] : []),
+        ...((libWins && it.in_library) || (localPhone && phoneMode()) || (!phoneMode() && (it.playable || also.length || music)) ? [{ label: 'Play next', icon: 'playnext', run: add('next') }, { label: 'Add to queue', icon: 'plus', run: add('end') }] : []),
         ...(openSharedHere ? [{ label: 'Open shared collection', icon: 'playlist', run: () => setView('shared', openSharedHere) }] : []),
         ...((openSharedHere ? it.kind === 'other' && !phoneMode() : !rowWebLink(it)) ? [{ label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: itemUri, kind: it.kind }) }] : []),
         ...(canTag() && tagTarget ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepMenuRowFocus(b, {}, () => openTagDialog(tagTarget, itemName(it), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres' || state.view === 'tag')) render(); } })) }] : []),
@@ -987,7 +1001,7 @@
   // heart was pressed would otherwise put back the list without that bookmark. An older load
   // waits for the latest and answers with it.
   const loadFavourites = () => {
-    const p = favLoad = api('GET', '/favourites').then((f) => {
+    const p = favLoad = api('GET', '/favourites?merge=1').then((f) => {
       if (p !== favLoad) return favLoad;
       state.favUris = new Set(f.uris || []); paintHearts(); return f;
     }, (e) => { if (p !== favLoad) return favLoad; throw e; });

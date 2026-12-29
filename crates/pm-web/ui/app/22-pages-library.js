@@ -290,7 +290,12 @@
               const beforeTop = anchor ? anchor.getBoundingClientRect().top : 0;
               paintTag(sc);
               if (anchorUri) {
-                const matched = $$('.srow', el).find((r) => (r.dataset.suri || r.dataset.tid) === anchorUri);
+                const winMatch = (sc.items || []).find((x) => x && (x.uri === anchorUri || x.page === anchorUri || (Array.isArray(x.entry_uris) && x.entry_uris.includes(anchorUri))));
+                const matchUri = winMatch ? (winMatch.uri || winMatch.page || anchorUri) : anchorUri;
+                const matched = $$('.srow', el).find((r) => {
+                  const key = r.dataset.suri || r.dataset.tid;
+                  return key === anchorUri || key === matchUri;
+                });
                 if (matched) { const delta = matched.getBoundingClientRect().top - beforeTop; if (delta) main.scrollTop += delta; }
               }
               if (sc.identity_pending) pollTagPending(attempt + 1);
@@ -343,14 +348,17 @@
           // (drawn again: the other services' rows stay as they are until their new ones come)
           const oldOther = again ? $('#favother', main) : null; const favMine = state.favDraw = (state.favDraw || 0) + 1;
           // (Play songs and Shuffle, as an album's or a collection's Play and Shuffle; Shuffle from two songs)
-          main.innerHTML = pageHead('Bookmarks', favCount, (favTotal > 12 ? filterBox('Filter bookmarks') : '') + (f.tracks.length ? `<button class="btn primary" id="favplay">${icon('play')} Play songs</button>` : '') + (f.tracks.length > 1 ? `<button class="btn" id="favshuffle">${icon('shuffle')} Shuffle</button>` : ''))
+          const favTracks = (f.tracks || []).map((t) => (f.groups && t && t.id != null && Array.isArray(f.groups['track:' + t.id])
+            ? { ...t, entry_uris: f.groups['track:' + t.id] }
+            : t));
+          main.innerHTML = pageHead('Bookmarks', favCount, (favTotal > 12 ? filterBox('Filter bookmarks') : '') + (favTracks.length ? `<button class="btn primary" id="favplay">${icon('play')} Play songs</button>` : '') + (favTracks.length > 1 ? `<button class="btn" id="favshuffle">${icon('shuffle')} Shuffle</button>` : ''))
             + hsNote
             + (none && !(hs && !hs.connected) ? emptyState('bookmark', 'No bookmarks yet', favHowTo(hs), favWayOn(), true) : '')
             + (f.albums.length ? `<section class="section" id="favalbums"><div class="section-head"><h3>Albums</h3></div>${albumGrid(f.albums)}</section>` : '')
             + (f.artists.length ? `<section class="section" id="favartists"><div class="section-head"><h3>Artists</h3></div><div class="chips">${f.artists.map((a) => `<button class="chip" data-artist="${a.id}">${esc(a.name)}</button>`).join('')}</div></section>` : '')
-            + (f.tracks.length ? `<section class="section" id="favsongs"><div class="section-head"><h3>Songs</h3></div>${trackRows(f.tracks, { key: 'fav', libGen })}</section>` : '')
+            + (favTracks.length ? `<section class="section" id="favsongs"><div class="section-head"><h3>Songs</h3></div>${trackRows(favTracks, { key: 'fav', libGen })}</section>` : '')
             + (f.other.length ? `<section class="section" id="favothersec"><div class="section-head"><h3>From other services</h3></div><div id="favother"><div class="skeleton" style="height:56px"></div></div></section>` : '');
-          lists.fav = f.tracks; bindTrackRows(main, lists); // (its rows work while the rest is still coming)
+          lists.fav = favTracks; bindTrackRows(main, lists); // (its rows work while the rest is still coming)
           if (oldOther) { const nb = $('#favother', main); if (nb) nb.replaceWith(oldOther); }
           const hc = $('[data-hsconnect]', main); if (hc) hc.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) render(); };
           const fp = $('#favplay'); const fsh = $('#favshuffle');
@@ -395,16 +403,21 @@
             if (pick) { pick.focus({ preventScroll: true }); return; }
             const h = $('.page-head h2', main); if (h) focusPage(h);
           };
-          if (f.tracks.length) {
-            enableSelect($('#favsongs', main), trackSelectItems(f.tracks), {
+          if (favTracks.length) {
+            enableSelect($('#favsongs', main), trackSelectItems(favTracks), {
               remove: async (idx) => {
                 let n = 0;
                 try {
                   for (const k of idx) {
-                    const t = f.tracks[k]; if (!t) continue;
-                    const ref = t.id != null ? { track_id: t.id } : (t.page ? { uri: t.page } : null);
-                    if (!ref) continue;
-                    if (!(await setFavourite(ref, false, true, true))) break;
+                    const t = favTracks[k]; if (!t) continue;
+                    if (Array.isArray(t.entry_uris) && t.entry_uris.length > 1) {
+                      const refs = t.entry_uris.map((u) => (/^track:(\d+)$/.test(u) ? { track_id: Number(u.slice(6)) } : { uri: u }));
+                      if (!(await removeFavourites(refs, true, true))) break;
+                    } else {
+                      const ref = t.id != null ? { track_id: t.id } : (t.page ? { uri: t.page } : refs[0]);
+                      if (!ref) continue;
+                      if (!(await setFavourite(ref, false, true, true))) break;
+                    }
                     n++;
                   }
                   if (n) toast(`Removed ${countOf(n, 'songs')} from Bookmarks`);
@@ -633,7 +646,7 @@
               }
             };
             const applyBatchUpdates = async (touchedIndices) => {
-              await waitListFree(() => !!aliveFav());
+              await waitListFree(() => !!aliveFav(), { allowMenu: true });
               const box = aliveFav();
               if (!box) return false;
               const nextItems = coalesceFavItems(items);
@@ -748,7 +761,8 @@
             };
 
             if (offers('discover') && f.other.length <= 50) {
-              state.favOther = describe(f.other).then((got) => {
+              state.favOther = describe(f.other).then(async (got) => {
+                await waitListFree(() => !!aliveFav(), { allowMenu: true });
                 const box = aliveFav(); if (!box) return;
                 items = coalesceFavItems(got.map(attachGroups));
                 const hadBox = box.contains(document.activeElement);
@@ -768,7 +782,8 @@
               for (let i = 0; i < f.other.length; i += 500) {
                 cachedChunks.push(describe(f.other.slice(i, i + 500), { cachedOnly: true }));
               }
-              state.favOther = Promise.all(cachedChunks).then((parts) => {
+              state.favOther = Promise.all(cachedChunks).then(async (parts) => {
+                await waitListFree(() => !!aliveFav(), { allowMenu: true });
                 const box = aliveFav(); if (!box) return;
                 items = coalesceFavItems(parts.flat().map((it) => attachGroups(it && !it.title && !it.gone && !it.error ? { ...it, loading: true } : it)));
                 const hadBox = box.contains(document.activeElement);
@@ -792,6 +807,8 @@
               await waitListFree(() => state.view === 'favourites' && navGen === favNav && state.favDraw === favMine);
               if (state.view !== 'favourites' || navGen !== favNav || state.favDraw !== favMine) return;
               await loadFavourites().catch(() => {});
+              await waitListFree(() => state.view === 'favourites' && navGen === favNav && state.favDraw === favMine);
+              if (state.view === 'favourites' && navGen !== favNav && state.favDraw !== favMine) return;
               if (state.view === 'favourites' && navGen === favNav && state.favDraw === favMine) render();
             }, 350);
             if (navCtl) navCtl.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });

@@ -807,15 +807,10 @@ async fn build_for(
                 if !c.uri.is_empty() {
                     cards_by_uri.insert(pm_pubky::smart_rules::norm_url(&c.uri), c);
                 }
-                let raw_isrc = c
-                    .isrc
-                    .as_deref()
-                    .and_then(|s| pm_pubky::song_identity::isrcs_from_raw(s).into_iter().next());
-                crate::song_identity::save_link_identity(
+                crate::song_identity::save_card_identity(
                     &lib,
                     &c.uri,
-                    raw_isrc.as_deref(),
-                    c.mbid.as_deref(),
+                    c,
                     Some(&crate::song_identity::CachedLinkMeta {
                         title: c.name.clone(),
                         artist: c.artist_hint(),
@@ -844,23 +839,58 @@ async fn build_for(
     }
     if name == "tag" {
         items.truncate(limit);
-        let lib = s.library.lock().expect("library poisoned");
-        for it in &mut items {
-            let mut tags_here = Vec::new();
-            let mut seen_u = std::collections::HashSet::new();
-            for u in std::iter::once(it.uri.as_str()).chain(it.entry_uris.iter().map(String::as_str)) {
-                if seen_u.insert(u) {
-                    if let Ok(rows) = lib.list_tags(Some(u)) {
-                        for row in rows {
-                            let lbl = row.label.trim().to_lowercase();
-                            if !lbl.is_empty() && !tags_here.contains(&lbl) {
-                                tags_here.push(lbl);
+        if caller.role == crate::accounts::Role::Listener {
+            if let Some(key) = caller.key.as_deref() {
+                if let Ok(entries) = crate::personal_tags::all_tags(s, key).await {
+                    let mut by_uri: HashMap<String, Vec<String>> = HashMap::new();
+                    for e in entries {
+                        let nu = pm_pubky::smart_rules::norm_url(&e.uri);
+                        let lbl = e.label.trim().to_lowercase();
+                        if !lbl.is_empty() {
+                            by_uri.entry(nu).or_default().push(lbl);
+                        }
+                    }
+                    for it in &mut items {
+                        let mut tags_here = Vec::new();
+                        let mut seen_u = HashSet::new();
+                        for u in
+                            std::iter::once(it.uri.as_str()).chain(it.entry_uris.iter().map(String::as_str))
+                        {
+                            let nu = pm_pubky::smart_rules::norm_url(u);
+                            if seen_u.insert(nu.clone()) {
+                                if let Some(lbls) = by_uri.get(&nu) {
+                                    for lbl in lbls {
+                                        if !tags_here.contains(lbl) {
+                                            tags_here.push(lbl.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        it.tags = tags_here;
+                    }
+                }
+            }
+        } else if caller.role == crate::accounts::Role::Owner {
+            let lib = s.library.lock().expect("library poisoned");
+            for it in &mut items {
+                let mut tags_here = Vec::new();
+                let mut seen_u = HashSet::new();
+                for u in std::iter::once(it.uri.as_str()).chain(it.entry_uris.iter().map(String::as_str)) {
+                    let nu = pm_pubky::smart_rules::norm_url(u);
+                    if seen_u.insert(nu) {
+                        if let Ok(rows) = lib.list_tags(Some(u)) {
+                            for row in rows {
+                                let lbl = row.label.trim().to_lowercase();
+                                if !lbl.is_empty() && !tags_here.contains(&lbl) {
+                                    tags_here.push(lbl);
+                                }
                             }
                         }
                     }
                 }
+                it.tags = tags_here;
             }
-            it.tags = tags_here;
         }
     }
     let identity_pending = if name == "tag" {
@@ -1209,6 +1239,14 @@ pub(crate) fn merge_same_with(
                     .find(|s| s.service == pf.service && (pf.url.is_none() || s.url == pf.url))
                     .or_else(|| it.sources.iter().find(|s| s.service == pf.service));
                 if let Some(w) = win {
+                    if w.service == "library" {
+                        it.playable = None;
+                    } else {
+                        it.playable = w
+                            .stream_uri
+                            .clone()
+                            .or_else(|| w.url.as_deref().and_then(crate::discover::playable_uri));
+                    }
                     if let Some(u) = &w.url {
                         it.uri = u.clone();
                         it.page = Some(u.clone());

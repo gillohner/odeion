@@ -389,19 +389,14 @@ fn merge_tag_cards(
         let Some(kind) = kind_of(c) else {
             continue;
         };
-        let raw_isrc = c
-            .isrc
-            .as_deref()
-            .and_then(|s| pm_pubky::song_identity::isrcs_from_raw(s).into_iter().next());
         let img = c
             .image
             .as_deref()
             .filter(|u| u.starts_with("https://"))
             .map(str::to_string);
-        p.isrc_cache.save_link(
+        p.isrc_cache.save_card(
             &c.uri,
-            raw_isrc.as_deref(),
-            c.mbid.as_deref(),
+            c,
             Some(&super::song_ids::CachedLinkMeta {
                 title: c.name.clone(),
                 artist: c.artist_hint(),
@@ -478,7 +473,10 @@ fn merge_tag_cards(
         });
     }
 
-    let identity_pending = super::song_ids::schedule_links(p, sched_uris);
+    let mut identity_pending = super::song_ids::schedule_links(p, sched_uris, true);
+    if super::song_ids::schedule_song_probes(p, p.songs.list()) {
+        identity_pending = true;
+    }
     let mut full_order = vec!["library".to_string()];
     for o in order {
         if !full_order.contains(o) {
@@ -511,7 +509,10 @@ fn merge_tag_cards(
             .as_ref()
             .and_then(|w| w.url.clone())
             .unwrap_or_else(|| g.uri.clone());
-        let playable = win.as_ref().and_then(|w| w.stream_uri.clone());
+        let playable = win
+            .as_ref()
+            .filter(|w| w.service != "library")
+            .and_then(|w| w.stream_uri.clone());
         let mut tags: Vec<String> = Vec::new();
         for t in l.tags.values() {
             if g.entry_uris.iter().any(|eu| norm_uri(eu) == norm_uri(&t.uri)) {

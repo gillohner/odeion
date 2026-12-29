@@ -16,8 +16,12 @@
     document.addEventListener(ev, () => { uiDown = on; uiDownAt = Date.now(); }, { capture: true, passive: true });
   }
   const uiHoldState = () => ({ down: uiDown, at: uiDownAt });
-  const listMoveHeld = () => !!(uiDown || $('dialog[open], .popover.menu:not([hidden])') || $('#filter[data-composing]:focus', main) || (Date.now() - uiDownAt < 300));
-  const waitListFree = async (aliveFn, ms = 150) => { while (aliveFn() && listMoveHeld()) await new Promise((r) => setTimeout(r, ms)); };
+  const listMoveHeld = (allowMenu = false) => !!(uiDown || (!allowMenu && $('.popover.menu:not([hidden])')) || $('dialog[open]') || $('#filter[data-composing]:focus', main) || (Date.now() - uiDownAt < 300));
+  const waitListFree = async (aliveFn, optsOrMs = 150) => {
+    const allowMenu = typeof optsOrMs === 'object' && optsOrMs !== null ? !!optsOrMs.allowMenu : false;
+    const ms = typeof optsOrMs === 'number' ? optsOrMs : (optsOrMs && optsOrMs.ms) || 150;
+    while (aliveFn() && listMoveHeld(allowMenu)) await new Promise((r) => setTimeout(r, ms));
+  };
   const songUriCandidates = (x) => {
     if (!x) return [];
     const seen = new Set(); const out = [];

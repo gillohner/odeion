@@ -33,7 +33,9 @@ struct StandIn {
     down: AtomicBool,
     stall_isrc: AtomicBool,
     tidal_isrc_calls: AtomicUsize,
+    tidal_103_calls: AtomicUsize,
     qobuz_isrc_calls: AtomicUsize,
+    pinakes_calls: AtomicUsize,
     tag_cards: Mutex<Vec<Value>>,
 }
 
@@ -46,10 +48,13 @@ async fn tidal(
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "down"}))).into_response();
     }
     if let Some(id) = rest.strip_prefix("tracks/") {
-        if s.stall_isrc.load(Ordering::SeqCst) && id == "101" {
+        if s.stall_isrc.load(Ordering::SeqCst) && matches!(id, "101" | "102" | "103") {
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
         s.tidal_isrc_calls.fetch_add(1, Ordering::SeqCst);
+        if id == "103" {
+            s.tidal_103_calls.fetch_add(1, Ordering::SeqCst);
+        }
         let (title, album, cover, isrc) = match id {
             "101" => ("Dawn Song", "Dawn Single", "1111-1111", Some(ISRC_SHARED)),
             "102" => ("Dawn Song", "Club Remixes", "1111-2222", Some(ISRC_REMIX)),
@@ -208,12 +213,18 @@ async fn mb(Path(rest): Path<String>) -> Response {
 }
 
 async fn pinakes_search(State(s): State<Arc<StandIn>>) -> Response {
+    s.pinakes_calls.fetch_add(1, Ordering::SeqCst);
     let items = s.tag_cards.lock().unwrap().clone();
     Json(json!({
         "items": items,
         "facets": { "tags": [] }
     }))
     .into_response()
+}
+
+async fn pinakes_lookup(State(s): State<Arc<StandIn>>) -> Response {
+    s.pinakes_calls.fetch_add(1, Ordering::SeqCst);
+    Json(json!([])).into_response()
 }
 
 struct Fx {
@@ -233,6 +244,7 @@ impl Fx {
             .route("/qobuz/{*path}", get(qobuz))
             .route("/ws/2/{*path}", get(mb))
             .route("/v1/search", get(pinakes_search))
+            .route("/v1/resources/lookup", axum::routing::post(pinakes_lookup))
             .route(
                 "/v1/info",
                 get(|| async { Json(json!({"version": "0.2.0", "catalogue": false})) }),
@@ -366,7 +378,8 @@ async fn phone_smart_tag_page_bookmarks_search_and_collections_follow_song_ident
         .await;
     assert_eq!(st, 200, "{desc}");
 
-    // Create smart collection on "me" reach for tag "night".
+    // Create smart collection on "me" reach for tag "night" — NEVER queries Pinakes & settles without retry storms!
+    fx.stand.pinakes_calls.store(0, Ordering::SeqCst);
     let (st, created) = fx
         .req(
             "POST",
@@ -379,15 +392,32 @@ async fn phone_smart_tag_page_bookmarks_search_and_collections_follow_song_ident
 
     // Wait briefly if background ISRC resolve is still running.
     let mut tracks_resp = Value::Null;
-    for _ in 0..20 {
+    for _ in 0..30 {
         let (st, v) = fx.req("GET", &format!("/v1/smart/{sid}/tracks"), None).await;
         assert_eq!(st, 200, "{v}");
         tracks_resp = v;
-        if tracks_resp["items"].as_array().is_some_and(|a| a.len() == 4) {
+        if tracks_resp["items"].as_array().is_some_and(|a| a.len() == 4)
+            && !tracks_resp["identity_pending"].as_bool().unwrap_or(false)
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    assert_eq!(
+        fx.stand.pinakes_calls.load(Ordering::SeqCst),
+        0,
+        "reach=me smart collection must never call Pinakes"
+    );
+    let calls_103 = fx.stand.tidal_103_calls.load(Ordering::SeqCst);
+    for _ in 0..3 {
+        let (_, _) = fx.req("GET", &format!("/v1/smart/{sid}/tracks"), None).await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+    assert_eq!(
+        fx.stand.tidal_103_calls.load(Ordering::SeqCst),
+        calls_103,
+        "no-ISRC track 103 must not trigger retry storm"
+    );
     let items = tracks_resp["items"].as_array().unwrap();
     // Expect 4 rows: (101 + 201 joined!), (102 remix separate!), (103 no-ISRC separate!), (203 no-ISRC separate!).
     // Title+artist ("Dawn Song" by "Same Artist") must NEVER join 102/103/203!
@@ -460,8 +490,17 @@ async fn phone_smart_tag_page_bookmarks_search_and_collections_follow_song_ident
     );
     fx.stand.down.store(false, Ordering::SeqCst);
 
-    // Bookmarks (/v1/favourites): two entries with same ISRC merge into 1 row in `other` (preserving both in `uris`).
-    let (st, favs) = fx.req("GET", "/v1/favourites", None).await;
+    // Bookmarks (/v1/favourites): unmerged by default, coalesced with ?merge=1, and NEVER queries Pinakes!
+    fx.stand.pinakes_calls.store(0, Ordering::SeqCst);
+    let (st, favs_legacy) = fx.req("GET", "/v1/favourites", None).await;
+    assert_eq!(st, 200, "{favs_legacy}");
+    assert_eq!(
+        favs_legacy["other"].as_array().unwrap().len(),
+        2,
+        "unmerged default keeps both entries: {favs_legacy}"
+    );
+    assert!(favs_legacy["groups"].is_null(), "{favs_legacy}");
+    let (st, favs) = fx.req("GET", "/v1/favourites?merge=1", None).await;
     assert_eq!(st, 200, "{favs}");
     assert_eq!(
         favs["other"].as_array().unwrap().len(),
@@ -472,6 +511,12 @@ async fn phone_smart_tag_page_bookmarks_search_and_collections_follow_song_ident
         favs["uris"].as_array().unwrap().len(),
         2,
         "both URIs kept for heart check: {favs}"
+    );
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        fx.stand.pinakes_calls.load(Ordering::SeqCst),
+        0,
+        "favourites must never query Pinakes"
     );
 
     // Tag page (/v1/home/tag?labels=dub): two Pinakes cards sharing ISRC merge & follow play order (Qobuz first).
@@ -578,13 +623,20 @@ async fn phone_smart_tag_page_bookmarks_search_and_collections_follow_song_ident
         "Add says it was already in the collection: {added}"
     );
 
-    // Play-from on a collection saved with TIDAL link plays from Qobuz when Qobuz is first in order!
+    // Play-from on a private collection must NEVER query Pinakes and plays from Qobuz in play order!
+    fx.stand.pinakes_calls.store(0, Ordering::SeqCst);
     let (st, pf) = fx
         .req("GET", &format!("/v1/playlists/{pid}/play-from"), None)
         .await;
     assert_eq!(st, 200, "{pf}");
     assert_eq!(pf["items"][0]["plays_from"]["service"], "qobuz", "{pf}");
     assert_eq!(pf["items"][0]["stream_uri"], "qobuz:track:551", "{pf}");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        fx.stand.pinakes_calls.load(Ordering::SeqCst),
+        0,
+        "private play-from must never query Pinakes"
+    );
 
     // Release API_TEST_LOCK held by `fx` before opening a second test instance.
     fx.phone.close();
@@ -726,14 +778,20 @@ async fn phone_multi_recording_isrc_and_chaining_stay_separate_and_slow_isrc_doe
     assert!(st == 200 || st == 201, "{sc2}");
     let sid2 = sc2["id"].as_str().unwrap().to_string();
     let mut res = Value::Null;
-    for _ in 0..25 {
+    for _ in 0..30 {
         let (_, v) = fx.req("GET", &format!("/v1/smart/{sid2}/tracks"), None).await;
         res = v;
-        if res["items"].as_array().is_some_and(|a| a.len() == 4) {
+        if res["items"].as_array().is_some_and(|a| a.len() == 4)
+            && !res["identity_pending"].as_bool().unwrap_or(false)
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(120)).await;
     }
+    assert!(
+        !res["identity_pending"].as_bool().unwrap_or(false),
+        "background identity lookup must finish before asserting non-chaining: {res}"
+    );
     let items = res["items"].as_array().unwrap();
     // u_a + u_a2 join via shared ISRC_AMB_A (=1); u_b (=1); u_c (=1); u_r1 (=1) => 4 songs total!
     // Tag "onlya" appears ONLY on the A row, NEVER on B, C, or R1!
@@ -751,4 +809,69 @@ async fn phone_multi_recording_isrc_and_chaining_stay_separate_and_slow_isrc_doe
         })
         .collect();
     assert_eq!(with_onlya.len(), 1, "only A carries #onlya: {res}");
+
+    // Bounded play-from timeout test: hanging streaming items must return within <6s with `identity_pending`.
+    let (st, slow_pl) = fx
+        .req(
+            "POST",
+            "/v1/playlists",
+            Some(json!({
+                "name": "SlowPF",
+                "uris": [
+                    "https://tidal.com/track/101",
+                    "https://tidal.com/track/102",
+                    "https://tidal.com/track/103"
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(st, 200, "{slow_pl}");
+    let slow_pid = slow_pl["summary"]["id"].as_str().unwrap().to_string();
+    fx.stand.stall_isrc.store(true, Ordering::SeqCst);
+    let pf_t0 = Instant::now();
+    let (st, slow_pf) = fx
+        .req("GET", &format!("/v1/playlists/{slow_pid}/play-from"), None)
+        .await;
+    assert_eq!(st, 200, "{slow_pf}");
+    assert!(
+        pf_t0.elapsed() < Duration::from_secs(6),
+        "play-from must enforce bounded overall deadline ({:?})",
+        pf_t0.elapsed()
+    );
+    assert_eq!(
+        slow_pf["identity_pending"], true,
+        "timed-out play-from resolution reports identity_pending: {slow_pf}"
+    );
+    fx.stand.stall_isrc.store(false, Ordering::SeqCst);
+
+    // Flush & reopen `isrc-cache.json` across restarts with streaming/MB down:
+    // phone smart collection STILL merges u_a+u_a2 and keeps B, C, R1 separate!
+    fx.phone.close();
+    let saved_path = fx.phone.dir().to_path_buf();
+    assert!(
+        saved_path.join("isrc-cache.json").exists(),
+        "isrc-cache.json persisted on close"
+    );
+    let persist_dir = tempfile::tempdir().unwrap();
+    let copy_opt = |name: &str| {
+        let p = saved_path.join(name);
+        if p.exists() {
+            std::fs::copy(&p, persist_dir.path().join(name)).unwrap();
+        }
+    };
+    copy_opt("data.json");
+    copy_opt("isrc-cache.json");
+    drop(fx);
+    let fx_reopen = Fx::new(persist_dir).await;
+    fx_reopen.stand.down.store(true, Ordering::SeqCst);
+    let (st, persisted_res) = fx_reopen
+        .req("GET", &format!("/v1/smart/{sid2}/tracks"), None)
+        .await;
+    assert_eq!(st, 200, "{persisted_res}");
+    assert_eq!(
+        persisted_res["items"].as_array().unwrap().len(),
+        4,
+        "reopened cache keeps exact 4-row grouping offline: {persisted_res}"
+    );
+    fx_reopen.phone.close();
 }

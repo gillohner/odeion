@@ -1118,11 +1118,13 @@ fn apply_identity_keys(env: &IdentityEnv, u: &str, keys: &mut Vec<String>) -> bo
             if !keys.contains(&k) {
                 keys.push(k);
             }
-            if env.multi_isrcs.contains(&norm) || pm_pubky::song_identity::is_multi_recording(&ident.mb_recs)
-            {
+            if env.multi_isrcs.contains(&norm) {
                 multi = true;
             }
         }
+    }
+    if ident.ambiguous {
+        multi = true;
     }
     if !multi {
         if let Some(mbid) = &ident.mbid {
@@ -2586,9 +2588,7 @@ async fn evaluate_pool(
             if !ident_env.identities.contains_key(&nu) {
                 let ident = crate::song_identity::cached_link_identity(&lib, &u);
                 if let Some(i) = &ident.isrc {
-                    if pm_pubky::song_identity::is_multi_recording(&ident.mb_recs)
-                        || crate::song_identity::is_multi_recording_isrc(&lib, i)
-                    {
+                    if crate::song_identity::is_multi_recording_isrc(&lib, i) {
                         ident_env.multi_isrcs.insert(i.clone());
                     }
                 }

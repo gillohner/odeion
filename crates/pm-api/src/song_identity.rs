@@ -13,7 +13,11 @@ use std::time::{Duration, Instant};
 const LINK_META_PREFIX: &str = "meta.of.link.";
 const LINK_ISRC_PREFIX: &str = "isrc.of.link.";
 const LINK_MBID_PREFIX: &str = "mbid.of.link.";
+const LINK_AMBIG_PREFIX: &str = "id.ambig.link.";
+const LINK_NO_ISRC_AT_PREFIX: &str = "id.no_isrc_at.";
 const MB_ISRC_RECS_PREFIX: &str = "mb.isrc.recs.";
+const MB_ISRC_EMPTY_AT_PREFIX: &str = "id.mb_empty_at.";
+const EMPTY_RESULT_TTL_SECS: i64 = 7 * 86_400;
 const NEGATIVE_COOLDOWN: Duration = Duration::from_secs(30);
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
 const WAVE_LIMIT: usize = 12;
@@ -41,7 +45,8 @@ pub(crate) struct CachedLinkMeta {
 pub(crate) struct CachedLinkIdentity {
     pub isrc: Option<String>,
     pub mbid: Option<String>,
-    pub mb_recs: Vec<String>,
+    pub ambiguous: bool,
+    pub no_isrc_checked: bool,
     pub meta: Option<CachedLinkMeta>,
 }
 
@@ -90,15 +95,26 @@ pub(crate) fn cached_link_identity(lib: &Library, uri: &str) -> CachedLinkIdenti
             .flatten()
             .and_then(|v| validated_isrc(&v));
     }
-    let mbid = lib
-        .get_setting(&format!("{LINK_MBID_PREFIX}{n}"))
+    let ambiguous = lib
+        .get_setting(&format!("{LINK_AMBIG_PREFIX}{n}"))
         .ok()
         .flatten()
-        .and_then(|v| norm_mbid(&v));
-    let mb_recs = isrc
-        .as_deref()
-        .map(|i| cached_isrc_recordings(lib, i))
-        .unwrap_or_default();
+        .is_some_and(|v| v == "1");
+    let mbid = if ambiguous {
+        None
+    } else {
+        lib.get_setting(&format!("{LINK_MBID_PREFIX}{n}"))
+            .ok()
+            .flatten()
+            .and_then(|v| norm_mbid(&v))
+    };
+    let no_isrc_checked = isrc.is_none()
+        && lib
+            .get_setting(&format!("{LINK_NO_ISRC_AT_PREFIX}{n}"))
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok())
+            .is_some_and(|at| pm_library::db::now_unix().saturating_sub(at) < EMPTY_RESULT_TTL_SECS);
     let meta = lib
         .get_setting(&format!("{LINK_META_PREFIX}{n}"))
         .ok()
@@ -107,7 +123,8 @@ pub(crate) fn cached_link_identity(lib: &Library, uri: &str) -> CachedLinkIdenti
     CachedLinkIdentity {
         isrc,
         mbid,
-        mb_recs,
+        ambiguous,
+        no_isrc_checked,
         meta,
     }
 }
@@ -127,10 +144,14 @@ pub(crate) fn has_cached_isrc_recordings(lib: &Library, isrc: &str) -> bool {
     let Some(norm_i) = validated_isrc(isrc) else {
         return false;
     };
-    lib.get_setting(&format!("{MB_ISRC_RECS_PREFIX}{norm_i}"))
+    if !cached_isrc_recordings(lib, &norm_i).is_empty() {
+        return true;
+    }
+    lib.get_setting(&format!("{MB_ISRC_EMPTY_AT_PREFIX}{norm_i}"))
         .ok()
         .flatten()
-        .is_some()
+        .and_then(|v| v.parse::<i64>().ok())
+        .is_some_and(|at| pm_library::db::now_unix().saturating_sub(at) < EMPTY_RESULT_TTL_SECS)
 }
 
 pub(crate) fn is_multi_recording_isrc(lib: &Library, isrc: &str) -> bool {
@@ -145,17 +166,68 @@ pub(crate) fn save_link_identity(
     mbid: Option<&str>,
     meta: Option<&CachedLinkMeta>,
 ) {
+    save_link_identity_with(lib, uri, isrc, mbid, meta, false, false);
+}
+
+/// Persist Pinakes card facts while discarding and flagging any ambiguous card-level MBID.
+pub(crate) fn save_card_identity(
+    lib: &Library,
+    uri: &str,
+    card: &pm_pubky::pinakes::Card,
+    meta: Option<&CachedLinkMeta>,
+) {
+    let raw_isrc = card
+        .isrc
+        .as_deref()
+        .and_then(|s| pm_pubky::song_identity::isrcs_from_raw(s).into_iter().next());
+    let recs = pm_pubky::song_identity::card_recordings(card);
+    let multi_card = is_multi_recording(&recs);
+    if multi_card {
+        if let Some(i) = &raw_isrc {
+            save_isrc_recordings(lib, i, &recs);
+        }
+    }
+    let mbid = if multi_card { None } else { card.mbid.as_deref() };
+    save_link_identity_with(lib, uri, raw_isrc.as_deref(), mbid, meta, multi_card, false);
+}
+
+pub(crate) fn save_link_identity_with(
+    lib: &Library,
+    uri: &str,
+    isrc: Option<&str>,
+    mbid: Option<&str>,
+    meta: Option<&CachedLinkMeta>,
+    ambiguous: bool,
+    checked_no_isrc: bool,
+) {
     let n = norm_key(uri);
+    if n.is_empty() {
+        return;
+    }
     let norm_i = isrc.and_then(validated_isrc);
     if let Some(i) = &norm_i {
         let _ = lib.set_setting(&format!("{LINK_ISRC_PREFIX}{n}"), i);
+        let _ = lib.delete_setting(&format!("{LINK_NO_ISRC_AT_PREFIX}{n}"));
         if let Some((svc, id)) = parse_service_track(uri) {
             let _ = lib.set_setting(&isrc_setting_key(&svc, &id), i);
         }
+    } else if checked_no_isrc {
+        let _ = lib.set_setting(
+            &format!("{LINK_NO_ISRC_AT_PREFIX}{n}"),
+            &pm_library::db::now_unix().to_string(),
+        );
     }
-    if let Some(m) = mbid.and_then(norm_mbid) {
+    if ambiguous {
+        let _ = lib.set_setting(&format!("{LINK_AMBIG_PREFIX}{n}"), "1");
+        let _ = lib.delete_setting(&format!("{LINK_MBID_PREFIX}{n}"));
+    } else if let Some(m) = mbid.and_then(norm_mbid) {
         let multi = norm_i.as_deref().is_some_and(|i| is_multi_recording_isrc(lib, i));
-        if !multi {
+        let already_ambig = lib
+            .get_setting(&format!("{LINK_AMBIG_PREFIX}{n}"))
+            .ok()
+            .flatten()
+            .is_some_and(|v| v == "1");
+        if !multi && !already_ambig {
             let _ = lib.set_setting(&format!("{LINK_MBID_PREFIX}{n}"), &m);
         }
     }
@@ -188,6 +260,14 @@ pub(crate) fn save_isrc_recordings(lib: &Library, isrc: &str, recs: &[String]) {
     if let Ok(json) = serde_json::to_string(&clean) {
         let _ = lib.set_setting(&format!("{MB_ISRC_RECS_PREFIX}{norm_i}"), &json);
     }
+    if clean.is_empty() {
+        let _ = lib.set_setting(
+            &format!("{MB_ISRC_EMPTY_AT_PREFIX}{norm_i}"),
+            &pm_library::db::now_unix().to_string(),
+        );
+    } else {
+        let _ = lib.delete_setting(&format!("{MB_ISRC_EMPTY_AT_PREFIX}{norm_i}"));
+    }
 }
 
 /// Build non-chaining exact [`SongKeys`] from `uri`, optional local `Track` fields, optional
@@ -210,7 +290,7 @@ pub(crate) fn keys_for_entry(
     }
     let (mut keys, multi) =
         pm_pubky::song_identity::card_keys(uri, card, &extra_isrcs, |i| cached_isrc_recordings(lib, i));
-    if !multi && keys.recording.is_none() {
+    if !multi && !cached.ambiguous && keys.recording.is_none() {
         if let Some(m) = track_mbid.and_then(norm_mbid).or_else(|| cached.mbid.clone()) {
             keys.recording = Some(m);
         }
@@ -307,8 +387,11 @@ fn mb_client_if_active(s: &NodeState) -> Option<pm_library::musicbrainz::MusicBr
         contact
     };
     let mut cfg = pm_library::musicbrainz::MusicBrainzConfig::new(contact);
+    #[cfg(any(test, feature = "test-hooks"))]
+    if base.starts_with("http://127.0.0.1") || base.starts_with("http://localhost") {
+        cfg.min_interval = Duration::from_millis(0);
+    }
     cfg.base_url = base;
-    cfg.min_interval = Duration::from_millis(0);
     pm_library::musicbrainz::MusicBrainzClient::new(cfg).ok()
 }
 
@@ -347,7 +430,7 @@ pub(crate) fn schedule_missing(s: &Arc<NodeState>, uris: Vec<String>, allow_pina
                         need_mb_isrc.push(isrc);
                     }
                 }
-            } else {
+            } else if !ident.no_isrc_checked {
                 let svc_capable = parse_service_track(&raw)
                     .is_some_and(|(svc, _)| matches!(svc.as_str(), "tidal" | "qobuz" | "deezer" | "spotify"));
                 let pinakes_capable = allow_pinakes && s.discovery().is_some();
@@ -398,7 +481,7 @@ pub(crate) fn schedule_missing(s: &Arc<NodeState>, uris: Vec<String>, allow_pina
             .for_each_concurrent(CONCURRENCY, |(raw, k)| async move {
                 let mut ok = false;
                 let mut found_isrc: Option<String> = None;
-                let mut found_mbid: Option<String> = None;
+                let mut found_card: Option<pm_pubky::pinakes::Card> = None;
                 let mut found_meta: Option<CachedLinkMeta> = None;
 
                 if let Some((svc, id)) = parse_service_track(&raw) {
@@ -443,9 +526,6 @@ pub(crate) fn schedule_missing(s: &Arc<NodeState>, uris: Vec<String>, allow_pina
                                 found_isrc =
                                     pm_pubky::song_identity::isrcs_from_raw(raw_i).into_iter().next();
                             }
-                            if found_mbid.is_none() {
-                                found_mbid = card.mbid.as_deref().and_then(norm_mbid);
-                            }
                             found_meta.get_or_insert_with(|| CachedLinkMeta {
                                 title: card.name.clone(),
                                 artist: card.artist.clone(),
@@ -454,6 +534,7 @@ pub(crate) fn schedule_missing(s: &Arc<NodeState>, uris: Vec<String>, allow_pina
                                 image: card.image.clone(),
                                 duration_ms: pm_pubky::song_identity::card_duration_ms(&card),
                             });
+                            found_card = Some(card);
                         }
                     }
                 }
@@ -466,13 +547,30 @@ pub(crate) fn schedule_missing(s: &Arc<NodeState>, uris: Vec<String>, allow_pina
                 }
                 if ok {
                     let lib = s_ref.library.lock().expect("library poisoned");
-                    save_link_identity(
-                        &lib,
-                        &raw,
-                        found_isrc.as_deref(),
-                        found_mbid.as_deref(),
-                        found_meta.as_ref(),
-                    );
+                    if let Some(card) = found_card.as_ref() {
+                        save_card_identity(&lib, &raw, card, found_meta.as_ref());
+                        if let Some(i) = &found_isrc {
+                            save_link_identity_with(
+                                &lib,
+                                &raw,
+                                Some(i),
+                                None,
+                                found_meta.as_ref(),
+                                pm_pubky::song_identity::card_is_multi_recording(card),
+                                false,
+                            );
+                        }
+                    } else {
+                        save_link_identity_with(
+                            &lib,
+                            &raw,
+                            found_isrc.as_deref(),
+                            None,
+                            found_meta.as_ref(),
+                            false,
+                            found_isrc.is_none(),
+                        );
+                    }
                 }
                 finish_try(&k, ok);
             })

@@ -994,10 +994,6 @@ async fn pinakes_cached_lookup(
                         }
                         Err(_) => card_item(&acc, &lib, card),
                     };
-                    let raw_isrc = card
-                        .isrc
-                        .as_deref()
-                        .and_then(|s| pm_pubky::song_identity::isrcs_from_raw(s).into_iter().next());
                     let meta = crate::song_identity::CachedLinkMeta {
                         title: card_title(card),
                         artist: card.artist_hint(),
@@ -1006,21 +1002,9 @@ async fn pinakes_cached_lookup(
                         image: card.image.clone(),
                         duration_ms: pm_pubky::song_identity::card_duration_ms(card),
                     };
-                    crate::song_identity::save_link_identity(
-                        &lib,
-                        u,
-                        raw_isrc.as_deref(),
-                        card.mbid.as_deref(),
-                        Some(&meta),
-                    );
+                    crate::song_identity::save_card_identity(&lib, u, card, Some(&meta));
                     if !card.uri.is_empty() && card.uri != *u {
-                        crate::song_identity::save_link_identity(
-                            &lib,
-                            &card.uri,
-                            raw_isrc.as_deref(),
-                            card.mbid.as_deref(),
-                            Some(&meta),
-                        );
+                        crate::song_identity::save_card_identity(&lib, &card.uri, card, Some(&meta));
                     }
                     fresh.push((u.clone(), it));
                 }
