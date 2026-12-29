@@ -1353,7 +1353,7 @@
             }
             const go = await choiceDialog({
               title: needShare ? (forTag ? `Share “${d.summary.name}” to tag it?` : `Share “${d.summary.name}”?`) : `Sign in to tag “${d.summary.name}”?`,
-              text: `${needShare ? 'You aren’t signed in to Pubky yet, so there is nowhere to share it from.' : 'You aren’t signed in to Pubky yet, so you can’t add public tags yet.'} Sign in with Pubky Ring first (Settings › Account); the collection stays on this ${phoneMode() ? 'phone' : 'node'} until then.`,
+              text: `${needShare ? 'You aren’t signed in to Pubky yet, so there is nowhere to share it from.' : 'You aren’t signed in to Pubky yet, so you can’t add public tags yet.'} Sign in with Pubky Ring first (Settings › Account)${needShare || !d.summary.synced ? `; the collection stays on this ${phoneMode() ? 'phone' : 'node'} until then` : ''}.`,
               choices: [{ label: 'Open Account', value: 'accounts', primary: true }],
             });
             if (gen === navGen && state.view === 'playlist' && state.viewArg === plId && go === 'accounts') {
@@ -1475,13 +1475,18 @@
                 busy(btn, () => activeRetry.p.catch(() => {}), { type: 'redrawn' });
                 if (Date.now() - activeRetry.at >= 150) btn.classList.add('is-spinning');
               }
+              btn.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
               btn.onclick = () => {
                 if (state.plSyncRetry && state.plSyncRetry.id === plId && state.plSyncRetry.gen === syncGen) return state.plSyncRetry.p;
                 const had = document.activeElement === btn;
                 const act = watchAct(had, '#plsyncretry');
                 const p = (async () => {
                   try {
-                    await api('POST', '/pubky/sync').catch(() => null);
+                    try {
+                      await inAMinute('Pubky sync', 'POST', '/pubky/sync');
+                    } catch (e) {
+                      if (syncGen === navGen && state.view === 'playlist' && state.viewArg === plId) toast(e.message, 'error');
+                    }
                     const [gotInf, cur] = await Promise.all([
                       readPlInfo(),
                       api('GET', `/playlists/${encodeURIComponent(plId)}`).catch(() => null),

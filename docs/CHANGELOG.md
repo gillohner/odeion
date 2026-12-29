@@ -4,6 +4,11 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **Single-line dialog buttons such as *Create*, *Save*, and *Open Account* now centre their label** instead of hugging the left edge, and opening *Search* or switching pages while the *Sound*, *Volume*, or file-copy popover is open closes the popover cleanly. Tests: `tools/ui-danger-buttons.js`, `tools/ui-menu-close-click.js`.
+- **On a phone, tapping *Try again* on a paused collection sync tells you if syncing fails or takes too long, and tagging a synced public collection while signed out no longer claims it only stays on this node or phone.** Tests: `tools/ui-phone-collections-rows.js`, `tools/ui-collections-main.js`.
+
 ### 2026-12-28
 
 - **A result in *Search* that several sources have opens your library's page again, not Qobuz's.** Qobuz was missing from the order the sources are sorted in and came before all others. Test: `tools/ui-search-top-once.js`.

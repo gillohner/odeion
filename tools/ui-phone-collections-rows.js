@@ -228,6 +228,8 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
   let pfReturnBlank = false;
   let syncGate = null;
   let syncHits = 0;
+  let syncStatus = 200;
+  let syncBody = { ok: true };
   let infoFail = false;
   let infoGate = null;
   let infoAsked = 0;
@@ -325,7 +327,7 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
   await page.route('**/v1/pubky/sync', async (r) => {
     syncHits++;
     if (syncGate) await syncGate;
-    return r.fulfill({ json: { ok: true } });
+    return r.fulfill({ status: syncStatus, json: syncBody }).catch(() => {});
   });
 
   // Opens the TIDAL collection with its play-from answer held, then waits for the row drawn with that answer
@@ -606,6 +608,49 @@ async function checkPhoneSyncAndItems(browser, { width, android = false }) {
       await page.waitForFunction(() => !document.querySelector('.plsummary[aria-hidden]') && !document.querySelector('#plsongs .is-busy'), null, { timeout: 10000 });
     }
     cSyncPlaySongs = [fx.track];
+
+    // 9. #plsyncretry wraps unbroken sync errors, surfaces POST /pubky/sync failures and timeouts via toast, and keeps focus
+    let releaseHangSync = null;
+    try {
+      syncError = 'https://homeserver.example.org/' + 'x'.repeat(80);
+      synced = false;
+      syncStatus = 502;
+      syncBody = { error: 'Homeserver refused sync' };
+      await fx.go(page, '/playlist/c_sync');
+      await page.locator('#plsyncretry').waitFor({ timeout: 5000 });
+      const wrapOk = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+      check(wrapOk, `${at}: unbroken sync_error wraps cleanly in #plsyncnote`);
+      await page.locator('#plsyncretry').focus();
+      await page.keyboard.press('Enter');
+      const errToast = await page.waitForFunction(() => {
+        const t = document.querySelector('#toast.show');
+        const b = document.querySelector('#plsyncretry');
+        return t && t.classList.contains('error') && /Homeserver refused sync/.test(t.textContent || '') && b && b.getAttribute('aria-busy') !== 'true' ? t.textContent : null;
+      }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => '');
+      const afterFail = await page.evaluate(() => {
+        const b = document.querySelector('#plsyncretry');
+        return b ? { focused: document.activeElement === b, busy: b.getAttribute('aria-busy') } : null;
+      });
+      check(!!errToast && !!afterFail && afterFail.focused && afterFail.busy !== 'true', `${at}: #plsyncretry surfaces POST /pubky/sync error toast and restores focus (${JSON.stringify({ errToast, afterFail })})`);
+
+      // Unanswered POST /pubky/sync aborts at the 1-minute guard and frees #plsyncretry with its toast
+      syncStatus = 200;
+      syncBody = { ok: true };
+      syncGate = new Promise((res) => { releaseHangSync = res; });
+      await page.evaluate(() => { const st = window.setTimeout; window.setTimeout = (f, ms, ...a) => st(f, ms === 60000 ? 800 : ms, ...a); });
+      await page.keyboard.press('Enter');
+      const timedOut = await page.waitForFunction(() => {
+        const t = document.querySelector('#toast.show');
+        const b = document.querySelector('#plsyncretry');
+        return !!t && t.classList.contains('error') && /Pubky sync didn’t answer in a minute/.test(t.textContent || '') && !!b && b.getAttribute('aria-busy') !== 'true' && document.activeElement === b;
+      }, null, { timeout: 6000 }).then(() => true, () => false);
+      check(timedOut, `${at}: #plsyncretry times out unanswered /pubky/sync with error toast and frees button`);
+    } finally {
+      syncStatus = 200;
+      syncBody = { ok: true };
+      syncGate = null;
+      if (releaseHangSync) releaseHangSync();
+    }
 
     check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
   } finally {
