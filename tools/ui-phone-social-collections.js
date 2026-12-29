@@ -326,6 +326,95 @@ async function checkPerson(browser, width, opts, label) {
         await page.waitForFunction(() => /Not removed/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 });
         const newVisit = await page.evaluate(() => ({ there: !!document.querySelector('[data-funfollow="0"]'), on: document.activeElement?.dataset?.funfollow ?? null }));
         check(newVisit.there && newVisit.on === null, `${label}: an Unfollow that fails after Collections was left and opened again takes no focus there (${JSON.stringify(newVisit)})`);
+
+        // Unfollow succeeds after leaving Collections and coming back while DELETE is in flight:
+        // Visit 2 updates to remove the tile cleanly without stealing focus, and a second tap on Visit 2 transfers focus cleanly.
+        await openFollowing();
+        let releaseLeaveOk;
+        bmGate = new Promise((res) => { releaseLeaveOk = res; });
+        await page.locator('[data-funfollow="0"]').click();
+        await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
+        await page.evaluate(() => { document.querySelector('#bottomnav [data-bnav="home"]').click(); });
+        await page.waitForFunction(() => location.pathname === '/' && !document.querySelector('[data-funfollow]'), null, { timeout: 6000 });
+        await page.goBack();
+        await page.waitForSelector('[data-funfollow="0"][aria-busy="true"]');
+        await listsIn(0);
+        await page.evaluate(() => { if (document.activeElement) document.activeElement.blur(); });
+        releaseLeaveOk();
+        bmGate = null;
+        const vanishedVisit2 = await page.waitForFunction(() => !document.querySelector('[data-funfollow]'), null, { timeout: 4000 }).then(() => true, () => false);
+        const focusVisit2 = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
+        check(vanishedVisit2 && focusVisit2 === 'BODY', `${label}: Unfollow answering after leaving and reopening Collections removes stale tile on Visit 2 without stealing focus (vanished=${vanishedVisit2}, active=${focusVisit2})`);
+
+        await openFollowing();
+        let releaseSecondTap;
+        bmGate = new Promise((res) => { releaseSecondTap = res; });
+        await page.locator('[data-funfollow="0"]').click();
+        await page.waitForFunction(() => !!document.querySelector('[data-funfollow="0"][aria-busy="true"]'), null, { timeout: 3000 });
+        await page.evaluate(() => { document.querySelector('#bottomnav [data-bnav="home"]').click(); });
+        await page.waitForFunction(() => location.pathname === '/' && !document.querySelector('[data-funfollow]'), null, { timeout: 6000 });
+        await page.goBack();
+        await page.waitForSelector('[data-funfollow="0"][aria-busy="true"]');
+        await listsIn(0);
+        await page.locator('[data-funfollow="0"]').focus();
+        await page.keyboard.press('Enter');
+        releaseSecondTap();
+        bmGate = null;
+        await page.waitForFunction(() => !document.querySelector('[data-funfollow]'), null, { timeout: 4000 }).catch(() => false);
+        const focusAfterRetap = await page.evaluate(() => document.activeElement?.id || '');
+        check(focusAfterRetap === 'plnew', `${label}: focusing/pressing busy Unfollow on Visit 2 moves focus cleanly to #plnew (${focusAfterRetap})`);
+
+        // Concurrent Unfollows [A, B, C, D, E]: finishing A before C keeps focus on busy C and lets C move focus to live neighbour D (not stale idx E)
+        const many = ['A', 'B', 'C', 'D', 'E'].map((ch, k) => ({
+          user: PK2,
+          id: `${SHID.slice(0, -1)}${k + 1}`,
+          link: `pubky://${PK2}/pub/social/v1/posts/${SHID.slice(0, -1)}${k + 1}`,
+          name: `Gone Mix ${ch}`,
+          items: 0,
+          covers: [],
+          gone: true,
+        }));
+        const [linkA, linkB, linkC, linkD] = many.map((x) => x.link);
+        const uriGates = new Map();
+        await context.unroute('**/v1/bookmarks*');
+        await context.route('**/v1/bookmarks*', async (route) => {
+          if (route.request().method() === 'DELETE') {
+            const u = new URL(route.request().url()).searchParams.get('uri');
+            const g = uriGates.get(u);
+            if (g) await g.p;
+            followed = followed.filter((x) => x.link !== u);
+            return route.fulfill({ json: { ok: true } });
+          }
+          return route.continue();
+        });
+        followed = many;
+        await fx.go(page, '/playlists');
+        await page.waitForSelector(`[data-funfollow][data-link="${linkD}"]`);
+        for (const u of [linkA, linkC]) {
+          let rel;
+          uriGates.set(u, { p: new Promise((res) => { rel = res; }), rel });
+        }
+        await page.locator(`[data-funfollow][data-link="${linkA}"]`).click();
+        await page.waitForFunction((u) => document.querySelector(`[data-funfollow][data-link="${u}"]`)?.getAttribute('aria-busy') === 'true', linkA);
+        await page.locator(`[data-funfollow][data-link="${linkC}"]`).focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction((u) => document.querySelector(`[data-funfollow][data-link="${u}"]`)?.getAttribute('aria-busy') === 'true', linkC);
+        uriGates.get(linkA).rel();
+        await page.waitForFunction((u) => !document.querySelector(`[data-funfollow][data-link="${u}"]`), linkA, { timeout: 4000 });
+        const midFocus = await page.evaluate(() => ({
+          link: document.activeElement?.dataset?.link || null,
+          busy: document.activeElement?.getAttribute('aria-busy'),
+          isUnfollow: document.activeElement?.hasAttribute('data-funfollow'),
+        }));
+        check(midFocus.link === linkC && midFocus.busy === 'true' && midFocus.isUnfollow, `${label}: concurrent Unfollow finishing sibling A keeps focus on busy C (${JSON.stringify(midFocus)})`);
+        uriGates.get(linkC).rel();
+        await page.waitForFunction((u) => !document.querySelector(`[data-funfollow][data-link="${u}"]`), linkC, { timeout: 4000 });
+        const endFocus = await page.evaluate((b) => ({
+          link: document.activeElement?.dataset?.link || null,
+          hasB: !!document.querySelector(`[data-funfollow][data-link="${b}"]`),
+          count: document.querySelectorAll('[data-funfollow]').length,
+        }), linkB);
+        check(endFocus.link === linkD && endFocus.hasB && endFocus.count === 3, `${label}: concurrent Unfollow C focuses live neighbour D without clobbering sibling B (${JSON.stringify(endFocus)})`);
         await context.unroute('**/v1/bookmarks*');
         await context.unroute('**/v1/shared/following*');
       }

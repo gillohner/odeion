@@ -61,7 +61,12 @@
       if (s2.long) longEnd = Date.now();
       if (!s2.on) return;
       reset(s2.row);
-      if (Math.abs(s2.dx) >= 80) { const more = moreOf(s2.row); menuPick = { label: s2.dx > 0 ? 'Play next' : 'Add to collection', at: Date.now(), anchor: more }; more.click(); }
+      if (Math.abs(s2.dx) >= 80) {
+        const more = moreOf(s2.row);
+        if (!more || more.disabled || more.getAttribute('aria-busy') === 'true' || more.getAttribute('aria-disabled') === 'true' || BUSY.has(more)) return;
+        menuPick = { id: ++menuPickSeq, label: s2.dx > 0 ? 'Play next' : 'Add to collection', at: Date.now(), anchor: more };
+        more.click();
+      }
     };
     document.addEventListener('touchend', end, { passive: true });
     document.addEventListener('touchcancel', () => { if (sw) { clearTimeout(sw.timer); if (sw.on) reset(sw.row); sw = null; } }, { passive: true });
@@ -130,17 +135,34 @@
   };
   [[menuEl, closeMenu], [zonePop, closePop], [qPanel, closeQPanel], [jobPop(), closeJobPop], [volPop(), closeVolPop]].forEach(([el, close]) => { if (el) sheetSwipe(el, close); });
   const OWNER_MENU = /^tag|post about|link another|wrong match|homeserver|upload|copy to|rename|description|identify|which song|fix tags|delete|remove from library/i;
-  let menuPick = null; // { label, at }: run that item of the next menu instead of showing it (row swipes)
-  // (the menu of the ⋯ pressed won't come: its swipe ends too. By that very ⋯, not the same song's on a page
-  // opened since: a second swipe there keeps its action)
-  const clearMenuPick = (pressed) => { if (menuPick && menuPick.anchor === pressed) menuPick = null; };
+  let menuPick = null; // { id, label, at, anchor }: run that item of the next menu instead of showing it (row swipes)
+  let menuPickSeq = 0;
+  const takeMenuPick = (anchor) => ({ pickId: menuPick && menuPick.anchor === anchor ? menuPick.id : null, seqAtPress: menuPickSeq });
+  // (the menu of the ⋯ pressed won't come: its swipe ends too. By that very swipe press, not the same song's on a page
+  // opened since or a newer swipe on the redrawn row: a second swipe there keeps its action)
+  const clearMenuPick = (pressed, pick = null) => {
+    if (!menuPick) return;
+    if (pick && pick.pickId != null) { if (menuPick.id === pick.pickId) menuPick = null; return; }
+    if (menuPick.anchor === pressed) menuPick = null;
+  };
   // `opts.all`: every item stays for a listener too (the items are names, not owner actions)
   let menuBusyGen = -1; let menuBusyCount = 0; // (choices at work on this page: only the last one done pops the menu's entry)
   const showMenu = (anchor, items, opts = {}) => {
-    if (signedOut() || accountForgotten) return;
+    if (signedOut() || accountForgotten) { menuPick = null; return; }
     const pickAnchor = menuPick ? liveMenuAnchor(menuPick.anchor) : null;
+    if (opts.pickId != null) {
+      if (menuPick && menuPick.id === opts.pickId && pickAnchor === anchor && Date.now() - menuPick.at > 4000) {
+        menuPick = null;
+      } else if (!menuPick || menuPick.id !== opts.pickId || pickAnchor !== anchor) {
+        if (menuPick && menuPick.id === opts.pickId) menuPick = null;
+        return;
+      }
+    } else if (menuPick) {
+      if (opts.seqAtPress != null && menuPick.id > opts.seqAtPress && pickAnchor === anchor) return;
+      menuPick = null;
+    }
     if (isListener() && !opts.all) { items = items.filter((it) => it.title || it.own || !OWNER_MENU.test(it.label || '')); if (!items.some((it) => !it.title)) { if (menuPick && pickAnchor === anchor) { toast(`${menuPick.label} isn't available here`); menuPick = null; } return; } }
-    if (menuPick && (pickAnchor !== anchor || Date.now() - menuPick.at > 4000)) { if (Date.now() - menuPick.at > 4000) menuPick = null; } // another menu: open it as usual
+    if (menuPick && (pickAnchor !== anchor || Date.now() - menuPick.at > 4000)) { menuPick = null; } // stale or another anchor: open as usual
     else if (menuPick) {
       const want = menuPick; menuPick = null; closeMenu();
       {
@@ -322,11 +344,13 @@
     Promise.resolve(out).then(place, place);
     return out;
   };
-  const trackMenu = async (anchor, tracks, { head, live = () => true, guard = (f) => f, qkey } = {}) => {
+  const trackMenu = async (anchor, tracks, { head, live = () => true, guard = (f) => f, qkey, tracksNow } = {}) => {
     const gen = navGen;
+    const pick = takeMenuPick(anchor);
     if (offers('collections')) await readPlaylists();
     await pubkyUser();
-    if (gen !== navGen || signedOut() || accountForgotten) { clearMenuPick(anchor); return; }
+    if (gen !== navGen || signedOut() || accountForgotten) { clearMenuPick(anchor, pick); return; }
+    if (tracksNow) { const next = tracksNow(); if (next && next.length) tracks = next; }
     const single = tracks.length === 1 ? tracks[0] : null;
     if (!head) head = single ? [{ title: songTitle(single) }] : [];
     let menuTarget = anchor;
@@ -340,7 +364,7 @@
     let versionItems = [];
     if (single && single.id != null && single.isrc) {
       try { const vs = await api('GET', `/library/tracks/${single.id}/versions`); versionItems = vs.filter((v) => v.uri).map((v) => ({ label: `Stream from ${v.source.toUpperCase()} (${v.label.replace(/^TIDAL · /, '')})`, icon: 'zone', run: () => playSourceItems([{ uri: v.uri, title: single.title, artist: artists(single), album: single.album ? single.album.title : '', album_id: libAlbumPage(single), duration_ms: single.duration_ms }], true) })); const tv = vs.find((v) => v.source === 'tidal' && /^track:/.test(v.id)); if (tv) versionItems.push({ label: 'Full length in TIDAL\'s player (here)', icon: 'external', run: () => tidalEmbed('tracks', tv.id.replace(/^track:/, ''), single.title) }); } catch { /* no versions */ }
-      if (gen !== navGen || signedOut() || accountForgotten) { clearMenuPick(anchor); return; }
+      if (gen !== navGen || signedOut() || accountForgotten) { clearMenuPick(anchor, pick); return; }
     }
     const radioItem = seeds.length && !isBrowser() ? [{ label: 'Start radio', icon: 'radio', run: () => keepRowFocus(async () => { const seed = single || seeds[Math.floor(Math.random() * seeds.length)]; const zid = state.zone; try { if (await playTracks([seed], true) === false) return; await api('PUT', `/zones/${encodeURIComponent(zid)}/radio`, { on: true }); const zs = await api('GET', `/zones/${encodeURIComponent(zid)}`); state.zones[zs.id] = zs; const away = state.zone !== zid; toast(`Radio from “${seed.title}”${away ? ` on ${zs.name || 'the other device'}` : ''}: similar music follows`); if (state.view === 'queue' && !away) render(); } catch (e) { toast(e.message, 'error'); } }) }] : [];
     const nav = single ? [
@@ -379,9 +403,9 @@
       // What takes the song out ends the menu, as Clear queue ends Queue's own ⋯
       ...(single && single.id != null && isOwner() && offers('library-admin') ? [{ label: 'Remove from library', icon: 'trash', run: () => keepRowFocus(() => removeFromLibrary(single.id, single.title)) }] : []),
     ];
-    const at = live(); if (!at || gen !== navGen || signedOut() || accountForgotten) { clearMenuPick(anchor); return; }
+    const at = live(); if (!at || gen !== navGen || signedOut() || accountForgotten) { clearMenuPick(anchor, pick); return; }
     menuTarget = at instanceof Element ? at : anchor;
-    showMenu(menuTarget, [...head, ...items.map((it) => (it.run ? { ...it, run: guard(it.run) } : it))]);
+    showMenu(menuTarget, [...head, ...items.map((it) => (it.run ? { ...it, run: guard(it.run) } : it))], pick);
   };
   const BAND_KINDS = ['peaking', 'low_shelf', 'high_shelf', 'low_pass', 'high_pass'];
   // How a zone gets DSD: only what the node can do. (Its setting has a fourth value, to_pcm, which

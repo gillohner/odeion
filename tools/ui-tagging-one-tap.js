@@ -458,6 +458,90 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await context.close();
     }
 
+    // 3b. Now playing: #nptagsugg chips with leading "#" or non-ASCII letters (İ) keep aria-busy
+    // across addTyped and sugAsk redraws without double-marking, and restore focus on redraw.
+    for (const [width, phone] of [[1280, false], [360, true]]) {
+      const at = `${width}px`;
+      let tags = [];
+      let putCount = 0;
+      let sugDelay = null;
+      let sugList = {
+        mine: [{ label: '#Ambient', origin: 'mine', count: 1, by: [] }, { label: 'İndie', origin: 'mine', count: 1, by: [] }],
+        following: [],
+        genres: [],
+      };
+      const { context, page, state } = await fx.create(browser, width, {
+        mobile: phone,
+        zone: 'kitchen',
+        tracks: [fx.track],
+        fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: zones[0].queue } },
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch {} });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones }));
+      });
+      await page.route('**/v1/tags/suggestions**', async (route) => {
+        if (sugDelay) await sugDelay;
+        return route.fulfill({ json: sugList });
+      });
+      await page.route('**/v1/tags**', (route) => {
+        const req = route.request();
+        const u = new URL(req.url());
+        if (u.pathname === '/v1/tags' && req.method() === 'PUT') {
+          putCount++;
+          const body = req.postDataJSON();
+          tags.push({ id: `t-${putCount}`, uri: fx.SONG, label: body.label, created_at: 100 + putCount, synced_at: 100 + putCount });
+          return route.fulfill({ json: { uri: fx.SONG, label: body.label, tagged: true } });
+        }
+        return route.fulfill({ json: { uri: fx.SONG, tags, homeserver: { connected: true, lost: false, pending: 0, stale: false } } });
+      });
+      await fx.go(page, '/tracks');
+      await page.click('#np .np-art');
+      await page.waitForSelector('#nowplaying:not([hidden])');
+      await page.click(phone ? '.np-dock [data-npsheet="more"]' : '.np-sheet-tabs [data-npsheet="tags"]');
+      await page.waitForSelector('#nptagsugg [data-tsugg="#Ambient"]');
+      await page.waitForSelector('#nptagsugg [data-tsugg="İndie"]');
+
+      // Typing "ambient" in #nptagadd marks #Ambient chip busy and blocks duplicate clicks
+      const putA = await holdTagPut(page);
+      await page.fill('#nptagadd', 'ambient');
+      await page.click('#nptagbtn');
+      await page.waitForFunction(() => document.querySelector('#nptagsugg [data-tsugg="#Ambient"]')?.getAttribute('aria-busy') === 'true', null, { timeout: 1500 }).catch(() => {});
+      const busyHash = await page.$eval('#nptagsugg [data-tsugg="#Ambient"]', (el) => ({ busy: el.getAttribute('aria-busy'), dis: el.getAttribute('aria-disabled') }));
+      check(busyHash.busy === 'true' && busyHash.dis === 'true', `${at} 3b: addTyped "ambient" marks #Ambient chip busy (${JSON.stringify(busyHash)})`);
+      await page.click('#nptagsugg [data-tsugg="#Ambient"]', { force: true });
+      await putA.release();
+      await page.waitForSelector('[data-np-tag="ambient"]');
+      check(putCount === 1, `${at} 3b: #Ambient cannot be double-submitted while addTyped saves (${putCount})`);
+
+      // Clicking "İndie" while a cached suggestion list is redrawn by sugAsk keeps aria-busy and focus on İndie
+      await page.evaluate(() => document.querySelector('#npclose').click());
+      await page.waitForFunction(() => document.querySelector('#nowplaying')?.hidden !== false);
+      let relSug; sugDelay = new Promise((r) => { relSug = r; });
+      await page.click('#np .np-art');
+      await page.waitForSelector('#nowplaying:not([hidden])');
+      await page.click(phone ? '.np-dock [data-npsheet="more"]' : '.np-sheet-tabs [data-npsheet="tags"]');
+      await page.waitForSelector('#nptagsugg [data-tsugg="İndie"]');
+      const putI = await holdTagPut(page);
+      await page.focus('#nptagsugg [data-tsugg="İndie"]');
+      await page.keyboard.press('Enter');
+      await page.evaluate(() => { const el = document.querySelector('#nptagsugg [data-tsugg="İndie"]'); if (el) el.dataset.beforeRedraw = '1'; });
+      sugDelay = null; relSug();
+      await page.waitForFunction(() => {
+        const el = document.querySelector('#nptagsugg [data-tsugg="İndie"]');
+        return !!el && !el.dataset.beforeRedraw;
+      }, null, { timeout: 4000 });
+      const redrawnI = await page.evaluate(() => {
+        const el = document.querySelector('#nptagsugg [data-tsugg="İndie"]');
+        return { busy: el?.getAttribute('aria-busy'), dis: el?.getAttribute('aria-disabled'), focused: document.activeElement === el };
+      });
+      check(redrawnI.busy === 'true' && redrawnI.dis === 'true' && redrawnI.focused, `${at} 3b: İndie keeps busy and focus across sugAsk redraw (${JSON.stringify(redrawnI)})`);
+      await putI.release();
+      await page.waitForFunction(() => document.querySelectorAll('[data-np-tag]').length === 2);
+      check(!state.errors.length, `${at} 3b: no page errors`);
+      await context.close();
+    }
+
     // 4. A listener's collection with an album and a link, both picked: the album is tagged, the link can't be
     {
       const REL = 'https://musicbrainz.org/release/11111111-2222-4333-8444-555555555555'; const PAGE = 'https://example.com/liner-notes';
