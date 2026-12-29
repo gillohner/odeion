@@ -791,7 +791,11 @@
     const albums = new Map();
     const ids = [...new Set((d.entries || []).filter((e) => e && e.kind === 'album' && e.album && e.album.id != null).map((e) => e.album.id))];
     const opts = signal ? { signal } : undefined;
-    await Promise.all(ids.map(async (aid) => { try { albums.set(aid, (await api('GET', `/library/albums/${aid}/tracks`, undefined, opts)).tracks || []); } catch (e) { if (signal && signal.aborted) throw e; albums.set(aid, []); } read(); }));
+    await Promise.all(ids.map(async (aid) => {
+      try { albums.set(aid, (await api('GET', `/library/albums/${aid}/tracks`, undefined, opts)).tracks || []); }
+      catch (e) { if (!e || e.status !== 404 || (signal && signal.aborted)) throw e; albums.set(aid, []); }
+      read();
+    }));
     albums.forEach((ts) => rememberTracks(ts, libGen));
     return albums;
   };

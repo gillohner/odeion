@@ -216,6 +216,95 @@ const waitQueued = async (queued, n, what) => {
             check(!state.errors.length, `${width}: owner album speaker no page errors (${state.errors.join(' | ')})`);
           } catch (e) { check(false, `${width} owner album speaker: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
         }
+        // 3c. Leaving during a held album read on a speaker releases zoneOp at once
+        {
+          let relAlb; const heldAlb = new Promise((r) => { relAlb = r; });
+          let albSeen; const seenAlb = new Promise((r) => { albSeen = r; });
+          let albHeld = true;
+          const { page, context, state, queued } = await open(browser, width, 'owner', 'kitchen', {
+            col: ownerAlbCol, pf: ownerAlbPf,
+            beforeGo: async (p) => {
+              await p.route('**/v1/library/albums/7/tracks', async (r) => {
+                if (albHeld) {
+                  albHeld = false;
+                  albSeen();
+                  await Promise.race([heldAlb, new Promise((res) => setTimeout(res, 25000))]);
+                }
+                return r.fulfill({ json: { tracks: albumTracks } }).catch(() => {});
+              });
+            },
+          });
+          try {
+            await page.locator('#plshuffle').click();
+            await Promise.race([seenAlb, new Promise((_, rej) => setTimeout(() => rej(new Error('album read not sent')), 5000))]);
+            if (width >= 600) {
+              await page.click('.sidebar .nav-item[data-view="library"]');
+              await page.locator('.libnav [data-libnav="tracks"]').waitFor({ timeout: 5000 });
+              await page.locator('.libnav [data-libnav="tracks"]').click();
+              await page.locator('[data-list="all"] [data-act="add"]').first().waitFor({ timeout: 5000 });
+              await page.locator('[data-list="all"] [data-act="add"]').first().click();
+            } else {
+              await page.click('#bottomnav [data-bnav="library"]');
+              await page.locator('.libnav [data-libnav="tracks"]').waitFor({ timeout: 5000 });
+              await page.locator('.libnav [data-libnav="tracks"]').click();
+              await page.locator('[data-list="all"] [data-act="more"]').first().waitFor({ timeout: 5000 });
+              await page.locator('[data-list="all"] [data-act="more"]').first().click();
+              await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to queue' }).click();
+            }
+            const immediate = await waitQueued(queued, 1, 'Kitchen after leaving held album read');
+            check(JSON.stringify(immediate.track_ids) === '[1]' && immediate.at === 'end', `${width}: leaving speaker album read releases zoneOp at once (${JSON.stringify(immediate)})`);
+            relAlb();
+            await new Promise((r) => setTimeout(r, 80));
+            const toastText = await page.locator('#toast').textContent().catch(() => '');
+            check(!/60 seconds|None of its songs/i.test(toastText), `${width}: abandoned album read shows no stale error (${toastText})`);
+            check(!state.errors.length, `${width}: leave album read no page errors (${state.errors.join(' | ')})`);
+          } catch (e) { check(false, `${width} leave album read: ${e.message.split('\n')[0]}`); } finally { relAlb(); await context.close(); }
+        }
+        // 3d. Album read 503 fails loudly without creating a partial queue (mixed & album-only, including tile Play); 404 still says not in library
+        {
+          const { page, context, state } = await open(browser, width, 'owner', null, {
+            col: ownerAlbCol, pf: ownerAlbPf,
+            extra: { '/library/albums/7/tracks': { status: 503, body: { error: 'node answered 503' } } },
+          });
+          try {
+            await page.locator('#plplay').click();
+            const errShown = await toastSays(page, /isn’t answering|503|try again/i);
+            const qLen = await page.evaluate(() => (window.pmPlayer ? window.pmPlayer.queue() : []).length);
+            check(errShown && qLen === 0, `${width}: mixed album+song 503 fails loudly without partial queue (err=${errShown}, qLen=${qLen})`);
+            await fx.go(page, '/playlists');
+            await page.locator('[data-plplay="c1"]').waitFor({ timeout: 5000 });
+            await page.locator('[data-plplay="c1"]').click();
+            const tileErr = await toastSays(page, /isn’t answering|503|try again/i);
+            const tileQLen = await page.evaluate(() => (window.pmPlayer ? window.pmPlayer.queue() : []).length);
+            check(tileErr && tileQLen === 0, `${width}: Collections tile Play on 503 fails loudly without partial queue (err=${tileErr}, qLen=${tileQLen})`);
+            check(!state.errors.length, `${width}: mixed album 503 no page errors (${state.errors.join(' | ')})`);
+          } catch (e) { check(false, `${width} mixed album 503: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
+        }
+        {
+          const onlyAlbCol = {
+            summary: { ...fx.summary, items: 1 },
+            playlist: { ...fx.summary, items: [{ uri: RG, added_at: 1 }] },
+            tracks: [null],
+            entries: [{ index: 0, uri: RG, kind: 'album', album: { id: 7, title: 'Journey', album_artist: 'Sefa' }, added_at: 1 }],
+            local_tracks: [],
+          };
+          const onlyAlbPf = {
+            order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] },
+            own_order: false,
+            items: [{ index: 0, uri: RG, plays_from: null, sources: [] }],
+          };
+          const { page, context, state } = await open(browser, width, 'owner', null, {
+            col: onlyAlbCol, pf: onlyAlbPf,
+            extra: { '/library/albums/7/tracks': { status: 503, body: { error: 'node answered 503' } } },
+          });
+          try {
+            await page.locator('#plplay').click();
+            const errShown = await toastSays(page, /isn’t answering|503|try again/i);
+            const notFalseMissing = !(await page.locator('#toast').textContent().catch(() => '')).match(/None of its songs is in this library/);
+            check(errShown && notFalseMissing, `${width}: album-only 503 reports error instead of "None of its songs is in this library"`);
+            check(!state.errors.length, `${width}: album-only 503 no page errors (${state.errors.join(' | ')})`);
+          } catch (e) { check(false, `${width} album-only 503: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
+        }
       }
       // 4. Desktop slow /play-from (>1.2 s -> pfPending): Play, row Play, row ⋯ Add to queue, ⋯ Add to queue wait for /play-from; leaving stops cleanly; >15 s times out
       if (width >= 600) {

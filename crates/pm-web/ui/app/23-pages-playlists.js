@@ -1114,6 +1114,22 @@
             }
             return p;
           };
+          const linkPageSignal = (sig) => {
+            if (!pageSig) return { signal: sig, stop: () => {} };
+            const ac = new AbortController();
+            const abortFrom = (why) => { if (!ac.signal.aborted) { ac.signal.why = why; ac.abort(why); } };
+            const onTurn = () => abortFrom((sig && sig.why) || ac.signal.why);
+            const onPage = () => abortFrom(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+            if (sig) { if (sig.aborted) onTurn(); else sig.addEventListener('abort', onTurn, { once: true }); }
+            if (pageSig.aborted) onPage(); else pageSig.addEventListener('abort', onPage, { once: true });
+            return {
+              signal: ac.signal,
+              stop: () => {
+                if (sig) sig.removeEventListener('abort', onTurn);
+                pageSig.removeEventListener('abort', onPage);
+              },
+            };
+          };
           const waitPf = (sig) => {
             const racers = [pfP];
             for (const s of [sig, pageSig]) {
@@ -1206,7 +1222,8 @@
               return takeTurn({ ...mode, gen, how }, async (o) => {
                 if (!onBrowser(o) && !needZone(zoneOf(o), { play: true, gen: o.gen, ref: o.ref })) return false;
                 // (an add only has the time limit: nothing says it is starting, readWait)
-                const rw = readWait(zoneOf(o), o.shuffle ? '' : d.summary.name || '', o.turn && o.turn.signal, 20, add);
+                const ls = linkPageSignal(o.turn && o.turn.signal);
+                const rw = readWait(zoneOf(o), o.shuffle ? '' : d.summary.name || '', ls.signal, 20, add);
                 try {
                   const { songs: list, out } = await listenerSongs(d, rw.signal, rw.read, dLibGen);
                   // (a Play pressed meanwhile calls off an older Play, not an add: as a row's, playPlRow)
@@ -1220,7 +1237,7 @@
                 } catch (e) {
                   if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) toast(e.message, 'error');
                   return false;
-                } finally { rw.drop(); }
+                } finally { ls.stop(); rw.drop(); }
               });
             }
             const wait = pfPending;
@@ -1258,7 +1275,8 @@
               };
               if (!needAlbums) return finishOwner();
               if (!onBrowser(o) && !needZone(zoneOf(o), { play: true, gen: o.gen, ref: o.ref })) return false;
-              const rw = readWait(zoneOf(o), o.shuffle ? '' : d.summary.name || '', o.turn && o.turn.signal, 20, add);
+              const ls = linkPageSignal(o.turn && o.turn.signal);
+              const rw = readWait(zoneOf(o), o.shuffle ? '' : d.summary.name || '', ls.signal, 20, add);
               try {
                 albums = await readCollectionAlbums(d, rw.signal, rw.read, dLibGen);
                 if (o.gen !== navGen || (!add && overtaken(o.ask))) return false;
@@ -1267,7 +1285,7 @@
               } catch (e) {
                 if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) toast(e.message, 'error');
                 return false;
-              } finally { rw.drop(); }
+              } finally { ls.stop(); rw.drop(); }
             };
             if (!wait && !needAlbums) return runOwner({ ...mode, gen });
             return holdPlaySpin(anchorEl, () => takeTurn({ ...mode, gen, how }, runOwner));
