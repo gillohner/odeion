@@ -160,6 +160,8 @@ pub fn site_of(u: &str) -> Option<String> {
             "youtube.com" | "music.youtube.com" | "m.youtube.com" | "youtu.be" => "YouTube",
             "bandcamp.com" => "Bandcamp",
             "jamendo.com" => "Jamendo",
+            "archive.org" => "Internet Archive",
+            "audius.co" => "Audius",
             "music.amazon.com" => "Amazon Music",
             h if h.ends_with(".bandcamp.com") => "Bandcamp",
             other => return Some(other.to_string()),
@@ -170,6 +172,13 @@ pub fn site_of(u: &str) -> Option<String> {
 
 /// The service page of a queue URI (`tidal:track:1` → `https://tidal.com/track/1`).
 pub fn page_of_queue_uri(uri: &str) -> Option<String> {
+    if let Some((item_id, file)) = crate::archive::parse_track_uri(uri) {
+        return Some(crate::archive::stream_url(
+            crate::archive::DEFAULT_BASE,
+            &item_id,
+            &file,
+        ));
+    }
     let (svc, rest) = uri.split_once(':')?;
     let (kind, id) = rest.split_once(':')?;
     Some(match svc {
@@ -177,8 +186,140 @@ pub fn page_of_queue_uri(uri: &str) -> Option<String> {
         "qobuz" => format!("https://open.qobuz.com/{kind}/{id}"),
         "deezer" => format!("https://www.deezer.com/{kind}/{id}"),
         "spotify" => format!("https://open.spotify.com/{kind}/{id}"),
+        "jamendo" => crate::jamendo::page_url(kind, id),
+        "audius" if kind == "track" => {
+            let crate::audius::ItemTarget::Permalink(u) = crate::audius::parse_stream_id(id).ok()? else {
+                return None;
+            };
+            u
+        }
         _ => return None,
     })
+}
+
+fn percent_decode_path(raw: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(raw.len());
+    let b = raw.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hi = (b[i + 1] as char).to_digit(16)?;
+            let lo = (b[i + 2] as char).to_digit(16)?;
+            bytes.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            bytes.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// Parse an Internet Archive download URL (`https://archive.org/download/<item_id>/<file>`)
+/// into `(item_id, decoded_file)`, rejecting traversal segments.
+pub fn archive_download_link(url: &str) -> Option<(String, String)> {
+    let u = url::Url::parse(url).ok()?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = u.host_str()?.trim_start_matches("www.");
+    if host != "archive.org" {
+        return None;
+    }
+    let rest = u.path().strip_prefix("/download/")?;
+    let (id, raw_file) = rest.split_once('/')?;
+    if !crate::archive::valid_id(id) || raw_file.is_empty() {
+        return None;
+    }
+    let file = percent_decode_path(raw_file)?;
+    if !crate::archive::valid_track_file(&file) {
+        return None;
+    }
+    Some((id.to_string(), file))
+}
+
+/// Every streaming service URL recognized by both the node resolver and phone mode: the services in
+/// [`service_item`] (except YouTube, which is only a player embed on the node unless enabled) plus
+/// Internet Archive item links, Audius track permalinks, and Jamendo track/album/artist links.
+pub fn service_link(url: &str) -> Option<(&'static str, &'static str, String)> {
+    let u = url::Url::parse(url).ok()?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return None;
+    }
+    let host = u
+        .host_str()?
+        .trim_start_matches("www.")
+        .trim_start_matches("listen.")
+        .trim_start_matches("open.")
+        .trim_start_matches("play.");
+    let segs: Vec<&str> = u.path_segments()?.filter(|s| !s.is_empty()).collect();
+    if host == "archive.org" {
+        if let Some((id, file)) = archive_download_link(url) {
+            return Some(("archive", "track", crate::archive::track_token(&id, &file)));
+        }
+        // An Internet Archive item, `archive.org/details/<identifier>`: a set of recordings, so
+        // an album here; identifiers carry `-`, `_` and `.`
+        let i = segs.iter().position(|s| *s == "details")?;
+        let id = segs.get(i + 1)?.to_string();
+        if !crate::archive::valid_id(&id) {
+            return None;
+        }
+        return Some(("archive", "album", id));
+    }
+    if host == "audius.co" {
+        // An Audius song, `audius.co/<handle>/<slug>` (a user's page has one segment, a playlist
+        // or album three): resolved via `/v1/resolve`
+        let ok = |x: &str| {
+            !x.is_empty()
+                && x.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        };
+        let &[handle, slug] = segs.as_slice() else {
+            return None;
+        };
+        const SITE: [&str; 9] = [
+            "trending", "explore", "search", "feed", "library", "upload", "settings", "signup", "signin",
+        ];
+        const PROFILE: [&str; 7] = [
+            "tracks",
+            "reposts",
+            "playlists",
+            "albums",
+            "collectibles",
+            "followers",
+            "following",
+        ];
+        if !ok(handle) || !ok(slug) || SITE.contains(&handle) || PROFILE.contains(&slug) {
+            return None;
+        }
+        return Some(("audius", "track", format!("{handle}/{slug}")));
+    }
+    let service = match host {
+        "tidal.com" => "tidal",
+        "qobuz.com" => "qobuz",
+        "deezer.com" => "deezer",
+        "spotify.com" => "spotify",
+        "jamendo.com" => "jamendo",
+        _ => return None,
+    };
+    let (kind, id) = if service == "qobuz" {
+        let (_, kind, id) = service_item(url)?;
+        (kind, id)
+    } else {
+        let i = segs
+            .iter()
+            .position(|s| matches!(*s, "track" | "album" | "artist"))?;
+        let kind = match segs[i] {
+            "track" => "track",
+            "album" => "album",
+            _ => "artist",
+        };
+        (kind, segs.get(i + 1)?.to_string())
+    };
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    Some((service, kind, id))
 }
 
 #[cfg(test)]
@@ -238,6 +379,33 @@ mod tests {
         let post =
             "pubky://o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy/pub/social/v1/posts/0035WKVKQDHSM";
         assert_eq!(site_of(post).as_deref(), Some("Pubky"));
+        let q = crate::archive::track_uri("gd1977-05-08.sbd", "set 1/track 01.flac");
+        let page = page_of_queue_uri(&q).unwrap();
+        assert_eq!(
+            page,
+            "https://archive.org/download/gd1977-05-08.sbd/set%201/track%2001.flac"
+        );
+        assert!(pm_model::MusicUri::parse(&page).is_ok());
+        assert_eq!(
+            service_link(&page),
+            Some((
+                "archive",
+                "track",
+                crate::archive::track_token("gd1977-05-08.sbd", "set 1/track 01.flac")
+            ))
+        );
+        assert_eq!(
+            archive_download_link("https://archive.org/download/id/%2e%2e/secret.mp3"),
+            None
+        );
+        let aq = crate::audius::track_uri(&crate::audius::permalink_track_token(
+            "techwipe/ambient-piano-interlude-353852",
+        ));
+        assert_eq!(
+            page_of_queue_uri(&aq).as_deref(),
+            Some("https://audius.co/techwipe/ambient-piano-interlude-353852")
+        );
+        assert_eq!(page_of_queue_uri("audius:track:W0NJ0"), None);
     }
 
     /// One table for the web UI, the node and the phone.

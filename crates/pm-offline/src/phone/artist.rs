@@ -109,21 +109,24 @@ fn keep<T>(map: &Mutex<HashMap<String, (Instant, T)>>, key: &str, v: T) {
 async fn key_of(p: &Arc<Phone>, svc: &str, id: &str) -> Result<String, SourceError> {
     let account = match svc {
         "tidal" => tidal::session(p).await?.user_id,
-        _ => qobuz::ready(p)?.1.user_id,
+        "qobuz" => qobuz::ready(p)?.1.user_id,
+        _ => return Err(SourceError::not_found("artist pages are on TIDAL and Qobuz")),
     };
     Ok(format!("{svc}|{}|{id}", account.unwrap_or_default()))
 }
 
 async fn read_top(p: &Arc<Phone>, svc: &str, id: &str) -> Songs {
+    p.ensure_source_on(svc)?;
     match svc {
         "tidal" => {
             let sess = tidal::session(p).await?;
             pm_sources::tidal::catalog::artist_top_tracks(&p.http, &p.tidal.v1_base, &sess, id, SONGS).await
         }
-        _ => {
+        "qobuz" => {
             let (app, sess) = qobuz::ready(p)?;
             pm_sources::qobuz::artist_top_tracks(&p.http, &app, &sess.token, id, SONGS).await
         }
+        _ => Err(SourceError::not_found("artist pages are on TIDAL and Qobuz")),
     }
 }
 
@@ -244,6 +247,10 @@ pub(crate) async fn page(
     play: bool,
     refresh: bool,
 ) -> Result<Value, SourceError> {
+    if !matches!(svc, "tidal" | "qobuz") {
+        return Err(SourceError::not_found("artist pages are on TIDAL and Qobuz"));
+    }
+    p.ensure_source_on(svc)?;
     let from = Instant::now();
     let key = key_of(p, svc, id).await?;
     let top = top_of(p, &key, svc, id, refresh);

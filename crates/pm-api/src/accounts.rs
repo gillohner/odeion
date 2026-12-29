@@ -1629,7 +1629,10 @@ pub fn check_listener_item(it: &mut pm_zones::QueueItem) -> Result<(), ApiError>
         Some(url::Host::Ipv6(ip)) => Some(std::net::IpAddr::from(ip)),
         _ => None,
     };
-    if literal.is_some_and(|ip| !crate::sources::allows(public, ip)) || url.host_str() == Some("localhost") {
+    let bad_localhost = url
+        .host_str()
+        .is_some_and(|h| h.trim_end_matches('.').is_empty() || pm_model::net::is_localhost_domain(h));
+    if literal.is_some_and(|ip| !crate::sources::allows(public, ip)) || bad_localhost {
         return Err(refused("that address is on the node's own network"));
     }
     // The URL as parsed is what is queued: `HTTP://…` or `http:\\…` would not be taken for a web

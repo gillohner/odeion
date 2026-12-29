@@ -80,7 +80,7 @@ enum Song {
 
 fn song_of(uri: &str) -> Option<Song> {
     if let Some((svc, kind, id)) = item::service_item_of_url(uri) {
-        return (kind == "track").then_some(Song::Service(svc, id));
+        return (matches!(svc, "tidal" | "qobuz") && kind == "track").then_some(Song::Service(svc, id));
     }
     match MusicUri::parse(uri) {
         Ok(MusicUri::Isrc { isrc }) => Some(Song::Isrc(isrc.to_string())),
@@ -207,23 +207,32 @@ pub(super) fn with_ids(l: &data::Local, sources: &[(&str, &str)]) -> (Vec<(Strin
 /// Whether the service of this song can be asked now (signed in and on).
 fn answers(p: &Phone, uri: &str) -> bool {
     match song_of(uri) {
-        Some(Song::Service("tidal", _)) => tidal::streams(p),
-        Some(Song::Service(..)) => qobuz::streams(p),
+        Some(Song::Service(svc @ ("tidal" | "qobuz"), _)) => p.is_source_active(svc),
+        Some(Song::Service(..)) => false,
         Some(Song::Isrc(_)) => true,
         None => false,
     }
 }
 
 async fn ask_service(p: &Arc<Phone>, svc: &str, id: &str) -> Result<Option<String>, SourceError> {
+    if !matches!(svc, "tidal" | "qobuz") {
+        return Ok(None);
+    }
+    p.ensure_source_on(svc)?;
     let ask = async {
-        if svc == "tidal" {
-            let sess = tidal::session(p).await?;
-            return pm_sources::tidal::catalog::track_isrc(&p.http, &p.tidal.v1_base, &sess, id).await;
+        match svc {
+            "tidal" => {
+                let sess = tidal::session(p).await?;
+                pm_sources::tidal::catalog::track_isrc(&p.http, &p.tidal.v1_base, &sess, id).await
+            }
+            "qobuz" => {
+                let (app, sess) = qobuz::ready(p)?;
+                pm_sources::qobuz::track_isrc(&p.http, &app, &sess.token, id)
+                    .await
+                    .map_err(|e| qobuz::failed(p, e))
+            }
+            _ => Ok(None),
         }
-        let (app, sess) = qobuz::ready(p)?;
-        pm_sources::qobuz::track_isrc(&p.http, &app, &sess.token, id)
-            .await
-            .map_err(|e| qobuz::failed(p, e))
     };
     match tokio::time::timeout(SERVICE_TIMEOUT, ask).await {
         Ok(Err(e)) if e.status == StatusCode::NOT_FOUND => Ok(None),
@@ -975,5 +984,22 @@ mod tests {
         let found: Vec<String> = labels(&p).into_iter().map(|(_, l)| l).collect();
         assert_eq!(found, ["hard-techno", "gabber"]);
         assert!(data::load(&p).unwrap().bookmarks.contains_key(LINK));
+    }
+
+    #[tokio::test]
+    async fn free_sources_and_switched_off_services_do_not_trigger_isrc_lookups() {
+        assert!(song_of("https://www.jamendo.com/track/1369762").is_none());
+        assert!(song_of("https://audius.co/techwipe/ambient-piano-interlude-353852").is_none());
+        assert!(song_of("https://archive.org/download/fixture-set/one.flac").is_none());
+
+        let world: Arc<World> = Default::default();
+        let dir = tempfile::tempdir().unwrap();
+        let p = phone(world.clone(), &dir).await;
+        assert!(answers(&p, LINK));
+        p.set_source_enabled("tidal", false).unwrap();
+        assert!(!answers(&p, LINK));
+        assert!(ask_service(&p, "tidal", "42").await.is_err());
+        assert_eq!(world.asked().0, 0);
+        assert!(matches!(ask_service(&p, "jamendo", "1369762").await, Ok(None)));
     }
 }

@@ -12,6 +12,7 @@ async-trait = { workspace = true }
 axum = { workspace = true }
 blake3 = { workspace = true }
 if-addrs = "0.15"
+pm-model = { workspace = true }
 quick-xml = "0.42"
 socket2 = "0.6"
 tokio = { workspace = true }

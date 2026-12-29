@@ -227,99 +227,7 @@ pub(crate) struct ServiceLink {
 }
 
 pub(crate) fn service_link(url: &str, tagged: bool) -> Option<ServiceLink> {
-    let u = url::Url::parse(url).ok()?;
-    let host = u
-        .host_str()?
-        .trim_start_matches("www.")
-        .trim_start_matches("listen.")
-        .trim_start_matches("open.")
-        .trim_start_matches("play.");
-    let segs: Vec<&str> = u.path_segments()?.filter(|s| !s.is_empty()).collect();
-    if host == "archive.org" {
-        // An Internet Archive item, `archive.org/details/<identifier>`: a set of recordings, so
-        // an album here; identifiers carry `-`, `_` and `.`
-        let i = segs.iter().position(|s| *s == "details")?;
-        let id = segs.get(i + 1)?.to_string();
-        if id.is_empty()
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        {
-            return None;
-        }
-        return Some(ServiceLink {
-            service: "archive",
-            kind: "album",
-            id,
-            url: url.to_string(),
-            tagged,
-            own: false,
-        });
-    }
-    if host == "audius.co" {
-        // An Audius song, `audius.co/<handle>/<slug>` (a user's page has one segment, a playlist
-        // or album three): the node resolves the link to the track
-        let ok = |x: &str| {
-            !x.is_empty()
-                && x.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        };
-        let &[handle, slug] = segs.as_slice() else {
-            return None;
-        };
-        // Audius's own pages with two segments (`/trending/underground`, `/<handle>/tracks`)
-        // are not songs
-        const SITE: [&str; 9] = [
-            "trending", "explore", "search", "feed", "library", "upload", "settings", "signup", "signin",
-        ];
-        const PROFILE: [&str; 7] = [
-            "tracks",
-            "reposts",
-            "playlists",
-            "albums",
-            "collectibles",
-            "followers",
-            "following",
-        ];
-        if !ok(handle) || !ok(slug) || SITE.contains(&handle) || PROFILE.contains(&slug) {
-            return None;
-        }
-        return Some(ServiceLink {
-            service: "audius",
-            kind: "track",
-            id: format!("{handle}/{slug}"),
-            url: url.to_string(),
-            tagged,
-            own: false,
-        });
-    }
-    let service = match host {
-        "tidal.com" => "tidal",
-        "qobuz.com" => "qobuz",
-        "deezer.com" => "deezer",
-        "spotify.com" => "spotify",
-        "jamendo.com" => "jamendo",
-        _ => return None,
-    };
-    // Deezer pages carry a language segment (`/en/track/1`); TIDAL a `/browse/`; Qobuz's store the
-    // name before the id (`/gb-en/interpreter/<name>/<id>`)
-    let (kind, id) = if service == "qobuz" {
-        let (_, kind, id) = pm_sources::pages::service_item(url)?;
-        (kind, id)
-    } else {
-        let i = segs
-            .iter()
-            .position(|s| matches!(*s, "track" | "album" | "artist"))?;
-        let kind = match segs[i] {
-            "track" => "track",
-            "album" => "album",
-            _ => "artist",
-        };
-        (kind, segs.get(i + 1)?.to_string())
-    };
-    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return None;
-    }
+    let (service, kind, id) = pm_sources::pages::service_link(url)?;
     Some(ServiceLink {
         service,
         kind,
@@ -419,6 +327,20 @@ pub(crate) fn service_access(s: &NodeState) -> ServiceAccess {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn test_full_archive_access() -> ServiceAccess {
+    ServiceAccess {
+        archive: Access::Full,
+        audius: Access::Full,
+        jamendo: Access::No,
+        tidal: Access::No,
+        qobuz: Access::No,
+        spotify: Access::No,
+        deezer: Access::Preview,
+        off: 0,
+    }
+}
+
 pub(crate) fn access(acc: &ServiceAccess, service: &str) -> Access {
     match service {
         "tidal" => acc.tidal,
@@ -464,6 +386,7 @@ pub(crate) fn service_name(id: &str) -> &'static str {
 /// permalink (resolved by Audius), else `kind:id`.
 fn svc_item_id(l: &ServiceLink) -> String {
     match l.service {
+        "archive" if l.kind == "track" => format!("track:{}", l.id),
         "archive" => l.id.clone(),
         "audius" => format!("{}{}", crate::audius::PERMALINK, l.id),
         _ => format!("{}:{}", l.kind, l.id),
@@ -1867,7 +1790,7 @@ async fn fetch_contents(
                 match l.kind {
                     // A song page from a service that streams by link: its one row carries the
                     // stream, so Play, the row and the browser all have something to play
-                    "track" if l.service == "audius" => {
+                    "track" if matches!(l.service, "audius" | "archive") => {
                         if let Ok(item) = svc.item(s, &svc_item_id(l)).await {
                             out.tracks = item
                                 .tracks
@@ -2048,8 +1971,8 @@ async fn expand_link(
         "audius" => Box::new(crate::audius::Audius),
         _ => return Ok(Vec::new()),
     };
-    // An Audius song streams by its resolved track: the item says the stream
-    if l.kind == "track" && l.service == "audius" {
+    // An Audius or Internet Archive song streams directly: the item says the stream
+    if l.kind == "track" && matches!(l.service, "audius" | "archive") {
         let item = svc.item(s, &svc_item_id(l)).await?;
         return Ok(item
             .tracks

@@ -414,6 +414,9 @@ fn after_pull(phone: &Phone, form: &Form) {
 /// Qobuz needs app values for a session it took (found once; tried again at every sync until it
 /// works).
 async fn qobuz_app(phone: &Phone) {
+    if !phone.source_enabled(pm_sources::qobuz::SOURCE_ID) {
+        return;
+    }
     let st = super::qobuz::state(phone);
     let Some(sess) = st.session else { return };
     if pm_sources::qobuz::app_of(phone.store.as_ref()).is_some() {

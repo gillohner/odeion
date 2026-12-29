@@ -97,7 +97,7 @@ impl Streams {
     }
 
     fn kept(&self, name: &str) -> Option<PathBuf> {
-        ["flac", "m4a", "mp3"]
+        ["flac", "m4a", "mp3", "ogg"]
             .iter()
             .map(|ext| self.dir.join(format!("{name}.{ext}")))
             .find(|p| p.is_file())
@@ -289,7 +289,7 @@ fn write_track(
         progress(&part, n);
     }
     if n == 0 {
-        return Err(fail("TIDAL sent nothing".into()));
+        return Err(fail("the service sent nothing".into()));
     }
     std::fs::rename(&part, &done).map_err(|e| fail(e.to_string()))?;
     Ok(done)
@@ -396,6 +396,9 @@ pub(crate) async fn tidal(
     axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
     headers: HeaderMap,
 ) -> Response {
+    if let Err(e) = p.ensure_source_on("tidal") {
+        return super::source_err(e);
+    }
     if !numeric(&id) {
         return err(StatusCode::BAD_REQUEST, "bad TIDAL track id");
     }
@@ -552,6 +555,9 @@ pub(crate) async fn qobuz(
     axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
     headers: HeaderMap,
 ) -> Response {
+    if let Err(e) = p.ensure_source_on("qobuz") {
+        return super::source_err(e);
+    }
     if !numeric(&id) {
         return err(StatusCode::BAD_REQUEST, "bad Qobuz id");
     }
@@ -616,6 +622,281 @@ pub(crate) async fn qobuz(
         let _ = tx.send(end);
     });
     serve(&p, rx, &headers).await
+}
+
+fn cache_key_hash(prefix: &str, raw: &str) -> String {
+    let hex = blake3::hash(raw.as_bytes()).to_hex();
+    format!("{prefix}-{}", &hex.as_str()[..32])
+}
+
+fn audio_kind_from(ext_hint: Option<&str>, content_type: Option<&str>) -> (&'static str, &'static str) {
+    let ct = content_type.unwrap_or("").to_ascii_lowercase();
+    if ct.contains("flac") {
+        return ("flac", "audio/flac");
+    }
+    if ct.contains("ogg") || ct.contains("vorbis") {
+        return ("ogg", "audio/ogg");
+    }
+    if ct.contains("mp4") || ct.contains("aac") {
+        return ("m4a", "audio/mp4");
+    }
+    if ct.contains("mpeg") || ct.contains("mp3") {
+        return ("mp3", "audio/mpeg");
+    }
+    match ext_hint.unwrap_or("").to_ascii_lowercase().as_str() {
+        "flac" => ("flac", "audio/flac"),
+        "ogg" | "oga" => ("ogg", "audio/ogg"),
+        "m4a" | "mp4" => ("m4a", "audio/mp4"),
+        _ => ("mp3", "audio/mpeg"),
+    }
+}
+
+async fn serve_blocking_fetch(
+    p: &Arc<Phone>,
+    name: String,
+    headers: &HeaderMap,
+    raw_query: Option<&str>,
+    run: impl FnOnce(
+            Arc<std::sync::atomic::AtomicBool>,
+        ) -> Result<(reqwest::blocking::Response, &'static str, &'static str), Fetch>
+        + Send
+        + 'static,
+    log_label: &'static str,
+    track_label: String,
+) -> Response {
+    let ahead = early_ask(headers);
+    let (player, seq) = player_ask(headers, raw_query);
+    if let Err((status, msg)) = p.streams.prepare(&name, player.as_deref(), seq, ahead) {
+        return err(status, msg);
+    }
+    if let Some(f) = p.streams.kept(&name) {
+        return crate::server::send_file(&f, headers).await;
+    }
+    let (p2, n2) = (p.clone(), name.clone());
+    let rx = p
+        .streams
+        .fetch_for(&name, player.as_deref(), seq, ahead, move |tx, stop| {
+            let end = (|| -> Result<PathBuf, Fetch> {
+                let (mut resp, ext, mime) = run(stop.clone())?;
+                let progress = |part: &FsPath, n: u64| {
+                    let _ = tx.send(Fetch::Running(part.to_path_buf(), n, mime));
+                };
+                let keep_on = || !stop.load(std::sync::atomic::Ordering::SeqCst);
+                write_track(&p2.streams.dir, &n2, ext, &mut resp, &progress, &keep_on)
+                    .map_err(|e| Fetch::Failed(StatusCode::BAD_GATEWAY, format!("{log_label}: {e}")))
+            })();
+            let end = match end {
+                Ok(path) => {
+                    tracing::info!(
+                        track = %track_label,
+                        bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+                        "phone mode: {log_label} track fetched"
+                    );
+                    p2.streams.trim();
+                    Fetch::Done(path)
+                }
+                Err(f) => f,
+            };
+            let _ = tx.send(end);
+        });
+    serve(p, rx, headers).await
+}
+
+fn open_http_guarded(
+    p: &Phone,
+    url: &str,
+    hint_ext: Option<&str>,
+    label: &str,
+) -> Result<(reqwest::blocking::Response, &'static str, &'static str), Fetch> {
+    pm_sources::guarded::parse_public_http_url(url, &p.test_origins)
+        .map_err(|e| Fetch::Failed(e.status, e.message))?;
+    open_http_with_client(p.guarded_blocking_client(), url, hint_ext, label)
+}
+
+fn open_http_with_client(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    hint_ext: Option<&str>,
+    label: &str,
+) -> Result<(reqwest::blocking::Response, &'static str, &'static str), Fetch> {
+    let resp = client
+        .get(url)
+        .send()
+        .map_err(|e| Fetch::Failed(StatusCode::BAD_GATEWAY, format!("{label}: {}", e.without_url())))?;
+    let st = resp.status();
+    if st == StatusCode::NOT_FOUND {
+        return Err(Fetch::Failed(
+            StatusCode::NOT_FOUND,
+            format!("{label} has no stream for this track"),
+        ));
+    }
+    if st == StatusCode::UNAUTHORIZED || st == StatusCode::FORBIDDEN {
+        return Err(Fetch::Failed(
+            StatusCode::FORBIDDEN,
+            format!("{label} restricted this stream"),
+        ));
+    }
+    if !st.is_success() {
+        return Err(Fetch::Failed(
+            StatusCode::BAD_GATEWAY,
+            format!("{label} answered {st}"),
+        ));
+    }
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let url_ext = url.split('?').next().and_then(|p| p.rsplit('.').next());
+    let (ext, fallback_mime) = audio_kind_from(hint_ext.or(url_ext), ct.as_deref());
+    let mime = pm_sources::guarded::safe_audio_mime(ct.as_deref(), fallback_mime)
+        .map_err(|m| Fetch::Failed(StatusCode::BAD_GATEWAY, format!("{label}: {m}")))?;
+    Ok((resp, ext, mime))
+}
+
+/// `GET /v1/sources/jamendo/stream/{id}`: full-length track (FLAC when available, else MP3).
+pub(crate) async fn jamendo(
+    State(p): State<Arc<Phone>>,
+    Path(id): Path<String>,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = p.ensure_source_on("jamendo") {
+        return super::source_err(e);
+    }
+    if let Err(e) = pm_sources::jamendo::numeric(&id) {
+        return super::source_err(e);
+    }
+    let e = p.jamendo.read().unwrap().clone();
+    if let Err(err_cfg) = pm_sources::jamendo::check_configured(&e) {
+        return super::source_err(err_cfg);
+    }
+    let name = format!("jamendo-{id}");
+    let id2 = id.clone();
+    let p_stream = p.clone();
+    serve_blocking_fetch(
+        &p,
+        name,
+        &headers,
+        raw_query.as_deref(),
+        move |stop| {
+            let http = p_stream.guarded_blocking_client();
+            let flac_res = pm_sources::jamendo::audio_url_blocking(http, &e, &id2, "flac")
+                .map_err(|m| Fetch::Failed(StatusCode::BAD_GATEWAY, m))
+                .and_then(|u| open_http_guarded(&p_stream, &u, Some("flac"), "Jamendo"));
+            match flac_res {
+                Ok(ok) => Ok(ok),
+                Err(err) if stop.load(std::sync::atomic::Ordering::SeqCst) => Err(err),
+                Err(_) => {
+                    let mp3_url = pm_sources::jamendo::audio_url_blocking(http, &e, &id2, "mp32")
+                        .map_err(|m| Fetch::Failed(StatusCode::BAD_GATEWAY, m))?;
+                    open_http_guarded(&p_stream, &mp3_url, Some("mp3"), "Jamendo")
+                }
+            }
+        },
+        "Jamendo",
+        id,
+    )
+    .await
+}
+
+/// `GET /v1/sources/audius/stream/{id}`: track stream by track id or permalink token `u-<b64>`.
+pub(crate) async fn audius(
+    State(p): State<Arc<Phone>>,
+    Path(id): Path<String>,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = p.ensure_source_on("audius") {
+        return super::source_err(e);
+    }
+    let target = match pm_sources::audius::parse_stream_id(&id) {
+        Ok(t) => t,
+        Err(e) => return super::source_err(e),
+    };
+    let configured = p.audius_base.read().unwrap().clone();
+    let http_async = p.guarded_http.clone();
+    let rt = tokio::runtime::Handle::current();
+    let name = cache_key_hash("audius", &id);
+    let id_for_log = id.clone();
+    let p_stream = p.clone();
+    serve_blocking_fetch(
+        &p,
+        name,
+        &headers,
+        raw_query.as_deref(),
+        move |stop| {
+            fn map_err(e: pm_sources::SourceError) -> Fetch {
+                let st = StatusCode::from_u16(e.status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+                Fetch::Failed(st, e.message)
+            }
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Fetch::Failed(
+                    StatusCode::CONFLICT,
+                    "the play was overtaken".into(),
+                ));
+            }
+            let track_id = match &target {
+                pm_sources::audius::ItemTarget::Id(tid) => tid.clone(),
+                pm_sources::audius::ItemTarget::Permalink(_) => rt
+                    .block_on(pm_sources::audius::item_target(
+                        &http_async,
+                        &configured,
+                        &target,
+                        &id,
+                    ))
+                    .map(|it| it.id)
+                    .map_err(map_err)?,
+            };
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Fetch::Failed(
+                    StatusCode::CONFLICT,
+                    "the play was overtaken".into(),
+                ));
+            }
+            let host = rt
+                .block_on(pm_sources::audius::host(&http_async, &configured))
+                .map_err(map_err)?;
+            let url = pm_sources::audius::stream_url(&host, &track_id);
+            open_http_guarded(&p_stream, &url, None, "Audius")
+        },
+        "Audius",
+        id_for_log,
+    )
+    .await
+}
+
+/// `GET /v1/sources/archive/stream/{id}`: Internet Archive file decoded from track token.
+pub(crate) async fn archive(
+    State(p): State<Arc<Phone>>,
+    Path(token): Path<String>,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = p.ensure_source_on("archive") {
+        return super::source_err(e);
+    }
+    let Some((item_id, file)) = pm_sources::archive::parse_track_token(&token) else {
+        return err(StatusCode::BAD_REQUEST, "bad Internet Archive track token");
+    };
+    let base = p.archive_base.read().unwrap().clone();
+    let url = pm_sources::archive::stream_url(&base, &item_id, &file);
+    let hint_ext = std::path::Path::new(&file)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_string);
+    let name = cache_key_hash("archive", &format!("{item_id}\0{file}"));
+    let p_stream = p.clone();
+    serve_blocking_fetch(
+        &p,
+        name,
+        &headers,
+        raw_query.as_deref(),
+        move |_stop| open_http_guarded(&p_stream, &url, hint_ext.as_deref(), "Internet Archive"),
+        "Internet Archive",
+        format!("{item_id}/{file}"),
+    )
+    .await
 }
 
 #[cfg(test)]

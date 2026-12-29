@@ -168,7 +168,7 @@
   // (the " · " between artists and album is a box of its own: a narrow bar cuts each name in its own box)
   const npLinksHtml = (it, live, plain) => {
     if (plain) return { title: esc(live || itemName(it)), artistsHtml: esc(live ? [it.title, it.album].filter(Boolean).join(' · ') : [it.artist, it.album].filter(Boolean).join(' · ')), hasAlbum: false };
-    const songPage = npPageId(it.uri);
+    const songPage = npPageId(it.uri) || (it.page ? idOf(it.page) : null);
     const title = !live && songPage ? `<a class="lnk" data-np-song="${esc(songPage)}"${hrefAttr(pathFor('item', { kind: 'song', id: songPage }))} title="Open this song's page">${esc(itemName(it))}</a>` : esc(live || itemName(it));
     const albPage = !live && it.album ? albumPageIdOf(it) : null;
     const artistsHtml = live ? esc([it.title, it.album].filter(Boolean).join(' · ')) : [artistLinksHtml(it), it.album ? (albPage ? `<a class="lnk" data-np-album="${esc(albPage)}"${hrefAttr(pathFor('item', { kind: 'album', id: albPage }))} title="Open the album">${esc(it.album)}</a>` : esc(it.album)) : ''].filter(Boolean).join('<span class="np-sep"> · </span>');
@@ -668,7 +668,7 @@
       clearNpTagWait();
     }
     const tid = it.track_id ?? (/^track:(\d+)$/.exec(it.uri || '') || [])[1];
-    const songPage = npPageId(it.uri);
+    const songPage = npPageId(it.uri) || (it.page ? idOf(it.page) : null);
     const pageUri = songPage && !/^lib-/.test(songPage) ? uriOf('song', songPage) : null;
     let t = null;
     const favNow = () => (t ? isFav(t) : tid != null ? state.favUris.has(`track:${tid}`) : pageUri ? state.favUris.has(pageUri) : false);

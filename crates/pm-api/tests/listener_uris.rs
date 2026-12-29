@@ -97,11 +97,16 @@ async fn a_listener_queues_library_songs_service_tracks_and_public_links_only() 
         "smb://nas/music/a.flac",
         "http://127.0.0.1:7788/v1/zones",
         "http://localhost:8080/",
+        "http://localhost.:8080/",
+        "http://sub.localhost./x",
         "http://169.254.169.254/latest/meta-data/",
         "http://192.168.1.10/a.mp3",
         "http://10.0.0.5:8000/stream",
         "http://[::1]/x",
         "http://[fd00::4]/x",
+        "http://[fec0::1]/x",
+        "http://[::127.0.0.1]/x",
+        "http://[::ffff:0:a9fe:a9fe]/x",
     ] {
         let (st, body) = call(
             &app,

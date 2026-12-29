@@ -357,6 +357,13 @@ async fn open(
             tidal: tidal_conf(),
         })
         .map_err(|e| format!("Phone mode can't start: {e}"))?;
+        #[cfg(feature = "phone-mode-fixture")]
+        {
+            let fixture_base = env!("ODEION_PHONE_FIXTURE_TIDAL").trim_end_matches('/');
+            phone.set_archive_base(fixture_base);
+            phone.set_audius_base(fixture_base);
+            phone.set_jamendo(fixture_base, "fixture-jamendo");
+        }
         phone.enable_nexus_notice();
         let key = phone.key().to_string();
         let weak = std::sync::Arc::downgrade(&phone);

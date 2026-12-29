@@ -1036,14 +1036,13 @@ pub(crate) async fn discover_tag(
     else {
         return Json(json!({ "tag": norm, "items": [] })).into_response();
     };
-    let tidal_on = super::tidal::streams(&p);
-    let qobuz_on = super::qobuz::streams(&p);
+    let active = p.active_sources();
     let order = super::stored_play_order(p.store.as_ref());
     let items: Vec<Value> = page
         .items
         .iter()
         .filter(|c| c.is_ok())
-        .filter_map(|c| home::item_of(c, &order, tidal_on, qobuz_on))
+        .filter_map(|c| home::item_of(c, &order, active))
         .collect();
     Json(json!({ "tag": norm, "items": items })).into_response()
 }

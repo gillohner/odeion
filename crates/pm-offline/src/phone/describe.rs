@@ -10,8 +10,8 @@
 //! - Never turns a failed lookup or 404 into "Untitled": sets `error` (and `gone` on 404) so the
 //!   UI says plainly what happened and retries on reopen or when back online.
 
-use super::item::service_item_of_url;
-use super::{qobuz, tidal, Phone};
+use super::item::{label as service_label, playable_uri, read_item, service_item_of_url};
+use super::{qobuz, tidal, ActiveSources, Phone};
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
@@ -164,9 +164,7 @@ impl NameCache {
         let resolved_site = clean_site(site)
             .or_else(|| site_of(&key))
             .or_else(|| site_of(uri));
-        let playable = svc_info
-            .filter(|(_, k, _)| *k == "track")
-            .map(|(svc, _, id)| format!("{svc}:track:{id}"));
+        let playable = svc_info.and_then(|(svc, k, id)| playable_uri(svc, k, &id));
         self.put_many(vec![(
             key,
             CachedName {
@@ -232,24 +230,14 @@ pub(crate) fn cache_key(raw: &str) -> String {
         .unwrap_or_else(|_| cand.to_string())
 }
 
-fn service_label(svc: &str) -> &'static str {
-    if svc == "tidal" {
-        "TIDAL"
-    } else {
-        "Qobuz"
-    }
-}
-
 fn access_fields(
     svc: &str,
     kind: &str,
     id: &str,
     page: &str,
-    tidal_on: bool,
-    qobuz_on: bool,
+    active: ActiveSources,
 ) -> (Option<PlaysFrom>, Vec<String>) {
-    let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
-    if on {
+    if active.has(svc) {
         (
             Some(PlaysFrom {
                 service: svc.to_string(),
@@ -261,24 +249,21 @@ fn access_fields(
             }),
             Vec::new(),
         )
-    } else {
+    } else if matches!(svc, "tidal" | "qobuz") {
         (None, vec![svc.to_string()])
+    } else {
+        (None, Vec::new())
     }
 }
 
-fn base_item(uri: &str, tidal_on: bool, qobuz_on: bool) -> DiscoverItem {
+fn base_item(uri: &str, active: ActiveSources) -> DiscoverItem {
     let key = cache_key(uri);
     let page = page_url(uri, &key);
     let svc_info = service_item_of_url(&key).or_else(|| service_item_of_url(uri));
     let (kind, playable, plays_from, connect) = match &svc_info {
         Some((svc, k, id)) => {
-            let (pf, conn) = access_fields(svc, k, id, &page, tidal_on, qobuz_on);
-            (
-                (*k).to_string(),
-                (*k == "track").then(|| format!("{svc}:track:{id}")),
-                pf,
-                conn,
-            )
+            let (pf, conn) = access_fields(svc, k, id, &page, active);
+            ((*k).to_string(), playable_uri(svc, k, id), pf, conn)
         }
         None => ("other".to_string(), None, None, Vec::new()),
     };
@@ -320,13 +305,18 @@ fn local_song_item(p: &Phone, uri: &str, key: &str, s: &super::songs::Song) -> D
     }
 }
 
-fn cached_item(uri: &str, c: &CachedName, tidal_on: bool, qobuz_on: bool) -> DiscoverItem {
+fn cached_item(uri: &str, c: &CachedName, active: ActiveSources) -> DiscoverItem {
     let key = cache_key(uri);
     let page = page_url(uri, &key);
-    let (plays_from, connect) = match service_item_of_url(&key).or_else(|| service_item_of_url(uri)) {
-        Some((svc, k, id)) => access_fields(svc, k, &id, &page, tidal_on, qobuz_on),
+    let svc_info = service_item_of_url(&key).or_else(|| service_item_of_url(uri));
+    let (plays_from, connect) = match &svc_info {
+        Some((svc, k, id)) => access_fields(svc, k, id, &page, active),
         None => (None, Vec::new()),
     };
+    let playable = svc_info
+        .as_ref()
+        .and_then(|(svc, k, id)| playable_uri(svc, k, id))
+        .or_else(|| c.playable.clone());
     DiscoverItem {
         uri: uri.to_string(),
         title: Some(c.title.clone()),
@@ -336,7 +326,7 @@ fn cached_item(uri: &str, c: &CachedName, tidal_on: bool, qobuz_on: bool) -> Dis
         site: clean_site(c.site.clone())
             .or_else(|| site_of(&key))
             .or_else(|| site_of(uri)),
-        playable: c.playable.clone(),
+        playable,
         page: Some(page),
         plays_from,
         connect,
@@ -350,14 +340,13 @@ fn named_item(
     kind: &str,
     id: &str,
     meta: DescribeMeta,
-    tidal_on: bool,
-    qobuz_on: bool,
+    active: ActiveSources,
 ) -> (DiscoverItem, Option<(String, CachedName)>) {
     let key = cache_key(uri);
     let page = page_url(uri, &key);
-    let (plays_from, connect) = access_fields(svc, kind, id, &page, tidal_on, qobuz_on);
+    let (plays_from, connect) = access_fields(svc, kind, id, &page, active);
     let site = service_label(svc).to_string();
-    let playable = (kind == "track").then(|| format!("{svc}:track:{id}"));
+    let playable = playable_uri(svc, kind, id);
     let title = (!meta.title.trim().is_empty()).then_some(meta.title);
     let error = title.is_none().then(|| format!("{site} gave no title"));
     let cached = title.as_ref().map(|t| {
@@ -399,15 +388,15 @@ struct Failure {
     rate_limited: bool,
 }
 
-fn failed_item(j: &Job, svc: &str, tidal_on: bool, qobuz_on: bool, err: Failure) -> DiscoverItem {
+fn failed_item(j: &Job, svc: &str, active: ActiveSources, err: Failure) -> DiscoverItem {
     let key = cache_key(&j.uri);
     let page = page_url(&j.uri, &key);
-    let (plays_from, connect) = access_fields(svc, j.kind, &j.id, &page, tidal_on, qobuz_on);
+    let (plays_from, connect) = access_fields(svc, j.kind, &j.id, &page, active);
     DiscoverItem {
         uri: j.uri.clone(),
         kind: j.kind.to_string(),
         site: Some(service_label(svc).to_string()),
-        playable: (j.kind == "track").then(|| format!("{svc}:track:{}", j.id)),
+        playable: playable_uri(svc, j.kind, &j.id),
         page: Some(page),
         plays_from,
         connect,
@@ -434,8 +423,7 @@ enum FetchErr {
 async fn fetch_service<F, Fut>(
     jobs: Vec<Job>,
     svc: &'static str,
-    tidal_on: bool,
-    qobuz_on: bool,
+    active: ActiveSources,
     call: F,
 ) -> ServiceFetchResult
 where
@@ -444,7 +432,6 @@ where
 {
     let mut out = Vec::with_capacity(jobs.len());
     let mut to_cache = Vec::new();
-    // Deduplicate identical (kind, id) within the request so duplicate bookmarks ask once.
     let mut unique: Vec<(&'static str, String)> = Vec::new();
     let mut by_key: HashMap<(&'static str, String), Vec<Job>> = HashMap::new();
     for j in jobs {
@@ -466,8 +453,7 @@ where
                             failed_item(
                                 &j,
                                 svc,
-                                tidal_on,
-                                qobuz_on,
+                                active,
                                 Failure {
                                     msg: msg.clone(),
                                     gone: false,
@@ -486,8 +472,7 @@ where
             match res {
                 Ok(meta) => {
                     for j in group {
-                        let (item, cached) =
-                            named_item(&j.uri, svc, j.kind, &j.id, meta.clone(), tidal_on, qobuz_on);
+                        let (item, cached) = named_item(&j.uri, svc, j.kind, &j.id, meta.clone(), active);
                         if let Some(c) = cached {
                             to_cache.push(c);
                         }
@@ -509,8 +494,7 @@ where
                             failed_item(
                                 &j,
                                 svc,
-                                tidal_on,
-                                qobuz_on,
+                                active,
                                 Failure {
                                     msg: msg.clone(),
                                     gone,
@@ -531,8 +515,7 @@ fn fail_all(
     svc: &str,
     msg: &str,
     rate_limited: bool,
-    tidal_on: bool,
-    qobuz_on: bool,
+    active: ActiveSources,
 ) -> ServiceFetchResult {
     let out = jobs
         .into_iter()
@@ -542,8 +525,7 @@ fn fail_all(
                 failed_item(
                     &j,
                     svc,
-                    tidal_on,
-                    qobuz_on,
+                    active,
                     Failure {
                         msg: msg.to_string(),
                         gone: false,
@@ -556,7 +538,7 @@ fn fail_all(
     (out, Vec::new())
 }
 
-async fn fetch_tidal(p: &Arc<Phone>, jobs: Vec<Job>, tidal_on: bool, qobuz_on: bool) -> ServiceFetchResult {
+async fn fetch_tidal(p: &Arc<Phone>, jobs: Vec<Job>, active: ActiveSources) -> ServiceFetchResult {
     if jobs.is_empty() {
         return (Vec::new(), Vec::new());
     }
@@ -568,12 +550,11 @@ async fn fetch_tidal(p: &Arc<Phone>, jobs: Vec<Job>, tidal_on: bool, qobuz_on: b
                 "tidal",
                 &e.message,
                 e.status == StatusCode::TOO_MANY_REQUESTS,
-                tidal_on,
-                qobuz_on,
+                active,
             );
         }
     };
-    fetch_service(jobs, "tidal", tidal_on, qobuz_on, |kind, id| {
+    fetch_service(jobs, "tidal", active, |kind, id| {
         let http = p.http.clone();
         let base = p.tidal.v1_base.clone();
         let sess = sess.clone();
@@ -610,7 +591,7 @@ async fn fetch_tidal(p: &Arc<Phone>, jobs: Vec<Job>, tidal_on: bool, qobuz_on: b
     .await
 }
 
-async fn fetch_qobuz(p: &Arc<Phone>, jobs: Vec<Job>, tidal_on: bool, qobuz_on: bool) -> ServiceFetchResult {
+async fn fetch_qobuz(p: &Arc<Phone>, jobs: Vec<Job>, active: ActiveSources) -> ServiceFetchResult {
     if jobs.is_empty() {
         return (Vec::new(), Vec::new());
     }
@@ -622,12 +603,11 @@ async fn fetch_qobuz(p: &Arc<Phone>, jobs: Vec<Job>, tidal_on: bool, qobuz_on: b
                 "qobuz",
                 &e.message,
                 e.status == StatusCode::TOO_MANY_REQUESTS,
-                tidal_on,
-                qobuz_on,
+                active,
             );
         }
     };
-    fetch_service(jobs, "qobuz", tidal_on, qobuz_on, |kind, id| {
+    fetch_service(jobs, "qobuz", active, |kind, id| {
         let http = p.http.clone();
         let app = app.clone();
         let token = sess.token.clone();
@@ -662,8 +642,52 @@ async fn fetch_qobuz(p: &Arc<Phone>, jobs: Vec<Job>, tidal_on: bool, qobuz_on: b
     .await
 }
 
-/// `POST /v1/discover/describe {uris, cached_only?}`: names bookmarked TIDAL and Qobuz links in
-/// phone mode from the local cache or the person's own sign-in on that service.
+async fn fetch_free(
+    p: &Arc<Phone>,
+    svc: &'static str,
+    jobs: Vec<Job>,
+    active: ActiveSources,
+) -> ServiceFetchResult {
+    if jobs.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    fetch_service(jobs, svc, active, |kind, id| {
+        let p = p.clone();
+        let item_id = format!("{kind}:{id}");
+        async move {
+            match tokio::time::timeout(LOOKUP_TIMEOUT, read_item(&p, svc, &item_id)).await {
+                Ok(Ok(it)) => {
+                    let artist = it
+                        .creator
+                        .clone()
+                        .or_else(|| it.tracks.first().and_then(|t| t.artist.clone()));
+                    let title = if kind == "track" && it.tracks.len() == 1 {
+                        it.tracks[0].title.clone()
+                    } else {
+                        it.title
+                    };
+                    Ok(DescribeMeta {
+                        title,
+                        artist,
+                        image: it.image,
+                    })
+                }
+                Ok(Err(e)) if e.status == StatusCode::NOT_FOUND => {
+                    Err(FetchErr::Gone(format!("No longer on {}", service_label(svc))))
+                }
+                Ok(Err(e)) => Err(FetchErr::Other(e.message)),
+                Err(_) => Err(FetchErr::Stop(
+                    format!("{} took too long to answer", service_label(svc)),
+                    false,
+                )),
+            }
+        }
+    })
+    .await
+}
+
+/// `POST /v1/discover/describe {uris, cached_only?}`: names bookmarked service links in phone mode
+/// from the local cache or each enabled service directly.
 pub(crate) async fn describe(
     State(p): State<Arc<Phone>>,
     Json(req): Json<DescribeRequest>,
@@ -674,11 +698,11 @@ pub(crate) async fn describe(
         .take(MAX_URIS_PER_CALL)
         .map(|u| u.trim().to_string())
         .collect();
+    let active = p.active_sources();
     let keys: Vec<String> = uris
         .iter()
         .map(|u| if u.is_empty() { String::new() } else { cache_key(u) })
         .collect();
-    let (tidal_on, qobuz_on) = (tidal::streams(&p), qobuz::ready(&p).is_ok());
     // Local phone songs only carry MusicBrainz recording or ISRC canonical URLs, so batches of
     // streaming links skip locking or scanning the local library altogether.
     let mb_keys: HashSet<String> = keys
@@ -691,10 +715,13 @@ pub(crate) async fn describe(
     let mut out: Vec<Option<DiscoverItem>> = vec![None; uris.len()];
     let mut tidal_jobs = Vec::new();
     let mut qobuz_jobs = Vec::new();
+    let mut jamendo_jobs = Vec::new();
+    let mut audius_jobs = Vec::new();
+    let mut archive_jobs = Vec::new();
 
     for (idx, (u, key)) in uris.iter().zip(&keys).enumerate() {
         if u.is_empty() {
-            out[idx] = Some(base_item("", tidal_on, qobuz_on));
+            out[idx] = Some(base_item("", active));
             continue;
         }
         if let Some(s) = local_songs.get(key) {
@@ -702,49 +729,84 @@ pub(crate) async fn describe(
             continue;
         }
         if let Some(c) = p.names.get(key) {
-            out[idx] = Some(cached_item(u, &c, tidal_on, qobuz_on));
+            out[idx] = Some(cached_item(u, &c, active));
             continue;
         }
         if req.cached_only {
-            out[idx] = Some(base_item(u, tidal_on, qobuz_on));
+            out[idx] = Some(base_item(u, active));
             continue;
         }
         match service_item_of_url(key).or_else(|| service_item_of_url(u)) {
-            Some(("tidal", kind, id)) => tidal_jobs.push(Job {
+            Some(("tidal", kind, id)) if p.ensure_source_on("tidal").is_ok() => tidal_jobs.push(Job {
                 idx,
                 uri: u.clone(),
                 kind,
                 id,
             }),
-            Some(("qobuz", kind, id)) => qobuz_jobs.push(Job {
+            Some(("qobuz", kind, id)) if p.ensure_source_on("qobuz").is_ok() => qobuz_jobs.push(Job {
+                idx,
+                uri: u.clone(),
+                kind,
+                id,
+            }),
+            Some(("jamendo", kind @ ("track" | "album"), id)) if active.jamendo => jamendo_jobs.push(Job {
+                idx,
+                uri: u.clone(),
+                kind,
+                id,
+            }),
+            Some(("audius", kind, id)) if active.audius => audius_jobs.push(Job {
+                idx,
+                uri: u.clone(),
+                kind,
+                id,
+            }),
+            Some(("archive", kind, id)) if active.archive => archive_jobs.push(Job {
                 idx,
                 uri: u.clone(),
                 kind,
                 id,
             }),
             _ => {
-                out[idx] = Some(base_item(u, tidal_on, qobuz_on));
+                out[idx] = Some(base_item(u, active));
             }
         }
     }
 
-    if !tidal_jobs.is_empty() || !qobuz_jobs.is_empty() {
-        let ((t_rows, t_cache), (q_rows, q_cache)) = tokio::join!(
-            fetch_tidal(&p, tidal_jobs, tidal_on, qobuz_on),
-            fetch_qobuz(&p, qobuz_jobs, tidal_on, qobuz_on),
+    if !tidal_jobs.is_empty()
+        || !qobuz_jobs.is_empty()
+        || !jamendo_jobs.is_empty()
+        || !audius_jobs.is_empty()
+        || !archive_jobs.is_empty()
+    {
+        let ((t_rows, t_cache), (q_rows, q_cache), (j_rows, j_cache), (a_rows, a_cache), (r_rows, r_cache)) = tokio::join!(
+            fetch_tidal(&p, tidal_jobs, active),
+            fetch_qobuz(&p, qobuz_jobs, active),
+            fetch_free(&p, "jamendo", jamendo_jobs, active),
+            fetch_free(&p, "audius", audius_jobs, active),
+            fetch_free(&p, "archive", archive_jobs, active),
         );
-        for (idx, item) in t_rows.into_iter().chain(q_rows) {
+        for (idx, item) in t_rows
+            .into_iter()
+            .chain(q_rows)
+            .chain(j_rows)
+            .chain(a_rows)
+            .chain(r_rows)
+        {
             out[idx] = Some(item);
         }
         let mut combined_cache = t_cache;
         combined_cache.extend(q_cache);
+        combined_cache.extend(j_cache);
+        combined_cache.extend(a_cache);
+        combined_cache.extend(r_cache);
         p.names.put_many(combined_cache).await;
     }
 
     let items = out
         .into_iter()
         .enumerate()
-        .map(|(i, it)| it.unwrap_or_else(|| base_item(&uris[i], tidal_on, qobuz_on)))
+        .map(|(i, it)| it.unwrap_or_else(|| base_item(&uris[i], active)))
         .collect();
     Json(items)
 }

@@ -364,10 +364,10 @@
     let spot = null; if (!phone && active === 'spotify') { try { spot = await api('GET', '/sources/spotify/status'); } catch { spot = null; } if (!live()) return; }
     const account = active === 'jamendo' ? jamAccount : active === 'subsonic' ? subAccount : active === 'jellyfin' ? jfAccount : '';
     const stInfo = cur.id === 'tidal' || cur.id === 'qobuz' ? null : srcState({ ...cur, enabled: true });
-    const statusAndSwitch = phone ? '' : group('',
+    const statusAndSwitch = group('',
       row(cur.enabled ? 'On' : 'Turned off', cur.enabled ? 'Shown in search, on Home, on song and album pages and in the play order.' : 'Hidden from search, Home, song and album pages and the play order. Its sign-in and settings are kept.', srcSwitch(cur, ' on'))
       + (stInfo ? row('Status', esc(stInfo.long), `<span class="pill ${stInfo.cls === 'ok' ? 'ok' : stInfo.cls === 'bad' ? 'bad' : ''}">${esc(stInfo.label)}</span>`) : '')
-      + (cur.features ? row('What it does', (cur.features.length ? cur.features.map((f) => FEATURE_WORDS[f] || esc(f)).join(' · ') : 'Nothing yet') + (cur.stage === 'unofficial' ? '. Unofficial: it can stop working at any time.' : cur.stage === 'beta' ? '. New here; tell us what breaks.' : '.'), cur.stage && cur.stage !== 'stable' ? `<span class="pill ${cur.stage === 'unofficial' ? 'warn' : ''}">${esc(cur.stage === 'unofficial' ? 'Unofficial' : 'Beta')}</span>` : '') : ''));
+      + (cur.features ? row('What it does', (cur.features.length ? cur.features.map((f) => (phone && f === 'play' ? 'Plays on this phone' : phone && f === 'downloads' ? 'Downloads to this phone' : FEATURE_WORDS[f]) || esc(f)).join(' · ') : 'Nothing yet') + (cur.stage === 'unofficial' ? '. Unofficial: it can stop working at any time.' : cur.stage === 'beta' ? '. New here; tell us what breaks.' : '.'), cur.stage && cur.stage !== 'stable' ? `<span class="pill ${cur.stage === 'unofficial' ? 'warn' : ''}">${esc(cur.stage === 'unofficial' ? 'Unofficial' : 'Beta')}</span>` : '') : ''));
     if (state.signinFailed && state.signinFailed.svc === cur.id && /^signed in\b/.test(String(cur.status || ''))) state.signinFailed = null;
     const failed = state.signinFailed && state.signinFailed.svc === cur.id ? `<p class="notice warn src-failed">Last sign-in failed: ${esc(state.signinFailed.why)}</p>` : '';
     const place = bodyEl.firstElementChild ? keepPlace() : null; // (drawn again: what was there stood until now)
@@ -377,7 +377,7 @@
       + (cur.id === 'qobuz' ? '<div id="signin-qobuz"></div>' : '')
       + (!phone && cur.id === 'spotify' ? '<div id="signin-spotify"></div>' : '')
       + (!phone && cur.id === 'youtube' ? '<div id="signin-youtube"></div>' : '')
-      + (!phone && cur.enabled && (!cur.features || cur.features.includes('search')) && cur.status !== 'needs_config' && cur.status !== 'browser' && !/^not configured/.test(cur.status) && (cur.id !== 'qobuz' || cur.status === 'signed in') && (cur.id !== 'soundcloud' || /^(ready|signed in)/.test(cur.status)) && (cur.id !== 'bandcamp' || /^(ready|signed in)/.test(cur.status)) ? group('Use', row(`Search ${esc(cur.name)}`, `Opens the one search, scoped to ${esc(cur.name)}.`, `<button class="btn" id="ssearchall">${icon('search')} Search ${esc(cur.name)}</button>`)) : '')
+      + (cur.enabled && (!cur.features || cur.features.includes('search')) && cur.status !== 'needs_config' && cur.status !== 'browser' && !/^not configured/.test(cur.status) && (cur.id !== 'qobuz' || cur.status === 'signed in') && (cur.id !== 'soundcloud' || /^(ready|signed in)/.test(cur.status)) && (cur.id !== 'bandcamp' || /^(ready|signed in)/.test(cur.status)) ? group('Use', row(`Search ${esc(cur.name)}`, `Opens the one search, scoped to ${esc(cur.name)}.`, `<button class="btn" id="ssearchall">${icon('search')} Search ${esc(cur.name)}</button>`)) : '')
       + (!phone && cur.id === 'youtube' ? '<div id="ytzones"></div>' : '')
       + (!phone && cur.id === 'bandcamp' ? '<div id="bcmode"></div>' : '')
       + (!phone && cur.id === 'spotify' ? '<div id="spotplay" hidden><h3 class="set-h sg-play-h">Other ways to play</h3><div id="splibrespot"></div><div id="spotsoloist"></div></div>' : '')
@@ -391,7 +391,7 @@
     if ($('#signin-youtube', bodyEl)) api('GET', '/sources/youtube/unofficial').catch(() => ({})).then((u) => { const el = $('#signin-youtube', bodyEl); if (el && el.isConnected) signinChooser(youtubeSigninCfg(el, !!(u && u.enabled && (u.ytdlp || u.can_download)))); });
     $$('[data-src-on]', bodyEl).forEach((sw) => sw.onchange = async () => {
       const id = sw.dataset.srcOn; const want = sw.checked;
-      try { await api('PUT', `/sources/${encodeURIComponent(id)}/enabled`, { enabled: want }); const sx = (state.sources || []).find((x) => x.id === id); if (sx) sx.enabled = want; applySourcesOff(); homeCache.clear(); toast(`${srcName(id)} ${want ? 'is on' : 'is off: hidden everywhere until you switch it on'}`); render(); } catch (e) { sw.checked = !want; toast(e.message, 'error'); }
+      try { await api('PUT', `/sources/${encodeURIComponent(id)}/enabled`, { enabled: want }); const sx = (state.sources || []).find((x) => x.id === id); if (sx) sx.enabled = want; state.svcRankGen = (state.svcRankGen || 0) + 1; state.svcRank = null; applySourcesOff(); homeCache.clear(); toast(`${srcName(id)} ${want ? 'is on' : 'is off: hidden everywhere until you switch it on'}`); render(); } catch (e) { sw.checked = !want; toast(e.message, 'error'); }
     });
     const sf = $('#subform', bodyEl); if (sf) sf.onsubmit = async (e) => { e.preventDefault(); const f = new FormData(sf); const b = $('#subconnect', bodyEl); b.disabled = true; try { const v = await api('PUT', '/sources/subsonic/server', { url: f.get('url'), user: f.get('user'), password: f.get('password') }); state.sources = null; toast(`Connected to ${v.name || 'your server'}`); render(); } catch (er) { toast(er.message, 'error'); b.disabled = false; } };
     const jff = $('#jfform', bodyEl); if (jff) jff.onsubmit = async (e) => { e.preventDefault(); const f = new FormData(jff); const b = $('#jfin', bodyEl); b.disabled = true; try { const v = await api('PUT', '/sources/jellyfin/server', { url: f.get('url'), user: f.get('user'), password: f.get('password') || '' }); state.sources = null; toast(`Signed in to ${v.server_name || 'Jellyfin'}`); render(); } catch (er) { toast(er.message, 'error'); b.disabled = false; } };
@@ -778,14 +778,18 @@
     // (drawn again in place each service stays where it is, also one just switched off or signed in to: it
     // would go from under the finger to another part of the list. Opened anew, the list is in order again)
     const was = again() ? $$('details[data-svc]', host).map((d) => d.dataset.svc) : []; const at = (x) => { const i = was.indexOf(x.id); return i < 0 ? was.length : i; };
-    const ordered = (phoneOnly
-      ? srcs.filter((x) => x.enabled !== false)
-      : [...rankSvc(srcs.filter((x) => x.enabled), (x) => x.id, rk || undefined), ...srcs.filter((x) => !x.enabled)]).sort((x, y) => at(x) - at(y));
+    const ordered = [...rankSvc(srcs.filter((x) => x.enabled !== false), (x) => x.id, rk || undefined), ...srcs.filter((x) => x.enabled === false)].sort((x, y) => at(x) - at(y));
     if (!listFailed && askedSource && !ordered.some((x) => x.id === askedSource)) dropAsked();
     const svcRow = (x) => {
       const st = srcState(x);
       const sub = x.sign_in || x.description || '';
-      const badge = phoneOnly ? (srcHealthy(x) ? '<span class="pill ok">Signed in</span>' : '') : `<span class="pill ${x.enabled ? (st.cls === 'ok' ? 'ok' : st.cls === 'bad' ? 'bad' : '') : ''}">${esc(x.enabled ? st.label : 'Off')}</span>`;
+      const badge = phoneOnly
+        ? (x.enabled === false
+            ? '<span class="pill">Off</span>'
+            : srcHealthy(x)
+              ? `<span class="pill ok">${(x.id === 'tidal' || x.id === 'qobuz') ? 'Signed in' : 'Ready'}</span>`
+              : '')
+        : `<span class="pill ${x.enabled ? (st.cls === 'ok' ? 'ok' : st.cls === 'bad' ? 'bad' : '') : ''}">${esc(x.enabled ? st.label : 'Off')}</span>`;
       return `<details class="set-row svc-own ${x.enabled === false ? 'off' : ''}" data-svc="${esc(x.id)}" id="src-${esc(x.id)}" ${state.openSvc === x.id ? 'open' : ''}><summary class="set-label"><div class="toolbar">${mark(x)}<span class="set-name">${esc(x.name)}</span>${badge}</div>${sub ? `<span class="set-help">${esc(sub)}</span>` : ''}</summary><div class="svc-body"></div></details>`;
     };
     const NO_OWN_APP = new Set(['qobuz', 'tidal-full']);
