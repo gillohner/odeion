@@ -28,8 +28,10 @@
             const pub = p.visibility === 'public';
             const pill = `<span class="pill tile-pill${pub ? ' ok' : ''}">${pub ? 'Public' : 'Private'}</span>`;
             const play = `<span class="tile-play" data-plplay="${esc(p.id)}" role="button" tabindex="0" title="Play" aria-label="Play ${esc(p.name || 'this collection')}">${icon('play')}</span>`;
+            // (not on the homeserver yet: said as what it waits for, as the collection's page says it,
+            // "saved to your homeserver on the next sync"; "waiting" alone didn't say for what)
             const showWaiting = (mine || !!state.pubkyUser) && p.synced === false;
-            const sub = [plCount(p), showWaiting ? 'waiting' : '', p.description].filter(Boolean).join(' · ');
+            const sub = [plCount(p), showWaiting ? 'not synced yet' : '', p.description].filter(Boolean).join(' · ');
             const a11y = [p.name || 'Collection', pub ? 'Public' : 'Private', sub].filter(Boolean).join(', ');
             return `<div class="tile" data-pl="${esc(p.id)}" tabindex="0" role="button" aria-label="${esc(a11y)}">${tileArt(p.covers, p.name, pill, play)}<div class="t">${esc(p.name)}</div><div class="a">${esc(sub)}</div></div>`;
           };
