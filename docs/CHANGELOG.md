@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **Deleting a comment's last reply while replies are loading drops any stale unread note and no longer pops a false error if the read fails,** and in the *Tag* dialog, `#`-prefixed or accented suggested tags (such as `#Ambient` or `Électro`) stay marked busy while saving and across redraws. Tests: `tools/ui-comments-focus.js`, `tools/ui-tagging-one-tap.js`.
+
 ### 2026-12-28
 
 - **A result in *Search* that several sources have opens your library's page again, not Qobuz's.** Qobuz was missing from the order the sources are sorted in and came before all others. Test: `tools/ui-search-top-once.js`.

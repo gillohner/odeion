@@ -77,7 +77,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
           mine: suggestions.mine.filter((s) => !tags.some((t) => t.uri === fx.SONG && t.label === s.label)),
           following: suggestions.following.filter((s) => !tags.some((t) => t.uri === fx.SONG && t.label === s.label)),
           // (the file's genres in their own spelling: the page leaves one out whose tag is there)
-          genres: [...suggestions.genres.filter((s) => !tags.some((t) => t.uri === fx.SONG && t.label === s.label)), ...['Hypnotic', 'Late-Night'].map((label) => ({ label, origin: 'genre', count: 0, by: [] }))],
+          genres: [...suggestions.genres.filter((s) => !tags.some((t) => t.uri === fx.SONG && t.label === s.label)), ...['Hypnotic', 'Late-Night', '#Ambient', 'Électro', '#Deep-House'].map((label) => ({ label, origin: 'genre', count: 0, by: [] }))],
         }),
       }));
       await page.route('**/v1/tags/rename', (route) => {
@@ -254,6 +254,51 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await put3.release();
       await page.waitForSelector('.tagdialog [data-tdopen="hardcore"]');
       check(writeLog.filter((w) => w.op === 'put').length - putsBeforeForm === 1, `${at}: clicking suggestion while #tdform saves sends only one PUT (${writeLog.filter((w) => w.op === 'put').length - putsBeforeForm})`);
+
+      // Suggestions with leading `#` or non-ASCII uppercase still mark busy from both #tdform and one-tap click
+      for (const [typed, suggAttr] of [['ambient', '#Ambient'], ['électro', 'Électro']]) {
+        const putNorm = await holdTagPut(page);
+        await page.fill('#tdinput', typed);
+        await page.click('#tdadd');
+        await page.waitForFunction((s) => document.querySelector(`.tagdialog [data-tsugg="${CSS.escape(s)}"]`)?.getAttribute('aria-busy') === 'true', suggAttr, { timeout: 2000 }).catch(() => {});
+        const normBusy = await page.$eval(`.tagdialog [data-tsugg="${suggAttr}"]`, (el) => ({
+          ariaBusy: el.getAttribute('aria-busy'),
+          ariaDisabled: el.getAttribute('aria-disabled'),
+        }));
+        check(normBusy.ariaBusy === 'true' && normBusy.ariaDisabled === 'true', `${at}: submitting ${typed} marks suggestion ${suggAttr} busy (${JSON.stringify(normBusy)})`);
+        await putNorm.release();
+        await page.waitForSelector(`.tagdialog [data-tdopen="${typed}"]`);
+      }
+
+      // Wait for loadSugg() triggered by deleting #ambient while #Deep-House PUT is in flight -> paint() redraws #tdsugg
+      let suggSeen; let suggRel;
+      const waitSugg = new Promise((r) => { suggSeen = r; });
+      const holdSugg = new Promise((r) => { suggRel = r; });
+      const suggGate = async (route) => {
+        suggSeen();
+        await holdSugg;
+        await page.unroute('**/v1/tags/suggestions**', suggGate);
+        return route.fallback();
+      };
+      await page.route('**/v1/tags/suggestions**', suggGate);
+      await page.click('.tagdialog [data-tdrm="ambient"]');
+      await page.waitForFunction(() => !document.querySelector('.tagdialog [data-tdrm="ambient"]'), null, { timeout: 5000 });
+      await Promise.race([waitSugg, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /tags/suggestions not seen')), 15000))]);
+      const putTapNorm = await holdTagPut(page);
+      await page.click('.tagdialog [data-tsugg="#Deep-House"]');
+      await page.evaluate(() => { window.__suggBeforeRedraw = document.querySelector('.tagdialog [data-tsugg="#Deep-House"]'); });
+      suggRel();
+      await page.waitForFunction(() => {
+        const cur = document.querySelector('.tagdialog [data-tsugg="#Deep-House"]');
+        return !!cur && cur !== window.__suggBeforeRedraw;
+      }, null, { timeout: 5000 });
+      const tapNormBusy = await page.$eval('.tagdialog [data-tsugg="#Deep-House"]', (el) => ({
+        ariaBusy: el.getAttribute('aria-busy'),
+        ariaDisabled: el.getAttribute('aria-disabled'),
+      }));
+      check(tapNormBusy.ariaBusy === 'true' && tapNormBusy.ariaDisabled === 'true', `${at}: clicking #Deep-House suggestion keeps it busy across redraw (${JSON.stringify(tapNormBusy)})`);
+      await putTapNorm.release();
+      await page.waitForSelector('.tagdialog [data-tdopen="deep-house"]');
 
       await page.click('#tdclose');
 

@@ -45,11 +45,13 @@
       done();
     });
   };
+  const tagSuggsOf = (root, clean) => $$('[data-tsugg]', root).filter((b) => cleanTag(b.dataset.tsugg) === clean);
   const reapplyBusyJobs = (root, jobs, match = null) => {
     if (!root) return;
     for (const job of jobs.values()) {
       if (!job.sel || !job.p || (match && !match(job))) continue;
-      $$(job.sel, root).forEach((el) => { if (!BUSY.has(el)) busy(el, () => job.p, job.ev); });
+      const els = typeof job.sel === 'function' ? job.sel(root) : $$(job.sel, root);
+      els.forEach((el) => { if (!BUSY.has(el)) busy(el, () => job.p, job.ev); });
     }
   };
 
@@ -304,7 +306,9 @@
     const applyLabel = (raw, from, ev) => {
       const clean = cleanTag(raw);
       const key = clean ? `tsugg:${clean}` : (from ? `tsugg:${raw}` : null);
-      const sel = clean ? `[data-tsugg="${CSS.escape(clean)}" i]` : (from ? `[data-tsugg="${CSS.escape(raw)}"]` : null);
+      const sel = clean
+        ? (root) => tagSuggsOf(root, clean)
+        : (from ? `[data-tsugg="${CSS.escape(raw)}"]` : null);
       if (key && saving.has(key)) {
         say(`#${clean || raw} is being saved`);
         return from ? saving.get(key).p : false;

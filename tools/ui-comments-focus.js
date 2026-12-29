@@ -1492,6 +1492,194 @@ const post = (k, id) => `pubky://${k}/pub/social/v1/posts/${id}`;
       }
     }
 
+    // 10b. Deleting the last listed reply while a retry GET /comments?post= is in flight and fails suppresses error toast and leaves no .comment-replies box
+    {
+      const { page, context, state } = await fx.create(browser, 1280, {
+        mobile: false,
+        fixtures: { '/tags': { body: { uri: fx.SONG, tags: [] } } },
+      });
+      try {
+        const REPLY_ID = post(ME, '0034R_FAIL_LAST');
+        const ANN_POST = post(THEM, '0034C_FAIL_LAST');
+        let parentCount = 1;
+        let holdReply = null;
+        let seenReply = null;
+        const replyInFlight = new Promise((r) => { seenReply = r; });
+        let failNextReply = false;
+        let repliesData = [{ post: REPLY_ID, id: '0034R_FAIL_LAST', author: ME, name: 'Me', content: 'Only reply', at: Date.now() - 10000, replies: 0, mine: true, parent: ANN_POST }];
+        await page.route('**/v1/comments*', async (r) => {
+          const req = r.request(); const u = new URL(req.url());
+          if (req.method() === 'GET' && u.searchParams.get('post')) {
+            if (failNextReply) {
+              await new Promise((res) => { holdReply = res; if (seenReply) { seenReply(); seenReply = null; } });
+              return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'homeserver down' }) });
+            }
+            return r.fulfill({ json: { parent: ANN_POST, indexed: false, comments: repliesData } });
+          }
+          if (req.method() === 'GET') {
+            return r.fulfill({ json: { parent: fx.SONG, indexed: true, comments: [{ post: ANN_POST, id: '0034C_FAIL_LAST', author: THEM, name: 'Ann', content: 'Parent comment', at: Date.now() - 20000, replies: parentCount, mine: false, parent: fx.SONG }] } });
+          }
+          if (req.method() === 'DELETE') {
+            parentCount = 0;
+            repliesData = [];
+            return r.fulfill({ json: { ok: true } });
+          }
+          return r.fallback();
+        });
+        await fx.go(page, '/song/lib-1');
+        const annRow = page.locator(`#icomments li.comment[data-cpost="${ANN_POST}"]`);
+        await annRow.locator('[data-creplies]').click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Only reply' }).waitFor();
+        await annRow.locator('[data-creplies]').click(); // collapse stale replies box
+        failNextReply = true;
+        await annRow.locator('[data-creplies]').click(); // reopen stale replies -> starts retry GET /comments?post=
+        await Promise.race([replyInFlight, new Promise((_, rej) => setTimeout(() => rej(new Error('10b retry reply read not seen')), 15000))]);
+        await until(page, () => !!document.querySelector('#icomments .comment-sub[data-rloading]'), '10b retry reply read in flight');
+        await annRow.locator('.comment-replies li.comment [data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await page.locator('.toast', { hasText: 'Comment deleted' }).waitFor();
+        await until(page, () => !document.querySelector('#icomments [data-creplies]') && document.querySelectorAll('#icomments .comment-replies li.comment').length === 0, '10b last reply deleted while retry in flight');
+        holdReply(); holdReply = null;
+        await until(page, () => !document.querySelector('#icomments .comment-sub[data-rloading]'), '10b failed retry settled');
+        await sleep(150);
+        const boxCount = await annRow.locator('.comment-replies').count();
+        const unreadCount = await annRow.locator('[data-runread]').count();
+        const errToast = await page.evaluate(() => document.querySelector('.toast.error')?.textContent?.trim() || '');
+        check(boxCount === 0 && unreadCount === 0, `1280: failed reply retry after deleting only stale reply leaves no .comment-replies box or unread note (boxes=${boxCount}, unread=${unreadCount})`);
+        check(errToast === '', `1280: failed reply retry after deleting only reply shows no error toast (${JSON.stringify(errToast)})`);
+        check(state.errors.length === 0, `1280 failed-deleted-only-reply race: no page errors (${state.errors.join('; ')})`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 10d. Deleting the last listed reply on a stale [data-runread] thread while another unlisted reply remains suppresses error toast when an in-flight retry fails
+    {
+      const { page, context, state } = await fx.create(browser, 1280, {
+        mobile: false,
+        fixtures: { '/tags': { body: { uri: fx.SONG, tags: [] } } },
+      });
+      try {
+        const REPLY_ID = post(ME, '0034R_STALE_KEEP');
+        const ANN_POST = post(THEM, '0034C_STALE_KEEP');
+        let parentCount = 2;
+        let holdReply = null;
+        let seenReply = null;
+        const replyInFlight = new Promise((r) => { seenReply = r; });
+        let failNextReply = false;
+        const listedReply = { post: REPLY_ID, id: '0034R_STALE_KEEP', author: ME, name: 'Me', content: 'Only stale listed reply', at: Date.now() - 10000, replies: 0, mine: true, parent: ANN_POST };
+        await page.route('**/v1/comments*', async (r) => {
+          const req = r.request(); const u = new URL(req.url());
+          if (req.method() === 'GET' && u.searchParams.get('post')) {
+            if (failNextReply) {
+              await new Promise((res) => { holdReply = res; if (seenReply) { seenReply(); seenReply = null; } });
+              return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'homeserver down' }) });
+            }
+            return r.fulfill({ json: { parent: ANN_POST, indexed: false, comments: [listedReply] } });
+          }
+          if (req.method() === 'GET') {
+            return r.fulfill({ json: { parent: fx.SONG, indexed: true, comments: [{ post: ANN_POST, id: '0034C_STALE_KEEP', author: THEM, name: 'Ann', content: 'Parent comment', at: Date.now() - 20000, replies: parentCount, mine: false, parent: fx.SONG }] } });
+          }
+          if (req.method() === 'DELETE') {
+            parentCount = 1;
+            return r.fulfill({ json: { deleted: 1 } });
+          }
+          return r.fallback();
+        });
+        await fx.go(page, '/song/lib-1');
+        const annRow = page.locator(`#icomments li.comment[data-cpost="${ANN_POST}"]`);
+        await annRow.locator('[data-creplies]').click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Only stale listed reply' }).waitFor();
+        await annRow.locator('[data-creplies]').click(); // collapse stale replies box
+        failNextReply = true;
+        await annRow.locator('[data-creplies]').click(); // reopen stale replies -> starts retry GET /comments?post=
+        await Promise.race([replyInFlight, new Promise((_, rej) => setTimeout(() => rej(new Error('10d retry reply read not seen')), 15000))]);
+        await until(page, () => !!document.querySelector('#icomments .comment-sub[data-rloading]'), '10d retry reply read in flight');
+        await annRow.locator('.comment-replies li.comment [data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await page.locator('.toast', { hasText: 'Comment deleted' }).waitFor();
+        await until(page, () => document.querySelectorAll('#icomments .comment-replies li.comment').length === 0, '10d last listed reply deleted while retry in flight');
+        holdReply(); holdReply = null;
+        await until(page, () => !document.querySelector('#icomments .comment-sub[data-rloading]'), '10d failed retry settled');
+        await sleep(150);
+        const boxCount = await annRow.locator('.comment-replies').count();
+        const expanded = await annRow.locator('[data-creplies]').getAttribute('aria-expanded');
+        const errToast = await page.evaluate(() => document.querySelector('.toast.error')?.textContent?.trim() || '');
+        check(boxCount === 0 && expanded === 'false', `1280: failed retry on stale thread after deleting last listed reply detaches .comment-replies and resets aria-expanded (boxes=${boxCount}, expanded=${expanded})`);
+        check(errToast === '', `1280: failed retry on stale thread after deleting last listed reply shows no error toast (${JSON.stringify(errToast)})`);
+        check(state.errors.length === 0, `1280 stale-deleted-last-listed race: no page errors (${state.errors.join('; ')})`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 10c. Deleting the last listed reply (with another still counted on the server) detaches .comment-replies; a failing in-flight reply read keeps 0 boxes and no error toast
+    {
+      const { page, context, state } = await fx.create(browser, 1280, {
+        mobile: false,
+        fixtures: { '/tags': { body: { uri: fx.SONG, tags: [] } } },
+      });
+      try {
+        const REPLY_ID = post(ME, '0034R_EXISTING_LISTED');
+        const REPLY_POSTED = post(ME, '0034R_FAIL_LISTED');
+        const ANN_POST = post(THEM, '0034C_FAIL_LISTED');
+        let parentCount = 2;
+        let holdReply = null;
+        let seenReply = null;
+        const replyInFlight = new Promise((r) => { seenReply = r; });
+        let delayNextReply = false;
+        const existingReply = { post: REPLY_ID, id: '0034R_EXISTING_LISTED', author: ME, name: 'Me', content: 'Listed reply', at: Date.now() - 10000, replies: 0, mine: true, parent: ANN_POST };
+        await page.route('**/v1/comments*', async (r) => {
+          const req = r.request(); const u = new URL(req.url());
+          if (req.method() === 'GET' && u.searchParams.get('post')) {
+            if (delayNextReply) {
+              await new Promise((res) => { holdReply = res; if (seenReply) { seenReply(); seenReply = null; } });
+              return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'homeserver down' }) });
+            }
+            return r.fulfill({ json: { parent: ANN_POST, indexed: true, comments: [existingReply] } });
+          }
+          if (req.method() === 'GET') {
+            return r.fulfill({ json: { parent: fx.SONG, indexed: true, comments: [{ post: ANN_POST, id: '0034C_FAIL_LISTED', author: THEM, name: 'Ann', content: 'Parent comment', at: Date.now() - 20000, replies: parentCount, mine: false, parent: fx.SONG }] } });
+          }
+          if (req.method() === 'POST') {
+            parentCount = 3;
+            const b = req.postDataJSON();
+            return r.fulfill({ json: { post: REPLY_POSTED, id: '0034R_FAIL_LISTED', author: ME, name: 'Me', content: b.content, at: Date.now(), replies: 0, mine: true, parent: b.reply_to } });
+          }
+          if (req.method() === 'DELETE') {
+            parentCount = 2;
+            return r.fulfill({ json: { deleted: 1 } });
+          }
+          return r.fallback();
+        });
+        await fx.go(page, '/song/lib-1');
+        const annRow = page.locator(`#icomments li.comment[data-cpost="${ANN_POST}"]`);
+        await annRow.locator('[data-creplies]').click();
+        await annRow.locator('.comment-replies li.comment', { hasText: 'Listed reply' }).waitFor();
+        delayNextReply = true;
+        await annRow.locator(':scope > .toolbar [data-creply]').click();
+        await annRow.locator(':scope > .comment-sub textarea').fill('Second reply');
+        await annRow.locator(':scope > .comment-sub > form.comment-form button').click();
+        await page.locator('.toast', { hasText: 'Reply posted' }).waitFor();
+        await Promise.race([replyInFlight, new Promise((_, rej) => setTimeout(() => rej(new Error('10c post-reply read not seen')), 15000))]);
+        await until(page, () => !!document.querySelector('#icomments .comment-sub[data-rloading]'), '10c post-reply read in flight');
+        await annRow.locator('.comment-replies li.comment [data-cdel]').click();
+        await page.locator('dialog[open] .choice', { hasText: 'Delete' }).click();
+        await page.locator('.toast', { hasText: 'Comment deleted' }).waitFor();
+        await until(page, () => document.querySelectorAll('#icomments .comment-replies').length === 0, '10c last listed reply deleted while post-reply read in flight');
+        holdReply(); holdReply = null;
+        await until(page, () => !document.querySelector('#icomments .comment-sub[data-rloading]'), '10c failed reply read settled');
+        await sleep(150);
+        const boxCount = await annRow.locator('.comment-replies').count();
+        const errToast = await page.evaluate(() => document.querySelector('.toast.error')?.textContent?.trim() || '');
+        check(boxCount === 0, `1280: failed reply read after deleting last listed reply detaches .comment-replies (boxes=${boxCount})`);
+        check(errToast === '', `1280: failed reply read after deleting last listed reply shows no error toast (${JSON.stringify(errToast)})`);
+        check(state.errors.length === 0, `1280 failed-deleted-last-listed race: no page errors (${state.errors.join('; ')})`);
+      } finally {
+        await context.close();
+      }
+    }
+
     // 11. Posting a reply to an already-loaded thread and collapsing it before GET /comments?post= settles still updates the hidden box for reopen
     {
       const { page, context, state } = await fx.create(browser, 1280, {

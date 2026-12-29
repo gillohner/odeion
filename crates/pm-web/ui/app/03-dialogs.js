@@ -584,6 +584,7 @@
       if (!li || !li.isConnected) return;
       const rkey = `${uri}|${post}`;
       let sub = $(':scope > .comment-sub', li); let list = () => $(':scope > .comment-replies', sub);
+      const replyMissing = (box, owner, res) => !openReplies.has(rkey) && (!box || (!res && !repliesNow(owner)));
       const had = list(); const again = posted || !had || (had.hidden && sub.stale);
       if (had) { had.hidden = posted ? false : !had.hidden; shownReplies(li); }
       if (posted || !had || !had.hidden) openReplies.add(rkey); else openReplies.delete(rkey);
@@ -601,13 +602,14 @@
         const cs = await settledSec();
         if (gen !== navGen || replyReadLast.get(rkey) !== readId) return;
         const at = cs && rowOf(post, cs); const atSub = at && $(':scope > .comment-sub', at);
-        if (!atSub || atSub.reads || (t && !openReplies.has(rkey))) {
+        const atList = atSub && $(':scope > .comment-replies', atSub);
+        if (!atSub || atSub.reads || replyMissing(atList, at, t)) {
           if (!t && (!atSub || !atSub.reads) && !had && !replyCache.has(rkey)) openReplies.delete(rkey);
           return;
         }
         li = at; sub = atSub; list = () => $(':scope > .comment-replies', sub);
       }
-      if (t && !openReplies.has(rkey) && !list()) return;
+      if (replyMissing(list(), li, t)) return;
       sub.stale = !t || t.indexed === false;
       if (!t) { const kept = replyCache.get(rkey); if (kept) kept.again = true; else if (!list()) openReplies.delete(rkey); shownReplies(li); toast(why.message, 'error'); return; }
       const raw = t.comments || [];
@@ -780,10 +782,13 @@
           // (the last one listed: the words of an empty list, unless more is there that isn't listed or couldn't be read)
           if (!$(':scope > li.comment', ul)) {
             if ((over && repliesNow(over)) || $(':scope > [data-cunread], :scope > [data-runread]', ul.parentElement)) {
-              // Removing the whole .comment-replies box (not just ul) ensures clicking "N replies" re-reads remaining replies
-              if (over && !$(':scope > [data-runread]', ul.parentElement)) {
+              // Removing the whole .comment-replies box (not just ul) ensures clicking "N replies" re-reads remaining replies,
+              // and keeps openReplies and [data-runread] in sync once every listed reply under a comment is deleted.
+              if (over) {
+                const pk = `${uri}|${over.dataset.cpost}`; const ce = replyCache.get(pk);
+                if (!repliesNow(over) && ce) { ce.items = []; ce.n = 0; ce.stale = false; }
                 ul.parentElement.remove();
-                openReplies.delete(`${uri}|${over.dataset.cpost}`);
+                openReplies.delete(pk);
                 shownReplies(over);
               } else ul.remove();
             } else {
