@@ -351,6 +351,18 @@ function checkRowGaps(res, label) {
       const phoneHomeNewSub = await page.locator('#h-svc-new [data-tile]', { hasText: 'Brand New TIDAL LP' }).locator('.a').innerText();
       check(phoneHomeNewSub === 'Saved Band · 2026', `phone Home #h-svc-new tile shows artist · year (${JSON.stringify(phoneHomeNewSub)})`);
       check(state.hits.filter((h) => h.v.startsWith('/discover/explore')).length === 0, 'phone Home sends zero /discover/explore requests');
+      // Layout > Phone (fine pointer) Home footer Discover button stays >= 44 px
+      {
+        const lpFixtures = { ...buildNodeFixtures({ role: 'owner' }), '/info': { body: { name: 'Fixture node', library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } } } };
+        const lp = await fx.create(browser, 412, { mobile: false, touch: false, tracks: [fx.track], albums: [fx.track.album], fixtures: lpFixtures });
+        await stubArt(lp.context);
+        await lp.context.addInitScript(() => { localStorage.setItem('pm.layout', 'phone'); });
+        await fx.go(lp.page, '/');
+        await lp.page.waitForSelector('#h-discover-link', { timeout: 6000 });
+        const dBox = await lp.page.evaluate(() => { const r = document.getElementById('h-discover-link').getBoundingClientRect(); return { h: Math.round(r.height * 10) / 10, over: document.documentElement.scrollWidth - innerWidth }; });
+        check(dBox.h >= 43.5 && dBox.over <= 0, `412px Layout > Phone #h-discover-link target height >= 44 px (${JSON.stringify(dBox)})`);
+        await lp.context.close();
+      }
 
       // Clicking an albumless local track in phone #h-added opens /item/song/... (never /item/track/... or /item/album/...)
       await page.locator('#h-added [data-tile]', { hasText: 'Phone Local Track' }).click();
