@@ -2,7 +2,7 @@
 //! to `/priv/pubky.music/prefs.json` (`smart_collections`), sharing rule types, normalization,
 //! limits, and sorting rules with `pm-api` via `pm_pubky::smart_rules`.
 
-use super::{data, err, item, qobuz, tidal, Phone};
+use super::{data, err, item, qobuz, tidal, ActiveSources, Phone};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -10,8 +10,8 @@ use axum::Json;
 use futures_util::StreamExt;
 use pm_pubky::collections_util::checked_name;
 use pm_pubky::smart_rules::{
-    entry_keeps, format_group_reason, norm_tag, norm_url, normalize_rules, reach_matches_tags, service_label,
-    Check, RuleTarget, Rules, GROUP_TRACK_CAP,
+    entry_keeps, format_group_reason, norm_tag, norm_url, normalize_rules, reach_matches_tags, Check,
+    RuleTarget, Rules, GROUP_TRACK_CAP,
 };
 use pm_pubky::SearchQuery;
 use serde::Deserialize;
@@ -577,7 +577,7 @@ async fn cached_phone_group_tracks(
 
     let call_timeout = std::time::Duration::from_secs(3);
     let until = deadline.min(tokio::time::Instant::now() + call_timeout);
-    let site = service_label(svc);
+    let site = item::label(svc).to_string();
     let fetched: Option<Vec<PhoneGroupTrack>> = match (svc, kind) {
         ("tidal", "album") => {
             let sess = tidal_sess.as_ref()?;
@@ -760,8 +760,7 @@ async fn expand_phone_groups(
     by_url: &HashMap<String, &super::songs::Song>,
     net_cards: &[pm_pubky::pinakes::Card],
     net_taggers: &HashMap<String, Vec<pm_pubky::discovery::Tagger>>,
-    tidal_on: bool,
-    qobuz_on: bool,
+    active: ActiveSources,
     by_key: &mut HashMap<String, Cand>,
 ) {
     struct Group {
@@ -1043,7 +1042,7 @@ async fn expand_phone_groups(
         let mut links: Vec<(&'static str, String)> = Vec::new();
         for u in std::iter::once(g.uri.as_str()).chain(g.also_on.iter().map(String::as_str)) {
             if let Some((svc, k, sid)) = item::service_item_of_url(u) {
-                let svc_ok = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
+                let svc_ok = active.has(svc);
                 if k == g.kind && svc_ok && !links.iter().any(|(s, id)| *s == svc && *id == sid) {
                     links.push((svc, sid));
                 }
@@ -1103,6 +1102,23 @@ async fn expand_phone_groups(
     }
 }
 
+struct TrackAccess {
+    stream_uri: Option<String>,
+    plays_from: Option<Value>,
+    reason: Option<String>,
+    lookup: Option<(&'static str, String)>,
+}
+
+fn track_access(p: &Phone, active: ActiveSources, svc: &'static str, sid: String) -> TrackAccess {
+    let on = active.has(svc);
+    TrackAccess {
+        stream_uri: on.then(|| item::playable_uri(svc, "track", &sid)).flatten(),
+        plays_from: on.then(|| json!({ "service": svc, "label": item::label(svc) })),
+        reason: (!on).then(|| item::unplayable_reason(p, svc)),
+        lookup: on.then_some((svc, sid)),
+    }
+}
+
 async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
     if !pm_pubky::smart_rules::is_known_reach(&rules.reach) {
         return json!({
@@ -1124,8 +1140,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             "network_note": "Similar songs and people need an Odeion node.",
         });
     }
-    let tidal_on = tidal::streams(p);
-    let qobuz_on = qobuz::streams(p);
+    let active = p.active_sources();
     let local_songs = p.songs.list();
     let by_url: HashMap<String, &super::songs::Song> = local_songs
         .iter()
@@ -1163,13 +1178,13 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 } else {
                     match item::service_item_of_url(&m.primary_uri) {
                         Some((svc, "track", sid)) => {
-                            let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
+                            let acc = track_access(p, active, svc, sid);
                             (
-                                on.then(|| format!("{svc}:track:{sid}")),
-                                on.then(|| json!({ "service": svc, "label": service_label(svc) })),
-                                (!on).then(|| format!("Connect {} in Sources to play", service_label(svc))),
-                                vec![service_label(svc)],
-                                on.then_some((svc, sid)),
+                                acc.stream_uri,
+                                acc.plays_from,
+                                acc.reason,
+                                vec![item::label(svc).to_string()],
+                                acc.lookup,
                             )
                         }
                         _ => (
@@ -1303,7 +1318,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 if kind != "track" {
                     continue;
                 }
-                let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
+                let acc = track_access(p, active, svc, sid);
                 let suggested_tags = suggested_for_uri();
                 let direct_tag_match = is_direct_user_song(&tags);
                 by_key.insert(
@@ -1316,10 +1331,10 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         image: None,
                         duration_ms: None,
                         song: None,
-                        stream_uri: on.then(|| format!("{svc}:track:{sid}")),
-                        plays_from: on.then(|| json!({ "service": svc, "label": service_label(svc) })),
-                        reason: (!on).then(|| format!("Connect {} in Sources to play", service_label(svc))),
-                        sites: vec![service_label(svc)],
+                        stream_uri: acc.stream_uri,
+                        plays_from: acc.plays_from,
+                        reason: acc.reason,
+                        sites: vec![item::label(svc).to_string()],
                         tags,
                         suggested_tags,
                         network_tags: HashSet::new(),
@@ -1328,7 +1343,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         why: None,
                         direct_tag_match,
                         tagged_by: Vec::new(),
-                        service_lookup: on.then_some((svc, sid)),
+                        service_lookup: acc.lookup,
                     },
                 );
             } else if let Ok(mu) = pm_model::MusicUri::parse(&orig_uri) {
@@ -1586,9 +1601,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                 .chain(card.also_on.iter().map(|a| a.uri.as_str()))
                                 .find_map(|u| {
                                     let (svc, kind, sid) = item::service_item_of_url(u)?;
-                                    (kind == "track"
-                                        && ((svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on)))
-                                        .then_some((svc, sid))
+                                    (kind == "track" && active.has(svc)).then_some((svc, sid))
                                 });
                             let local_s = by_url.get(&k).copied().cloned();
                             let (plays_from, stream_uri, reason) = if local_s.is_some() {
@@ -1599,8 +1612,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                 )
                             } else if let Some((svc, ref sid)) = svc_hit {
                                 (
-                                    Some(json!({ "service": svc, "label": service_label(svc) })),
-                                    Some(format!("{svc}:track:{sid}")),
+                                    Some(json!({ "service": svc, "label": item::label(svc) })),
+                                    item::playable_uri(svc, "track", sid),
                                     None,
                                 )
                             } else {
@@ -1611,7 +1624,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                 sites.push("This phone".into());
                             }
                             if let Some((svc, _)) = &svc_hit {
-                                sites.push(service_label(svc));
+                                sites.push(item::label(svc).to_string());
                             }
                             let ut = user_tags.get(&k).map(|(_, set)| set.clone()).unwrap_or_default();
                             let net_tags: HashSet<String> = if rules.tags_match == "all" {
@@ -1683,8 +1696,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             &by_url,
             &net_group_cards,
             &net_group_taggers,
-            tidal_on,
-            qobuz_on,
+            active,
             &mut by_key,
         )
         .await;
@@ -1775,7 +1787,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     },
                 );
             } else if let Some((svc, "track", sid)) = item::service_item_of_url(u) {
-                let on = (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on);
+                let acc = track_access(p, active, svc, sid);
                 by_key.insert(
                     nu,
                     Cand {
@@ -1786,10 +1798,10 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         image: None,
                         duration_ms: None,
                         song: None,
-                        stream_uri: on.then(|| format!("{svc}:track:{sid}")),
-                        plays_from: on.then(|| json!({ "service": svc, "label": service_label(svc) })),
-                        reason: (!on).then(|| format!("Connect {} in Sources to play", service_label(svc))),
-                        sites: vec![service_label(svc)],
+                        stream_uri: acc.stream_uri,
+                        plays_from: acc.plays_from,
+                        reason: acc.reason,
+                        sites: vec![item::label(svc).to_string()],
                         tags: HashSet::new(),
                         suggested_tags: Vec::new(),
                         network_tags: HashSet::new(),
@@ -1798,7 +1810,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         why: Some("Pinned to this collection".into()),
                         direct_tag_match: true,
                         tagged_by: Vec::new(),
-                        service_lookup: on.then_some((svc, sid)),
+                        service_lookup: acc.lookup,
                     },
                 );
             } else if u.starts_with("http") {
@@ -1818,13 +1830,12 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         artist = card.artist_hint();
                         image = card.image.clone();
                         if let Some((svc, "track", sid)) = card.also_on.iter().find_map(|a| {
-                            item::service_item_of_url(&a.uri).filter(|(s, k, _)| {
-                                *k == "track" && ((*s == "tidal" && tidal_on) || (*s == "qobuz" && qobuz_on))
-                            })
+                            item::service_item_of_url(&a.uri)
+                                .filter(|(s, k, _)| *k == "track" && active.has(s))
                         }) {
-                            stream_uri = Some(format!("{svc}:track:{sid}"));
-                            plays_from = Some(json!({ "service": svc, "label": service_label(svc) }));
-                            sites.push(service_label(svc));
+                            stream_uri = item::playable_uri(svc, "track", &sid);
+                            plays_from = Some(json!({ "service": svc, "label": item::label(svc) }));
+                            sites.push(item::label(svc).to_string());
                             service_lookup = Some((svc, sid));
                         }
                     }

@@ -1008,7 +1008,7 @@
         const r = await api('PUT', '/favourites', body); const k = ((r && r.uri) || '').split(':')[0];
         if (isOffline()) note = ' (sent to your node when it is back)';
         else if (r && r.pending) note = ' (on this node until your homeserver answers)';
-        else if (k === 'track') note = ' (kept on this node until you pick which song it is: the ? on its row)';
+        else if (k === 'track') note = ' (kept on this node until you pick which song it is: ⋯ › Which song is this?…)';
         else if (k === 'album' || k === 'artist') note = ` (kept on this node until MusicBrainz knows this ${k})`;
       } else {
         const r = await api('DELETE', '/favourites?' + new URLSearchParams(Object.entries(ref).map(([k, v]) => [k, String(v)])).toString());

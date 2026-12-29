@@ -26,6 +26,9 @@ fn main() {
             client_mask::pair(std::env::var(id).ok(), std::env::var(secret).ok()),
         ));
     }
+    for v in ["ODEION_PROJECT_JAMENDO_CLIENT_ID", "PM_PROJECT_JAMENDO_CLIENT_ID"] {
+        println!("cargo:rerun-if-env-changed={v}");
+    }
     println!("cargo:rerun-if-changed=src/client_mask.rs");
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     std::fs::write(out.join("tidal_clients.rs"), client_mask::generate(&clients))

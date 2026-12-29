@@ -197,22 +197,52 @@
     if (svc === 'spotify' ? !/^[A-Za-z0-9]{22}$/.test(id) : svc === 'qobuz' && kind === 'album' ? !/^[A-Za-z0-9]{1,40}$/.test(id) || (store && !/[0-9]/.test(id)) : !/^[0-9]{1,20}$/.test(id)) return null;
     return { svc, kind, id, ...(svc === 'qobuz' ? { url: `https://open.qobuz.com/${kind}/${id}` } : {}) };
   };
-  // A phone without a node has pages of TIDAL's and Qobuz's items only: another service's link opens its site there
+  // Free services whose pages also open directly in phone mode (`archive`, `audius`, `jamendo`) without changing `svcLink`
+  const phoneFreeLink = (uri) => {
+    let u; try { u = new URL(uri); } catch { return null; }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    const h = u.hostname.replace(/^www\./, '');
+    const p = u.pathname.split('/').filter(Boolean);
+    if (h === 'archive.org') {
+      if (p[0] === 'download' && p[1] && p[2] && /^[A-Za-z0-9._-]+$/.test(p[1])) return { svc: 'archive', kind: 'track', id: `${p[1]}/${p.slice(2).join('/')}` };
+      const i = p.indexOf('details');
+      return i >= 0 && p[i + 1] && /^[A-Za-z0-9._-]+$/.test(p[i + 1]) ? { svc: 'archive', kind: 'album', id: p[i + 1] } : null;
+    }
+    if (h === 'audius.co' && p.length === 2) {
+      const site = new Set(['trending', 'explore', 'search', 'feed', 'library', 'upload', 'settings', 'signup', 'signin']);
+      const prof = new Set(['tracks', 'reposts', 'playlists', 'albums', 'collectibles', 'followers', 'following']);
+      return /^[A-Za-z0-9._-]+$/.test(p[0]) && /^[A-Za-z0-9._-]+$/.test(p[1]) && !site.has(p[0]) && !prof.has(p[1])
+        ? { svc: 'audius', kind: 'track', id: `${p[0]}/${p[1]}` } : null;
+    }
+    if (h === 'jamendo.com') {
+      if (phoneMode() && !offers('discover') && Array.isArray(state.sources) && state.sources.length && !state.sources.some((x) => x.id === 'jamendo')) return null;
+      const i = p.findIndex((s) => s === 'track' || s === 'album');
+      return i >= 0 && p[i + 1] && /^[0-9]{1,20}$/.test(p[i + 1]) ? { svc: 'jamendo', kind: p[i], id: p[i + 1] } : null;
+    }
+    return null;
+  };
+  // A phone without a node has pages of TIDAL, Qobuz, Jamendo, Audius and Internet Archive items: other services open their site
   const noPageHere = (uri) => { const s = phoneMode() && !offers('discover') ? svcLink(uri) : null; return !!s && !['tidal', 'qobuz'].includes(s.svc); };
-  const discoverLinkKind = (uri) => { const mb = mbPage(uri); if (mb) return mb.kind; const s = svcLink(uri); return s ? s.kind : 'other'; };
+  const discoverLinkKind = (uri) => { const mb = mbPage(uri); if (mb) return mb.kind; const s = svcLink(uri) || phoneFreeLink(uri); return s ? s.kind : 'other'; };
   // On a phone without a node: Spotify/YouTube/Deezer links, external sites, and MusicBrainz albums/artists
   // (plus non-library recordings when the phone has no full library, unless checking a pasted link) open their site.
   const phoneWebOnly = (uri, { inLib = false, kind = null, keepTracks = false } = {}) => {
     if (!phoneMode() || offers('discover')) return false;
     if (noPageHere(uri)) return true;
-    if (inLib || svcLink(uri) || !webUrl(uri)) return false;
+    if (inLib || svcLink(uri) || phoneFreeLink(uri) || !webUrl(uri)) return false;
     const k = kind && kind !== 'other' ? kind : discoverLinkKind(uri);
     return (k !== 'track' && k !== 'song') || (!keepTracks && !offers('library'));
   };
   // The page kind of an item: one of kind other is what its link says (an album's link is never read as the song of that number)
   const linkSeg = (kind, uri) => itemSeg(!kind || kind === 'other' ? discoverLinkKind(uri) : kind);
+  const encodeArchivePath = (s) => [...new TextEncoder().encode(s)].map((b) => (
+    (b >= 0x41 && b <= 0x5a) || (b >= 0x61 && b <= 0x7a) || (b >= 0x30 && b <= 0x39)
+    || [0x2d, 0x5f, 0x2e, 0x7e, 0x2f, 0x28, 0x29, 0x2c].includes(b)
+      ? String.fromCharCode(b)
+      : '%' + b.toString(16).toUpperCase().padStart(2, '0')
+  )).join('');
   // The song page for a queue item: a library track, or a service track by its page.
-  const npPageId = (uri) => { if (!uri) return null; let m = uri.match(/^track:(\d+)$/); if (m) return 'lib-' + m[1]; m = uri.match(/^(tidal|qobuz|deezer|jamendo):track:([A-Za-z0-9]+)$/); if (m) return idOf({ tidal: `https://tidal.com/track/${m[2]}`, qobuz: `https://open.qobuz.com/track/${m[2]}`, deezer: `https://www.deezer.com/track/${m[2]}`, jamendo: `https://www.jamendo.com/track/${m[2]}` }[m[1]]); if (/^https?:\/\//.test(uri)) return idOf(uri); return null; };
+  const npPageId = (uri) => { if (!uri) return null; let m = uri.match(/^track:(\d+)$/); if (m) return 'lib-' + m[1]; m = uri.match(/^(tidal|qobuz|deezer|jamendo):track:([A-Za-z0-9]+)$/); if (m) return idOf({ tidal: `https://tidal.com/track/${m[2]}`, qobuz: `https://open.qobuz.com/track/${m[2]}`, deezer: `https://www.deezer.com/track/${m[2]}`, jamendo: `https://www.jamendo.com/track/${m[2]}` }[m[1]]); m = uri.match(/^audius:track:u-([A-Za-z0-9_-]+)$/); if (m) { try { const path = unb64u(m[1]); if (path) return idOf(`https://audius.co/${path}`); } catch { /* ignore */ } } m = uri.match(/^archive:track:([A-Za-z0-9_-]+)$/); if (m) { try { const raw = unb64u(m[1]); const sep = raw.indexOf('\0'); const itemId = sep >= 0 ? raw.slice(0, sep) : raw; const file = sep >= 0 ? raw.slice(sep + 1) : ''; if (itemId && file) return idOf(`https://archive.org/download/${itemId}/${encodeArchivePath(file)}`); if (itemId) return idOf(`https://archive.org/details/${itemId}`); } catch { /* ignore */ } } if (/^https?:\/\//.test(uri)) return idOf(uri); return null; };
   const uriOf = (seg, id) => { if (!id) return null; if (id.startsWith('mb-')) return `https://musicbrainz.org/${seg === 'artist' ? 'artist' : seg === 'album' ? 'release-group' : 'recording'}/${id.slice(3)}`; if (id.startsWith('isrc-')) return `https://musicbrainz.org/isrc/${id.slice(5)}`; if (id.startsWith('u-')) { try { return unb64u(id.slice(2)); } catch { return null; } } const yv = /^youtube-([A-Za-z0-9_-]{11})$/.exec(id); if (yv) return `https://www.youtube.com/watch?v=${yv[1]}`; const sm = /^(tidal|deezer|spotify)-([A-Za-z0-9]+)$/.exec(id); if (sm) return `${SVC_BASES[sm[1]]}/${seg === 'artist' ? 'artist' : seg === 'album' ? 'album' : 'track'}/${sm[2]}`; return null; };
   const pathFor = (v, arg) => {
     // (an item id is one segment of the address, as it is of the node's /v1/item/ ask: an id with a `/`
@@ -410,7 +440,8 @@
     markTabs();
     const hasOfflineNav = document.body.classList.contains('offline') || document.body.classList.contains('app-dl') || (document.body.classList.contains('phone') && !document.body.classList.contains('no-songs'));
     $$('.nav-item').forEach((b) => { const wanted = tab || v; const target = v === 'downloads' && !hasOfflineNav ? 'library' : wanted; const on = b.dataset.view === target || (b.dataset.view === 'settings' && v === 'settings'); b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
-    $('#scrim').hidden = true; closePop(); closeMenu();
+    const fromBack = how === 'pop';
+    $('#scrim').hidden = true; closePop(fromBack); closeMenu(fromBack); closeQPanel(fromBack); closeVolPop(fromBack); closeJobPop(fromBack);
     // (the page takes Now playing's history entry. What had the focus when it opened is on the page this
     // one replaces: the focus goes to the mini player, not to a row about to go, which left it nowhere)
     if (!overlay.hidden) { npReturn = null; toggleNowPlaying(false, true); }

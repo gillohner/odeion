@@ -119,6 +119,20 @@ pub enum PinakesError {
     Status { status: u16, body: String },
     #[error("decode: {0}")]
     Decode(String),
+    #[error("answer over {0} bytes")]
+    TooLarge(usize),
+}
+
+/// The largest JSON answer [`PinakesClient`] reads before stopping.
+pub const MAX_JSON_BYTES: usize = 16 * 1024 * 1024;
+
+impl From<crate::capped::ReadError> for PinakesError {
+    fn from(e: crate::capped::ReadError) -> Self {
+        match e {
+            crate::capped::ReadError::TooLarge { max } => Self::TooLarge(max),
+            crate::capped::ReadError::Read(err) => Self::Transport(err),
+        }
+    }
 }
 
 /// Geographic point, present on place and event cards only.
@@ -992,7 +1006,7 @@ impl PinakesClient {
 
     async fn json<T: serde::de::DeserializeOwned>(resp: reqwest::Response) -> Result<T, PinakesError> {
         let status = resp.status();
-        let body = resp.text().await?;
+        let body = crate::capped::text(resp, MAX_JSON_BYTES).await?;
         match status {
             s if s.is_success() => serde_json::from_str(&body).map_err(|e| {
                 PinakesError::Decode(format!("{e}: {}", body.chars().take(200).collect::<String>()))
@@ -1567,5 +1581,41 @@ mod tests {
             Some(Duration::ZERO)
         );
         assert_eq!(PinakesClient::parse_retry_after("not-a-date"), None);
+    }
+
+    #[tokio::test]
+    async fn oversized_json_answer_is_refused() {
+        use axum::body::Body;
+        use axum::routing::get;
+
+        let chunk = vec![b' '; 64 * 1024];
+        let count = MAX_JSON_BYTES / chunk.len() + 1;
+        let mut sized = b"{}".to_vec();
+        sized.resize(MAX_JSON_BYTES + 1, b' ');
+        let app = axum::Router::new()
+            .route("/sized/v1/info", get(move || async move { sized }))
+            .route(
+                "/streamed/v1/info",
+                get(move || {
+                    let chunk = chunk.clone();
+                    async move {
+                        let first = std::iter::once(Ok::<_, std::io::Error>(b"{}".to_vec()));
+                        let rest = (0..count).map(move |_| Ok::<_, std::io::Error>(chunk.clone()));
+                        Body::from_stream(futures_util::stream::iter(first.chain(rest)))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        for prefix in ["sized", "streamed"] {
+            let client = PinakesClient::with_user_agent(&format!("http://{addr}/{prefix}"), "test").unwrap();
+            let err = client.info_once().await.unwrap_err();
+            assert!(
+                matches!(err, PinakesError::TooLarge(max) if max == MAX_JSON_BYTES),
+                "{prefix}: {err}"
+            );
+        }
     }
 }

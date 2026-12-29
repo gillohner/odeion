@@ -157,21 +157,25 @@ fn link_candidate(l: ServiceLink, a: Access, it: &DiscoverItem) -> Candidate {
         "jamendo" => Some(crate::jamendo::track_uri(&l.id)),
         _ => None,
     };
-    let stream = queue_uri
-        .filter(|_| a == Access::Full && l.kind == "track")
-        .map(|uri| pm_zones::QueueItem {
-            id: 0,
-            uri,
-            title: it.title.clone(),
-            artist: it.artist.clone(),
-            album: it.album.clone(),
-            album_id: it.album_id.clone(),
-            duration_ms: None,
-            image: it.image.clone(),
-            limit: None,
-            by: None,
-            reason: None,
-        });
+    let stream = if l.service == "archive" && l.kind == "track" && a == Access::Full {
+        crate::playlists::stream_item(&l.url)
+    } else {
+        queue_uri
+            .filter(|_| a == Access::Full && l.kind == "track")
+            .map(|uri| pm_zones::QueueItem {
+                id: 0,
+                uri,
+                title: it.title.clone(),
+                artist: it.artist.clone(),
+                album: it.album.clone(),
+                album_id: it.album_id.clone(),
+                duration_ms: None,
+                image: it.image.clone(),
+                limit: None,
+                by: None,
+                reason: None,
+            })
+    };
     Candidate {
         service: l.service.to_string(),
         url: Some(l.url.clone()),
@@ -241,17 +245,19 @@ pub(crate) fn candidates(
         let a = discover::access(acc, l.service);
         out.push(link_candidate(l, a, it));
     }
-    if let Some(q) = crate::playlists::stream_item(uri) {
-        out.push(Candidate {
-            service: "archive".into(),
-            url: Some(uri.to_string()),
-            label: "Internet Archive".into(),
-            mode: "full",
-            available: true,
-            link: None,
-            track: None,
-            stream: Some(q),
-        });
+    if !seen.contains(&"archive") {
+        if let Some(q) = crate::playlists::stream_item(uri) {
+            out.push(Candidate {
+                service: "archive".into(),
+                url: Some(uri.to_string()),
+                label: "Internet Archive".into(),
+                mode: "full",
+                available: true,
+                link: None,
+                track: None,
+                stream: Some(q),
+            });
+        }
     }
     out
 }
@@ -780,5 +786,20 @@ mod tests {
         assert_eq!(choose(&c[2..], None, &order(&[])), (Some(1), false));
         // nothing usable at all
         assert_eq!(choose(&c[2..3], None, &order(&[])), (None, false));
+    }
+
+    #[test]
+    fn archive_download_link_produces_one_streamable_candidate() {
+        let acc = discover::test_full_archive_access();
+        let url = "https://archive.org/download/cornellgem/1.%20Minglewood%20Blues.mp3";
+        let it = DiscoverItem {
+            uri: url.into(),
+            ..Default::default()
+        };
+        let cs = candidates(&acc, url, None, &it, None);
+        assert_eq!(cs.len(), 1);
+        assert_eq!(cs[0].service, "archive");
+        assert!(cs[0].available);
+        assert_eq!(cs[0].stream.as_ref().map(|q| q.uri.as_str()), Some(url));
     }
 }

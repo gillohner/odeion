@@ -998,7 +998,7 @@
     if (slot && vb && chip && window.MutationObserver) { let was = chip.hidden; new MutationObserver(() => { if (chip.hidden !== was) { was = chip.hidden; swap(); } }).observe(chip, { attributes: true, attributeFilter: ['hidden'] }); }
   }
   // A queue URI the browser can play directly: TIDAL tracks go through the node's proxy.
-  const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|subsonic|jellyfin):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
+  const streamUrlFor = (uri) => { const local = /^track:(\d+)$/.exec(uri || ''); if (local) return `/v1/library/tracks/${local[1]}/file${tokenQ()}`; if (ytOf(uri)) return null; const m = /^(tidal|qobuz|soundcloud|bandcamp|deezer|jamendo|audius|archive|subsonic|jellyfin):track:([A-Za-z0-9._-]+)$/.exec(uri || ''); if (m) return `/v1/sources/${m[1]}/stream/${m[2]}${tokenQ()}`; return /^https?:/.test(uri || '') ? uri : null; };
   // Source tracks (TIDAL, archive…) as queue items for the current zone.
   // `o.shuffle` (a page's Play or Shuffle): the queue is loaded with that mode (see playTracks)
   const needZone = (zid, { play = false, gen = navGen, ref = null, opener } = {}) => {
@@ -1036,7 +1036,7 @@
     // press starts nothing, as playTracks)
     { const z = onBrowser(o) ? BROWSER : zid; const a = ownAsk(o, z); if ((replace || at === 'now') && a && z === BROWSER && !lastAsked(BROWSER, a)) return false; if (!a) askQueue(z, !replace && at !== 'now'); }
     if (onBrowser(o)) {
-      const bitems = qitems.map((q, k) => ({ id: Date.now() + k, uri: q.uri, track_id: q.track_id ?? trackIdOf(q), artists: q.artists, stream: streamUrlFor(q.uri) || q.uri, title: q.title, artist: q.artist, album: q.album, album_id: q.album_id || null, duration_ms: q.duration_ms, image: q.image || null }));
+      const bitems = qitems.map((q, k) => ({ id: Date.now() + k, uri: q.uri, track_id: q.track_id ?? trackIdOf(q), artists: q.artists, page: q.page || null, stream: streamUrlFor(q.uri) || q.uri, title: q.title, artist: q.artist, album: q.album, album_id: q.album_id || null, duration_ms: q.duration_ms, image: q.image || null }));
       if (at === 'now' && state.browserQueue.length) { state.browserQueue.splice(state.browserIndex + 1, 0, ...bitems); browserPlay(state.browserIndex + 1, 0, true); return true; }
       if (replace || at === 'now') browserLoad(bitems, o.shuffle); else if (at === 'next') { state.browserQueue.splice(state.browserIndex + 1, 0, ...bitems); if (typeof clearPreload === 'function') clearPreload(); } else browserAppend(bitems);
       // (as on a zone and for library songs: one song played next says so; one played now says nothing, it plays)

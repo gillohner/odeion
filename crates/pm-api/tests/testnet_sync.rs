@@ -3105,9 +3105,15 @@ async fn a_capped_listing_lists_what_the_sdk_lists() {
         max_bytes: 4 * 1024 * 1024,
         ..ListBounds::OWNER
     };
+    // Keep `sdk` uncapped explicitly so this test continues comparing SDK paging against `capped`.
+    let uncapped = ListBounds {
+        max_entry_bytes: usize::MAX,
+        max_bytes: usize::MAX,
+        ..ListBounds::OWNER
+    };
     for (root, visibility) in roots {
         let sdk = homeserver
-            .list_tree(&raw, root, visibility, Some(&session), ListBounds::OWNER)
+            .list_tree(&raw, root, visibility, Some(&session), uncapped)
             .await
             .unwrap();
         let ours = homeserver

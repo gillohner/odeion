@@ -244,7 +244,7 @@
               ];
             };
             const head = [{ title: itemName(it) }, ...(acts && getComputedStyle(acts).display !== 'none' ? [] : editsAt(i, q.length))];
-            const page = npPageId(it.uri);
+            const page = npPageId(it.uri) || (it.page ? idOf(it.page) : null);
             const streamUri = (page ? uriOf('song', page) : null) || (it.uri && /^(https?:\/\/|pubky:\/\/)/.test(it.uri) ? it.uri : null);
             const tid = it.track_id ?? trackIdOf(it);
             const addToColRun = tid != null

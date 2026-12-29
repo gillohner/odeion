@@ -197,8 +197,7 @@ async fn fetch_get(
             status.as_u16()
         )));
     }
-    let hit = resp
-        .json::<Hit>()
+    let hit = crate::capped::json::<Hit>(resp, crate::capped::MAX_PLAYBACK_JSON_BYTES)
         .await
         .map_err(|e| LookupError::Upstream(format!("LRCLIB response unreadable: {e}")))?;
     Ok(Some(hit))
@@ -222,8 +221,7 @@ async fn fetch_search(
             status.as_u16()
         )));
     }
-    let hits = resp
-        .json::<Vec<Hit>>()
+    let hits = crate::capped::json::<Vec<Hit>>(resp, crate::capped::MAX_PLAYBACK_JSON_BYTES)
         .await
         .map_err(|e| LookupError::Upstream(format!("LRCLIB search unreadable: {e}")))?;
     Ok(hits)
@@ -1360,6 +1358,32 @@ mod tests {
                 text: "Plain fallback".into(),
                 synced: false,
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_lrclib_answer_is_refused() {
+        let max = crate::capped::MAX_PLAYBACK_JSON_BYTES;
+        let mut body =
+            br#"{"trackName":"Song","artistName":"Band","plainLyrics":"Words","duration":180.0}"#.to_vec();
+        body.resize(max + 1, b' ');
+        let app = Router::new().route("/api/get", get(move || async move { body }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let q = Query {
+            title: "Song",
+            artist: "Band",
+            album: None,
+            duration_ms: Some(180_000),
+        };
+        let err = lookup(&reqwest::Client::new(), &format!("http://{addr}"), None, &q)
+            .await
+            .unwrap_err();
+        let needle = format!("longer than {} KiB", max >> 10);
+        assert!(
+            matches!(err, LookupError::Upstream(ref msg) if msg.contains(&needle)),
+            "{err:?}"
         );
     }
 }

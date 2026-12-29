@@ -190,6 +190,66 @@ pub struct Phone {
     /// Waiting Qobuz browser sign-in (one at a time, in memory only).
     pub(crate) qobuz_pending: std::sync::Mutex<Option<qobuz::PhonePending>>,
     nexus_notice: std::sync::RwLock<Option<pm_pubky::NexusNotice>>,
+    sources_lock: std::sync::Mutex<()>,
+    pub(crate) archive_base: std::sync::RwLock<String>,
+    pub(crate) audius_base: std::sync::RwLock<String>,
+    pub(crate) jamendo: pm_sources::jamendo::SharedEndpoints,
+    pub(crate) test_origins: pm_sources::guarded::TestAllow,
+    pub(crate) guarded_http: reqwest::Client,
+    guarded_blocking_http: GuardedBlockingClient,
+}
+
+/// Offloads `reqwest::blocking::Client::drop` (`h.join()`) off Tokio async worker threads.
+#[derive(Default)]
+struct GuardedBlockingClient(std::sync::OnceLock<reqwest::blocking::Client>);
+
+impl Drop for GuardedBlockingClient {
+    fn drop(&mut self) {
+        if let Some(client) = self.0.take() {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                std::thread::spawn(move || drop(client));
+            } else {
+                drop(client);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ActiveSources {
+    pub tidal: bool,
+    pub qobuz: bool,
+    pub jamendo: bool,
+    pub audius: bool,
+    pub archive: bool,
+}
+
+impl ActiveSources {
+    pub(crate) fn has(&self, svc: &str) -> bool {
+        match svc {
+            "tidal" => self.tidal,
+            "qobuz" => self.qobuz,
+            "jamendo" => self.jamendo,
+            "audius" => self.audius,
+            "archive" => self.archive,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn any(&self) -> bool {
+        self.tidal || self.qobuz || self.jamendo || self.audius || self.archive
+    }
+
+    pub(crate) fn cache_key(&self) -> String {
+        format!(
+            "{}{}{}{}{}",
+            u8::from(self.tidal),
+            u8::from(self.qobuz),
+            u8::from(self.jamendo),
+            u8::from(self.audius),
+            u8::from(self.archive)
+        )
+    }
 }
 
 #[derive(Clone)]
@@ -247,6 +307,9 @@ impl Phone {
             .timeout(std::time::Duration::from_secs(30))
             .build()
             .map_err(std::io::Error::other)?;
+        let test_origins = pm_sources::guarded::TestAllow::default();
+        let guarded_http =
+            pm_sources::guarded::async_client(Some(std::time::Duration::from_secs(30)), test_origins.clone());
         let p = Arc::new(Self {
             dir: c.dir,
             key: new_key(),
@@ -292,6 +355,13 @@ impl Phone {
             listen_port: std::sync::atomic::AtomicU16::new(0),
             qobuz_pending: std::sync::Mutex::new(None),
             nexus_notice: std::sync::RwLock::new(None),
+            sources_lock: std::sync::Mutex::new(()),
+            archive_base: std::sync::RwLock::new(pm_sources::archive::DEFAULT_BASE.into()),
+            audius_base: std::sync::RwLock::new(String::new()),
+            jamendo: Default::default(),
+            test_origins,
+            guarded_http,
+            guarded_blocking_http: Default::default(),
         });
         if p.songs.needs_repair() {
             // Songs kept before their length could be read (they showed 0:00): worked out beside
@@ -346,6 +416,125 @@ impl Phone {
         if g.base != next {
             g.epoch = g.epoch.saturating_add(1);
             g.base = next;
+            home::clear_cache();
+        }
+    }
+
+    pub(crate) fn guarded_blocking_client(&self) -> &reqwest::blocking::Client {
+        self.guarded_blocking_http.0.get_or_init(|| {
+            pm_sources::guarded::blocking_client(
+                std::time::Duration::from_secs(120),
+                self.test_origins.clone(),
+            )
+        })
+    }
+
+    pub fn set_archive_base(&self, base: &str) {
+        self.test_origins.allow_origin(base);
+        *self.archive_base.write().unwrap() = base.trim().trim_end_matches('/').to_string();
+    }
+
+    pub fn set_audius_base(&self, base: &str) {
+        self.test_origins.allow_origin(base);
+        *self.audius_base.write().unwrap() = base.trim().trim_end_matches('/').to_string();
+    }
+
+    pub fn set_jamendo(&self, base: &str, client_id: &str) {
+        self.test_origins.allow_origin(base);
+        let mut g = self.jamendo.write().unwrap();
+        g.base = base.trim().trim_end_matches('/').to_string();
+        g.creds.client_id = client_id.trim().to_string();
+    }
+
+    pub(crate) fn jamendo_configured(&self) -> bool {
+        self.jamendo.read().unwrap().creds.configured()
+    }
+
+    pub(crate) fn source_enabled(&self, id: &str) -> bool {
+        if !PHONE_SOURCES.contains(&id) {
+            return false;
+        }
+        let off: Vec<String> = pm_sources::SessionStore::get(self.store.as_ref(), SOURCES_OFF_KEY)
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+        !off.iter().any(|x| x == id)
+    }
+
+    pub(crate) fn set_source_enabled(&self, id: &str, enabled: bool) -> Result<(), pm_sources::SourceError> {
+        if !PHONE_SOURCES.contains(&id) {
+            return Err(pm_sources::SourceError::not_found(format!("unknown source {id}")));
+        }
+        {
+            let _g = self.sources_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut off: Vec<String> = pm_sources::SessionStore::get(self.store.as_ref(), SOURCES_OFF_KEY)
+                .and_then(|raw| serde_json::from_str(&raw).ok())
+                .unwrap_or_default();
+            if enabled {
+                off.retain(|x| x != id);
+            } else if !off.iter().any(|x| x == id) {
+                off.push(id.to_string());
+            }
+            let val = if off.is_empty() {
+                None
+            } else {
+                Some(serde_json::to_string(&off).map_err(|e| {
+                    pm_sources::SourceError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+                })?)
+            };
+            self.store.put(SOURCES_OFF_KEY, val.as_deref()).map_err(|e| {
+                pm_sources::SourceError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+            })?;
+        }
+        home::clear_cache();
+        Ok(())
+    }
+
+    pub(crate) fn ensure_source_on(&self, id: &str) -> Result<(), pm_sources::SourceError> {
+        if id == pm_sources::jamendo::SOURCE_ID && !self.jamendo_configured() {
+            return Err(pm_sources::SourceError::not_found(
+                "this build has no built-in Jamendo app",
+            ));
+        }
+        if self.source_enabled(id) {
+            Ok(())
+        } else {
+            Err(pm_sources::SourceError::not_found(format!(
+                "{id} is turned off in Settings › Music services"
+            )))
+        }
+    }
+
+    pub(crate) fn is_source_active(&self, id: &str) -> bool {
+        if !self.source_enabled(id) {
+            return false;
+        }
+        match id {
+            "tidal" => tidal::streams(self),
+            "qobuz" => qobuz::streams(self),
+            "jamendo" => self.jamendo_configured(),
+            "audius" | "archive" => true,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn active_sources(&self) -> ActiveSources {
+        ActiveSources {
+            tidal: self.is_source_active("tidal"),
+            qobuz: self.is_source_active("qobuz"),
+            jamendo: self.is_source_active("jamendo"),
+            audius: self.is_source_active("audius"),
+            archive: self.is_source_active("archive"),
+        }
+    }
+
+    fn source_row_for(&self, id: &str) -> Option<Value> {
+        match id {
+            "tidal" => Some(tidal::source_row(self)),
+            "qobuz" => Some(qobuz::source_row(self)),
+            "jamendo" => self.jamendo_configured().then(|| jamendo_source_row(self)),
+            "audius" => Some(audius_source_row(self)),
+            "archive" => Some(archive_source_row(self)),
+            _ => None,
         }
     }
 
@@ -727,6 +916,11 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/library/albums/{id}/cover", get(songs::cover))
         .route("/v1/item/{kind}/{id}", get(item::item))
         .route("/v1/item/{kind}/{id}/extras", get(item::extras))
+        .route(
+            "/v1/sources/{source}/enabled",
+            axum::routing::put(set_source_enabled),
+        )
+        .route("/v1/sources/{source}/search", get(search::source_search))
         .route("/v1/sources/{source}/items/{id}", get(item::source_item))
         .route("/v1/sources/{source}/library/{kind}", get(library::page))
         .route("/v1/sources/{source}/discover", get(library::discover))
@@ -769,6 +963,9 @@ pub fn router(phone: Arc<Phone>) -> Router {
         )
         .route("/qobuz/callback/{nonce}", get(qobuz::callback))
         .route("/v1/sources/qobuz/stream/{id}", get(stream::qobuz))
+        .route("/v1/sources/jamendo/stream/{id}", get(stream::jamendo))
+        .route("/v1/sources/audius/stream/{id}", get(stream::audius))
+        .route("/v1/sources/archive/stream/{id}", get(stream::archive))
         .route("/v1/ai/settings", get(ai::get_settings).put(ai::put_settings))
         .route("/v1/ai/test", post(ai::test_settings))
         .route("/v1/ai/status", get(ai::status))
@@ -916,7 +1113,9 @@ async fn me(State(p): State<Arc<Phone>>) -> Json<Value> {
 }
 
 const PLAY_ORDER_KEY: &str = "phone.play_order";
-const DEFAULT_PLAY_ORDER: [&str; 2] = ["tidal", "qobuz"];
+const SOURCES_OFF_KEY: &str = "sources.off";
+const PHONE_SOURCES: [&str; 5] = ["tidal", "qobuz", "jamendo", "audius", "archive"];
+const DEFAULT_PLAY_ORDER: [&str; 5] = ["tidal", "qobuz", "jamendo", "audius", "archive"];
 
 pub(crate) fn stored_play_order(store: &store::FileStore) -> Vec<String> {
     let mut out = Vec::new();
@@ -937,13 +1136,23 @@ pub(crate) fn stored_play_order(store: &store::FileStore) -> Vec<String> {
     out
 }
 
+pub(crate) fn visible_play_order(p: &Phone, mut order: Vec<String>) -> Vec<String> {
+    if !p.jamendo_configured() {
+        order.retain(|id| id != pm_sources::jamendo::SOURCE_ID);
+    }
+    order
+}
+
 fn play_order_json(p: &Phone, order: Vec<String>) -> Value {
+    let order = visible_play_order(p, order);
     let services: Vec<Value> = order
         .iter()
-        .map(|id| match id.as_str() {
-            "tidal" => json!({"id": "tidal", "name": "TIDAL", "connected": tidal::streams(p)}),
-            "qobuz" => json!({"id": "qobuz", "name": "Qobuz", "connected": qobuz::streams(p)}),
-            _ => json!({"id": id, "name": id, "connected": false}),
+        .map(|id| {
+            json!({
+                "id": id,
+                "name": item::label(id),
+                "connected": p.is_source_active(id),
+            })
         })
         .collect();
     json!({ "order": order, "services": services })
@@ -965,7 +1174,10 @@ async fn put_play_order(State(p): State<Arc<Phone>>, Json(body): Json<SetPlayOrd
     let mut order = Vec::new();
     for id in body.order {
         if !DEFAULT_PLAY_ORDER.contains(&id.as_str()) {
-            return err(StatusCode::BAD_REQUEST, "phone mode has TIDAL and Qobuz");
+            return err(
+                StatusCode::BAD_REQUEST,
+                "phone mode has TIDAL, Qobuz, Jamendo, Audius and Internet Archive",
+            );
         }
         if !order.contains(&id) {
             order.push(id);
@@ -987,10 +1199,80 @@ async fn put_play_order(State(p): State<Arc<Phone>>, Json(body): Json<SetPlayOrd
     Json(play_order_json(&p, order)).into_response()
 }
 
-/// `GET /v1/sources`: TIDAL and Qobuz, in the node's shape. (The web UI keeps this list too, as
-/// `PHONE_SERVICES` in `crates/pm-web/ui/app/15-search-run-keys.js`: change both together.)
+fn jamendo_source_row(p: &Phone) -> Value {
+    let enabled = p.source_enabled("jamendo");
+    json!({
+        "id": pm_sources::jamendo::SOURCE_ID,
+        "name": "Jamendo",
+        "description": "Independent Creative Commons music, full length and lossless; no account needed",
+        "status": "ready",
+        "enabled": enabled,
+        "features": ["search", "play"],
+        "downloadable": false,
+        "healthy": enabled,
+    })
+}
+
+fn audius_source_row(p: &Phone) -> Value {
+    let enabled = p.source_enabled("audius");
+    json!({
+        "id": pm_sources::audius::SOURCE_ID,
+        "name": "Audius",
+        "description": "Independent artists on a decentralised platform; streams without an account",
+        "status": "ready",
+        "enabled": enabled,
+        "features": ["search", "play"],
+        "downloadable": false,
+        "healthy": enabled,
+    })
+}
+
+fn archive_source_row(p: &Phone) -> Value {
+    let enabled = p.source_enabled("archive");
+    json!({
+        "id": pm_sources::archive::SOURCE_ID,
+        "name": "Internet Archive",
+        "description": "Live Music Archive, netlabels and public-domain recordings; no account needed",
+        "status": "ready",
+        "enabled": enabled,
+        "features": ["search", "play", "downloads"],
+        "downloadable": true,
+        "healthy": enabled,
+    })
+}
+
+#[derive(serde::Deserialize)]
+struct EnabledBody {
+    enabled: bool,
+}
+
+/// `PUT /v1/sources/{source}/enabled` `{enabled}`: switch a source on or off on this phone.
+async fn set_source_enabled(
+    State(p): State<Arc<Phone>>,
+    axum::extract::Path(source): axum::extract::Path<String>,
+    Json(body): Json<EnabledBody>,
+) -> Response {
+    if p.source_row_for(&source).is_none() {
+        return err(StatusCode::NOT_FOUND, "unknown source");
+    }
+    if let Err(e) = p.set_source_enabled(&source, body.enabled) {
+        return source_err(e);
+    }
+    match p.source_row_for(&source) {
+        Some(row) => Json(row).into_response(),
+        None => err(StatusCode::NOT_FOUND, "unknown source"),
+    }
+}
+
+/// `GET /v1/sources`: sources on this phone, in the node's shape. (The web UI keeps this list
+/// too, as `PHONE_SERVICES` in `crates/pm-web/ui/app/15-search-run-keys.js`: change both together.)
 async fn sources(State(p): State<Arc<Phone>>) -> Json<Value> {
-    Json(json!([tidal::source_row(&p), qobuz::source_row(&p)]))
+    Json(Value::Array(
+        PHONE_SOURCES
+            .iter()
+            .filter_map(|id| p.source_row_for(id))
+            .collect(),
+    ))
 }
 
 /// `GET /v1/sources/{source}/signin`: the ways to sign in, in the node's shape.
@@ -1373,7 +1655,19 @@ mod tests {
         };
         let phone = Phone::open(cfg()).unwrap();
         let initial = play_order(State(Arc::clone(&phone))).await.0;
-        assert_eq!(initial["order"], json!(["tidal", "qobuz"]));
+        let has_jam_env = pm_sources::jamendo::built_in_client_id().is_some();
+        let expected_initial = if has_jam_env {
+            json!(["tidal", "qobuz", "jamendo", "audius", "archive"])
+        } else {
+            json!(["tidal", "qobuz", "audius", "archive"])
+        };
+        assert_eq!(initial["order"], expected_initial);
+        phone.set_jamendo("http://127.0.0.1:9", "unit-key");
+        let with_jam = play_order(State(Arc::clone(&phone))).await.0;
+        assert_eq!(
+            with_jam["order"],
+            json!(["tidal", "qobuz", "jamendo", "audius", "archive"])
+        );
         let resp = put_play_order(
             State(Arc::clone(&phone)),
             Json(SetPlayOrder {
@@ -1385,8 +1679,12 @@ mod tests {
         phone.close();
         drop(phone);
         let reloaded = Phone::open(cfg()).unwrap();
+        reloaded.set_jamendo("http://127.0.0.1:9", "unit-key");
         let after = play_order(State(Arc::clone(&reloaded))).await.0;
-        assert_eq!(after["order"], json!(["qobuz", "tidal"]));
+        assert_eq!(
+            after["order"],
+            json!(["qobuz", "tidal", "jamendo", "audius", "archive"])
+        );
         let bad = put_play_order(
             State(Arc::clone(&reloaded)),
             Json(SetPlayOrder {

@@ -465,6 +465,68 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
           check(noteBefore === 1 && noteAfter === 0, `${tag}: signed-out Recently tagged retry updates Follow note after tagged_error (before=${noteBefore}, after=${noteAfter})`);
           await page.unroute(`**/v1/profiles/${PK2}`);
           await page.unroute('**/v1/pubky');
+          shPhoneMode = false;
+
+          // Phone without node (standard phone capabilities including 'songs'): Recently tagged links that
+          // have no page here (non-library MusicBrainz album/artist/recording, Spotify) open their site instead
+          // of 404 item pages, while TIDAL/Qobuz and library songs keep internal navigation.
+          shPhoneMode = true;
+          const mbAlb = 'https://musicbrainz.org/release-group/11111111-1111-4111-8111-111111111111';
+          const mbArt = 'https://musicbrainz.org/artist/22222222-2222-4222-8222-222222222222';
+          const mbRec = 'https://musicbrainz.org/recording/33333333-3333-4333-8333-333333333333';
+          const spTrk = 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC';
+          const tdTrk = 'https://tidal.com/browse/track/987654321';
+          await page.route(`**/v1/profiles/${PK2}`, (r) => json(r, {
+            ...makePerson(PK2, 'Grace Hopper', false),
+            tagged: [
+              { id: 'mb-11111111-1111-4111-8111-111111111111', kind: 'album', title: 'MB Album', subtitle: 'Artist' },
+              { id: 'mb-22222222-2222-4222-8222-222222222222', kind: 'artist', title: 'MB Artist', uri: mbArt },
+              { kind: 'song', title: 'MB Recording', uri: mbRec },
+              { kind: 'song', title: 'Spotify Cut', page: spTrk },
+              { kind: 'song', title: 'TIDAL Cut', page: tdTrk },
+              { id: 'lib-1', track_id: 1, kind: 'song', title: 'Library Cut' },
+            ],
+          }));
+          await page.route('**/v1/item/**', (r) => json(r, {
+            kind: 'song',
+            id: 'tidal-track:987654321',
+            title: 'TIDAL Cut',
+            artist: 'Sefa',
+            canonical_uri: tdTrk,
+            plays_from: { service: 'tidal', label: 'TIDAL' },
+          }));
+          await fx.go(page, `/person/${PK2}`);
+          await page.waitForSelector('[data-ptagged="5"]');
+          await page.evaluate(() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; });
+          const roles = await page.$$eval('#ptaggedSec [data-ptagged]', (els) => els.map((el) => ({ role: el.getAttribute('role'), ext: el.lastElementChild?.tagName?.toLowerCase() === 'svg' })));
+          check(
+            roles[0].role === 'link' && roles[0].ext
+              && roles[1].role === 'link' && roles[1].ext
+              && roles[2].role === 'link' && roles[2].ext
+              && roles[3].role === 'link' && roles[3].ext
+              && roles[4].role === 'button' && !roles[4].ext
+              && roles[5].role === 'button' && !roles[5].ext,
+            `${tag}: phone without node/songs marks external vs internal Recently tagged rows (${JSON.stringify(roles)})`,
+          );
+          for (const k of [0, 1, 2, 3]) {
+            await page.locator(`[data-ptagged="${k}"]`).click({ timeout: 2000 }).catch(() => {});
+          }
+          await sleep(60);
+          const extCheck = await page.evaluate(() => ({ path: location.pathname, opened: window.__opened }));
+          check(
+            extCheck.path === `/person/${PK2}`
+              && extCheck.opened[0] === mbAlb
+              && extCheck.opened[1] === mbArt
+              && extCheck.opened[2] === mbRec
+              && extCheck.opened[3] === spTrk,
+            `${tag}: phone Recently tagged opens MB album/artist/song and Spotify externally without 404 navigation (${JSON.stringify(extCheck)})`,
+          );
+          await page.click('[data-ptagged="4"]');
+          const keptTidalInternal = await until(() => page.evaluate(() => /^\/song\/tidal/.test(location.pathname)));
+          check(!!keptTidalInternal, `${tag}: phone Recently tagged keeps TIDAL song internal`);
+          await page.unroute('**/v1/item/**');
+          await page.unroute(`**/v1/profiles/${PK2}`);
+          shPhoneMode = false;
         }
 
         // ---- 4. Smart collection: stickyHead Play appears on scroll ----

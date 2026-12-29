@@ -92,11 +92,23 @@ const colours = (page, sel) => page.evaluate((s) => { const el = document.queryS
     await page.waitForFunction(() => !document.querySelector('dialog.dialog[open]')); await page.waitForTimeout(300);
     check(deletes() === 1, `${theme}: Delete asks the node once (${deletes()})`);
 
-    // 3. A choice that destroys nothing keeps the accent
+    // 3. A choice that destroys nothing keeps the accent, and single-line choice buttons centre their label
     await fx.go(page, '/playlist/c1'); await page.waitForSelector('#plmore'); await frames(page);
-    await page.click('#plmore'); await page.locator('.popover.menu .pop-item', { hasText: 'Rename' }).click(); await page.waitForSelector('dialog.dialog[open] .choice');
+    await page.click('#plmore'); await page.locator('.popover.menu .pop-item', { hasText: 'Rename' }).click(); await page.waitForSelector('dialog.dialog[open] .choice'); await frames(page);
     const save = await colours(page, 'dialog.dialog[open] .choice');
+    const center = await page.evaluate(() => {
+      const btn = document.querySelector('dialog.dialog[open] .choice');
+      const lbl = btn.querySelector('.choice-label');
+      const cs = getComputedStyle(btn);
+      const br = btn.getBoundingClientRect(); const lr = lbl.getBoundingClientRect();
+      return {
+        just: cs.justifyContent, align: cs.alignItems, textAlign: cs.textAlign,
+        btnW: Math.round(br.width), lblW: Math.round(lr.width),
+        dx: Math.abs((lr.left + lr.right) / 2 - (br.left + br.right) / 2),
+      };
+    });
     check(!/\bdanger\b/.test(save.cls) && save.background === accent, `${theme}: Save in Rename keeps the accent colour (${save.background})`);
+    check(center.just === 'center' && center.align === 'center' && center.textAlign === 'center' && center.btnW > center.lblW + 60 && center.dx <= 2, `${theme}: single-line choice button centres its label (${JSON.stringify(center)})`);
     check(state.errors.length === 0, `${theme}: no script errors (${state.errors.join(' | ')})`);
     await context.close();
   }
@@ -109,6 +121,13 @@ const colours = (page, sel) => page.evaluate((s) => { const el = document.queryS
     await page.locator('#plmore').tap();
     await page.locator('.popover.menu .pop-item', { hasText: 'Rename' }).tap();
     await page.waitForSelector('dialog.dialog[open] .choice'); await frames(page);
+    const center320 = await page.evaluate(() => {
+      const btn = document.querySelector('dialog.dialog[open] .choice');
+      const lbl = btn.querySelector('.choice-label');
+      const br = btn.getBoundingClientRect(); const lr = lbl.getBoundingClientRect();
+      return { btnW: Math.round(br.width), lblW: Math.round(lr.width), dx: Math.abs((lr.left + lr.right) / 2 - (br.left + br.right) / 2) };
+    });
+    check(center320.btnW > center320.lblW + 20 && center320.dx <= 2, `320px 200% single-row choice centres short label (${JSON.stringify(center320)})`);
     const fit = await page.evaluate(() => {
       const dlg = document.querySelector('dialog.dialog[open]');
       const btn = dlg.querySelector('.choice');

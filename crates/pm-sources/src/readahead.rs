@@ -445,7 +445,8 @@ pub fn get_cancellable(
         }
         let resp = req.send().map_err(|e| e.without_url().to_string())?;
         let status = resp.status().as_u16();
-        let bytes = resp.bytes().unwrap_or_default().to_vec();
+        let bytes = crate::capped::bytes_blocking(resp, crate::capped::MAX_PLAYBACK_JSON_BYTES)
+            .map_err(|e| e.to_string())?;
         return Ok((status, bytes));
     };
     let ends = Ends::of(&cancel);
@@ -467,7 +468,9 @@ pub fn get_cancellable(
         let fut = async {
             let resp = req.send().await.map_err(|e| e.without_url().to_string())?;
             let status = resp.status().as_u16();
-            let bytes = resp.bytes().await.unwrap_or_default().to_vec();
+            let bytes = crate::capped::bytes(resp, crate::capped::MAX_PLAYBACK_JSON_BYTES)
+                .await
+                .map_err(|e| e.to_string())?;
             Ok::<_, String>((status, bytes))
         };
         tokio::pin!(fut);
@@ -521,7 +524,7 @@ async fn size_of(client: reqwest::Client, url: String, by: SizeBy) -> Result<u64
         .ok_or_else(|| format!("{by:?} answered {status} without a size"))?;
     if by == SizeBy::FirstByte {
         // (its one byte read, the connection takes the next ask)
-        let _ = resp.bytes().await;
+        let _ = crate::capped::bytes(resp, 64).await;
     }
     Ok(size)
 }

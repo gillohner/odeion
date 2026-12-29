@@ -747,10 +747,9 @@ mod client {
                 .await
                 .map_err(|e| LibraryError::AcoustId(e.to_string()))?;
             let status = resp.status();
-            let body = resp
-                .text()
+            let body = crate::capped::text(resp, crate::capped::MAX_JSON_BYTES)
                 .await
-                .map_err(|e| LibraryError::AcoustId(e.to_string()))?;
+                .map_err(LibraryError::AcoustId)?;
             let parsed: LookupResponse =
                 serde_json::from_str(&body).map_err(|e| LibraryError::AcoustId(format!("{status}: {e}")))?;
             if parsed.status != "ok" {
@@ -1407,5 +1406,56 @@ mod tests {
         assert_eq!(forward, backward);
         assert_eq!(forward.len(), 5);
         assert_eq!(forward[0], "00000000-0000-4000-8000-000000000001");
+    }
+}
+
+#[cfg(all(test, feature = "musicbrainz"))]
+mod client_tests {
+    use super::*;
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[tokio::test]
+    async fn acoustid_oversized_answer_is_refused() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = sock.read(&mut buf).await;
+                    let len = crate::capped::MAX_JSON_BYTES + 1;
+                    let json_head = br#"{"status":"ok","results":[]}"#;
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+                    );
+                    if sock.write_all(head.as_bytes()).await.is_err()
+                        || sock.write_all(json_head).await.is_err()
+                    {
+                        return;
+                    }
+                    let pad = vec![b' '; 64 * 1024];
+                    let mut sent = json_head.len();
+                    while sent < len {
+                        let n = (len - sent).min(pad.len());
+                        if sock.write_all(&pad[..n]).await.is_err() {
+                            return;
+                        }
+                        sent += n;
+                    }
+                });
+            }
+        });
+
+        let mut cfg = AcoustIdConfig::new("test-key", "tests@example.org");
+        cfg.base_url = format!("http://{addr}");
+        cfg.min_interval = Duration::ZERO;
+        let client = AcoustIdClient::new(cfg).unwrap();
+        let err = client.lookup("AQAA", 120).await.unwrap_err();
+        let needle = format!("over {} bytes", crate::capped::MAX_JSON_BYTES);
+        assert!(err.to_string().contains(&needle), "{err}");
     }
 }

@@ -226,7 +226,7 @@ def run_ui_tour():
               "apk": apk, "node_bin": node_bin, "package": PKG})
 
 
-def api(method, path, body=None):
+def api(method, path, body=None, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
         NODE + path,
@@ -235,7 +235,7 @@ def api(method, path, body=None):
         headers={"content-type": "application/json", "authorization": f"Bearer {TOKEN}"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"{method} {path}: {e.code} {e.read().decode(errors='replace')}") from None
@@ -385,9 +385,27 @@ def ui_nodes(evidence=False):
     return nodes
 
 
-def center(node):
+def box(node):
     m = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', node)
-    x1, y1, x2, y2 = map(int, m.groups())
+    return tuple(map(int, m.groups()))
+
+
+def offscreen(node, nodes=None):
+    x1, y1, x2, y2 = box(node)
+    if x2 <= x1 or y2 <= y1:
+        return True
+    if nodes:
+        wv = next((n for n in nodes if 'class="android.webkit.WebView"' in n), None)
+        if wv:
+            wx1, wy1, wx2, wy2 = box(wv)
+            if wx2 > wx1 and wy2 > wy1:
+                cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+                return not (wx1 <= cx < wx2 and wy1 <= cy < wy2)
+    return False
+
+
+def center(node):
+    x1, y1, x2, y2 = box(node)
     return (x1 + x2) // 2, (y1 + y2) // 2
 
 
@@ -406,27 +424,77 @@ def named(label):
     return pred
 
 
+def _scroll_down(nodes=None):
+    """Swipe up inside the visible WebView (avoiding an open on-screen keyboard) to bring
+    lower controls into view; falls back to screen-middle coordinates if no WebView box is found."""
+    wv = next((n for n in (nodes if nodes is not None else ui_nodes())
+               if 'class="android.webkit.WebView"' in n and not offscreen(n)), None)
+    if wv:
+        x1, y1, x2, y2 = box(wv)
+        cx = (x1 + x2) // 2
+        y_start = y1 + (y2 - y1) * 3 // 4
+        y_end = y1 + (y2 - y1) // 4
+        adb("shell", "input", "swipe", str(cx), str(y_start), str(cx), str(y_end), "300")
+    else:
+        adb("shell", "input", "swipe", "500", "1200", "500", "500", "300")
+
+
 def tap(pred, what):
     """Tap a node once the screen holds still: the same node at the same place in two dumps a second
     apart. The connect page lays itself out again while the app looks for nodes on the network
     ("Search again", "None found"), and a tap made during that lands on whatever moved under it
     (CI: the address field never opened, run 42368568855)."""
-    def steady():
-        a = find(pred)
-        if not a:
+    seen = []
+
+    def steady(require_onscreen=False):
+        seen[:] = ui_nodes()
+        a = next((n for n in seen if pred(n)), None)
+        if not a or (require_onscreen and offscreen(a, seen)):
             return None
         time.sleep(1)
-        b = find(pred)
-        return b if b and center(a) == center(b) else None
+        seen[:] = ui_nodes()
+        b = next((n for n in seen if pred(n)), None)
+        if not b or (require_onscreen and offscreen(b, seen)):
+            return None
+        return b if center(a) == center(b) else None
 
     node = until(what, steady, timeout=90, every=1)
+    for _ in range(3):
+        if not offscreen(node, seen):
+            break
+        _scroll_down(seen)
+        try:
+            node = until(what, lambda: steady(require_onscreen=True), timeout=5, every=1)
+            break
+        except RuntimeError:
+            node = until(what, steady, timeout=30, every=1)
+    if offscreen(node, seen):
+        raise RuntimeError(f"{what} remained off screen after scrolling")
     x, y = center(node)
-    if (x, y) == (0, 0):  # off screen: scroll it into view and look again
-        adb("shell", "input", "swipe", "500", "1500", "500", "500", "300")
-        node = until(what, steady, timeout=30, every=1)
-        x, y = center(node)
     adb("shell", "input", "tap", str(x), str(y))
     log(f"tapped {what} at {x},{y}")
+
+
+def _node_text(node):
+    m = re.search(r' text="([^"]*)"', node or "")
+    return html.unescape(m.group(1)) if m else ""
+
+
+def _editable_texts(nodes, exclude_pred):
+    return [_node_text(n) for n in nodes if ("EditText" in n or 'editable="true"' in n) and not exclude_pred(n)]
+
+
+def _confirm_unreadable_focus(pred, before_nodes):
+    before_others = _editable_texts(before_nodes, pred)
+    before_target = _node_text(next((n for n in before_nodes if pred(n)), ""))
+    adb("shell", "input", "text", "pmchk")
+    after_nodes = ui_nodes()
+    after_others = _editable_texts(after_nodes, pred)
+    after_target = _node_text(next((n for n in after_nodes if pred(n)), ""))
+    if after_others != before_others:
+        adb("shell", "input", "keyevent", *["KEYCODE_DEL"] * 5)
+        return False
+    return after_target != before_target
 
 
 def type_into(pred, what, text, readable=True):
@@ -440,7 +508,19 @@ def type_into(pred, what, text, readable=True):
         try:
             until(f"{what} to take the focus", lambda: (find(pred) or "").find('focused="true"') >= 0, timeout=10, every=1)
         except RuntimeError as e:
-            log(f"{e}; typing all the same")
+            if attempt < 2:
+                log(f"{e} (attempt {attempt + 1}): tapping again")
+                continue
+            if not readable:
+                nodes = ui_nodes()
+                target = next((n for n in nodes if pred(n)), "")
+                other_focused = any(("EditText" in n or 'editable="true"' in n) and not pred(n) and 'focused="true"' in n for n in nodes)
+                if not target or "focused=" in target or other_focused or not _confirm_unreadable_focus(pred, nodes):
+                    log(f"{e} (attempt {attempt + 1}): not typing")
+                    continue
+                log(f"{e}; target accepted canary with no other field changed, typing")
+            else:
+                log(f"{e}; typing all the same")
         adb("shell", "input", "keyevent", "KEYCODE_MOVE_END", *["KEYCODE_DEL"] * 40)
         adb("shell", "input", "text", text)
         if not readable:
@@ -451,7 +531,7 @@ def type_into(pred, what, text, readable=True):
         except RuntimeError:
             held = re.search(r' text="([^"]*)"', find(pred) or "")
             log(f"{what} holds {held.group(1) if held else None!r}, not {text!r} (attempt {attempt + 1}): typing again")
-    raise RuntimeError(f"{what} never held {text!r} after three tries")
+    raise RuntimeError(f"{what} never {'took the focus' if not readable else f'held {text!r}'} after three tries")
 
 
 def shot(name):
@@ -472,8 +552,8 @@ def check_status_bar():
     log(f"the node's menu (y={top}) is below the status bar (y<{max(bars)})")
 
 
-def zone_state(zid):
-    return api("GET", f"/v1/zones/{zid}")
+def zone_state(zid, timeout=30):
+    return api("GET", f"/v1/zones/{zid}", timeout=timeout)
 
 
 def stream_music():
@@ -548,7 +628,7 @@ def session_block(text, pkg=PKG):
 def our_session():
     """The app's block in `dumpsys media_session` (kept in the artifact), or ""."""
     text = adb("shell", "dumpsys", "media_session")
-    (out / "media_session.txt").write_text(text)
+    (out / "media_session.txt").write_text(_safe_redact(text))
     return session_block(text)
 
 
@@ -556,11 +636,76 @@ def zone_percent(zid):
     return (zone_state(zid).get("volume") or {}).get("percent")
 
 
-def diagnose(what):
-    """The screen's nodes and the media-controls log lines, kept in the artifact (ui-/media-<what>.txt)."""
-    (out / f"ui-{what}.txt").write_text("\n".join(ui_nodes(evidence=True)))
-    lines = [l for l in logcat().splitlines() if "media controls" in l or "message port" in l]
-    (out / f"media-{what}.txt").write_text("\n".join(lines[-80:]))
+active_zid = None
+
+
+def _safe_redact(text):
+    return (text or "").replace(TOKEN, "[redacted]") if TOKEN else (text or "")
+
+
+def _zone_brief(z):
+    np = z.get("now_playing") or {}
+    item = np.get("item") or {}
+    err = f",err={z['error']!r}" if z.get("error") else ""
+    return (f"{z.get('id')}:{z.get('transport')}(idx={z.get('queue_index')},"
+            f"pos={np.get('position_ms')},title={item.get('title')!r}{err})")
+
+
+def diagnose(what, zid=None):
+    """Capture the screen, media-controls logcat, zone state, and node event-stream state into
+    artifacts (ui-/media-/zones-/events-<what>), returning a redacted one-line summary."""
+    zid = zid or active_zid
+    try:
+        (out / f"ui-{what}.txt").write_text(_safe_redact("\n".join(ui_nodes(evidence=True))))
+    except Exception as e:  # noqa: BLE001
+        (out / f"ui-{what}.txt").write_text(_safe_redact(f"(ui_nodes failed: {e})"))
+
+    pz, foc, lines, sess = None, "unknown", [], []
+    try:
+        lc = logcat()
+        pz = page_zone()
+        lines = [l for l in lc.splitlines() if any(k in l for k in ("media controls", "message port", "player service"))]
+    except Exception as e:  # noqa: BLE001
+        lines = [f"(logcat diagnose failed: {e})"]
+    try:
+        _, foc = focus_now()
+    except Exception as e:  # noqa: BLE001
+        foc = f"(focus failed: {e})"
+    try:
+        sess = [l.strip() for l in our_session().splitlines()
+                if any(k in l for k in ("package=", "active=", "state=", "metadata", "volumeType="))]
+    except Exception as e:  # noqa: BLE001
+        sess = [f"(media_session failed: {e})"]
+    (out / f"media-{what}.txt").write_text(_safe_redact(
+        "\n".join([f"page_zone={pz}", f"focus={foc}", *lines[-80:], *sess[-20:]])))
+
+    zone_summary = "unavailable"
+    try:
+        zones = api("GET", "/v1/zones", timeout=5)
+        one = zone_state(zid, timeout=5) if zid and not any(z.get("id") == zid for z in zones) else None
+        (out / f"zones-{what}.json").write_text(_safe_redact(json.dumps({"zid": zid, "zone": one, "zones": zones}, indent=2)))
+        shown = list(zones) + ([one] if one else [])
+        zone_summary = ", ".join(_zone_brief(z) for z in shown) or "none"
+    except Exception as e:  # noqa: BLE001
+        (out / f"zones-{what}.json").write_text(_safe_redact(json.dumps({"zid": zid, "error": str(e)}, indent=2)))
+        zone_summary = f"error:{e}"
+
+    ev_summary = "none"
+    try:
+        log_path = out / "node.log"
+        node_lines = _safe_redact(log_path.read_text(errors="replace")).splitlines() if log_path.is_file() else []
+        ev_lines = [l for l in node_lines if "event stream" in l or "pm_api::events" in l]
+        kept = [l for l in node_lines if any(k in l for k in ("event stream", "pm_api::events", "ERROR", "WARN"))]
+        (out / f"events-{what}.txt").write_text("\n".join((kept or node_lines)[-80:]))
+        if ev_lines:
+            ev_summary = f"{len(ev_lines)} ({ev_lines[-1].strip()[-80:]})"
+    except Exception as e:  # noqa: BLE001
+        (out / f"events-{what}.txt").write_text(_safe_redact(f"(events diagnose failed: {e})"))
+        ev_summary = f"error:{e}"
+
+    summary = _safe_redact(f"page_zone={pz or 'unknown'}; focus={foc}; zones=[{zone_summary}]; events={ev_summary}")
+    log(f"diagnose({what}): {summary}")
+    return summary
 
 
 def open_picker():
@@ -602,10 +747,11 @@ def tap_mini_player():
         mini_player_at[:] = [x, y]
     except RuntimeError as e:
         named = [m.group(1) or m.group(2) for m in (re.search(r'content-desc="([^"]+)"|text="([^"]+)"', n) for n in seen) if m][-20:]
+        summary = diagnose("mini-player")
         if not mini_player_at:
-            raise RuntimeError(f"{e}; the screen's dump named: {named}") from None
+            raise RuntimeError(f"{e}; {summary}; the screen's dump named: {_safe_redact(str(named))}") from None
         x, y = mini_player_at
-        log(f"the mini player was not named in the screen's dump (it named: {named}); tapping where it was")
+        log(f"the mini player was not named in the screen's dump (it named: {_safe_redact(str(named))}; {summary}); tapping where it was")
     adb("shell", "input", "tap", str(x), str(y))
     log(f"tapped the mini player at {x},{y}")
     time.sleep(1)
@@ -662,8 +808,8 @@ def pick(name, what):
         log(f"{what} not in the screen's dump (try {attempt + 1}): the picker again")
         adb("shell", "input", "keyevent", "KEYCODE_BACK")
         time.sleep(2)
-    diagnose("picker")
-    raise RuntimeError(f"timed out waiting for {what}")
+    summary = diagnose("picker")
+    raise RuntimeError(f"timed out waiting for {what} ({summary})")
 
 
 def app_in_front(displays, pkg=PKG):
@@ -706,6 +852,8 @@ def press_volume_up():
 
 def media_controls(zid, track):
     """The system's media controls while the phone's zone plays (see the module's doc)."""
+    global active_zid
+    active_zid = zid
     title = track.get("title") or ""
     def playing():
         s = our_session()
@@ -741,11 +889,24 @@ def media_controls(zid, track):
     adb("shell", "cmd", "statusbar", "collapse", check=False)
     lock_screen(title)
 
-    # A media button: the node's queue moves on
+    # A media button: the node's queue moves on and stays playing
     at = zone_state(zid).get("queue_index") or 0
     adb("shell", "input", "keyevent", "KEYCODE_MEDIA_NEXT")
-    until("KEYCODE_MEDIA_NEXT: the node's queue moves on", lambda: (zone_state(zid).get("queue_index") or 0) == at + 1, timeout=20)
-    log("KEYCODE_MEDIA_NEXT reached the node")
+    def playing_next():
+        z = zone_state(zid)
+        return z if z.get("queue_index") == at + 1 and z.get("transport") == "playing" else None
+    try:
+        until("KEYCODE_MEDIA_NEXT: the node's queue moves on", lambda: (zone_state(zid).get("queue_index") or 0) == at + 1, timeout=20)
+        z_next = until("KEYCODE_MEDIA_NEXT: the next song is playing", playing_next, timeout=15)
+    except AppNotResponding:
+        diagnose("after-next", zid)
+        raise
+    except RuntimeError as e:
+        summary = diagnose("after-next", zid)
+        raise RuntimeError(f"zone {zid} was not playing after KEYCODE_MEDIA_NEXT: {e} ({summary})") from None
+    np_next = z_next.get("now_playing") or {}
+    log(f"KEYCODE_MEDIA_NEXT reached the node (transport={z_next.get('transport')}, index={z_next.get('queue_index')}, "
+        f"pos={np_next.get('position_ms')}, title={(np_next.get('item') or {}).get('title')!r})")
 
     # A network zone chosen in the page: the volume keys are its own volume
     if not page_picker:
@@ -1357,7 +1518,8 @@ enabled = false
 """)
     # The developer outputs (a null output with a percent volume: a network zone for the volume
     # keys), and the volume read back every second
-    env = {**os.environ, "PM_DEV_OUTPUTS": "1", "PM_VOLUME_POLL_MS": "1000"}
+    env = {**os.environ, "PM_DEV_OUTPUTS": "1", "PM_VOLUME_POLL_MS": "1000",
+           "RUST_LOG": os.environ.get("RUST_LOG", "info,pm_api::events=debug")}
     node = subprocess.Popen([node_bin, "--config", str(out / "node.toml"), "serve"],
                             stdout=open(out / "node.log", "w"), stderr=subprocess.STDOUT, env=env)
     try:

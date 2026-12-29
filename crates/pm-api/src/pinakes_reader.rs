@@ -21,6 +21,10 @@ pub const RESOLVE_INTERVAL: Duration = Duration::from_millis(2100);
 const FOUND_TTL: Duration = Duration::from_secs(3600);
 /// A pending or unknown link is not resolved again sooner than this.
 pub const RETRY_AFTER: Duration = Duration::from_secs(20);
+/// Re-check a newly resolved `ok` card with no `also_on` links at most this many times
+/// (`retry_after`, then `3 * retry_after`) before keeping it for [`FOUND_TTL`], so delayed
+/// cross-service matches appear soon without hammering Pinakes for links with no matches.
+const EMPTY_ALSO_ON_RETRIES: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Card {
@@ -33,18 +37,44 @@ pub enum Card {
 }
 
 type Inflight = Shared<BoxFuture<'static, Card>>;
+type LookupInflight = Shared<BoxFuture<'static, LookupOutcome>>;
+
+#[derive(Clone)]
+enum LookupOutcome {
+    Card(Card),
+    NotFound,
+    Error,
+}
+
+struct CacheEntry {
+    at: Instant,
+    card: Card,
+    empty_also_on_hits: u32,
+}
 
 #[derive(Default)]
 struct ReaderCache {
     epoch: u64,
-    map: HashMap<String, (Instant, Card)>,
+    map: HashMap<String, CacheEntry>,
+}
+
+impl ReaderCache {
+    fn preserve_found(&mut self, uri: &str) -> Option<Card> {
+        let entry = self.map.get_mut(uri)?;
+        if !matches!(entry.card, Card::Found(_)) {
+            return None;
+        }
+        entry.at = Instant::now();
+        Some(entry.card.clone())
+    }
 }
 
 pub struct PinakesReader {
     /// How long a pending or unknown answer stands (tests shorten it).
     pub retry_after: Mutex<Duration>,
     cache: Mutex<ReaderCache>,
-    inflight: Mutex<HashMap<String, Inflight>>,
+    by_uri_inflight: Mutex<HashMap<(u64, String), LookupInflight>>,
+    inflight: Mutex<HashMap<(u64, String), Inflight>>,
     last_resolve: tokio::sync::Mutex<Option<Instant>>,
 }
 
@@ -53,33 +83,89 @@ impl Default for PinakesReader {
         Self {
             retry_after: Mutex::new(RETRY_AFTER),
             cache: Default::default(),
+            by_uri_inflight: Default::default(),
             inflight: Default::default(),
             last_resolve: Default::default(),
         }
     }
 }
 
+fn entry_ttl(entry: &CacheEntry, retry: Duration) -> Duration {
+    match &entry.card {
+        Card::Found(r) => {
+            if !r.also_on().is_empty() || entry.empty_also_on_hits > EMPTY_ALSO_ON_RETRIES {
+                FOUND_TTL
+            } else if entry.empty_also_on_hits <= 1 {
+                retry
+            } else {
+                retry.saturating_mul(3).min(FOUND_TTL)
+            }
+        }
+        Card::Reading(_) | Card::Unknown => retry,
+    }
+}
+
+fn card_from_resource(r: ResourceDetail) -> Card {
+    if r.card.is_ok() {
+        Card::Found(Box::new(r))
+    } else {
+        Card::Reading(Some(Box::new(r)))
+    }
+}
+
 impl PinakesReader {
     pub(crate) fn cached(&self, uri: &str, current_epoch: u64) -> Option<Card> {
+        let retry = *self.retry_after.lock().expect("reader retry");
         let c = self.cache.lock().expect("reader cache");
         if c.epoch != current_epoch {
             return None;
         }
-        let (at, card) = c.map.get(uri)?;
-        let ttl = if matches!(card, Card::Found(_)) {
-            FOUND_TTL
-        } else {
-            *self.retry_after.lock().expect("reader retry")
-        };
-        (at.elapsed() < ttl).then(|| card.clone())
+        let e = c.map.get(uri)?;
+        let ttl = entry_ttl(e, retry);
+        (e.at.elapsed() < ttl).then(|| e.card.clone())
     }
 
-    pub(crate) fn remember(&self, uri: &str, card: &Card, start_epoch: u64) {
+    pub(crate) fn remember(&self, uri: &str, card: &Card, start_epoch: u64) -> Card {
+        let retry = *self.retry_after.lock().expect("reader retry");
         let mut c = self.cache.lock().expect("reader cache");
         if c.epoch != start_epoch {
-            return;
+            return card.clone();
         }
-        c.map.insert(uri.to_string(), (Instant::now(), card.clone()));
+        if !matches!(card, Card::Found(_)) {
+            if let Some(kept) = c.preserve_found(uri) {
+                return kept;
+            }
+        }
+        let empty_also_on_hits = match card {
+            Card::Found(r) if r.also_on().is_empty() => match c.map.get(uri) {
+                Some(prev) if matches!(&prev.card, Card::Found(pr) if pr.also_on().is_empty()) => {
+                    if prev.at.elapsed() < entry_ttl(prev, retry) {
+                        prev.empty_also_on_hits
+                    } else {
+                        prev.empty_also_on_hits.saturating_add(1)
+                    }
+                }
+                _ => 1,
+            },
+            _ => 0,
+        };
+        c.map.insert(
+            uri.to_string(),
+            CacheEntry {
+                at: Instant::now(),
+                card: card.clone(),
+                empty_also_on_hits,
+            },
+        );
+        card.clone()
+    }
+
+    fn preserve_found_and_backoff(&self, uri: &str, start_epoch: u64) -> Option<Card> {
+        let mut c = self.cache.lock().expect("reader cache");
+        if c.epoch != start_epoch {
+            return None;
+        }
+        c.preserve_found(uri)
     }
 
     pub fn clear(&self, new_epoch: u64) {
@@ -101,6 +187,95 @@ impl PinakesReader {
     }
 }
 
+#[derive(Clone, Copy)]
+enum InflightSlot {
+    ByUri,
+    Resolve,
+}
+
+/// A read's place in an inflight map, given up when the read ends.
+struct Place(std::sync::Arc<NodeState>, InflightSlot, (u64, String));
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        match self.1 {
+            InflightSlot::ByUri => {
+                if let Ok(mut inflight) = self.0.pinakes_reader.by_uri_inflight.lock() {
+                    inflight.remove(&self.2);
+                }
+            }
+            InflightSlot::Resolve => {
+                if let Ok(mut inflight) = self.0.pinakes_reader.inflight.lock() {
+                    inflight.remove(&self.2);
+                }
+            }
+        }
+    }
+}
+
+/// Ask Pinakes `by-uri` once at a time per `(epoch, link)` so concurrent refreshes share one
+/// lookup and one retry-counter update without joining stale pre-reconnect lookups.
+async fn lookup_by_uri(s: &std::sync::Arc<NodeState>, start_epoch: u64, uri: &str) -> LookupOutcome {
+    let key = (start_epoch, uri.to_string());
+    let fut = {
+        let mut inflight = s
+            .pinakes_reader
+            .by_uri_inflight
+            .lock()
+            .expect("reader by-uri inflight");
+        if let Some(f) = inflight.get(&key) {
+            f.clone()
+        } else {
+            let st = s.clone();
+            let u = uri.to_string();
+            let k = key.clone();
+            let lookup = tokio::spawn(async move {
+                let _place = Place(st.clone(), InflightSlot::ByUri, k);
+                let (cur_epoch, maybe_d) = st.discovery_snapshot();
+                if cur_epoch != start_epoch {
+                    return LookupOutcome::Error;
+                }
+                let Some(d) = maybe_d else {
+                    return LookupOutcome::Error;
+                };
+                match d.resource_for(&u).await {
+                    Ok(Some(r)) => {
+                        if st.pinakes_epoch() != start_epoch {
+                            return LookupOutcome::Error;
+                        }
+                        let c = card_from_resource(r);
+                        let kept = st.pinakes_reader.remember(&u, &c, start_epoch);
+                        crate::suggested_tags::ingest_reader_card(&st, &u, &kept, start_epoch);
+                        LookupOutcome::Card(kept)
+                    }
+                    Ok(None) => {
+                        if st.pinakes_epoch() != start_epoch {
+                            return LookupOutcome::Error;
+                        }
+                        match st.pinakes_reader.preserve_found_and_backoff(&u, start_epoch) {
+                            Some(kept) => LookupOutcome::Card(kept),
+                            None => LookupOutcome::NotFound,
+                        }
+                    }
+                    Err(e) => {
+                        tracing::debug!(uri = %u, "pinakes by-uri: {e}");
+                        match st.pinakes_reader.preserve_found_and_backoff(&u, start_epoch) {
+                            Some(kept) => LookupOutcome::Card(kept),
+                            None => LookupOutcome::Error,
+                        }
+                    }
+                }
+            });
+            let f: LookupInflight = async move { lookup.await.unwrap_or(LookupOutcome::Error) }
+                .boxed()
+                .shared();
+            inflight.insert(key, f.clone());
+            f
+        }
+    };
+    fut.await
+}
+
 /// The card for `uri`: cached, else by-uri, else a (paced, deduplicated)
 /// resolve. Never an error: an unreachable Pinakes is `Unknown`.
 pub async fn card(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
@@ -108,34 +283,15 @@ pub async fn card(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
     if crate::activity::is_search_link(&uri) {
         return Card::Unknown;
     }
-    let (start_epoch, maybe_d) = s.discovery_snapshot();
+    let start_epoch = s.pinakes_epoch();
     if let Some(c) = s.pinakes_reader.cached(&uri, start_epoch) {
         return c;
     }
-    let Some(d) = maybe_d else {
-        return Card::Unknown;
-    };
-    match d.resource_for(&uri).await {
-        Ok(Some(r)) => {
-            if s.pinakes_epoch() != start_epoch {
-                return Card::Unknown;
-            }
-            let c = Card::Found(Box::new(r));
-            s.pinakes_reader.remember(&uri, &c, start_epoch);
-            crate::suggested_tags::ingest_reader_card(s, &uri, &c, start_epoch);
-            return c;
-        }
-        Ok(None) => {
-            if s.pinakes_epoch() != start_epoch {
-                return Card::Unknown;
-            }
-        }
-        Err(e) => {
-            tracing::debug!(%uri, "pinakes by-uri: {e}");
-            return Card::Unknown;
-        }
+    match lookup_by_uri(s, start_epoch, &uri).await {
+        LookupOutcome::Card(c) => c,
+        LookupOutcome::NotFound => resolve(s, &uri).await,
+        LookupOutcome::Error => Card::Unknown,
     }
-    resolve(s, &uri).await
 }
 
 /// A link's card without waiting for Pinakes to read it: the cache, else what Pinakes already
@@ -147,66 +303,57 @@ pub async fn card_now(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
     if crate::activity::is_search_link(&uri) {
         return Card::Unknown;
     }
-    let (start_epoch, maybe_d) = s.discovery_snapshot();
+    let start_epoch = s.pinakes_epoch();
     if let Some(c) = s.pinakes_reader.cached(&uri, start_epoch) {
         return c;
     }
-    let Some(d) = maybe_d else {
-        return Card::Unknown;
-    };
-    match d.resource_for(&uri).await {
-        Ok(Some(r)) => {
-            if s.pinakes_epoch() != start_epoch {
-                return Card::Unknown;
+    match lookup_by_uri(s, start_epoch, &uri).await {
+        LookupOutcome::Card(c) => c,
+        LookupOutcome::NotFound => {
+            if s.discovery().is_some() {
+                let st = s.clone();
+                let u = uri.clone();
+                tokio::spawn(async move {
+                    if st.pinakes_epoch() == start_epoch
+                        && st.pinakes_reader.cached(&u, start_epoch).is_none()
+                    {
+                        resolve(&st, &u).await;
+                    }
+                });
             }
-            let c = Card::Found(Box::new(r));
-            s.pinakes_reader.remember(&uri, &c, start_epoch);
-            crate::suggested_tags::ingest_reader_card(s, &uri, &c, start_epoch);
-            c
-        }
-        Ok(None) => {
-            resolve_later(s, vec![uri]);
             Card::Reading(None)
         }
-        Err(e) => {
-            tracing::debug!(%uri, "pinakes by-uri: {e}");
-            Card::Unknown
-        }
+        LookupOutcome::Error => Card::Unknown,
     }
 }
 
-/// A read's place in `inflight`, given up when the read ends.
-struct Place(std::sync::Arc<NodeState>, String);
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        if let Ok(mut inflight) = self.0.pinakes_reader.inflight.lock() {
-            inflight.remove(&self.1);
-        }
-    }
-}
-
-/// Ask Pinakes to read `uri`, once at a time per link. Never an import's search link: its
-/// words are a private playlist's.
+/// Ask Pinakes to read `uri`, once at a time per `(epoch, link)`. Never an import's search link:
+/// its words are a private playlist's.
 pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
     if crate::activity::is_search_link(uri) {
         return Card::Unknown;
     }
+    let start_epoch = s.pinakes_epoch();
+    let key = (start_epoch, uri.to_string());
     let fut = {
         let mut inflight = s.pinakes_reader.inflight.lock().expect("reader inflight");
-        if let Some(f) = inflight.get(uri) {
+        if let Some(f) = inflight.get(&key) {
             f.clone()
         } else {
             let st = s.clone();
             let u = uri.to_string();
+            let k = key.clone();
             // On a task of its own: a caller that goes away (a page's request dropped midway)
             // stops asking, and a read nobody asks for would stand still where it is, with its
             // turn in `pace` taken and its place in `inflight`, and every later read behind it
             let read = tokio::spawn(async move {
                 // (its place is given up when the read ends, however it ends)
-                let _place = Place(st.clone(), u.clone());
-                let (start_epoch, maybe_d) = st.discovery_snapshot();
-                let card = match maybe_d {
+                let _place = Place(st.clone(), InflightSlot::Resolve, k);
+                let (cur_epoch, maybe_d) = st.discovery_snapshot();
+                if cur_epoch != start_epoch {
+                    return Card::Unknown;
+                }
+                let raw = match maybe_d {
                     None => Card::Unknown,
                     Some(d) => {
                         st.pinakes_reader.pace().await;
@@ -214,8 +361,7 @@ pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
                             return Card::Unknown;
                         }
                         match d.pinakes().resolve(&u).await {
-                            Ok(r) if r.card.is_ok() => Card::Found(Box::new(r)),
-                            Ok(r) => Card::Reading(Some(Box::new(r))),
+                            Ok(r) => card_from_resource(r),
                             Err(PinakesError::Pending(r)) => Card::Reading(Some(r)),
                             Err(e) => {
                                 tracing::debug!(uri = %u, "pinakes resolve: {e}");
@@ -225,15 +371,17 @@ pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
                     }
                 };
                 if st.pinakes_epoch() == start_epoch {
-                    st.pinakes_reader.remember(&u, &card, start_epoch);
-                    crate::suggested_tags::ingest_reader_card(&st, &u, &card, start_epoch);
+                    let kept = st.pinakes_reader.remember(&u, &raw, start_epoch);
+                    crate::suggested_tags::ingest_reader_card(&st, &u, &kept, start_epoch);
+                    kept
+                } else {
+                    raw
                 }
-                card
             });
             let f: Inflight = async move { read.await.unwrap_or(Card::Unknown) }
                 .boxed()
                 .shared();
-            inflight.insert(uri.to_string(), f.clone());
+            inflight.insert(key, f.clone());
             f
         }
     };
@@ -241,17 +389,24 @@ pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
 }
 
 /// Resolve links in the background (rows that are not in Pinakes yet), so
-/// the next look finds their cards. Paced like every resolve.
+/// the next look finds their cards. Checks cache and `by-uri` first so already-resolved links do
+/// not consume the paced resolve budget, while cold `by-uri` errors still fall back to `resolve`
+/// (caching `Unknown` for `retry_after` so failed links back off).
 pub fn resolve_later(s: &std::sync::Arc<NodeState>, uris: Vec<String>) {
     if uris.is_empty() || s.discovery().is_none() {
         return;
     }
     let st = s.clone();
     tokio::spawn(async move {
-        for u in uris {
+        for raw_u in uris {
+            let u = raw_u.trim();
             let epoch = st.pinakes_epoch();
-            if st.pinakes_reader.cached(&u, epoch).is_none() {
-                resolve(&st, &u).await;
+            if st.pinakes_reader.cached(u, epoch).is_none()
+                && card(&st, u).await == Card::Unknown
+                && st.pinakes_epoch() == epoch
+                && st.pinakes_reader.cached(u, epoch).is_none()
+            {
+                resolve(&st, u).await;
             }
         }
     });
@@ -322,4 +477,469 @@ pub(crate) async fn get_card(
         Card::Reading(r) => view("reading", r),
         Card::Unknown => view("unknown", None),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::extract::{Query, Request};
+    use axum::http::{header, StatusCode};
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use http_body_util::BodyExt;
+    use serde_json::{json, Value};
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn fresh_ok_card_without_also_on_refreshes_briefly_then_settles() {
+        let fixture = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../pm-pubky/tests/fixtures/pinakes/music/card-deezer-album-cut-to-the-feeling.json"
+        ))
+        .unwrap();
+        let full_card: Value = serde_json::from_str(&fixture).unwrap();
+        let mut empty_card = full_card.clone();
+        empty_card["also_on"] = json!([]);
+
+        let empty_uri = "https://www.deezer.com/album/41839661";
+        let linkless_uri = "https://tidal.com/album/58990510";
+
+        let by_uri_delayed = Arc::new(AtomicUsize::new(0));
+        let resolves_delayed = Arc::new(AtomicUsize::new(0));
+        let by_uri_linkless = Arc::new(AtomicUsize::new(0));
+        let resolves_linkless = Arc::new(AtomicUsize::new(0));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock = Router::new()
+            .route(
+                "/v1/resources/by-uri",
+                get({
+                    let by_uri_delayed = by_uri_delayed.clone();
+                    let by_uri_linkless = by_uri_linkless.clone();
+                    let full_card = full_card.clone();
+                    let empty_card = empty_card.clone();
+                    move |Query(q): Query<HashMap<String, String>>| {
+                        let uri = q.get("uri").cloned().unwrap_or_default();
+                        let by_uri_delayed = by_uri_delayed.clone();
+                        let by_uri_linkless = by_uri_linkless.clone();
+                        let full_card = full_card.clone();
+                        let empty_card = empty_card.clone();
+                        async move {
+                            if uri == empty_uri {
+                                let n = by_uri_delayed.fetch_add(1, SeqCst);
+                                return match n {
+                                    0 => (StatusCode::NOT_FOUND, r#"{"error":"not found"}"#.to_string()),
+                                    1 => (StatusCode::OK, empty_card.to_string()),
+                                    _ => (StatusCode::OK, full_card.to_string()),
+                                };
+                            }
+                            if uri == linkless_uri {
+                                let n = by_uri_linkless.fetch_add(1, SeqCst);
+                                return match n {
+                                    0 => (StatusCode::NOT_FOUND, r#"{"error":"not found"}"#.to_string()),
+                                    _ => {
+                                        let mut v = empty_card;
+                                        v["uri"] = json!(linkless_uri);
+                                        (StatusCode::OK, v.to_string())
+                                    }
+                                };
+                            }
+                            (StatusCode::NOT_FOUND, r#"{"error":"not found"}"#.to_string())
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/resolve",
+                post({
+                    let resolves_delayed = resolves_delayed.clone();
+                    let resolves_linkless = resolves_linkless.clone();
+                    let empty_card = empty_card.clone();
+                    move |Json(body): Json<Value>| {
+                        let resolves_delayed = resolves_delayed.clone();
+                        let resolves_linkless = resolves_linkless.clone();
+                        let empty_card = empty_card.clone();
+                        async move {
+                            let uri = body["uri"].as_str().unwrap_or_default();
+                            if uri == empty_uri {
+                                resolves_delayed.fetch_add(1, SeqCst);
+                                (
+                                    StatusCode::OK,
+                                    [(header::CONTENT_TYPE, "application/json")],
+                                    empty_card.to_string(),
+                                )
+                            } else {
+                                resolves_linkless.fetch_add(1, SeqCst);
+                                let mut v = empty_card;
+                                v["uri"] = json!(linkless_uri);
+                                (
+                                    StatusCode::OK,
+                                    [(header::CONTENT_TYPE, "application/json")],
+                                    v.to_string(),
+                                )
+                            }
+                        }
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let pubky = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), None, pubky).await;
+        let app = crate::router(s.clone());
+
+        let get_item = || async {
+            let resp = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .uri("/v1/discover/item?uri=https%3A%2F%2Fwww.deezer.com%2Falbum%2F41839661")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let raw = resp.into_body().collect().await.unwrap().to_bytes();
+            serde_json::from_slice::<Value>(&raw).unwrap()
+        };
+
+        // Use non-zero retry_after (120 ms -> backoff tier 360 ms) to verify both the short
+        // first retry window and the longer 3 * retry_after second window, plus FOUND_TTL settle.
+        *s.pinakes_reader.retry_after.lock().unwrap() = Duration::from_millis(120);
+
+        // Initial resolve returns ok with empty `also_on`; immediate re-ask stays cached.
+        let first = get_item().await;
+        assert!(first["item"]["also_on"].as_array().unwrap().is_empty(), "{first}");
+        let second = get_item().await;
+        assert!(second["item"]["also_on"].as_array().unwrap().is_empty());
+        assert_eq!(by_uri_delayed.load(SeqCst), 1);
+        assert_eq!(resolves_delayed.load(SeqCst), 1);
+
+        // Wait past retry_after (120 ms): retry #1 sees still-empty and enters 3 * retry_after (360 ms).
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let mid = get_item().await;
+        assert!(mid["item"]["also_on"].as_array().unwrap().is_empty());
+        assert_eq!(by_uri_delayed.load(SeqCst), 2);
+
+        // Halfway through 3 * retry_after (180 ms < 360 ms), entry MUST still be cached!
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        let still_mid = get_item().await;
+        assert!(still_mid["item"]["also_on"].as_array().unwrap().is_empty());
+        assert_eq!(
+            by_uri_delayed.load(SeqCst),
+            2,
+            "must stay in 3 * retry_after tier"
+        );
+
+        // Once 3 * retry_after has elapsed (180 + 220 = 400 ms > 360 ms), delayed `also_on` arrives.
+        tokio::time::sleep(Duration::from_millis(220)).await;
+        let filled = get_item().await;
+        assert!(
+            !filled["item"]["also_on"].as_array().unwrap().is_empty(),
+            "delayed also_on must appear once short TTL refreshes: {filled}"
+        );
+        assert_eq!(by_uri_delayed.load(SeqCst), 3);
+        assert_eq!(resolves_delayed.load(SeqCst), 1);
+
+        // Once `also_on` is present, it is cached for FOUND_TTL even past 3 * retry_after.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let settled = get_item().await;
+        assert!(!settled["item"]["also_on"].as_array().unwrap().is_empty());
+        assert_eq!(by_uri_delayed.load(SeqCst), 3);
+
+        // A link that truly never gains `also_on` refreshes across 120 ms and 360 ms, then settles into FOUND_TTL.
+        let initial = card(&s, linkless_uri).await;
+        assert!(matches!(initial, Card::Found(ref r) if r.also_on().is_empty()));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(matches!(card(&s, linkless_uri).await, Card::Found(ref r) if r.also_on().is_empty()));
+        assert_eq!(by_uri_linkless.load(SeqCst), 2);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(matches!(card(&s, linkless_uri).await, Card::Found(ref r) if r.also_on().is_empty()));
+        assert_eq!(by_uri_linkless.load(SeqCst), 3);
+
+        // Even past another 3 * retry_after, settled linkless card stays in FOUND_TTL.
+        tokio::time::sleep(Duration::from_millis(420)).await;
+        for _ in 0..4 {
+            assert!(matches!(card(&s, linkless_uri).await, Card::Found(ref r) if r.also_on().is_empty()));
+        }
+        assert_eq!(resolves_linkless.load(SeqCst), 1);
+        assert_eq!(
+            by_uri_linkless.load(SeqCst),
+            1 + EMPTY_ALSO_ON_RETRIES as usize,
+            "linkless card must settle into FOUND_TTL without hammering Pinakes"
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_also_on_coalesces_concurrent_calls_and_preserves_found_on_failures() {
+        let fixture = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../pm-pubky/tests/fixtures/pinakes/music/card-deezer-album-cut-to-the-feeling.json"
+        ))
+        .unwrap();
+        let full_card: Value = serde_json::from_str(&fixture).unwrap();
+        let mut empty_card = full_card.clone();
+        empty_card["also_on"] = json!([]);
+        let mut pending_card = empty_card.clone();
+        pending_card["status"] = json!("pending");
+
+        let target_uri = "https://tidal.com/album/77777777";
+        let pending_uri = "https://tidal.com/album/88888888";
+        let cold_fail_uri = "https://tidal.com/album/99999999";
+        let epoch_uri = "https://tidal.com/album/10101010";
+        let by_uri_calls = Arc::new(AtomicUsize::new(0));
+        let cold_by_uri_calls = Arc::new(AtomicUsize::new(0));
+        let cold_resolves = Arc::new(AtomicUsize::new(0));
+        let resolves = Arc::new(AtomicUsize::new(0));
+        let mode = Arc::new(std::sync::Mutex::new("empty"));
+        let arrived = Arc::new(tokio::sync::Semaphore::new(0));
+        let release_gate = Arc::new(tokio::sync::Semaphore::new(0));
+        let gate_next = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let slow_arrived = Arc::new(tokio::sync::Semaphore::new(0));
+        let slow_release = Arc::new(tokio::sync::Semaphore::new(0));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock = Router::new()
+            .route(
+                "/v1/resources/by-uri",
+                get({
+                    let by_uri_calls = by_uri_calls.clone();
+                    let cold_by_uri_calls = cold_by_uri_calls.clone();
+                    let full_card = full_card.clone();
+                    let empty_card = empty_card.clone();
+                    let pending_card = pending_card.clone();
+                    let mode = mode.clone();
+                    let arrived = arrived.clone();
+                    let release_gate = release_gate.clone();
+                    let gate_next = gate_next.clone();
+                    let slow_arrived = slow_arrived.clone();
+                    let slow_release = slow_release.clone();
+                    move |Query(q): Query<HashMap<String, String>>| {
+                        let uri = q.get("uri").cloned().unwrap_or_default();
+                        let by_uri_calls = by_uri_calls.clone();
+                        let cold_by_uri_calls = cold_by_uri_calls.clone();
+                        let full_card = full_card.clone();
+                        let empty_card = empty_card.clone();
+                        let pending_card = pending_card.clone();
+                        let mode = mode.clone();
+                        let arrived = arrived.clone();
+                        let release_gate = release_gate.clone();
+                        let gate_next = gate_next.clone();
+                        let slow_arrived = slow_arrived.clone();
+                        let slow_release = slow_release.clone();
+                        async move {
+                            if uri == pending_uri {
+                                let mut v = pending_card;
+                                v["uri"] = json!(pending_uri);
+                                return (StatusCode::OK, v.to_string());
+                            }
+                            if uri == cold_fail_uri {
+                                cold_by_uri_calls.fetch_add(1, SeqCst);
+                                return (StatusCode::BAD_GATEWAY, r#"{"error":"upstream"}"#.to_string());
+                            }
+                            if uri == epoch_uri {
+                                slow_arrived.add_permits(1);
+                                let _ = slow_release.acquire().await;
+                                return (
+                                    StatusCode::BAD_GATEWAY,
+                                    r#"{"error":"slow old server"}"#.to_string(),
+                                );
+                            }
+                            by_uri_calls.fetch_add(1, SeqCst);
+                            if gate_next.swap(false, SeqCst) {
+                                arrived.add_permits(1);
+                                let _ = release_gate.acquire().await;
+                            }
+                            let cur = *mode.lock().unwrap();
+                            match cur {
+                                "empty" => {
+                                    let mut v = empty_card;
+                                    v["uri"] = json!(target_uri);
+                                    (StatusCode::OK, v.to_string())
+                                }
+                                "502" => (StatusCode::BAD_GATEWAY, r#"{"error":"upstream"}"#.to_string()),
+                                "404" => (StatusCode::NOT_FOUND, r#"{"error":"not found"}"#.to_string()),
+                                "full" => {
+                                    let mut v = full_card;
+                                    v["uri"] = json!(target_uri);
+                                    (StatusCode::OK, v.to_string())
+                                }
+                                _ => unreachable!(),
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/resolve",
+                post({
+                    let resolves = resolves.clone();
+                    let cold_resolves = cold_resolves.clone();
+                    move |Json(body): Json<Value>| {
+                        let uri = body["uri"].as_str().unwrap_or_default().to_string();
+                        let resolves = resolves.clone();
+                        let cold_resolves = cold_resolves.clone();
+                        async move {
+                            if uri == cold_fail_uri {
+                                cold_resolves.fetch_add(1, SeqCst);
+                            } else {
+                                resolves.fetch_add(1, SeqCst);
+                            }
+                            (
+                                StatusCode::BAD_GATEWAY,
+                                [(header::CONTENT_TYPE, "application/json")],
+                                r#"{"error":"resolve failed"}"#.to_string(),
+                            )
+                        }
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+        // Healthy second Pinakes server to prove epoch switch does not join stale in-flight lookups.
+        let b_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let b_port = b_listener.local_addr().unwrap().port();
+        let b_mock = Router::new().route(
+            "/v1/resources/by-uri",
+            get({
+                let full_card = full_card.clone();
+                move || {
+                    let mut v = full_card.clone();
+                    v["uri"] = json!(epoch_uri);
+                    async move { (StatusCode::OK, v.to_string()) }
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(b_listener, b_mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let pubky = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), None, pubky).await;
+        *s.pinakes_reader.retry_after.lock().unwrap() = Duration::from_millis(120);
+
+        // Pending `by-uri` answer becomes `Card::Reading` and does not enter `FOUND_TTL`.
+        assert!(matches!(card_now(&s, pending_uri).await, Card::Reading(Some(_))));
+
+        // Seed `Found(empty)` (`empty_also_on_hits = 1`), then let the 120 ms TTL expire.
+        assert!(matches!(card(&s, target_uri).await, Card::Found(ref r) if r.also_on().is_empty()));
+        assert_eq!(by_uri_calls.load(SeqCst), 1);
+        tokio::time::sleep(Duration::from_millis(150)).await;
+
+        // Two concurrent `card` and `card_now` refreshes must coalesce into ONE `by-uri` lookup
+        // and advance `empty_also_on_hits` once (entering 360 ms backoff, not settling early).
+        gate_next.store(true, SeqCst);
+        let s1 = s.clone();
+        let s2 = s.clone();
+        let f1 = tokio::spawn(async move { card(&s1, target_uri).await });
+        tokio::time::timeout(Duration::from_secs(3), arrived.acquire())
+            .await
+            .expect("first caller must reach mock handler")
+            .unwrap()
+            .forget();
+        let f2 = tokio::spawn(async move { card_now(&s2, target_uri).await });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        release_gate.add_permits(1);
+        assert!(matches!(f1.await.unwrap(), Card::Found(_)));
+        assert!(matches!(f2.await.unwrap(), Card::Found(_)));
+        assert_eq!(
+            by_uri_calls.load(SeqCst),
+            2,
+            "concurrent by-uri lookups must coalesce"
+        );
+
+        // `resolve_later` after short-TTL expiry must check `by-uri` cleanly without calling `/v1/resolve`.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        *mode.lock().unwrap() = "502";
+        resolve_later(&s, vec![target_uri.to_string()]);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(
+            resolves.load(SeqCst),
+            0,
+            "resolve_later must check by-uri for known Found entry"
+        );
+        // Preserved `Found` card is returned and backed off for retry window (zero hammering).
+        for _ in 0..3 {
+            assert!(matches!(card(&s, target_uri).await, Card::Found(_)));
+        }
+        assert_eq!(
+            by_uri_calls.load(SeqCst),
+            3,
+            "502 must preserve Found and back off"
+        );
+
+        // Cold `by-uri` 502 in `resolve_later` falls back to `resolve` and caches `Unknown` so
+        // duplicate URIs and immediate re-runs back off instead of repeating `by-uri`.
+        *s.pinakes_reader.retry_after.lock().unwrap() = Duration::from_secs(2);
+        resolve_later(&s, vec![cold_fail_uri.to_string(), cold_fail_uri.to_string()]);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while s
+            .pinakes_reader
+            .cached(cold_fail_uri, s.pinakes_epoch())
+            .is_none()
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "resolve_later did not cache Unknown after cold by-uri failure"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        resolve_later(&s, vec![cold_fail_uri.to_string()]);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(cold_by_uri_calls.load(SeqCst), 1);
+        assert_eq!(cold_resolves.load(SeqCst), 1);
+        *s.pinakes_reader.retry_after.lock().unwrap() = Duration::from_millis(120);
+
+        // An `Ok(None)` (`404`) from `by-uri` preserves `Found` without calling `/v1/resolve`,
+        // and a direct `resolve()` failure (`502` -> `Card::Unknown`) also preserves `Found`.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        *mode.lock().unwrap() = "404";
+        assert!(matches!(card(&s, target_uri).await, Card::Found(_)));
+        assert_eq!(by_uri_calls.load(SeqCst), 4);
+        assert_eq!(resolves.load(SeqCst), 0);
+        assert!(matches!(resolve(&s, target_uri).await, Card::Found(_)));
+        assert_eq!(resolves.load(SeqCst), 1);
+
+        // Once Pinakes recovers with populated `also_on`, the delayed matches appear cleanly.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        *mode.lock().unwrap() = "full";
+        match card(&s, target_uri).await {
+            Card::Found(r) => assert!(!r.also_on().is_empty()),
+            other => panic!("expected recovered Found card, got {other:?}"),
+        }
+        assert_eq!(by_uri_calls.load(SeqCst), 5);
+
+        // Switching Pinakes epoch while a `by-uri` lookup is in flight must not block or leak
+        // the old epoch's `Unknown` onto the new healthy server.
+        let s_old = s.clone();
+        let old_req = tokio::spawn(async move { card(&s_old, epoch_uri).await });
+        tokio::time::timeout(Duration::from_secs(3), slow_arrived.acquire())
+            .await
+            .expect("slow old-epoch request must hit server A")
+            .unwrap()
+            .forget();
+        s.set_pinakes_base(&format!("http://127.0.0.1:{b_port}")).unwrap();
+        let new_resp = tokio::time::timeout(Duration::from_secs(2), card(&s, epoch_uri))
+            .await
+            .expect("new-epoch lookup must query server B without waiting on server A");
+        assert!(matches!(new_resp, Card::Found(_)));
+        slow_release.add_permits(1);
+        assert_eq!(old_req.await.unwrap(), Card::Unknown);
+    }
 }

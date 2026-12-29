@@ -292,14 +292,15 @@
     loading();
     const sid = state.viewArg;
     const navAt = navGen;
+    const libGen = state.libGen || 0;
     let d;
     try { d = await api('GET', `/smart/${encodeURIComponent(sid)}/tracks`); }
     catch (e) { main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); return; }
     if (state.view !== 'smart' || state.viewArg !== sid) return;
     state.itemTitle = d.playlist.name;
     // (already here in full: Play must not read them one by one again)
-    rememberTracks(d.tracks); rememberTracks((d.items || []).map((r) => r.track));
-    const songs = smartSongsOf(d);
+    rememberTracks(d.tracks, libGen); rememberTracks((d.items || []).map((r) => r.track), libGen);
+    const songs = smartSongsOf(d, libGen);
     const playable = songs.filter((t) => !t.unavailable && (t.track_id != null || t.uri));
     const covers = (Array.isArray(d.items) && d.items.length
       ? d.items.map((it) => (it.track && it.track.album && it.track.album.id != null ? `/v1/library/albums/${it.track.album.id}/cover` : safeImg(it.image)))
@@ -609,6 +610,7 @@
         if (cnt) cnt.textContent = '';
         if (notes) notes.innerHTML = '';
         box.innerHTML = '<p class="muted small">Looking for matching songs…</p>';
+        const libGen = state.libGen || 0;
         try {
           const r = await api('POST', '/smart/preview', { ...body(), limit: Math.min(cur.limit, 20) }, { signal: ac.signal });
           if (pg !== prevGen || state.view !== 'smart-edit' || !$('#smname')) return;
@@ -617,7 +619,7 @@
           if (r.network_note) noteBits.push(`<p class="muted small">${esc(r.network_note)}</p>`);
           if (notes) notes.innerHTML = noteBits.join('');
           if (cnt) cnt.textContent = `${countOf(r.matched, 'songs')} match${r.unchecked ? ` · ${countOf(r.unchecked, 'songs')} left out` : ''}`;
-          const songs = smartSongsOf(r);
+          const songs = smartSongsOf(r, libGen);
           box.innerHTML = songs.length ? songRows(songs, { numbers: 'index', badge: true, under: smartRowUnder(songs) }) : '<p class="muted small">No song matches yet.</p>';
           if (songs.length) bindSongRows(box, songs, {});
           if (had && !(act && act.acted()) && lostFocus()) {
@@ -649,6 +651,7 @@
       main.oninput = (e) => { if (state.view !== 'smart-edit') { main.oninput = null; return; } if (e.target.closest('.smartedit') && e.target.id !== 'smtagq' && e.target.id !== 'smname' && e.target.id !== 'smseedq') preview(); };
       main.onchange = (e) => {
         if (state.view !== 'smart-edit') { main.onchange = null; return; }
+        if (!e.target.closest('.smartedit') || e.target.id === 'smtagq' || e.target.id === 'smname' || e.target.id === 'smseedq') return;
         if (e.target.id === 'smtagmatch') { sync(); overTags(); }
         if (e.target.dataset && e.target.dataset.k === 'field') {
           sync();

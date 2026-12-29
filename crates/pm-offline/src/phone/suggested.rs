@@ -174,8 +174,6 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
         has_ok: bool,
     }
 
-    let tidal_on = super::tidal::streams(p);
-    let qobuz_on = super::qobuz::streams(p);
     let mut out: Vec<MergedPhoneSong> = Vec::new();
     let mut out_uris: Vec<Vec<String>> = Vec::new();
     let mut local_by_key: HashMap<String, Vec<usize>> = HashMap::new();
@@ -273,7 +271,7 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
 
     let uri_tier = |u: &str| -> u8 {
         match item::service_item_of_url(u) {
-            Some((svc, "track", _)) if (svc == "tidal" && tidal_on) || (svc == "qobuz" && qobuz_on) => 0,
+            Some((svc, "track", _)) if p.is_source_active(svc) => 0,
             Some((_, "track", _)) => 1,
             _ => 2,
         }
@@ -525,7 +523,7 @@ fn upsert_local_entry(l: &mut data::Local, mut incoming: data::StoredSuggested) 
     }
 }
 
-fn pinakes_client_for_base(base: &str) -> Option<PinakesClient> {
+pub(crate) fn pinakes_client_for_base(base: &str) -> Option<PinakesClient> {
     PinakesClient::with_user_agent(base, &pm_sources::lyrics::phone_user_agent()).ok()
 }
 

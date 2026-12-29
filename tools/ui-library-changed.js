@@ -256,6 +256,65 @@ const toRow = async (page, n) => {
       await sleep(200);
     }
 
+    // 4c. Smart collection & smart-edit preview reads across library_changed while hidden mark songs old (libGen)
+    {
+      let smStarted; const smReq = new Promise((r) => { smStarted = r; });
+      let smRel; const smGate = new Promise((r) => { smRel = r; });
+      let prevStarted; const prevReq = new Promise((r) => { prevStarted = r; });
+      let prevRel; const prevGate = new Promise((r) => { prevRel = r; });
+      let track1Reads = 0;
+      const SM = { id: 's-hidden', name: 'Hidden Smart', rules: [{ field: 'genre', op: 'contains', value: 'ambient' }], matches: 'all', limit: 100 };
+      await t.context.route('**/v1/smart/s-hidden/tracks', async (r) => {
+        smStarted();
+        await smGate;
+        const tr = { ...fx.track, id: 1, title: 'Smart before change' };
+        return r.fulfill({ json: { playlist: SM, tracks: [tr], matched: 1 } });
+      });
+      await t.context.route('**/v1/smart/s-hidden', (r) => r.fulfill({ json: SM }));
+      await t.context.route('**/v1/smart/preview', async (r) => {
+        prevStarted();
+        await prevGate;
+        const tr = { ...fx.track, id: 1, title: 'Preview before change' };
+        return r.fulfill({ json: { matched: 1, tracks: [tr] } });
+      });
+      await t.context.route('**/v1/library/tracks/1', (r) => { track1Reads++; return r.fulfill({ json: { ...fx.track, id: 1, title: 'After change' } }); });
+      await page.evaluate(() => { history.pushState({}, '', '/smart/s-hidden'); dispatchEvent(new PopStateEvent('popstate')); });
+      await smReq;
+      await vis('hidden');
+      t.changed();
+      await sleep(100);
+      smRel();
+      await page.waitForSelector('#smplay', { timeout: 5000 });
+      const beforeSmartPlay = track1Reads;
+      await page.click('#smplay');
+      const reReadSmart = await page.waitForFunction(() => true, null, { timeout: 1000 }).then(async () => { for (let i = 0; i < 30 && track1Reads === beforeSmartPlay; i++) await sleep(50); return track1Reads > beforeSmartPlay; });
+      check(reReadSmart, `${at}: smart collection read across library_changed while hidden marks its songs old so Play reads /library/tracks/1 (${track1Reads - beforeSmartPlay} read)`);
+      await vis('visible');
+      await sleep(100);
+      await page.evaluate(() => { const a = document.querySelector('audio'); if (a) a.pause(); });
+      await page.click('#smedit');
+      await prevReq;
+      await vis('hidden');
+      t.changed();
+      await sleep(100);
+      prevRel();
+      await page.waitForSelector('#smprev [data-srow="0"]', { timeout: 5000 });
+      const beforePrevPlay = track1Reads;
+      await page.locator('#smprev [data-srow="0"]').click({ position: { x: 12, y: 16 } });
+      const reReadPrev = await page.waitForFunction(() => true, null, { timeout: 1000 }).then(async () => { for (let i = 0; i < 30 && track1Reads === beforePrevPlay; i++) await sleep(50); return track1Reads > beforePrevPlay; });
+      check(reReadPrev, `${at}: smart-edit preview read across library_changed while hidden marks its songs old so Play reads /library/tracks/1 (${track1Reads - beforePrevPlay} read)`);
+      await vis('visible');
+      await sleep(200);
+      await t.context.unroute('**/v1/smart/s-hidden/tracks');
+      await t.context.unroute('**/v1/smart/s-hidden');
+      await t.context.unroute('**/v1/smart/preview');
+      await t.context.unroute('**/v1/library/tracks/1');
+      await page.evaluate(() => { const a = document.querySelector('audio'); if (a) a.pause(); });
+      await page.evaluate(() => { history.pushState({}, '', '/tracks'); dispatchEvent(new PopStateEvent('popstate')); });
+      await page.waitForSelector('#tracklist .track', { timeout: 5000 });
+      await sleep(200);
+    }
+
     // 5. Opened again, Songs starts at its top with one page
     await toRow(page, 600);
     await page.evaluate(() => { history.pushState({}, '', '/albums'); dispatchEvent(new PopStateEvent('popstate')); });

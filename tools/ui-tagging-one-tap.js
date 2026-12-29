@@ -77,7 +77,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
           mine: suggestions.mine.filter((s) => !tags.some((t) => t.uri === fx.SONG && t.label === s.label)),
           following: suggestions.following.filter((s) => !tags.some((t) => t.uri === fx.SONG && t.label === s.label)),
           // (the file's genres in their own spelling: the page leaves one out whose tag is there)
-          genres: [...suggestions.genres.filter((s) => !tags.some((t) => t.uri === fx.SONG && t.label === s.label)), ...['Hypnotic', 'Late-Night'].map((label) => ({ label, origin: 'genre', count: 0, by: [] }))],
+          genres: [...suggestions.genres.filter((s) => !tags.some((t) => t.uri === fx.SONG && t.label === s.label)), ...['Hypnotic', 'Late-Night', '#Ambient', 'Électro', '#Deep-House'].map((label) => ({ label, origin: 'genre', count: 0, by: [] }))],
         }),
       }));
       await page.route('**/v1/tags/rename', (route) => {
@@ -254,6 +254,51 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await put3.release();
       await page.waitForSelector('.tagdialog [data-tdopen="hardcore"]');
       check(writeLog.filter((w) => w.op === 'put').length - putsBeforeForm === 1, `${at}: clicking suggestion while #tdform saves sends only one PUT (${writeLog.filter((w) => w.op === 'put').length - putsBeforeForm})`);
+
+      // Suggestions with leading `#` or non-ASCII uppercase still mark busy from both #tdform and one-tap click
+      for (const [typed, suggAttr] of [['ambient', '#Ambient'], ['électro', 'Électro']]) {
+        const putNorm = await holdTagPut(page);
+        await page.fill('#tdinput', typed);
+        await page.click('#tdadd');
+        await page.waitForFunction((s) => document.querySelector(`.tagdialog [data-tsugg="${CSS.escape(s)}"]`)?.getAttribute('aria-busy') === 'true', suggAttr, { timeout: 2000 }).catch(() => {});
+        const normBusy = await page.$eval(`.tagdialog [data-tsugg="${suggAttr}"]`, (el) => ({
+          ariaBusy: el.getAttribute('aria-busy'),
+          ariaDisabled: el.getAttribute('aria-disabled'),
+        }));
+        check(normBusy.ariaBusy === 'true' && normBusy.ariaDisabled === 'true', `${at}: submitting ${typed} marks suggestion ${suggAttr} busy (${JSON.stringify(normBusy)})`);
+        await putNorm.release();
+        await page.waitForSelector(`.tagdialog [data-tdopen="${typed}"]`);
+      }
+
+      // Wait for loadSugg() triggered by deleting #ambient while #Deep-House PUT is in flight -> paint() redraws #tdsugg
+      let suggSeen; let suggRel;
+      const waitSugg = new Promise((r) => { suggSeen = r; });
+      const holdSugg = new Promise((r) => { suggRel = r; });
+      const suggGate = async (route) => {
+        suggSeen();
+        await holdSugg;
+        await page.unroute('**/v1/tags/suggestions**', suggGate);
+        return route.fallback();
+      };
+      await page.route('**/v1/tags/suggestions**', suggGate);
+      await page.click('.tagdialog [data-tdrm="ambient"]');
+      await page.waitForFunction(() => !document.querySelector('.tagdialog [data-tdrm="ambient"]'), null, { timeout: 5000 });
+      await Promise.race([waitSugg, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /tags/suggestions not seen')), 15000))]);
+      const putTapNorm = await holdTagPut(page);
+      await page.click('.tagdialog [data-tsugg="#Deep-House"]');
+      await page.evaluate(() => { window.__suggBeforeRedraw = document.querySelector('.tagdialog [data-tsugg="#Deep-House"]'); });
+      suggRel();
+      await page.waitForFunction(() => {
+        const cur = document.querySelector('.tagdialog [data-tsugg="#Deep-House"]');
+        return !!cur && cur !== window.__suggBeforeRedraw;
+      }, null, { timeout: 5000 });
+      const tapNormBusy = await page.$eval('.tagdialog [data-tsugg="#Deep-House"]', (el) => ({
+        ariaBusy: el.getAttribute('aria-busy'),
+        ariaDisabled: el.getAttribute('aria-disabled'),
+      }));
+      check(tapNormBusy.ariaBusy === 'true' && tapNormBusy.ariaDisabled === 'true', `${at}: clicking #Deep-House suggestion keeps it busy across redraw (${JSON.stringify(tapNormBusy)})`);
+      await putTapNorm.release();
+      await page.waitForSelector('.tagdialog [data-tdopen="deep-house"]');
 
       await page.click('#tdclose');
 
@@ -455,6 +500,136 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await page.fill('#tdinput', '#'); await page.keyboard.press('Enter');
       await page.fill('#tdinput', 'mine'); await page.click('#tdadd');
       check(await page.waitForSelector('.tagdialog [data-tdopen="mine"]', { timeout: 8000 }).then(() => true, () => false) && await page.waitForFunction(() => !document.querySelector('.tagdialog [data-tdconnect]'), null, { timeout: 5000 }).then(() => true, () => false), 'listener: approved while tagging, the tag is there and nothing asks to connect again');
+      await context.close();
+    }
+
+    // 3b. Now playing: #nptagsugg chips with leading "#" or non-ASCII letters (İ) keep aria-busy
+    // across addTyped and sugAsk redraws without double-marking, and restore focus on redraw.
+    for (const [width, phone] of [[1280, false], [360, true]]) {
+      const at = `${width}px`;
+      let tags = [];
+      let putCount = 0;
+      let sugDelay = null;
+      let tagReadDelay = null;
+      let sugList = {
+        mine: [{ label: '#Ambient', origin: 'mine', count: 1, by: [] }, { label: 'İndie', origin: 'mine', count: 1, by: [] }],
+        following: [],
+        genres: [],
+      };
+      const { context, page, state } = await fx.create(browser, width, {
+        mobile: phone,
+        zone: 'kitchen',
+        tracks: [fx.track],
+        fixtures: { '/zones': { body: zones }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: zones[0].queue } },
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch {} });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones }));
+      });
+      await page.route('**/v1/tags/suggestions**', async (route) => {
+        if (sugDelay) await sugDelay;
+        return route.fulfill({ json: sugList });
+      });
+      await page.route('**/v1/tags**', async (route) => {
+        const req = route.request();
+        const u = new URL(req.url());
+        if (u.pathname === '/v1/tags' && req.method() === 'PUT') {
+          putCount++;
+          const body = req.postDataJSON();
+          tags.push({ id: `t-${putCount}`, uri: fx.SONG, label: body.label, created_at: 100 + putCount, synced_at: 100 + putCount });
+          return route.fulfill({ json: { uri: fx.SONG, label: body.label, tagged: true } });
+        }
+        if (tagReadDelay) await tagReadDelay;
+        return route.fulfill({ json: { uri: fx.SONG, tags, homeserver: { connected: true, lost: false, pending: 0, stale: false } } });
+      });
+      await fx.go(page, '/tracks');
+      await page.click('#np .np-art');
+      await page.waitForSelector('#nowplaying:not([hidden])');
+      await page.click(phone ? '.np-dock [data-npsheet="more"]' : '.np-sheet-tabs [data-npsheet="tags"]');
+      await page.waitForSelector('#nptagsugg [data-tsugg="#Ambient"]');
+      await page.waitForSelector('#nptagsugg [data-tsugg="İndie"]');
+
+      // Typing "ambient" in #nptagadd marks #Ambient chip busy and blocks duplicate clicks
+      const putA = await holdTagPut(page);
+      await page.fill('#nptagadd', 'ambient');
+      await page.click('#nptagbtn');
+      await page.waitForFunction(() => document.querySelector('#nptagsugg [data-tsugg="#Ambient"]')?.getAttribute('aria-busy') === 'true', null, { timeout: 1500 }).catch(() => {});
+      const busyHash = await page.$eval('#nptagsugg [data-tsugg="#Ambient"]', (el) => ({ busy: el.getAttribute('aria-busy'), dis: el.getAttribute('aria-disabled') }));
+      check(busyHash.busy === 'true' && busyHash.dis === 'true', `${at} 3b: addTyped "ambient" marks #Ambient chip busy (${JSON.stringify(busyHash)})`);
+      await page.click('#nptagsugg [data-tsugg="#Ambient"]', { force: true });
+      await putA.release();
+      await page.waitForSelector('[data-np-tag="ambient"]');
+      check(putCount === 1, `${at} 3b: #Ambient cannot be double-submitted while addTyped saves (${putCount})`);
+
+      // Clicking "İndie" while a cached suggestion list is redrawn by sugAsk keeps aria-busy and focus on İndie
+      await page.evaluate(() => document.querySelector('#npclose').click());
+      await page.waitForFunction(() => document.querySelector('#nowplaying')?.hidden !== false);
+      let relSug; sugDelay = new Promise((r) => { relSug = r; });
+      await page.click('#np .np-art');
+      await page.waitForSelector('#nowplaying:not([hidden])');
+      await page.click(phone ? '.np-dock [data-npsheet="more"]' : '.np-sheet-tabs [data-npsheet="tags"]');
+      await page.waitForSelector('#nptagsugg [data-tsugg="İndie"]');
+      const putI = await holdTagPut(page);
+      await page.focus('#nptagsugg [data-tsugg="İndie"]');
+      await page.keyboard.press('Enter');
+      await page.evaluate(() => { const el = document.querySelector('#nptagsugg [data-tsugg="İndie"]'); if (el) el.dataset.beforeRedraw = '1'; });
+      sugDelay = null; relSug();
+      await page.waitForFunction(() => {
+        const el = document.querySelector('#nptagsugg [data-tsugg="İndie"]');
+        return !!el && !el.dataset.beforeRedraw;
+      }, null, { timeout: 4000 });
+      const redrawnI = await page.evaluate(() => {
+        const el = document.querySelector('#nptagsugg [data-tsugg="İndie"]');
+        return { busy: el?.getAttribute('aria-busy'), dis: el?.getAttribute('aria-disabled'), focused: document.activeElement === el };
+      });
+      check(redrawnI.busy === 'true' && redrawnI.dis === 'true' && redrawnI.focused, `${at} 3b: İndie keeps busy and focus across sugAsk redraw (${JSON.stringify(redrawnI)})`);
+      await putI.release();
+      await page.waitForFunction(() => document.querySelectorAll('[data-np-tag]').length === 2);
+
+      // openTagDialog: typing "ambient" marks #Ambient chip busy and clicking "İndie" keeps aria-busy & focus across loadDlg redraw
+      await page.evaluate(() => document.querySelector('#npclose').click());
+      await page.waitForFunction(() => document.querySelector('#nowplaying')?.hidden !== false);
+      tags = []; putCount = 0;
+      await page.locator('[data-act="more"]').first().click({ force: true });
+      await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
+      await page.waitForSelector('.tagdialog [data-tsugg="#Ambient"]');
+      const putDlgA = await holdTagPut(page);
+      await page.fill('.tagdialog #tdinput', 'ambient');
+      await page.click('.tagdialog #tdadd');
+      await page.waitForFunction(() => document.querySelector('.tagdialog [data-tsugg="#Ambient"]')?.getAttribute('aria-busy') === 'true', null, { timeout: 1500 }).catch(() => {});
+      const dlgBusyHash = await page.$eval('.tagdialog [data-tsugg="#Ambient"]', (el) => ({ busy: el.getAttribute('aria-busy'), dis: el.getAttribute('aria-disabled') }));
+      check(dlgBusyHash.busy === 'true' && dlgBusyHash.dis === 'true', `${at} 3b: Tag dialog typing "ambient" marks #Ambient chip busy (${JSON.stringify(dlgBusyHash)})`);
+      await page.click('.tagdialog [data-tsugg="#Ambient"]', { force: true });
+      await putDlgA.release();
+      await page.waitForSelector('.tagdialog [data-tdopen="ambient"]');
+      check(putCount === 1, `${at} 3b: Tag dialog #Ambient cannot be double-submitted (${putCount})`);
+      await page.click('#tdclose');
+      await page.waitForFunction(() => !document.querySelector('.tagdialog'));
+
+      let relTagRead; tagReadDelay = new Promise((r) => { relTagRead = r; });
+      await page.locator('[data-act="more"]').first().click({ force: true });
+      await page.locator('.menu .pop-item', { hasText: /^Tag…$/ }).click();
+      await page.waitForSelector('.tagdialog [data-tsugg="İndie"]');
+      const putDlgI = await holdTagPut(page);
+      await page.focus('.tagdialog [data-tsugg="İndie"]');
+      await page.keyboard.press('Enter');
+      await page.evaluate(() => { const el = document.querySelector('.tagdialog [data-tsugg="İndie"]'); if (el) el.dataset.beforeRedraw = '1'; });
+      tagReadDelay = null; relTagRead();
+      await page.waitForFunction(() => {
+        const el = document.querySelector('.tagdialog [data-tsugg="İndie"]');
+        return !!el && !el.dataset.beforeRedraw;
+      }, null, { timeout: 4000 });
+      const dlgRedrawnI = await page.evaluate(() => {
+        const el = document.querySelector('.tagdialog [data-tsugg="İndie"]');
+        return { busy: el?.getAttribute('aria-busy'), dis: el?.getAttribute('aria-disabled'), focused: document.activeElement === el };
+      });
+      check(dlgRedrawnI.busy === 'true' && dlgRedrawnI.dis === 'true' && dlgRedrawnI.focused, `${at} 3b: Tag dialog İndie keeps busy and focus across loadDlg redraw (${JSON.stringify(dlgRedrawnI)})`);
+      await putDlgI.release();
+      await page.waitForSelector('.tagdialog [data-tdopen="i\u0307ndie"], .tagdialog [data-tdopen]');
+      await page.click('#tdclose');
+      await page.waitForFunction(() => !document.querySelector('.tagdialog'));
+
+      check(!state.errors.length, `${at} 3b: no page errors`);
       await context.close();
     }
 

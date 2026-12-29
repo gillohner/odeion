@@ -1,5 +1,5 @@
-//! TIDAL and Qobuz for Odeion, in one place for the node (`pm-api`) and the app's phone mode
-//! (`pm-offline`'s phone backend): one copy of each provider.
+//! Music sources for Odeion, in one place for the node (`pm-api`) and the app's phone mode
+//! (`pm-offline`'s phone backend): one copy of TIDAL, Qobuz, Internet Archive, Audius and Jamendo.
 //!
 //! What lives here is what both sides do the same way: the sign-in steps, the catalogue calls and
 //! their mapping to [`types`], stream URLs and the readers that fetch them. What differs is behind
@@ -13,11 +13,15 @@
 //! The node's HTTP handlers, its per-person rules, the vault and the search cache stay in
 //! `pm-api`; nothing here knows about them.
 
+pub mod archive;
+pub mod audius;
 mod capped;
 mod client_mask;
 pub mod dash;
 pub mod download;
+pub mod guarded;
 pub mod hls;
+pub mod jamendo;
 pub mod library;
 pub mod lrclib;
 pub mod lyrics;

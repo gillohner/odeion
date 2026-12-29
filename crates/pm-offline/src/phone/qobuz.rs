@@ -203,6 +203,7 @@ fn view(p: &Phone) -> Value {
 
 /// The Sources page's row.
 pub(crate) fn source_row(p: &Phone) -> Value {
+    let enabled = p.source_enabled(qobuz::SOURCE_ID);
     let st = state(p);
     let status = if let Some(h) = st.health.as_ref().filter(|h| !h.ok && !st.enabled) {
         format!("error: {}", h.detail)
@@ -218,12 +219,12 @@ pub(crate) fn source_row(p: &Phone) -> Value {
         "name": "Qobuz",
         "description": "Unofficial: search, albums and full tracks in FLAC up to 24-bit/192 kHz with your Qobuz plan",
         "status": status,
-        "enabled": true,
+        "enabled": enabled,
         "features": ["search", "play", "artists"],
         "stage": "unofficial",
         "downloadable": false,
         "sign_in": line(&st),
-        "healthy": streams(p),
+        "healthy": enabled && streams(p),
     })
 }
 

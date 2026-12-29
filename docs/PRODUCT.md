@@ -10,7 +10,7 @@ behaves on screen is in [DESIGN.md](DESIGN.md); what works today is in the
   don't have to be developers.
 - **The people they share it with.** One node serves a household: each person has their own sign-in,
   bookmarks and collections ([ADR 0016](adr/0016-many-people-one-node.md), [access.md](access.md)).
-- **People on Android without a node**, who play TIDAL, Qobuz and songs on the phone
+- **People on Android without a node**, who play their streaming sources and songs on the phone
   ([ADR 0018](adr/0018-phone-mode-one-client-two-backends.md)).
 
 ## What it should be best at
@@ -92,5 +92,5 @@ behaves on screen is in [DESIGN.md](DESIGN.md); what works today is in the
 - **No Umbrel app.** Supported installs are the USB-stick installer, Docker and Linux.
 - **No tool for linking sources by hand.** Links come from identification and from Pinakes; a wrong match is
   corrected with *Wrong match?*.
-- **Phone mode is not a node on the phone.** Its services are TIDAL and Qobuz only, and the page hides what its
-  backend doesn't offer.
+- **Phone mode is not a node on the phone.** It plays without a node from the services phone mode supports
+  (TIDAL, Qobuz, Internet Archive, Audius and Jamendo), and the page hides what its backend doesn't offer.

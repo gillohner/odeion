@@ -16,6 +16,8 @@
 pub mod album_fit;
 pub mod auto_settle;
 pub mod canonical;
+#[cfg(feature = "musicbrainz")]
+mod capped;
 pub mod credits;
 pub mod db;
 pub mod dsd;

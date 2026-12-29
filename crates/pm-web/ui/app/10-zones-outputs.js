@@ -400,22 +400,33 @@
     }
     const prevActive = oldZones && oldZones[prevZoneId];
     const cur = state.zones[state.zone];
-    const prevNpId = prevActive && prevActive.now_playing && prevActive.now_playing.item.id;
-    const curNpId = cur && cur.now_playing && cur.now_playing.item.id;
+    const prevNp = prevActive && prevActive.now_playing;
+    const curNp = cur && cur.now_playing;
+    const prevNpId = prevNp && prevNp.item.id;
+    const curNpId = curNp && curNp.item.id;
+    const npMeta = (np) => (np ? JSON.stringify([np.stream_title, np.duration_ms, np.format, np.signal_path, np.item && np.item.title, np.item && np.item.artist, np.item && np.item.album]) : '');
     const queueChanged = isBrowser()
       ? zoneChanged
-      : (zoneChanged || !prevActive || !cur || prevActive.queue_version !== cur.queue_version || prevNpId !== curNpId);
-    if (zoneChanged || (!isBrowser() && (reason === 'wake' || reason === 'snapshot' || (prevActive && !cur) || (cur && queueChanged)))) {
+      : (zoneChanged || !prevActive || !cur || prevActive.queue_version !== cur.queue_version || prevActive.queue_index !== cur.queue_index || prevNpId !== curNpId);
+    const retryQueue = (state.queueZone !== state.zone || !!state.queueError)
+      && (!state.queueError || state.queueError.status !== 404)
+      && (state.view === 'queue' || overlay.hidden || overlay.dataset.sheet === 'queue');
+    if (zoneChanged || (!isBrowser() && (reason === 'snapshot' || (prevActive && !cur) || (cur && (queueChanged || retryQueue))))) {
       refreshQueue(queueChanged || state.view === 'queue');
-    } else if (isBrowser() && state.view === 'queue') {
+    } else if (state.view === 'queue') {
       queueShown();
     }
     renderBar();
     followZonePop();
-    const npChanged = zoneChanged || (!isBrowser() && (prevActive || cur)
-      ? (!prevActive || !cur || prevActive.transport !== cur.transport || prevActive.error !== cur.error || prevNpId !== curNpId)
-      : false);
-    if (!overlay.hidden && (npChanged || (!isBrowser() && (reason === 'wake' || reason === 'snapshot')))) {
+    const npChanged = zoneChanged || (!isBrowser() && ((overlay.dataset.npidle === '1') !== !curNp
+      || ((prevActive || cur) && (!prevActive || !cur || prevActive.transport !== cur.transport || prevActive.error !== cur.error
+        || prevNpId !== curNpId || Boolean(prevNp) !== Boolean(curNp)
+        || prevActive.name !== cur.name || prevActive.output !== cur.output
+        || prevActive.queue_version !== cur.queue_version || prevActive.queue_index !== cur.queue_index
+        || prevActive.repeat !== cur.repeat || prevActive.radio !== cur.radio
+        || prevActive.shuffle !== cur.shuffle || prevActive.sync !== cur.sync
+        || npMeta(prevNp) !== npMeta(curNp)))));
+    if (!overlay.hidden && (npChanged || (!isBrowser() && reason === 'snapshot'))) {
       if ($('#npseek[data-dragging], #npvol[data-dragging]', overlay)) state.npNeedsRedraw = true;
       else renderNowPlaying();
     }

@@ -553,7 +553,7 @@
     const sheet = npSheetNow();
     // Phones: the player on one screen, the sheets over it (owner, 2026-11-08)
     const one = npCompact();
-    const songPage = npPageId(it.uri);
+    const songPage = npPageId(it.uri) || (it.page ? idOf(it.page) : null);
     const links = np.stream_title ? null : npLinksHtml(it, null);
     const sheetBody = (k) => {
       if (k === 'queue') {

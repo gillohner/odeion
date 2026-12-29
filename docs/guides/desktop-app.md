@@ -60,12 +60,18 @@ own TIDAL and Qobuz accounts and from songs you add to the phone. It keeps what 
 homeserver, so a node you add later has it too.
 
 - **Settings › Music services:** sign in to TIDAL (Sign in with TIDAL, or a code on
-  link.tidal.com) and to Qobuz (on Qobuz's own page in your browser). TIDAL plays full tracks. Your sign-ins go to your
+  link.tidal.com) and to Qobuz (on Qobuz's own page in your browser), or use **Audius**, the
+  **Internet Archive**, and **Jamendo** (shown when the build includes a Jamendo client id, and
+  omitted everywhere on the phone otherwise) with no account. Every source has its own on/off switch;
+  turning one off hides it from Search, Home and item pages so nothing asks it again until you turn it
+  back on. Your TIDAL and Qobuz sign-ins go to your
   sources vault on your homeserver, encrypted, and your nodes can use them. A sign-in you already made on
   your node shows up on the phone the same way, when the node made it with the same app (the built-in
   one, not a TIDAL client of your own).
-- **Search** finds songs, albums and artists on both services and among your own songs. Their pages and
-  the queue work as on a node.
+- **Search** finds songs, albums and artists on TIDAL, Qobuz, Jamendo and among your own songs; choose
+  the Internet Archive or Audius chip to search them without slowing down everyday search. Their pages,
+  bookmarks, collections and queue work as on a node, and you can download recordings from Internet
+  Archive items (and songs from TIDAL and Qobuz) to keep on this phone.
 - **Bookmarks** and **listens** are written to your homeserver as your node writes them, and so is the
   streaming quality you choose. Listens follow the listen history setting you chose on your node (off,
   private or public). What you change while offline goes up at the next sync once the phone is online again: within

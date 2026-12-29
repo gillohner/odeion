@@ -2,14 +2,43 @@
   // the sole text node in place so replacing it doesn't restyle a 2 000-row list on screen.
   const wordsIn = (el, s) => { if (!el) return; const v = s == null ? '' : String(s); const t = el.firstChild; if (!t || t !== el.lastChild || t.nodeType !== 3) { if (el.textContent !== v) el.textContent = v; } else if (t.data !== v) t.data = v; };
   // One place for the toast on a phone (owner's recording, 2026-11-08: it floated mid-screen): 8 px
-  // above the highest bar at the bottom (the mini player, the tabs, a selection's) or the keyboard, whichever is
-  // higher; 16 px above the screen's bottom when none shows (Now playing). Wider screens: the CSS.
+  // above the highest bar at the bottom (the mini player, the tabs, a selection's) or the keyboard,
+  // whichever is higher; 16 px above the screen's bottom when none shows. When compact Now playing
+  // shows a song without a bottom sheet, place it 8 px above the title row (over the cover) so it
+  // covers neither the bottom dock, volume, transport, seek bar, quality button, nor title row.
+  // Wider screens: the CSS.
   // (the connection bar, when it sits above those bars, counts as one: the toast goes 8 px above it)
   const bottomBars = () => ['.player', '#bottomnav'].map((q) => document.querySelector(q)).filter((el) => el && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
   const selBars = () => [...document.querySelectorAll('.selbar')].filter((el) => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden');
+  const npToastTarget = (t) => {
+    if (t && t.parentElement && t.parentElement !== document.body) return null;
+    const ov = document.getElementById('nowplaying');
+    if (!ov || ov.hidden || ov.querySelector('.np-bsheet:not([hidden])')) return null;
+    const dock = ov.querySelector('.np2.compact .np-dock');
+    if (!dock || !dock.getClientRects().length || getComputedStyle(dock).visibility === 'hidden') return null;
+    const row = ov.querySelector('.np2.compact .np-titlerow');
+    return row && row.getClientRects().length ? row : null;
+  };
   const topOf = (el) => el.getBoundingClientRect().top;
   const kbHeight = () => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--kb')) || 0;
   const placeToast = (t) => {
+    const th = Math.ceil(t.getBoundingClientRect().height || t.offsetHeight);
+    const npTarget = npToastTarget(t);
+    if (npTarget) {
+      let topFloor = 0;
+      const npTop = document.querySelector('#nowplaying .np-top');
+      if (npTop && npTop.getClientRects().length && getComputedStyle(npTop).visibility !== 'hidden') {
+        topFloor = Math.max(topFloor, npTop.getBoundingClientRect().bottom);
+      }
+      const cb = document.getElementById('connbar');
+      if (cb && !cb.hidden && !cb.classList.contains('low') && connbarSeen(cb) && cb.getClientRects().length && getComputedStyle(cb).visibility !== 'hidden') {
+        topFloor = Math.max(topFloor, cb.getBoundingClientRect().bottom);
+      }
+      const want = Math.max(window.innerHeight - topOf(npTarget) + 8, kbHeight() + 8, 16);
+      const cap = Math.max(16, window.innerHeight - th - topFloor - 8);
+      t.style.bottom = `${Math.min(want, cap)}px`;
+      return;
+    }
     if ((document.documentElement.dataset.shell || 'desktop') !== 'phone') { t.style.bottom = ''; return; }
     let top = Math.min(window.innerHeight, ...bottomBars().map(topOf), ...selBars().map(topOf));
     // (its place, not its drawn box: that slides 6 px while it fades in; and only once it shows: a
@@ -18,7 +47,7 @@
     if (cb && !cb.hidden && cb.classList.contains('low') && connbarSeen(cb)) top = Math.min(top, window.innerHeight - parseFloat(cb.style.getPropertyValue('--connbar-bottom')) - cb.offsetHeight);
     // (never higher than leaves the toast whole on the screen: over a selection's bar on a very short one,
     // or a short one with a large font, it went off the top)
-    t.style.bottom = `${Math.max(16, Math.min(Math.max(window.innerHeight - top + 8, kbHeight() + 8), window.innerHeight - t.offsetHeight - 8))}px`;
+    t.style.bottom = `${Math.max(16, Math.min(Math.max(window.innerHeight - top + 8, kbHeight() + 8), window.innerHeight - th - 8))}px`;
   };
   // The connection bar on a phone (node gone: "Reconnecting…" and Retry now): 8 px above the mini
   // player and the tabs (and a selection's bar), or the keyboard, the width of the screen less 16 px,
@@ -109,8 +138,9 @@
     if (now === connbarWas) return;
     connbarWas = now;
     if (onConnbarPlace) onConnbarPlace();
-    const t = document.getElementById('toast'); if (t && t.classList.contains('show')) placeToast(t);
+    placeShownToast();
   };
+  const placeShownToast = () => { const t = document.getElementById('toast'); if (t && t.classList.contains('show')) placeToast(t); };
   // (the mini player, the tabs and the panels change height or show and hide without a resize: the
   // first song's mini player is taller, a panel opens or is made smaller)
   if (window.ResizeObserver) {
@@ -120,7 +150,15 @@
   // placeConnbar moves a toast on screen when the bar's place changed)
   { const cb = document.getElementById('connbar');
     if (cb) cb.addEventListener('animationstart', (e) => { if (e.target !== cb) return; cb.dataset.seen = '1'; placeConnbar(); }); }
+  // (Now playing opening/closing a sheet, scrolling on a short screen, or settling after its rise keeps a shown toast clear of controls)
+  { const np = document.getElementById('nowplaying');
+    if (np) {
+      if (window.MutationObserver) new MutationObserver(placeShownToast).observe(np, { childList: true, attributes: true, attributeFilter: ['hidden'] });
+      np.addEventListener('animationend', (e) => { if (e.target === np) placeShownToast(); });
+      np.addEventListener('scroll', placeShownToast, { capture: true, passive: true });
+    } }
   window.addEventListener('resize', placeConnbar);
+  window.addEventListener('resize', placeShownToast);
   // (what brings a soft keyboard up)
   const isTextInput = (el) => {
     if (!el || !el.matches) return false;
@@ -211,7 +249,7 @@
     const open = [...document.querySelectorAll('dialog[open]')].filter((d) => { try { return d.matches(':modal'); } catch { return false; } }).pop() || null;
     const host = open || document.body;
     // (closed: to the dialog still open under it, else the page)
-    if (toastBox.parentElement !== host) { host.appendChild(toastBox); if (open) open.addEventListener('close', () => { if (toastBox.parentElement === open || !toastBox.isConnected) toastEl(); }, { once: true }); }
+    if (toastBox.parentElement !== host) { host.appendChild(toastBox); if (open) open.addEventListener('close', () => { if (toastBox.parentElement === open || !toastBox.isConnected) { toastEl(); placeShownToast(); } }, { once: true }); }
     return toastBox;
   };
   // `action` ({ label, run }): a button in the toast (Undo); the toast stays longer then. Returns that button

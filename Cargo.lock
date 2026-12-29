@@ -4301,6 +4301,7 @@ dependencies = [
  "blake3",
  "http-body-util",
  "if-addrs 0.15.0",
+ "pm-model",
  "quick-xml",
  "socket2",
  "tokio",

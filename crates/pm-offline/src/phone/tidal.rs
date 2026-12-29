@@ -396,6 +396,7 @@ fn view(p: &Phone) -> Value {
 
 /// The Sources page's row.
 pub(crate) fn source_row(p: &Phone) -> Value {
+    let enabled = p.source_enabled(pm_sources::tidal::SOURCE_ID);
     let on = streams(p);
     let st = state(p);
     let status = match (&st.health, on) {
@@ -408,12 +409,12 @@ pub(crate) fn source_row(p: &Phone) -> Value {
         "name": "TIDAL",
         "description": "Your TIDAL plan: search, albums and full tracks on this phone",
         "status": status,
-        "enabled": true,
+        "enabled": enabled,
         "features": ["search", "play", "artists"],
         "stage": "unofficial",
         "downloadable": false,
         "sign_in": line(p),
-        "healthy": on,
+        "healthy": enabled && on,
     })
 }
 

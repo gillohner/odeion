@@ -34,7 +34,7 @@
     const keep = query.split('&').filter((p) => p && !isTokenKey(p));
     return path + (keep.length ? '?' + keep.join('&') : '') + (hash ? '#' + hash : '');
   };
-  const qOf = (t, fallback = {}) => ({ uri: t.track_id != null ? 'track:' + t.track_id : nodeRel(t.uri), track_id: t.track_id, artists: t.artists, title: t.title, artist: t.artist || fallback.artist || '', album: t.album || fallback.album || '', album_id: t.album_id || fallback.album_id || null, duration_ms: t.duration_ms || null, image: nodeRel(t.image || fallback.image || null) });
+  const qOf = (t, fallback = {}) => ({ uri: t.track_id != null ? 'track:' + t.track_id : nodeRel(t.uri), track_id: t.track_id, artists: t.artists, page: t.page || null, title: t.title, artist: t.artist || fallback.artist || '', album: t.album || fallback.album || '', album_id: t.album_id || fallback.album_id || null, duration_ms: t.duration_ms || null, image: nodeRel(t.image || fallback.image || null) });
   // Library tracks by id, in order and with duplicates: the ones a page already loaded come
   // from the track cache, the rest are read four at a time (not one request per song at once).
   // (`onRead`: after each song read; null in place of one that is no longer in the library, 404. Any other error ends the read.
@@ -348,7 +348,8 @@
     const gen = navGen;
     const npEl = $('#nowplaying');
     const npWasOpen = !!(npEl && !npEl.hidden);
-    const stale = () => gen !== navGen || signedOut() || accountForgotten || (npWasOpen && npEl.hidden);
+    const og = npOpenGen;
+    const stale = () => gen !== navGen || signedOut() || accountForgotten || (npWasOpen && (npEl.hidden || npOpenGen !== og));
     const playlistsP = skipRead ? Promise.resolve() : readPlaylists();
     const info = await trackCheck(tid);
     if (stale()) return;
@@ -386,7 +387,11 @@
       const newSame = $$(sel, scope).filter((x) => x.getClientRects().length && sameRow(x.closest(rowSel)));
       const idx = oldSame.indexOf(b);
       if (idx < 0 || idx >= newSame.length) return null;
-      if (newSame.length > oldSame.length && keyName) return newSame.find((x) => x.dataset[keyName] === b.dataset[keyName]) || newSame[idx];
+      const keyOf = typeof keyName === 'function' ? keyName : (x) => x.dataset[keyName];
+      if (newSame.length > oldSame.length && keyName) {
+        const want = keyOf(b);
+        return (want != null && want !== '' ? newSame.find((x) => keyOf(x) === want) : null) || newSame[idx];
+      }
       return newSame[idx];
     };
     if (row.classList.contains('srow')) {
@@ -398,7 +403,7 @@
     if (row.classList.contains('track')) {
       const ids = (r) => [r.dataset.tid, r.dataset.np, $('[data-act="song"]', r)?.getAttribute('href')];
       const was = ids(row);
-      return pickCopy('.track [data-act="more"]', '.track', (r) => !!r && ids(r).some((id, k) => id && !id.endsWith('undefined') && id === was[k]), 'i') || b;
+      return pickCopy('.track [data-act="more"]', '.track', (r) => !!r && ids(r).some((id, k) => id && !id.endsWith('undefined') && id === was[k]), (x) => x.closest('.track')?.dataset.i) || b;
     }
     if (row.hasAttribute('data-qrow')) {
       const qId = $('[data-qid]', row)?.dataset.qid;
@@ -420,11 +425,12 @@
   liveMenuAnchor = liveMore;
   const itemMenu = async (anchorEl, o) => {
     const gen = navGen; const pressed = anchorEl;
+    const pick = takeMenuPick(pressed);
     await pubkyUser();
     if (offers('collections')) await readPlaylists();
-    if (gen !== navGen || signedOut() || accountForgotten) { clearMenuPick(pressed); return; }
+    if (gen !== navGen || signedOut() || accountForgotten) { clearMenuPick(pressed, pick); return; }
     anchorEl = liveMore(anchorEl);
-    if (!anchorEl || !anchorEl.isConnected) { clearMenuPick(pressed); return; }
+    if (!anchorEl || !anchorEl.isConnected) { clearMenuPick(pressed, pick); return; }
     if (anchorEl !== pressed && anchorEl._itemMenuOpts) o = anchorEl._itemMenuOpts();
     const col = collectionItems(o.songs, o.uri);
     const trackIds = (o.songs || []).filter((t) => t && t.track_id != null).map((t) => t.track_id); // (every library song of the list)
@@ -490,7 +496,7 @@
       // as Clear queue ends Queue's own ⋯
       ...(isOwner() && offers('library-admin') && song && song.track_id != null ? [{ label: 'Remove from library', icon: 'trash', run: () => keepItemFocus(() => removeFromLibrary(song.track_id, song.title)) }] : []),
       ...(o.extra || []).filter((it) => it.out).map((it) => (it.run ? { ...it, run: () => keepItemFocus(it.run) } : it)),
-    ]);
+    ], pick);
   };
   // One song row: title → song page, artist → artist page, album → album page, ⋯ = the item menu.
   // A collection item that doesn't play (a web page, a post): its Pinakes card in the list, with
@@ -599,7 +605,7 @@
   const rowMono = (title, badged, round) => { const h = hue(title); return `<span class="thumb mono${badged ? ' badged' : ''}${round ? ' round' : ''}" aria-hidden="true" style="background:linear-gradient(135deg, hsl(${h} 38% 30%), hsl(${(h + 40) % 360} 42% 18%))">${esc(initials(title))}</span>`; };
   // Where a song's title goes when a phone without a node has no page of it: its site. That is a song of a service it can't
   // read (noPageHere), and one known by no service's link (MusicBrainz, as a node keeps a matched song) that isn't on the phone
-  const songSite = (t) => { const u = t && t.id ? uriOf('song', t.id) : null; return u && webUrl(u) && (noPageHere(u) || (phoneMode() && !offers('discover') && t.track_id == null && !t.pending && !svcLink(u))) ? u : null; };
+  const songSite = (t) => { const u = t && t.id ? uriOf('song', t.id) : null; return u && webUrl(u) && (noPageHere(u) || (phoneMode() && !offers('discover') && t.track_id == null && !t.pending && !svcLink(u) && !phoneFreeLink(u))) ? u : null; };
   const songRows = (songs, opts = {}) => { const covered = opts.covers !== false && songs.some((t) => !t.card && t.image); return `<div class="list${opts.listClass ? ' ' + opts.listClass : ''}">${songs.map((t, k) => t.card ? cardRow(t, k, opts, covered) : `<div class="list-row clickable srow${opts.rowClass ? ' ' + opts.rowClass(t, k) : ''}${songNpKey(t) && songNpKey(t) === npUri() ? ' cur" aria-current="true' : ''}" data-srow="${k}"${songNpKey(t) ? ` data-np="${esc(songNpKey(t))}"` : ''}><span class="num muted small">${opts.numbers === 'index' ? k + 1 : (t.no ?? k + 1)}</span><button class="icon-btn" data-splay="${k}" title="Play from here" aria-label="${esc(rowWords.play(t.title))}">${icon('play')}</button>${opts.covers !== false && (t.image || covered) ? `<span class="thumbwrap">${rowMono(t.title, (opts.badge || !t.sources) && coverBadge(coverSvc(t)))}${t.image ? `<img class="thumb" src="${esc(imgSrc(t.image))}" alt="" loading="lazy" data-err="remove">` : ''}${t.sources && !opts.badge ? '' : coverBadge(coverSvc(t))}</span>` : ''}<div class="grow"><div class="name">${t.id ? `<a class="lnk" data-ssong="${k}" ${songSite(t) ? `href="${esc(songSite(t))}" target="_blank" rel="noopener" title="Opens in a new tab"` : `href="${esc(pathFor('item', { kind: 'song', id: t.id }))}"`}${rowLinkTab()}>${esc(songTitle(t))}</a>` : `<span class="ntext">${esc(songTitle(t))}</span>`}</div>${songSub(t, k, opts)}${opts.under ? opts.under(t, k) : ''}</div><span class="muted small">${t.duration_ms ? fmt(t.duration_ms) : ''}</span>${opts.extra ? opts.extra(t, k) : ''}${songHeart(t, k)}<button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-smore="${k}" title="More" aria-label="${esc(rowWords.more(t.title))}">${icon('more')}</button></div>`).join('')}</div>`; };
   // The list being selected from (while the bar is up): its page, its part of the page, each song's
   // key and the ticks. The same list drawn again where it stands (a playlist's sources answering, a

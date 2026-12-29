@@ -35,10 +35,7 @@ pub(crate) fn canonical_for(lib: &Library, r: &ItemRef) -> Result<MusicUri, ApiE
         return t.publishable_uri().cloned().ok_or_else(|| {
             ApiError::new(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                format!(
-                    "“{}” is not matched to a song yet: press the ? next to it and pick which song it is",
-                    t.title
-                ),
+                format!("“{}” is not matched to a song yet", t.title),
             )
         });
     }
@@ -678,4 +675,38 @@ pub(crate) fn mark_not_collections_timed(
         save_not_collections_map(lib, &not_cols)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canonical_for_unmatched_track_has_no_question_mark_hint() {
+        let lib = Library::open_in_memory().unwrap();
+        let t = crate::tests::untagged_track(
+            std::path::PathBuf::from("/music/unmatched.flac"),
+            "Unmatched Tune",
+            "Artist",
+        );
+        let tid = lib.upsert_track(&t).unwrap().0;
+        let err = canonical_for(
+            &lib,
+            &ItemRef {
+                uri: None,
+                track_id: Some(tid),
+                album_id: None,
+                artist_id: None,
+                at: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(err.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(err.message, "“Unmatched Tune” is not matched to a song yet");
+        assert!(
+            !err.message.contains("press the ?"),
+            "stale ? hint in: {}",
+            err.message
+        );
+    }
 }

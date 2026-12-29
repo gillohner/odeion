@@ -7,10 +7,12 @@ negative controls ensure a reachable but unauthenticated fixture cannot be accep
 import contextlib
 import importlib.util
 import io
+import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +22,11 @@ spec = importlib.util.spec_from_file_location("android_endpoint", Path(__file__)
 ep = importlib.util.module_from_spec(spec)
 with patch.object(sys, "argv", ["android-endpoint.py", "fixture.apk", "fixture-node", "/unused"]):
     spec.loader.exec_module(ep)
+
+bg_spec = importlib.util.spec_from_file_location("android_background_probe", Path(__file__).with_name("android-background-probe.py"))
+bg = importlib.util.module_from_spec(bg_spec)
+with patch.object(sys, "argv", ["android-background-probe.py", "fixture.apk", "fixture-node", "/unused"]):
+    bg_spec.loader.exec_module(bg)
 
 
 class TransportTests(unittest.TestCase):
@@ -406,6 +413,696 @@ class VolumeKeyTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Application Not Responding"):
                 self.press(self.DIALOG)
         self.assertNotIn("KEYCODE_VOLUME_UP", self.did)
+
+
+class TypeIntoTests(unittest.TestCase):
+    """type_into(): waits for steady position, focus before typing, and readable text verification."""
+
+    def test_unreadable_field_retries_tap_without_typing_into_wrong_field(self):
+        focused = [False, True]
+        tapped = []
+        typed = []
+
+        def fake_tap(pred, what):
+            tapped.append((what, focused[min(len(tapped), len(focused) - 1)]))
+
+        def fake_find(pred):
+            idx = max(0, len(tapped) - 1)
+            return '<node resource-id="tok" focused="true" />' if focused[idx] else '<node resource-id="tok" focused="false" />'
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            v = fn()
+            if not v:
+                raise RuntimeError(f"timed out waiting for {what}")
+            return v
+
+        def fake_adb(*args, **_):
+            if args[:2] == ("shell", "input"):
+                typed.append((len(tapped), args))
+            return ""
+
+        with patch.object(ep, "tap", side_effect=fake_tap), patch.object(ep, "find", side_effect=fake_find), \
+                patch.object(ep, "until", side_effect=fake_until), patch.object(ep, "adb", side_effect=fake_adb), \
+                patch.object(ep, "log"):
+            ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
+
+        self.assertEqual(len(tapped), 2, "must tap again when the first tap missed focus")
+        self.assertTrue(typed, f"must type after focusing the token field: {typed}")
+        self.assertIn((2, ("shell", "input", "text", "secret-tok")), typed)
+        self.assertTrue(all(attempt == 2 for attempt, _ in typed), f"must not type while unfocused: {typed}")
+
+    def test_unreadable_field_never_focused_fails_without_typing(self):
+        typed = []
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            if fn():
+                return True
+            raise RuntimeError(f"timed out waiting for {what}")
+
+        with patch.object(ep, "tap"), \
+                patch.object(ep, "ui_nodes", return_value=[
+                    '<node resource-id="url" class="android.widget.EditText" focused="true" />',
+                    '<node resource-id="tok" class="android.widget.EditText" password="true" focused="false" />',
+                ]), \
+                patch.object(ep, "until", side_effect=fake_until), \
+                patch.object(ep, "adb", side_effect=lambda *a, **_: typed.append(a) or ""), patch.object(ep, "log"):
+            with self.assertRaisesRegex(RuntimeError, "focus"):
+                ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
+        self.assertEqual(typed, [], "must never type into an unfocused unreadable field while another EditText is focused")
+
+    def test_unreadable_field_omitting_focus_falls_back_after_final_tap(self):
+        typed = []
+        taps = []
+        before = [
+            '<node resource-id="url" class="android.widget.EditText" text="http://10.0.2.16:17788" bounds="[42,700][1042,820]" />',
+            '<node resource-id="tok" class="android.widget.EditText" password="true" text="" bounds="[42,1151][1042,1270]" />',
+        ]
+        after = [
+            '<node resource-id="url" class="android.widget.EditText" text="http://10.0.2.16:17788" bounds="[42,700][1042,820]" />',
+            '<node resource-id="tok" class="android.widget.EditText" password="true" text="•••••" bounds="[42,1151][1042,1270]" />',
+        ]
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            if fn():
+                return True
+            raise RuntimeError(f"timed out waiting for {what}")
+
+        def fake_adb(*args, **_):
+            typed.append(args)
+            return ""
+
+        def fake_nodes(**_):
+            return after if ("shell", "input", "text", "pmchk") in typed else before
+
+        with patch.object(ep, "tap", side_effect=lambda _p, what: taps.append(what)), \
+                patch.object(ep, "ui_nodes", side_effect=fake_nodes), \
+                patch.object(ep, "until", side_effect=fake_until), \
+                patch.object(ep, "adb", side_effect=fake_adb), patch.object(ep, "log"):
+            ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
+        self.assertEqual(len(taps), 3)
+        texts = [a[3] for a in typed if a[:3] == ("shell", "input", "text")]
+        self.assertEqual(texts, ["pmchk", "secret-tok"])
+
+    def test_unreadable_field_omitting_focus_refuses_when_canary_hits_other_field(self):
+        typed = []
+        before = [
+            '<node resource-id="url" class="android.widget.EditText" text="http://10.0.2.16:17788" bounds="[42,700][1042,820]" />',
+            '<node resource-id="tok" class="android.widget.EditText" password="true" text="" bounds="[42,1151][1042,1270]" />',
+        ]
+        after = [
+            '<node resource-id="url" class="android.widget.EditText" text="http://10.0.2.16:17788pmchk" bounds="[42,700][1042,820]" />',
+            '<node resource-id="tok" class="android.widget.EditText" password="true" text="" bounds="[42,1151][1042,1270]" />',
+        ]
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            if fn():
+                return True
+            raise RuntimeError(f"timed out waiting for {what}")
+
+        def fake_nodes(**_):
+            return after if ("shell", "input", "text", "pmchk") in typed else before
+
+        with patch.object(ep, "tap"), \
+                patch.object(ep, "ui_nodes", side_effect=fake_nodes), \
+                patch.object(ep, "until", side_effect=fake_until), \
+                patch.object(ep, "adb", side_effect=lambda *a, **_: typed.append(a) or ""), patch.object(ep, "log"):
+            with self.assertRaisesRegex(RuntimeError, "focus"):
+                ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
+        texts = [a[3] for a in typed if a[:3] == ("shell", "input", "text")]
+        self.assertEqual(texts, ["pmchk"], "must never send secret when canary reaches another editable field")
+        self.assertIn(("shell", "input", "keyevent", *["KEYCODE_DEL"] * 5), typed)
+
+    def test_unreadable_field_omitting_focus_refuses_when_canary_changes_nothing(self):
+        typed = []
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            if fn():
+                return True
+            raise RuntimeError(f"timed out waiting for {what}")
+
+        with patch.object(ep, "tap"), \
+                patch.object(ep, "ui_nodes", return_value=[
+                    '<node resource-id="url" class="android.widget.EditText" text="http://10.0.2.16:17788" bounds="[42,700][1042,820]" />',
+                    '<node resource-id="tok" class="android.widget.EditText" password="true" text="" bounds="[42,1151][1042,1270]" />',
+                ]), \
+                patch.object(ep, "until", side_effect=fake_until), \
+                patch.object(ep, "adb", side_effect=lambda *a, **_: typed.append(a) or ""), patch.object(ep, "log"):
+            with self.assertRaisesRegex(RuntimeError, "focus"):
+                ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
+        texts = [a[3] for a in typed if a[:3] == ("shell", "input", "text")]
+        self.assertEqual(texts, ["pmchk"], "must never send secret when canary changes no field")
+
+    def test_unreadable_field_omitting_focus_refuses_while_other_edittext_focused(self):
+        typed = []
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            if fn():
+                return True
+            raise RuntimeError(f"timed out waiting for {what}")
+
+        with patch.object(ep, "tap"), \
+                patch.object(ep, "ui_nodes", return_value=[
+                    '<node resource-id="url" class="android.widget.EditText" focused="true" />',
+                    '<node resource-id="tok" class="android.widget.EditText" password="true" bounds="[42,1151][1042,1270]" />',
+                ]), \
+                patch.object(ep, "until", side_effect=fake_until), \
+                patch.object(ep, "adb", side_effect=lambda *a, **_: typed.append(a) or ""), patch.object(ep, "log"):
+            with self.assertRaisesRegex(RuntimeError, "focus"):
+                ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
+        self.assertEqual(typed, [], "must refuse fallback when another EditText explicitly owns focus")
+
+    def test_unreadable_missing_target_does_not_fall_back(self):
+        typed = []
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            if fn():
+                return True
+            raise RuntimeError(f"timed out waiting for {what}")
+
+        with patch.object(ep, "tap"), \
+                patch.object(ep, "ui_nodes", return_value=['<node class="android.view.View" />']), \
+                patch.object(ep, "until", side_effect=fake_until), \
+                patch.object(ep, "adb", side_effect=lambda *a, **_: typed.append(a) or ""), patch.object(ep, "log"):
+            with self.assertRaisesRegex(RuntimeError, "focus"):
+                ep.type_into(lambda n: 'resource-id="tok"' in n, "the token field", "secret-tok", readable=False)
+        self.assertEqual(typed, [], "must refuse fallback when the target node is missing")
+
+    def test_tap_scrolls_when_clipped_behind_keyboard(self):
+        dumps = [
+            [
+                '<node class="android.webkit.WebView" bounds="[0,136][1080,1520]" />',
+                '<node resource-id="tok" password="true" bounds="[42,1621][1042,1520]" />',
+            ],
+            [
+                '<node class="android.webkit.WebView" bounds="[0,136][1080,1520]" />',
+                '<node resource-id="tok" password="true" bounds="[42,1621][1042,1520]" />',
+            ],
+            [
+                '<node class="android.webkit.WebView" bounds="[0,136][1080,1520]" />',
+                '<node resource-id="tok" password="true" bounds="[42,1151][1042,1270]" />',
+            ],
+            [
+                '<node class="android.webkit.WebView" bounds="[0,136][1080,1520]" />',
+                '<node resource-id="tok" password="true" bounds="[42,1151][1042,1270]" />',
+            ],
+        ]
+        cmds = []
+
+        def fake_adb(*args, **_):
+            cmds.append(args)
+            return ""
+
+        with patch.object(ep, "ui_nodes", side_effect=dumps), \
+                patch.object(ep, "adb", side_effect=fake_adb), \
+                patch.object(ep.time, "sleep"), patch.object(ep, "log"):
+            ep.tap(lambda n: 'resource-id="tok"' in n, "the token field")
+
+        swipes = [a for a in cmds if a[:3] == ("shell", "input", "swipe")]
+        taps = [a for a in cmds if a[:3] == ("shell", "input", "tap")]
+        self.assertEqual(swipes, [("shell", "input", "swipe", "540", "1174", "540", "482", "300")])
+        self.assertEqual(taps, [("shell", "input", "tap", "542", "1210")])
+
+    def test_tap_scrolls_when_partially_covered_below_webview(self):
+        dumps = [
+            [
+                '<node class="android.webkit.WebView" bounds="[0,136][1080,1520]" />',
+                '<node resource-id="manual-go" text="Connect" bounds="[42,1500][1042,1600]" />',
+            ],
+            [
+                '<node class="android.webkit.WebView" bounds="[0,136][1080,1520]" />',
+                '<node resource-id="manual-go" text="Connect" bounds="[42,1500][1042,1600]" />',
+            ],
+            [
+                '<node class="android.webkit.WebView" bounds="[0,136][1080,1520]" />',
+                '<node resource-id="manual-go" text="Connect" bounds="[42,1151][1042,1270]" />',
+            ],
+            [
+                '<node class="android.webkit.WebView" bounds="[0,136][1080,1520]" />',
+                '<node resource-id="manual-go" text="Connect" bounds="[42,1151][1042,1270]" />',
+            ],
+        ]
+        cmds = []
+
+        def fake_adb(*args, **_):
+            cmds.append(args)
+            return ""
+
+        with patch.object(ep, "ui_nodes", side_effect=dumps), \
+                patch.object(ep, "adb", side_effect=fake_adb), \
+                patch.object(ep.time, "sleep"), patch.object(ep, "log"):
+            ep.tap(lambda n: 'resource-id="manual-go"' in n, "the Connect button")
+
+        swipes = [a for a in cmds if a[:3] == ("shell", "input", "swipe")]
+        taps = [a for a in cmds if a[:3] == ("shell", "input", "tap")]
+        self.assertEqual(swipes, [("shell", "input", "swipe", "540", "1174", "540", "482", "300")])
+        self.assertEqual(taps, [("shell", "input", "tap", "542", "1210")])
+
+    def test_readable_field_retries_until_text_matches(self):
+        reads = [
+            '<node resource-id="url" focused="true" text="" />',
+            '<node resource-id="url" focused="true" text="10.0" />',
+            '<node resource-id="url" focused="true" text="10.0" />',
+            '<node resource-id="url" focused="true" text="10.0.2.16:17788" />',
+            '<node resource-id="url" focused="true" text="10.0.2.16:17788" />',
+        ]
+        with patch.object(ep, "tap"), patch.object(ep, "find", side_effect=reads), \
+                patch.object(ep, "until", side_effect=lambda what, fn, **_: fn() or (_ for _ in ()).throw(RuntimeError(what))), \
+                patch.object(ep, "adb", return_value="") as adb, patch.object(ep, "log"):
+            ep.type_into(lambda n: 'resource-id="url"' in n, "the address field", "10.0.2.16:17788")
+        texts = [c.args[3] for c in adb.call_args_list if c.args[:3] == ("shell", "input", "text")]
+        self.assertEqual(texts, ["10.0.2.16:17788", "10.0.2.16:17788"])
+
+
+class BackgroundConnectTests(unittest.TestCase):
+    """connect_app() and part_c() in android-background-probe.py."""
+
+    def test_connect_waits_for_network_and_uses_type_into_for_both_fields(self):
+        events = []
+        typed = []
+        tmp = Path(tempfile.mkdtemp(prefix="bg-connect-test-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+
+        def fake_adb(*args, **_):
+            if args[:3] == ("shell", "getprop", "ro.build.version.sdk"):
+                return "35\n"
+            if args[:4] == ("shell", "am", "start", "-W"):
+                events.append("am_start")
+            if args[:3] == ("shell", "input", "keyevent"):
+                events.append(("keyevent", args[3]))
+            return ""
+
+        def fake_prepare():
+            events.append("prepare_node_transport")
+            return "10.0.2.16:17788"
+
+        def fake_relay(addr):
+            events.append(("relay", addr))
+
+        def fake_type_into(pred, what, text, readable=True):
+            typed.append((what, text, readable))
+            events.append(("type_into", what))
+            if what == "the address field":
+                assert pred('<node resource-id="url" class="android.widget.EditText" />')
+                assert not pred('<node text="Other" />')
+            else:
+                assert pred('<node resource-id="tok" class="android.widget.EditText" password="true" />')
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            return fn() or (_ for _ in ()).throw(RuntimeError(what))
+
+        def fake_tap(pred, what):
+            if "Connect button" in what:
+                assert pred('<node text="Connect" class="android.widget.Button" />')
+            events.append(("tap", what))
+
+        with patch.object(bg, "out", tmp), patch.object(bg.ep, "out", tmp), \
+                patch.object(bg, "sdk", 0), patch.object(bg, "lc_proc", None), patch.object(bg, "app_node", ""), \
+                patch.object(bg, "adb", side_effect=fake_adb), patch.object(bg.ep, "adb", side_effect=fake_adb), \
+                patch.object(bg, "tap", side_effect=fake_tap), \
+                patch.object(bg, "until", side_effect=fake_until), \
+                patch.object(bg, "ui_nodes", return_value=['<node text="Now playing" />']), \
+                patch.object(bg, "shot"), patch.object(bg, "log"), \
+                patch.object(bg.ep, "prepare_node_transport", side_effect=fake_prepare), \
+                patch.object(bg.ep, "relay", side_effect=fake_relay), \
+                patch.object(bg.ep, "type_into", side_effect=fake_type_into), \
+                patch.object(bg.ep, "logcat", return_value="player service started\nplayer registered with the node address=10.0.2.16:7790 outputs=1\n"), \
+                patch.object(bg.subprocess, "Popen", return_value=SimpleNamespace(terminate=lambda: None)):
+            _, addr = bg.connect_app()
+
+        self.assertEqual(addr, "10.0.2.16:7790")
+        self.assertEqual(events, [
+            "prepare_node_transport",
+            ("relay", "10.0.2.16:7790"),
+            "am_start",
+            ("tap", "“Connect to a node by address”"),
+            ("type_into", "the address field"),
+            ("type_into", "the token field"),
+            ("tap", "the Connect button"),
+        ])
+        self.assertEqual(typed, [("the address field", "10.0.2.16:17788", True),
+                                 ("the token field", bg.ep.TOKEN, False)])
+
+    def test_cant_reach_with_network_up_fails_without_retry_and_redacts_token(self):
+        tmp = Path(tempfile.mkdtemp(prefix="bg-cant-reach-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        submits = []
+
+        def fake_tap(pred, what):
+            if "Connect button" in what:
+                submits.append(what)
+
+        err_nodes = [
+            f'<node resource-id="tok" text="{bg.ep.TOKEN}" />',
+            f'<node text="Can&apos;t reach http://10.0.2.16:17788{bg.ep.TOKEN}" />',
+        ]
+
+        with patch.object(bg, "out", tmp), patch.object(bg.ep, "out", tmp), \
+                patch.object(bg, "sdk", 0), patch.object(bg, "lc_proc", None), patch.object(bg, "app_node", ""), \
+                patch.object(bg, "adb", side_effect=lambda *a, **_: "35\n" if a[:3] == ("shell", "getprop", "ro.build.version.sdk") else ""), \
+                patch.object(bg.ep, "adb", side_effect=lambda *a, **_: "35\n" if a[:3] == ("shell", "getprop", "ro.build.version.sdk") else ""), \
+                patch.object(bg, "tap", side_effect=fake_tap), \
+                patch.object(bg, "until", side_effect=lambda what, fn, **_: fn() or (_ for _ in ()).throw(RuntimeError(what))), \
+                patch.object(bg, "ui_nodes", return_value=err_nodes), \
+                patch.object(bg, "log"), \
+                patch.object(bg.ep, "prepare_node_transport", return_value="10.0.2.16:17788"), \
+                patch.object(bg.ep, "relay"), \
+                patch.object(bg.ep, "type_into"), \
+                patch.object(bg.subprocess, "Popen", return_value=SimpleNamespace(terminate=lambda: None)), \
+                patch.object(bg.subprocess, "run"):
+            with self.assertRaisesRegex(RuntimeError, "Can't reach") as caught:
+                bg.connect_app()
+
+        self.assertEqual(len(submits), 1, "must not retry Connect when Can't reach appears with network up")
+        self.assertNotIn(bg.ep.TOKEN, str(caught.exception))
+        dumped = (tmp / "connect-timeout-ui.txt").read_text()
+        self.assertIn("reach", dumped)
+        self.assertNotIn(bg.ep.TOKEN, dumped)
+
+    def test_network_wait_failure_aborts_before_starting_app(self):
+        tmp = Path(tempfile.mkdtemp(prefix="bg-net-down-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        with patch.object(bg, "out", tmp), patch.object(bg.ep, "out", tmp), \
+                patch.object(bg, "sdk", 0), patch.object(bg, "lc_proc", None), patch.object(bg, "app_node", ""), \
+                patch.object(bg, "adb", return_value="35\n") as adb, \
+                patch.object(bg.ep, "relay"), \
+                patch.object(bg, "log"), \
+                patch.object(bg.subprocess, "Popen", side_effect=AssertionError("must not start logcat before network")), \
+                patch.object(bg.ep, "prepare_node_transport", side_effect=RuntimeError("Network is unreachable")):
+            with self.assertRaisesRegex(RuntimeError, "Network is unreachable"):
+                bg.connect_app()
+        started = [c for c in adb.call_args_list if c.args[:3] == ("shell", "am", "start")]
+        self.assertEqual(started, [])
+
+    def test_part_c_restores_adb_reverse_after_adb_root(self):
+        tmp = Path(tempfile.mkdtemp(prefix="bg-partc-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        seen = []
+        statuses = ["exit 1", "401"]
+
+        def fake_run(cmd, **_):
+            seen.append(tuple(cmd))
+            return SimpleNamespace(stdout="restarting adbd as root\n", stderr="", returncode=0)
+
+        def fake_ep_adb(*args, **_):
+            seen.append(("ep_adb", *args))
+            return ""
+
+        def fake_bg_adb(*args, **_):
+            seen.append(("bg_adb", *args))
+            return ""
+
+        with patch.object(bg, "out", tmp), patch.object(bg.ep, "out", tmp), \
+                patch.object(bg, "app_node", "10.0.2.16:17788"), \
+                patch.object(bg.ep, "NODE", "http://127.0.0.1:7788"), \
+                patch.object(bg.subprocess, "run", side_effect=fake_run), \
+                patch.object(bg, "adb", side_effect=fake_bg_adb), patch.object(bg.ep, "adb", side_effect=fake_ep_adb), \
+                patch.object(bg.ep, "guest_http_status", side_effect=lambda h, p: (seen.append(("status", h, p)), statuses.pop(0))[1]), \
+                patch.object(bg, "restart_logcat", side_effect=lambda: seen.append("restart_logcat")), \
+                patch.object(bg, "tap_text"), patch.object(bg, "ui_nodes", return_value=[]), \
+                patch.object(bg, "mini_time", return_value="0:01"), patch.object(bg, "players", return_value=[]), \
+                patch.object(bg, "away", return_value=(10, 60, 10, 60)), \
+                patch.object(bg, "shot"), patch.object(bg, "log"), patch.object(bg.time, "sleep"), \
+                patch.object(bg.time, "monotonic", side_effect=[0, 10, 10]):
+            bg.part_c()
+
+        want = [
+            ("adb", "root"),
+            ("adb", "wait-for-device"),
+            "restart_logcat",
+            ("status", "10.0.2.16", 17788),
+            ("ep_adb", "reverse", "tcp:17788", "tcp:7788"),
+            ("status", "10.0.2.16", 17788),
+            ("bg_adb", "shell", "am", "start", "-W", "-n", f"{bg.PKG}/.MainActivity"),
+        ]
+        pos = -1
+        for step in want:
+            pos = seen.index(step, pos + 1)
+
+    def test_part_c_retries_transient_probes_before_and_after_reverse(self):
+        statuses = ["exit 1", "timeout", "exit 1", "exit 1", "timeout", "401"]
+        calls = []
+
+        def fake_status(h, p):
+            s = statuses.pop(0)
+            calls.append(("status", s))
+            return s
+
+        with patch.object(bg, "app_node", "10.0.2.16:17788"), \
+                patch.object(bg.ep, "NODE", "http://127.0.0.1:7788"), \
+                patch.object(bg.ep, "adb", side_effect=lambda *a, **_: calls.append(("adb", *a)) or ""), \
+                patch.object(bg.ep, "guest_http_status", side_effect=fake_status), \
+                patch.object(bg, "log"), patch.object(bg.time, "sleep"), \
+                patch.object(bg.time, "monotonic", side_effect=[0, 1, 2, 10, 10, 11, 12, 13]):
+            bg.ensure_node_transport()
+
+        self.assertEqual(calls, [
+            ("status", "exit 1"),
+            ("status", "timeout"),
+            ("status", "exit 1"),
+            ("adb", "reverse", "tcp:17788", "tcp:7788"),
+            ("status", "exit 1"),
+            ("status", "timeout"),
+            ("status", "401"),
+        ])
+
+        with patch.object(bg, "app_node", "10.0.2.16:17788"), \
+                patch.object(bg.ep, "NODE", "http://127.0.0.1:7788"), \
+                patch.object(bg.ep, "adb", side_effect=AssertionError("must not rebind on wrong fixture 200")), \
+                patch.object(bg.ep, "guest_http_status", return_value="200"), \
+                patch.object(bg, "log"), patch.object(bg.time, "sleep"), \
+                patch.object(bg.time, "monotonic", side_effect=[0]):
+            with self.assertRaisesRegex(RuntimeError, "got 200"):
+                bg.ensure_node_transport()
+
+    def test_main_cleans_up_node_transport_on_failure(self):
+        tmp = Path(tempfile.mkdtemp(prefix="bg-cleanup-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(tmp, ignore_errors=True))
+        with patch.object(bg, "out", tmp), patch.object(bg.ep, "out", tmp), \
+                patch.object(bg, "node_toml"), \
+                patch.object(bg, "until", side_effect=[True, [{"id": 1}]]), \
+                patch.object(bg, "connect_app", side_effect=RuntimeError("connect failed")), \
+                patch.object(bg, "shot"), patch.object(bg, "ui_nodes", return_value=[]), \
+                patch.object(bg, "dump"), patch.object(bg, "log"), \
+                patch.object(bg.ep, "cleanup_node_transport") as cleanup, \
+                patch.object(bg.subprocess, "Popen", return_value=SimpleNamespace(terminate=lambda: None)), \
+                patch.object(bg.subprocess, "run"):
+            with self.assertRaisesRegex(RuntimeError, "connect failed"):
+                bg.main()
+        cleanup.assert_called_once_with()
+
+
+class FailureDiagnosticsTests(unittest.TestCase):
+    """Failure logging for zone state, page state, event connection, and stopped-zone detection after NEXT."""
+
+    def fake_urlopen(self, handler):
+        def _open(req, timeout=30):
+            body = json.loads(req.data.decode()) if req.data else None
+            path = req.full_url.removeprefix(ep.NODE)
+            payload = handler(req.get_method(), path, body, timeout)
+
+            class Resp:
+                def __enter__(self_r): return self_r
+                def __exit__(self_r, *_): pass
+                def read(self_r): return json.dumps(payload).encode()
+
+            return Resp()
+
+        return patch.object(ep.urllib.request, "urlopen", side_effect=_open)
+
+    def test_tap_mini_player_failure_logs_zone_page_event_state_and_redacts_token(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            (out_dir / "node.log").write_text(
+                "2026-12-28T22:00:00Z DEBUG pm_api::events: event stream opened seq=4\n"
+                f"2026-12-28T22:01:00Z DEBUG pm_api::events: event stream closed token={ep.TOKEN}\n"
+            )
+            zones = [{
+                "id": "phone-z",
+                "name": "Phone",
+                "transport": "playing",
+                "queue_index": 1,
+                "error": f"bad token {ep.TOKEN}",
+                "now_playing": {"position_ms": 1234, "item": {"title": "Tone"}},
+            }]
+
+            def fake_node(method, path, body=None, timeout=30):
+                self.assertEqual(timeout, 5)
+                if path == "/v1/zones":
+                    return zones
+                if path == "/v1/zones/phone-z":
+                    return zones[0]
+                return {}
+
+            fake_lc = (
+                "I/pubky-music: media controls: the page's message port is set up\n"
+                f"I/pubky-music: media controls: the page controls this zone zone=browser token={ep.TOKEN}\n"
+            )
+            screen = [
+                f'<node text="Home {ep.TOKEN}" bounds="[0,0][320,100]" />',
+                '<node text="Main" bounds="[0,580][320,640]" />',
+            ]
+            with patch.object(ep, "out", out_dir), \
+                    patch.object(ep, "active_zid", "phone-z"), \
+                    patch.object(ep, "mini_player_at", []), \
+                    patch.object(ep, "ui_nodes", return_value=screen), \
+                    patch.object(ep, "adb", return_value=f"package={ep.PKG}\nactive=true token={ep.TOKEN}\n"), \
+                    patch.object(ep, "focus_now", return_value=(True, f"the app has the focus ({ep.PKG})")), \
+                    patch.object(ep, "logcat", return_value=fake_lc), \
+                    self.fake_urlopen(fake_node), \
+                    patch.object(ep, "until", side_effect=RuntimeError("timed out waiting for the mini player")), \
+                    patch.object(ep, "log"):
+                with self.assertRaises(RuntimeError) as ctx:
+                    ep.tap_mini_player()
+
+            msg = str(ctx.exception)
+            self.assertNotIn(ep.TOKEN, msg)
+            self.assertIn("page_zone=browser", msg)
+            self.assertIn("phone-z:playing", msg)
+            self.assertIn("event stream closed token=[redacted]", msg)
+            for name in ("ui-mini-player.txt", "media-mini-player.txt", "zones-mini-player.json", "events-mini-player.txt", "media_session.txt"):
+                txt = (out_dir / name).read_text()
+                self.assertNotIn(ep.TOKEN, txt, f"token leaked in {name}")
+            self.assertIn("page_zone=browser", (out_dir / "media-mini-player.txt").read_text())
+
+    def test_diagnose_never_masks_failure_when_node_and_adb_fail(self):
+        import tempfile, urllib.error
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            fake_lc = "I/pubky-music: media controls: the page's message port is set up\nmedia controls: the page controls this zone zone=browser\n"
+            with patch.object(ep, "out", out_dir), \
+                    patch.object(ep, "active_zid", "phone-z"), \
+                    patch.object(ep, "mini_player_at", []), \
+                    patch.object(ep, "ui_nodes", side_effect=RuntimeError("adb offline")), \
+                    patch.object(ep, "focus_now", side_effect=RuntimeError("adb no displays")), \
+                    patch.object(ep, "our_session", side_effect=RuntimeError("adb no session")), \
+                    patch.object(ep, "logcat", return_value=fake_lc), \
+                    patch.object(ep.urllib.request, "urlopen", side_effect=urllib.error.URLError("connection refused")), \
+                    patch.object(ep, "open_picker", return_value=False), \
+                    patch.object(ep, "until", side_effect=RuntimeError("timed out waiting for the mini player")), \
+                    patch.object(ep, "adb"), \
+                    patch.object(ep, "log"), patch.object(ep.time, "sleep"):
+                with self.assertRaisesRegex(RuntimeError, "timed out waiting for the mini player"):
+                    ep.tap_mini_player()
+                # Partial logcat diagnostics must survive focus_now/our_session adb failures
+                media_txt = (out_dir / "media-mini-player.txt").read_text()
+                self.assertIn("page_zone=browser", media_txt)
+                self.assertIn("connection refused", (out_dir / "zones-mini-player.json").read_text())
+
+                with patch.object(ep, "time") as t_mod:
+                    t_mod.time.side_effect = [0, 100, 100, 200, 200, 300, 300, 400]
+                    with self.assertRaisesRegex(RuntimeError, "timed out waiting for Null output"):
+                        ep.pick("Null output", "Null output")
+                self.assertTrue((out_dir / "zones-picker.json").is_file())
+
+    def test_media_controls_fails_when_zone_stopped_after_next_using_real_api(self):
+        import tempfile
+
+        z_states = {
+            "before": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "playing", "queue_index": 0, "volume": {"percent": 0}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
+            "paused": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "paused", "queue_index": 0, "volume": {"percent": 7}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
+            "zero": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "paused", "queue_index": 0, "volume": {"percent": 0}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
+            "vol1": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "paused", "queue_index": 0, "volume": {"percent": 7}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
+            "resumed": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "playing", "queue_index": 0, "volume": {"percent": 0}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
+            "after_next_stopped": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "stopped", "queue_index": 1, "error": "stream ended", "volume": {"percent": 0}, "now_playing": None},
+        }
+        cur = ["before"]
+        stream = [0, 15]
+
+        def fake_node(method, path, body=None, timeout=30):
+            if method == "POST" and path.endswith("/transport"):
+                if body.get("action") == "pause":
+                    cur[0] = "paused"
+                elif body.get("action") == "play":
+                    cur[0] = "resumed"
+                return {}
+            if method == "POST" and path.endswith("/volume"):
+                stream[0] = 0
+                cur[0] = "zero"
+                return {}
+            if path == "/v1/zones":
+                return [z_states[cur[0]]]
+            return z_states[cur[0]]
+
+        def fake_adb(*args, **_):
+            if args == ("shell", "input", "keyevent", "KEYCODE_VOLUME_UP"):
+                stream[0] = 1
+                cur[0] = "vol1"
+            elif args == ("shell", "input", "keyevent", "KEYCODE_MEDIA_NEXT"):
+                cur[0] = "after_next_stopped"
+            elif args[:3] == ("shell", "dumpsys", "media_session"):
+                return f"package={ep.PKG}\nactive=true\nstate=PlaybackState {{state=PLAYING(3)}}\nTone\n"
+            return ""
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            v = fn()
+            if v:
+                return v
+            raise RuntimeError(f"timed out waiting for {what}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            with patch.object(ep, "out", out_dir), \
+                    self.fake_urlopen(fake_node), \
+                    patch.object(ep, "adb", side_effect=fake_adb), \
+                    patch.object(ep, "set_stream_music", side_effect=lambda *_: (cur.__setitem__(0, "zero"), (0, 15))[1]), \
+                    patch.object(ep, "stream_music", side_effect=lambda: tuple(stream)), \
+                    patch.object(ep, "press_volume_up", side_effect=lambda: fake_adb("shell", "input", "keyevent", "KEYCODE_VOLUME_UP")), \
+                    patch.object(ep, "shot"), \
+                    patch.object(ep, "lock_screen"), \
+                    patch.object(ep, "until", side_effect=fake_until), \
+                    patch.object(ep, "ui_nodes", return_value=[]), \
+                    patch.object(ep, "log"), \
+                    patch.object(ep.time, "sleep"):
+                with self.assertRaisesRegex(RuntimeError, "phone-z:stopped.*stream ended"):
+                    ep.media_controls("phone-z", {"id": 1, "title": "Tone"})
+                self.assertTrue((out_dir / "zones-after-next.json").is_file())
+
+    def test_media_controls_preserves_app_not_responding_on_next(self):
+        import tempfile
+
+        z_states = {
+            "before": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "playing", "queue_index": 0, "volume": {"percent": 0}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
+            "paused": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "paused", "queue_index": 0, "volume": {"percent": 7}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
+            "zero": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "paused", "queue_index": 0, "volume": {"percent": 0}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
+            "vol1": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "paused", "queue_index": 0, "volume": {"percent": 7}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
+            "resumed": {"id": "phone-z", "name": "Phone", "output": "net:10.0.2.15:7790/audio", "transport": "playing", "queue_index": 0, "volume": {"percent": 0}, "now_playing": {"item": {"title": "Tone"}, "position_ms": 5000}},
+        }
+        cur = ["before"]
+        stream = [0, 15]
+
+        def fake_node(method, path, body=None, timeout=30):
+            if method == "POST" and path.endswith("/transport"):
+                cur[0] = "paused" if body.get("action") == "pause" else "resumed"
+                return {}
+            if method == "POST" and path.endswith("/volume"):
+                stream[0] = 0
+                cur[0] = "zero"
+                return {}
+            return [z_states[cur[0]]] if path == "/v1/zones" else z_states[cur[0]]
+
+        def fake_until(what, fn, timeout=60, every=1.0):
+            if "KEYCODE_MEDIA_NEXT" in what:
+                raise ep.AppNotResponding("Odeion isn't responding")
+            return fn() or (_ for _ in ()).throw(RuntimeError(what))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(ep, "out", Path(tmp)), \
+                    self.fake_urlopen(fake_node), \
+                    patch.object(ep, "adb", side_effect=lambda *a, **_: f"package={ep.PKG}\nactive=true\nstate=PlaybackState {{state=PLAYING(3)}}\nTone\n" if a[:3] == ("shell", "dumpsys", "media_session") else ""), \
+                    patch.object(ep, "set_stream_music", side_effect=lambda *_: (cur.__setitem__(0, "zero"), (0, 15))[1]), \
+                    patch.object(ep, "stream_music", side_effect=lambda: (stream.__setitem__(0, 1) or (1, 15) if cur[0] == "vol1" else tuple(stream))), \
+                    patch.object(ep, "press_volume_up", side_effect=lambda: cur.__setitem__(0, "vol1")), \
+                    patch.object(ep, "shot"), \
+                    patch.object(ep, "lock_screen"), \
+                    patch.object(ep, "until", side_effect=fake_until), \
+                    patch.object(ep, "ui_nodes", return_value=[]), \
+                    patch.object(ep, "log"), \
+                    patch.object(ep.time, "sleep"):
+                with self.assertRaises(ep.AppNotResponding):
+                    ep.media_controls("phone-z", {"id": 1, "title": "Tone"})
 
 
 if __name__ == "__main__":
