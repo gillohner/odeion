@@ -596,10 +596,15 @@ impl PubkySync {
     ) -> Result<(), SyncError> {
         let _one = crate::prefs::owner_lock().lock().await;
         self.current()?;
+        let owner = raw_key(&self.z32).to_string();
         let has_local = {
             let lib = self.lib(library)?;
-            crate::smart::reconcile_adopted_smart_locked(&lib).map_err(|e| SyncError::Store(e.message))?;
-            crate::smart::owner_has_synced_data_lib(&lib).map_err(|e| SyncError::Store(e.message))?
+            crate::smart::reconcile_adopted_smart_for_locked(&lib, Some(&owner))
+                .map_err(|e| SyncError::Store(e.message))?;
+            crate::prefs::switch_active_owner_storage_lib(&lib, &owner)
+                .map_err(|e| SyncError::Store(e.message))?;
+            crate::smart::owner_has_synced_data_for_lib(&lib, Some(&owner))
+                .map_err(|e| SyncError::Store(e.message))?
         };
         let remote = match self.read_prefs().await {
             Ok(r) => r,
@@ -608,6 +613,7 @@ impl PubkySync {
                 return Ok(());
             }
         };
+        self.current()?;
         if remote.is_none() && !has_local {
             return Ok(());
         }
@@ -619,10 +625,19 @@ impl PubkySync {
         let should_push = {
             let lib = self.lib(library)?;
             if let Some(ref rv) = rv_opt {
-                crate::smart::merge_owner_from_remote_prefs_lib(&lib, rv)
-                    .map_err(|e| SyncError::Store(e.message))?
+                match crate::smart::merge_owner_from_remote_prefs_for_lib(&lib, Some(&owner), rv) {
+                    Ok(v) => v,
+                    Err(e) if e.status == axum::http::StatusCode::INTERNAL_SERVER_ERROR => {
+                        return Err(SyncError::Store(e.message));
+                    }
+                    Err(e) => {
+                        report.errors.push(e.message);
+                        return Ok(());
+                    }
+                }
             } else {
-                crate::smart::owner_has_pending_prefs_lib(&lib).map_err(|e| SyncError::Store(e.message))?
+                crate::smart::owner_has_pending_prefs_for_lib(&lib, Some(&owner))
+                    .map_err(|e| SyncError::Store(e.message))?
             }
         };
         if !should_push {
@@ -631,11 +646,26 @@ impl PubkySync {
         self.current()?;
         let out = {
             let lib = self.lib(library)?;
-            let mut base = remote
-                .clone()
-                .unwrap_or_else(|| crate::prefs::load_owner_lib(&lib));
-            let changed = crate::smart::apply_owner_smart_to_prefs_lib(&lib, &mut base, remote.as_ref())
-                .map_err(|e| SyncError::Store(e.message))?;
+            let mut base = match remote.clone() {
+                Some(r) => r,
+                None => crate::prefs::load_owner_checked_lib(&lib, Some(&owner))
+                    .map_err(|e| SyncError::Store(e.message))?,
+            };
+            let changed = match crate::smart::apply_owner_smart_to_prefs_for_lib(
+                &lib,
+                Some(&owner),
+                &mut base,
+                remote.as_ref(),
+            ) {
+                Ok(v) => v,
+                Err(e) if e.status == axum::http::StatusCode::INTERNAL_SERVER_ERROR => {
+                    return Err(SyncError::Store(e.message));
+                }
+                Err(e) => {
+                    report.errors.push(e.message);
+                    return Ok(());
+                }
+            };
             if changed || base.updated_at == 0 {
                 let rem_at = remote.as_ref().map_or(0, |r| r.updated_at);
                 let now_ms = (now_micros() / 1000) as u64;
@@ -645,15 +675,17 @@ impl PubkySync {
         };
         match self.write_prefs(&out).await {
             Ok(()) => {
+                self.current()?;
                 let lib = self.lib(library)?;
-                crate::smart::mark_owner_smart_synced_lib(&lib, &out)
+                crate::smart::mark_owner_smart_synced_for_lib(&lib, Some(&owner), &out)
                     .map_err(|e| SyncError::Store(e.message))?;
-                let cur_local = crate::prefs::load_owner_lib(&lib);
+                let cur_local = crate::prefs::load_owner_checked_lib(&lib, Some(&owner))
+                    .map_err(|e| SyncError::Store(e.message))?;
                 let has_unsaved = lib
                     .get_setting("me.prefs_pending")?
                     .is_some_and(|v| !v.is_empty());
                 if !has_unsaved && out.updated_at >= cur_local.updated_at {
-                    crate::prefs::store_owner_from_sync_lib(&lib, &out)
+                    crate::prefs::store_owner_from_sync_lib(&lib, Some(&owner), &out)
                         .map_err(|e| SyncError::Store(e.message))?;
                 }
             }
@@ -3070,8 +3102,10 @@ impl PubkySync {
                 // The settings it does not have (a fresh node got the whole copy just above; any
                 // other keeps its own folders and contact)
                 if let Some(copy) = &copy {
+                    let owner = raw_key(&self.z32);
+                    let _ = crate::smart::switch_active_owner_storage_lib(&lib, owner);
                     let n = take_in_settings(&lib, &copy.settings);
-                    let _ = crate::smart::reconcile_adopted_smart_locked(&lib);
+                    let _ = crate::smart::reconcile_adopted_smart_for_locked(&lib, Some(owner));
                     if n > 0 {
                         tracing::info!(settings = n, from = %copy.node, "settings taken in from the copy on the homeserver before replacing it");
                     }
@@ -3189,8 +3223,10 @@ impl PubkySync {
                     out.folders_missing.push(f.clone());
                 }
             }
+            let owner = raw_key(&self.z32);
+            let _ = crate::smart::switch_active_owner_storage_lib(&lib, owner);
             out.settings = take_in_settings(&lib, &backup.settings);
-            let _ = crate::smart::reconcile_adopted_smart_locked(&lib);
+            let _ = crate::smart::reconcile_adopted_smart_for_locked(&lib, Some(owner));
             // This node has what the copy holds: its backups may replace it from now on
             if let Err(e) = note_copy_taken_in(&lib, self.z32()) {
                 tracing::warn!("settings copy: {e}");

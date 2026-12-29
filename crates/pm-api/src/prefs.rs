@@ -32,6 +32,8 @@ use std::time::Duration;
 const OWNER_KEY: &str = "me.prefs";
 /// Set while the owner's copy on the node isn't on their homeserver yet.
 const OWNER_PENDING_KEY: &str = "me.prefs_pending";
+/// Tracks which owner identity (`z32`) currently occupies [`OWNER_KEY`] / [`OWNER_PENDING_KEY`].
+const OWNER_PREFS_OWNER_KEY: &str = "me.prefs.owner_key";
 /// Where a listener's are kept: `me.prefs.<z32>`.
 const LISTENER_PREFIX: &str = "me.prefs.";
 /// Where the accent colour can come from.
@@ -191,19 +193,96 @@ fn storage_key(c: &Caller) -> Result<String, ApiError> {
     }
 }
 
-/// The person's stored preferences on the node (none yet: the defaults).
-pub fn load(s: &NodeState, c: &Caller) -> Prefs {
-    let Ok(key) = storage_key(c) else {
-        return Prefs::default();
+fn owner_prefs_key(owner: &str) -> String {
+    format!("me.prefs.owner.{}", crate::sync::raw_key(owner))
+}
+
+fn owner_pending_key(owner: &str) -> String {
+    format!("me.prefs_pending.owner.{}", crate::sync::raw_key(owner))
+}
+
+fn move_raw_setting(lib: &pm_library::Library, from: &str, to: &str) -> Result<(), ApiError> {
+    if let Some(raw) = lib.get_setting(from)? {
+        lib.set_setting(to, &raw)?;
+    } else {
+        lib.delete_setting(to)?;
+    }
+    lib.delete_setting(from)?;
+    Ok(())
+}
+
+/// Partition [`OWNER_KEY`] and [`OWNER_PENDING_KEY`] per owner identity on account switches so
+/// switching A -> B -> A never carries A's preferences, smart_collections cache, or pending
+/// updates into B's homeserver while preserving A's state for when A returns.
+pub(crate) fn switch_active_owner_storage_lib(
+    lib: &pm_library::Library,
+    owner: &str,
+) -> Result<(), ApiError> {
+    let cur = crate::sync::raw_key(owner);
+    let prev = lib.get_setting(OWNER_PREFS_OWNER_KEY)?;
+    if let Some(ref p) = prev {
+        if crate::sync::same_key(p, cur) {
+            return Ok(());
+        }
+        let p_norm = crate::sync::raw_key(p).to_string();
+        move_raw_setting(lib, OWNER_KEY, &owner_prefs_key(&p_norm))?;
+        move_raw_setting(lib, OWNER_PENDING_KEY, &owner_pending_key(&p_norm))?;
+        if let Some(raw) = lib.get_setting(&owner_prefs_key(cur))? {
+            lib.set_setting(OWNER_KEY, &raw)?;
+            lib.delete_setting(&owner_prefs_key(cur))?;
+        }
+        if let Some(raw) = lib.get_setting(&owner_pending_key(cur))? {
+            lib.set_setting(OWNER_PENDING_KEY, &raw)?;
+            lib.delete_setting(&owner_pending_key(cur))?;
+        }
+    } else if let Some(prev_z32) = lib.get_setting(crate::sync::OWNER_Z32_KEY)? {
+        if !crate::sync::same_key(&prev_z32, cur) {
+            let p_norm = crate::sync::raw_key(&prev_z32).to_string();
+            if lib.get_setting(&owner_prefs_key(&p_norm))?.is_none() {
+                move_raw_setting(lib, OWNER_KEY, &owner_prefs_key(&p_norm))?;
+            }
+            if lib.get_setting(&owner_pending_key(&p_norm))?.is_none() {
+                move_raw_setting(lib, OWNER_PENDING_KEY, &owner_pending_key(&p_norm))?;
+            }
+            if let Some(raw) = lib.get_setting(&owner_prefs_key(cur))? {
+                lib.set_setting(OWNER_KEY, &raw)?;
+                lib.delete_setting(&owner_prefs_key(cur))?;
+            }
+            if let Some(raw) = lib.get_setting(&owner_pending_key(cur))? {
+                lib.set_setting(OWNER_PENDING_KEY, &raw)?;
+                lib.delete_setting(&owner_pending_key(cur))?;
+            }
+        }
+    }
+    lib.set_setting(OWNER_PREFS_OWNER_KEY, cur)?;
+    Ok(())
+}
+
+/// The person's stored preferences on the node (none yet: the defaults), failing closed if the
+/// stored JSON is damaged so a write never overwrites it.
+fn load_checked(s: &NodeState, c: &Caller) -> Result<Prefs, ApiError> {
+    let key = storage_key(c)?;
+    let active_owner = matches!(c.role, Role::Owner | Role::App)
+        .then(|| s.active_owner_z32())
+        .flatten();
+    let lib = s.library.lock().expect("library poisoned");
+    if let Some(ref owner) = active_owner {
+        switch_active_owner_storage_lib(&lib, owner)?;
+    }
+    let Some(raw) = lib.get_setting(&key)? else {
+        return Ok(Prefs::default());
     };
-    s.library
-        .lock()
-        .expect("library poisoned")
-        .get_setting(&key)
-        .ok()
-        .flatten()
-        .and_then(|v| serde_json::from_str(&v).ok())
-        .unwrap_or_default()
+    serde_json::from_str(&raw).map_err(|e| {
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot read saved preferences: {e}"),
+        )
+    })
+}
+
+/// The person's stored preferences on the node (none yet or damaged: the defaults).
+pub fn load(s: &NodeState, c: &Caller) -> Prefs {
+    load_checked(s, c).unwrap_or_default()
 }
 
 fn view(s: &NodeState, p: &Prefs, saved_on: &'static str) -> PrefsView {
@@ -234,25 +313,42 @@ fn view(s: &NodeState, p: &Prefs, saved_on: &'static str) -> PrefsView {
 
 fn store_local(s: &NodeState, c: &Caller, p: &Prefs) -> Result<(), ApiError> {
     let key = storage_key(c)?;
-    s.library
-        .lock()
-        .expect("library poisoned")
-        .set_setting(&key, &serde_json::to_string(p).expect("prefs serialize"))?;
+    let active_owner = matches!(c.role, Role::Owner | Role::App)
+        .then(|| s.active_owner_z32())
+        .flatten();
+    let lib = s.library.lock().expect("library poisoned");
+    if let Some(ref owner) = active_owner {
+        switch_active_owner_storage_lib(&lib, owner)?;
+    }
+    lib.set_setting(&key, &serde_json::to_string(p).expect("prefs serialize"))?;
     Ok(())
 }
 
 /// The owner's changes made on this node that aren't on their homeserver yet, as one `PUT` body
 /// (later changes merged over earlier ones). Kept so they can be put on top of a newer copy
 /// another node wrote meanwhile, rather than one copy replacing the other whole.
-fn pending(s: &NodeState) -> Option<Value> {
-    s.library
-        .lock()
-        .expect("library poisoned")
-        .get_setting(OWNER_PENDING_KEY)
-        .ok()
-        .flatten()
-        .and_then(|v| serde_json::from_str::<Value>(&v).ok())
-        .filter(Value::is_object)
+fn pending_checked(s: &NodeState) -> Result<Option<Value>, ApiError> {
+    let active_owner = s.active_owner_z32();
+    let lib = s.library.lock().expect("library poisoned");
+    if let Some(ref owner) = active_owner {
+        switch_active_owner_storage_lib(&lib, owner)?;
+    }
+    let Some(raw) = lib.get_setting(OWNER_PENDING_KEY)? else {
+        return Ok(None);
+    };
+    let val: Value = serde_json::from_str(&raw).map_err(|e| {
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot read pending preferences: {e}"),
+        )
+    })?;
+    if !val.is_object() {
+        return Err(ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "cannot read pending preferences: not an object",
+        ));
+    }
+    Ok(Some(val))
 }
 
 /// Merge `more` over `into`: objects member by member, anything else replaces (a `null` stays a
@@ -274,7 +370,7 @@ fn merge(into: &mut Value, more: &Value) {
 }
 
 fn add_pending(s: &NodeState, change: &Value) -> Result<(), ApiError> {
-    let mut all = pending(s).unwrap_or_else(|| Value::Object(Map::new()));
+    let mut all = pending_checked(s)?.unwrap_or_else(|| Value::Object(Map::new()));
     merge(&mut all, change);
     s.library
         .lock()
@@ -333,11 +429,12 @@ pub(crate) fn owner_lock() -> &'static tokio::sync::Mutex<()> {
 ///
 /// Returns them and where they are saved.
 async fn settle_owner(s: &NodeState, c: &Caller) -> Result<(Prefs, &'static str), ApiError> {
-    let local = load(s, c);
+    let local = load_checked(s, c)?;
     let Some(sync) = s.sync_handle() else {
         return Ok((local, "node"));
     };
-    let unsaved = pending(s);
+    let owner_key = crate::sync::raw_key(sync.z32()).to_string();
+    let unsaved = pending_checked(s)?;
     let r = match remote(&sync).await {
         Ok(r) => r,
         Err(e) => {
@@ -345,15 +442,50 @@ async fn settle_owner(s: &NodeState, c: &Caller) -> Result<(Prefs, &'static str)
             return Ok((local, "node"));
         }
     };
+    if sync.is_retired() {
+        return Ok((load_checked(s, c)?, "node"));
+    }
     let rv_opt = r
         .as_ref()
         .map(serde_json::to_value)
         .transpose()
         .map_err(|e| ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let smart_push = if let Some(ref rv) = rv_opt {
-        crate::smart::merge_owner_from_remote_prefs(s, rv)?
+        let res = {
+            let lib = s.library.lock().expect("library poisoned");
+            crate::smart::merge_owner_from_remote_prefs_for_lib(&lib, Some(&owner_key), rv)
+        };
+        match res {
+            Ok(push_needed) => push_needed,
+            Err(e) if e.status == axum::http::StatusCode::INTERNAL_SERVER_ERROR => return Err(e),
+            Err(e) => {
+                tracing::warn!(
+                    "preferences: remote smart_collections unreadable; leaving untouched: {}",
+                    e.message
+                );
+                return Ok((local, "node"));
+            }
+        }
     } else {
-        crate::smart::owner_has_pending_prefs(s)?
+        let lib = s.library.lock().expect("library poisoned");
+        crate::smart::owner_has_pending_prefs_for_lib(&lib, Some(&owner_key))?
+    };
+    let apply_smart = |p: &mut Prefs, base: Option<&Prefs>| -> Result<Option<()>, ApiError> {
+        let res = {
+            let lib = s.library.lock().expect("library poisoned");
+            crate::smart::apply_owner_smart_to_prefs_for_lib(&lib, Some(&owner_key), p, base)
+        };
+        match res {
+            Ok(_) => Ok(Some(())),
+            Err(e) if e.status == axum::http::StatusCode::INTERNAL_SERVER_ERROR => Err(e),
+            Err(e) => {
+                tracing::warn!(
+                    "preferences: remote smart_collections unreadable; leaving untouched: {}",
+                    e.message
+                );
+                Ok(None)
+            }
+        }
     };
     let theirs_newer = r
         .as_ref()
@@ -366,7 +498,9 @@ async fn settle_owner(s: &NodeState, c: &Caller) -> Result<(Prefs, &'static str)
                 .map_err(|e| ApiError::bad_request(format!("unsaved preferences: {e}")))?;
             apply(&mut p, change)?;
             p.updated_at = now_ms().max(r.updated_at + 1);
-            crate::smart::apply_owner_smart_to_prefs(s, &mut p, Some(&r))?;
+            if apply_smart(&mut p, Some(&r))?.is_none() {
+                return Ok((local, "node"));
+            }
             store_local(s, c, &p)?;
             p
         }
@@ -378,7 +512,9 @@ async fn settle_owner(s: &NodeState, c: &Caller) -> Result<(Prefs, &'static str)
         (Some(r), None) if theirs_newer => {
             let mut p = r.clone();
             p.updated_at = now_ms().max(r.updated_at + 1);
-            crate::smart::apply_owner_smart_to_prefs(s, &mut p, Some(&r))?;
+            if apply_smart(&mut p, Some(&r))?.is_none() {
+                return Ok((local, "node"));
+            }
             store_local(s, c, &p)?;
             p
         }
@@ -396,7 +532,9 @@ async fn settle_owner(s: &NodeState, c: &Caller) -> Result<(Prefs, &'static str)
             if !behind || (p.updated_at == 0 && unsaved.is_none() && !smart_push && !p_differs_remote_smart) {
                 return Ok((p, "homeserver"));
             }
-            crate::smart::apply_owner_smart_to_prefs(s, &mut p, r.as_ref())?;
+            if apply_smart(&mut p, r.as_ref())?.is_none() {
+                return Ok((local, "node"));
+            }
             if p.updated_at == 0 {
                 let rem_at = r.as_ref().map(|x| x.updated_at).unwrap_or(0);
                 p.updated_at = now_ms().max(rem_at + 1);
@@ -405,11 +543,20 @@ async fn settle_owner(s: &NodeState, c: &Caller) -> Result<(Prefs, &'static str)
         }
     };
     let mut settled = settled;
-    crate::smart::apply_owner_smart_to_prefs(s, &mut settled, r.as_ref())?;
+    if apply_smart(&mut settled, r.as_ref())?.is_none() {
+        return Ok((local, "node"));
+    }
+    if sync.is_retired() {
+        return Ok((load_checked(s, c)?, "node"));
+    }
     if push(&sync, &settled).await {
+        if sync.is_retired() {
+            return Ok((load_checked(s, c)?, "node"));
+        }
         store_local(s, c, &settled)?;
         clear_pending(s);
-        crate::smart::mark_owner_smart_synced(s, &settled)?;
+        let lib = s.library.lock().expect("library poisoned");
+        crate::smart::mark_owner_smart_synced_for_lib(&lib, Some(&owner_key), &settled)?;
         Ok((settled, "homeserver"))
     } else {
         Ok((settled, "node"))
@@ -432,16 +579,33 @@ pub(crate) async fn settle_owner_if_signed_in(s: &NodeState) {
 }
 
 /// Owner prefs copy from `Library` for [`crate::sync`], without a [`NodeState`].
-pub(crate) fn load_owner_lib(lib: &pm_library::Library) -> Prefs {
-    lib.get_setting(OWNER_KEY)
-        .ok()
-        .flatten()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+pub(crate) fn load_owner_checked_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+) -> Result<Prefs, ApiError> {
+    if let Some(o) = owner {
+        switch_active_owner_storage_lib(lib, o)?;
+    }
+    let Some(raw) = lib.get_setting(OWNER_KEY)? else {
+        return Ok(Prefs::default());
+    };
+    serde_json::from_str(&raw).map_err(|e| {
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot read saved preferences: {e}"),
+        )
+    })
 }
 
 /// Record the owner's settled `prefs.json` in `Library` after [`crate::sync`] pushes smart edits.
-pub(crate) fn store_owner_from_sync_lib(lib: &pm_library::Library, p: &Prefs) -> Result<(), ApiError> {
+pub(crate) fn store_owner_from_sync_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+    p: &Prefs,
+) -> Result<(), ApiError> {
+    if let Some(o) = owner {
+        switch_active_owner_storage_lib(lib, o)?;
+    }
     let raw = serde_json::to_string(p).expect("prefs serialize");
     lib.set_setting(OWNER_KEY, &raw)?;
     Ok(())
@@ -456,17 +620,19 @@ pub(crate) async fn get(
     if matches!(c.role, Role::Owner | Role::App) {
         // A change is being saved: answer from the node's copy rather than wait for it
         let Ok(_one) = owner_lock().try_lock() else {
-            let saved_on = if s.sync_handle().is_some() && pending(&s).is_none() {
+            let local = load_checked(&s, &c)?;
+            let pending_none = pending_checked(&s)?.is_none();
+            let saved_on = if s.sync_handle().is_some() && pending_none {
                 "homeserver"
             } else {
                 "node"
             };
-            return Ok(Json(view(&s, &load(&s, &c), saved_on)));
+            return Ok(Json(view(&s, &local, saved_on)));
         };
         let (p, saved_on) = settle_owner(&s, &c).await?;
         return Ok(Json(view(&s, &p, saved_on)));
     }
-    Ok(Json(view(&s, &load(&s, &c), "node")))
+    Ok(Json(view(&s, &load_checked(&s, &c)?, "node")))
 }
 
 fn valid_id(x: &str) -> bool {
@@ -546,7 +712,7 @@ pub(crate) async fn put(
     };
     let u = parse(raw.clone())?;
     if !matches!(c.role, Role::Owner | Role::App) {
-        let mut p = load(&s, &c);
+        let mut p = load_checked(&s, &c)?;
         apply(&mut p, u)?;
         p.updated_at = now_ms();
         store_local(&s, &c, &p)?;
@@ -556,7 +722,7 @@ pub(crate) async fn put(
     // The change goes on top of the settled copy, so a change made on another node meanwhile isn't
     // written over; it is noted as unsaved until the homeserver has it (also before the node is
     // signed in with Pubky, so a newer copy found then doesn't replace it whole)
-    let (mut p, _) = settle_owner(&s, &c).await?;
+    let (mut p, settled_on) = settle_owner(&s, &c).await?;
     apply(&mut p, u)?;
     p.updated_at = now_ms().max(p.updated_at + 1);
     store_local(&s, &c, &p)?;
@@ -564,8 +730,10 @@ pub(crate) async fn put(
     let Some(sync) = s.sync_handle() else {
         return Ok(Json(view(&s, &p, "node")));
     };
-    let saved_on = if push(&sync, &p).await {
-        clear_pending(&s);
+    let saved_on = if settled_on == "homeserver" && !sync.is_retired() && push(&sync, &p).await {
+        if !sync.is_retired() {
+            clear_pending(&s);
+        }
         "homeserver"
     } else {
         "node"

@@ -24,7 +24,10 @@ pub const KEY_PREFIX: &str = "smart.";
 
 /// Owner smart-collection replication state alongside legacy `smart.<id>` rows. Kept outside
 /// `smart.` so `settings.json` never carries sync tombstones or pending sets.
+/// Partitioned per owner key (`smart_collections.owner.<z32>`) once an owner identity is known;
+/// the bare key holds only unowned pre-sign-in state.
 pub(crate) const OWNER_SMART_KEY: &str = "smart_collections.owner";
+const OWNER_SMART_ROWS_OWNER_KEY: &str = "smart_collections.rows_owner";
 
 /// The music feeds whose delete didn't reach the homeserver (it didn't answer, or the node wasn't
 /// signed in): tried again in the background at the next smart playlist list or write, so none
@@ -643,23 +646,27 @@ fn seed_tracks(lib: &pm_library::Library, seeds: &[Seed]) -> Result<Vec<Track>, 
     Ok(out)
 }
 
-fn load_all(s: &NodeState) -> Vec<SmartPlaylist> {
+fn load_all(s: &NodeState) -> Result<Vec<SmartPlaylist>, ApiError> {
+    let owner = s.active_owner_z32();
     let mut v: Vec<SmartPlaylist> = {
         let lib = s.library.lock().expect("library poisoned");
-        let _ = reconcile_adopted_smart_locked(&lib);
-        lib.settings_with_prefix(KEY_PREFIX)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(_, j)| serde_json::from_str(&j).ok())
-            .collect()
+        reconcile_adopted_smart_for_locked(&lib, owner.as_deref())?;
+        let mut out = Vec::new();
+        for (_, j) in lib.settings_with_prefix(KEY_PREFIX)? {
+            if let Ok(sp) = serde_json::from_str::<SmartPlaylist>(&j) {
+                out.push(sp);
+            }
+        }
+        out
     };
     v.sort_by_key(|a| a.name.to_lowercase());
-    v
+    Ok(v)
 }
 
 fn load(s: &NodeState, id: &str) -> Result<SmartPlaylist, ApiError> {
+    let owner = s.active_owner_z32();
     let lib = s.library.lock().expect("library poisoned");
-    let _ = reconcile_adopted_smart_locked(&lib);
+    reconcile_adopted_smart_for_locked(&lib, owner.as_deref())?;
     load_row_lib(&lib, id)?.ok_or_else(|| ApiError::not_found("no such smart playlist"))
 }
 
@@ -679,6 +686,22 @@ struct OwnerSmartState {
     needs_full: bool,
     #[serde(default)]
     adopted: BTreeSet<String>,
+    #[serde(default)]
+    feeds: BTreeMap<String, crate::smart_network::FeedRef>,
+}
+
+fn owner_smart_key(owner: Option<&str>) -> String {
+    match owner {
+        Some(z) => format!("{OWNER_SMART_KEY}.{}", crate::sync::raw_key(z)),
+        None => OWNER_SMART_KEY.to_string(),
+    }
+}
+
+fn gone_feeds_key(owner: Option<&str>) -> String {
+    match owner {
+        Some(z) => format!("{GONE_FEEDS_KEY}.{}", crate::sync::raw_key(z)),
+        None => GONE_FEEDS_KEY.to_string(),
+    }
 }
 
 fn to_stored_smart(p: &SmartPlaylist, updated_at: i64) -> pm_pubky::smart_prefs::StoredSmart {
@@ -703,9 +726,15 @@ fn from_stored_smart(
 }
 
 fn load_row_lib(lib: &pm_library::Library, id: &str) -> Result<Option<SmartPlaylist>, ApiError> {
-    Ok(lib
-        .get_setting(&format!("{KEY_PREFIX}{id}"))?
-        .and_then(|j| serde_json::from_str(&j).ok()))
+    let Some(raw) = lib.get_setting(&format!("{KEY_PREFIX}{id}"))? else {
+        return Ok(None);
+    };
+    serde_json::from_str(&raw).map(Some).map_err(|e| {
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot read smart collection {id}: {e}"),
+        )
+    })
 }
 
 fn store_smart_row_lib(lib: &pm_library::Library, p: &SmartPlaylist) -> Result<(), ApiError> {
@@ -721,84 +750,75 @@ fn delete_smart_row_lib(lib: &pm_library::Library, id: &str) -> Result<(), ApiEr
     Ok(())
 }
 
-fn edit_gone_lib(lib: &pm_library::Library, f: impl FnOnce(&mut Vec<crate::smart_network::FeedRef>)) {
-    let mut v: Vec<crate::smart_network::FeedRef> = lib
-        .get_setting(GONE_FEEDS_KEY)
-        .ok()
-        .flatten()
-        .and_then(|j| serde_json::from_str(&j).ok())
-        .unwrap_or_default();
-    f(&mut v);
-    let r = if v.is_empty() {
-        lib.delete_setting(GONE_FEEDS_KEY).map(|_| ())
-    } else {
-        lib.set_setting(GONE_FEEDS_KEY, &serde_json::to_string(&v).expect("serializes"))
+fn gone_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+) -> Result<Vec<crate::smart_network::FeedRef>, ApiError> {
+    let Some(raw) = lib.get_setting(&gone_feeds_key(owner))? else {
+        return Ok(Vec::new());
     };
-    if let Err(e) = r {
-        tracing::warn!(error = %e, "keeping the music feeds left to delete");
+    serde_json::from_str(&raw).map_err(|e| {
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot read pending smart feed deletes: {e}"),
+        )
+    })
+}
+
+fn edit_gone_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+    f: impl FnOnce(&mut Vec<crate::smart_network::FeedRef>),
+) -> Result<(), ApiError> {
+    let mut v = gone_lib(lib, owner)?;
+    f(&mut v);
+    let key = gone_feeds_key(owner);
+    if v.is_empty() {
+        lib.delete_setting(&key)?;
+    } else {
+        lib.set_setting(&key, &serde_json::to_string(&v).expect("serializes"))?;
     }
-}
-
-fn queue_gone_feed_lib(lib: &pm_library::Library, f: crate::smart_network::FeedRef) {
-    edit_gone_lib(lib, |v| {
-        if !v.iter().any(|g| g.id == f.id) {
-            v.push(f);
-        }
-    });
-}
-
-fn load_owner_raw_lib(lib: &pm_library::Library) -> Result<OwnerSmartState, ApiError> {
-    Ok(lib
-        .get_setting(OWNER_SMART_KEY)?
-        .and_then(|j| serde_json::from_str(&j).ok())
-        .unwrap_or_default())
-}
-
-fn save_owner_state_lib(lib: &pm_library::Library, st: &OwnerSmartState) -> Result<(), ApiError> {
-    lib.set_setting(OWNER_SMART_KEY, &serde_json::to_string(st).expect("serializes"))?;
     Ok(())
 }
 
-fn current_owner_key_lib(lib: &pm_library::Library) -> Option<String> {
-    lib.get_setting(crate::sync::OWNER_Z32_KEY)
-        .ok()
-        .flatten()
-        .map(|k| crate::sync::raw_key(&k).to_string())
+fn queue_gone_feed_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+    f: crate::smart_network::FeedRef,
+) -> Result<(), ApiError> {
+    edit_gone_lib(lib, owner, |v| {
+        if !v.iter().any(|g| g.id == f.id) {
+            v.push(f);
+        }
+    })
 }
 
-fn sync_owner_account_and_legacy(
-    lib: &pm_library::Library,
-    st: &mut OwnerSmartState,
-    explicit_owner: Option<&str>,
-) -> Result<bool, ApiError> {
-    let mut changed = false;
-    let cur_owner = explicit_owner
-        .map(|k| crate::sync::raw_key(k).to_string())
-        .or_else(|| current_owner_key_lib(lib));
-    if let Some(cur) = cur_owner {
-        match st.owner.as_deref() {
-            Some(prev) if !crate::sync::same_key(prev, &cur) => {
-                // Signed into a different homeserver identity: clear the previous account's
-                // tombstones/extras and push any non-suggested collections kept locally.
-                st.extra.clear();
-                st.deleted.clear();
-                st.needs_full = st.items.values().any(|it| it.rules.reach != "suggested");
-                for (id, it) in &st.items {
-                    if it.rules.reach != "suggested" {
-                        st.pending.insert(id.clone());
-                    }
-                }
-                st.owner = Some(cur);
-                changed = true;
-            }
-            None => {
-                st.owner = Some(cur);
-                changed = true;
-            }
-            _ => {}
-        }
-    }
+fn load_owner_raw_lib(lib: &pm_library::Library, owner: Option<&str>) -> Result<OwnerSmartState, ApiError> {
+    let Some(raw) = lib.get_setting(&owner_smart_key(owner))? else {
+        return Ok(OwnerSmartState::default());
+    };
+    serde_json::from_str(&raw).map_err(|e| {
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot read saved smart collections: {e}"),
+        )
+    })
+}
 
+fn save_owner_state_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+    st: &OwnerSmartState,
+) -> Result<(), ApiError> {
+    lib.set_setting(
+        &owner_smart_key(owner),
+        &serde_json::to_string(st).expect("serializes"),
+    )?;
+    Ok(())
+}
+
+fn smart_playlist_rows_lib(lib: &pm_library::Library) -> Result<Vec<(String, SmartPlaylist)>, ApiError> {
+    let mut out = Vec::new();
     for (key, raw) in lib.settings_with_prefix(KEY_PREFIX)? {
         let Some(id) = key.strip_prefix(KEY_PREFIX) else {
             continue;
@@ -812,28 +832,164 @@ fn sync_owner_account_and_legacy(
         if sp.id != id || sp.name.trim().is_empty() {
             continue;
         }
+        out.push((id.to_string(), sp));
+    }
+    Ok(out)
+}
+
+fn clear_smart_playlist_rows_lib(lib: &pm_library::Library) -> Result<(), ApiError> {
+    for (id, _) in smart_playlist_rows_lib(lib)? {
+        delete_smart_row_lib(lib, &id)?;
+    }
+    Ok(())
+}
+
+fn move_unowned_gone_feeds(lib: &pm_library::Library, target_owner: &str) -> Result<(), ApiError> {
+    let target_key = gone_feeds_key(Some(target_owner));
+    if lib.get_setting(&target_key)?.is_none() {
+        if let Some(raw) = lib.get_setting(GONE_FEEDS_KEY)? {
+            lib.set_setting(&target_key, &raw)?;
+            lib.delete_setting(GONE_FEEDS_KEY)?;
+        }
+    }
+    Ok(())
+}
+
+/// Ensure the SQLite `smart.<id>` compatibility table and `smart_collections.owner.<z32>` state
+/// match `cur` without ever carrying another account's smart collections or tombstones across
+/// an owner switch.
+pub(crate) fn switch_active_owner_storage_lib(lib: &pm_library::Library, cur: &str) -> Result<(), ApiError> {
+    let cur = crate::sync::raw_key(cur);
+    let rows_owner = lib.get_setting(OWNER_SMART_ROWS_OWNER_KEY)?;
+    if let Some(ref prev) = rows_owner {
+        if crate::sync::same_key(prev, cur) {
+            return Ok(());
+        }
+        let prev = crate::sync::raw_key(prev).to_string();
+        // Keep any direct `smart.<id>` writes made while `prev` was active inside `prev`'s state
+        // before clearing `smart.*` for `cur`.
+        let mut prev_st = load_owner_raw_lib(lib, Some(&prev))?;
+        let mut prev_changed = adopt_legacy_rows_into(lib, Some(&prev), &mut prev_st)?;
+        if prev_st.owner.as_deref() != Some(prev.as_str()) {
+            prev_st.owner = Some(prev.clone());
+            prev_changed = true;
+        }
+        if prev_changed {
+            save_owner_state_lib(lib, Some(&prev), &prev_st)?;
+        }
+        // Validate `cur`'s state before modifying `smart.*` so damaged state stays untouched.
+        let mut cur_st = load_owner_raw_lib(lib, Some(cur))?;
+        clear_smart_playlist_rows_lib(lib)?;
+        for (id, item) in &cur_st.items {
+            let feed = cur_st.feeds.get(id).cloned();
+            store_smart_row_lib(lib, &from_stored_smart(item.clone(), feed))?;
+        }
+        if cur_st.owner.as_deref() != Some(cur) {
+            cur_st.owner = Some(cur.to_string());
+            save_owner_state_lib(lib, Some(cur), &cur_st)?;
+        }
+        lib.set_setting(OWNER_SMART_ROWS_OWNER_KEY, cur)?;
+        return Ok(());
+    }
+
+    // First time `OWNER_SMART_ROWS_OWNER_KEY` is recorded (fresh node, pre-sign-in offline rows,
+    // or upgrade from an older build).
+    if lib.get_setting(OWNER_SMART_KEY)?.is_some() {
+        let mut unowned = load_owner_raw_lib(lib, None)?;
+        match unowned.owner.clone() {
+            Some(prev) if !crate::sync::same_key(&prev, cur) => {
+                let prev_norm = crate::sync::raw_key(&prev).to_string();
+                let mut cur_st = load_owner_raw_lib(lib, Some(cur))?;
+                if lib.get_setting(&owner_smart_key(Some(&prev_norm)))?.is_none() {
+                    unowned.owner = Some(prev_norm.clone());
+                    let _ = adopt_legacy_rows_into(lib, Some(&prev_norm), &mut unowned)?;
+                    save_owner_state_lib(lib, Some(&prev_norm), &unowned)?;
+                }
+                move_unowned_gone_feeds(lib, &prev_norm)?;
+                lib.delete_setting(OWNER_SMART_KEY)?;
+                clear_smart_playlist_rows_lib(lib)?;
+                for (id, item) in &cur_st.items {
+                    let feed = cur_st.feeds.get(id).cloned();
+                    store_smart_row_lib(lib, &from_stored_smart(item.clone(), feed))?;
+                }
+                cur_st.owner = Some(cur.to_string());
+                save_owner_state_lib(lib, Some(cur), &cur_st)?;
+                lib.set_setting(OWNER_SMART_ROWS_OWNER_KEY, cur)?;
+                return Ok(());
+            }
+            _ => {
+                if lib.get_setting(&owner_smart_key(Some(cur)))?.is_none() {
+                    unowned.owner = Some(cur.to_string());
+                    save_owner_state_lib(lib, Some(cur), &unowned)?;
+                }
+                move_unowned_gone_feeds(lib, cur)?;
+                lib.delete_setting(OWNER_SMART_KEY)?;
+            }
+        }
+    } else if let Some(prev_z32) = lib.get_setting(crate::sync::OWNER_Z32_KEY)? {
+        if !crate::sync::same_key(&prev_z32, cur) {
+            let prev_norm = crate::sync::raw_key(&prev_z32).to_string();
+            let mut prev_st = load_owner_raw_lib(lib, Some(&prev_norm))?;
+            if adopt_legacy_rows_into(lib, Some(&prev_norm), &mut prev_st)? {
+                prev_st.owner = Some(prev_norm.clone());
+                save_owner_state_lib(lib, Some(&prev_norm), &prev_st)?;
+            }
+            move_unowned_gone_feeds(lib, &prev_norm)?;
+            let mut cur_st = load_owner_raw_lib(lib, Some(cur))?;
+            clear_smart_playlist_rows_lib(lib)?;
+            for (id, item) in &cur_st.items {
+                let feed = cur_st.feeds.get(id).cloned();
+                store_smart_row_lib(lib, &from_stored_smart(item.clone(), feed))?;
+            }
+            cur_st.owner = Some(cur.to_string());
+            save_owner_state_lib(lib, Some(cur), &cur_st)?;
+            lib.set_setting(OWNER_SMART_ROWS_OWNER_KEY, cur)?;
+            return Ok(());
+        }
+        move_unowned_gone_feeds(lib, cur)?;
+    }
+
+    let _ = load_owner_raw_lib(lib, Some(cur))?;
+    lib.set_setting(OWNER_SMART_ROWS_OWNER_KEY, cur)?;
+    Ok(())
+}
+
+fn adopt_legacy_rows_into(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+    st: &mut OwnerSmartState,
+) -> Result<bool, ApiError> {
+    let mut changed = false;
+    for (id, sp) in smart_playlist_rows_lib(lib)? {
         let deleted_at = st
             .deleted
-            .get(id)
+            .get(&id)
             .copied()
-            .or_else(|| st.extra.get(id).and_then(pm_pubky::smart_prefs::deleted_at_of));
-        if let Some(cur) = st.items.get(id) {
+            .or_else(|| st.extra.get(&id).and_then(pm_pubky::smart_prefs::deleted_at_of));
+        if let Some(cur) = st.items.get(&id).cloned() {
             if cur.rules.reach != "suggested" && deleted_at.is_some_and(|d| d >= cur.updated_at) {
                 if let Some(f) = sp.feed {
-                    queue_gone_feed_lib(lib, f);
+                    queue_gone_feed_lib(lib, owner, f)?;
                 }
-                delete_smart_row_lib(lib, id)?;
-                st.adopted.insert(id.to_string());
+                st.feeds.remove(&id);
+                delete_smart_row_lib(lib, &id)?;
+                st.adopted.insert(id);
                 changed = true;
                 continue;
             }
+            if let Some(f) = sp.feed.as_ref() {
+                if st.feeds.get(&id) != Some(f) {
+                    st.feeds.insert(id.clone(), f.clone());
+                    changed = true;
+                }
+            }
             if cur.rules.reach == "suggested" || cur.updated_at > 1 {
-                let expected = from_stored_smart(cur.clone(), sp.feed.clone());
+                let expected = from_stored_smart(cur, sp.feed.clone().or_else(|| st.feeds.get(&id).cloned()));
                 if expected != sp {
                     store_smart_row_lib(lib, &expected)?;
                 }
             }
-            if st.adopted.insert(id.to_string()) {
+            if st.adopted.insert(id) {
                 changed = true;
             }
             continue;
@@ -842,40 +998,64 @@ fn sync_owner_account_and_legacy(
             // Tombstoned on a newer device (`deleted_at >= 1`): never resurrect from `smart.<id>`
             // or an older node's `settings.json`.
             if let Some(f) = sp.feed {
-                queue_gone_feed_lib(lib, f);
+                queue_gone_feed_lib(lib, owner, f)?;
             }
-            delete_smart_row_lib(lib, id)?;
-            st.adopted.insert(id.to_string());
+            st.feeds.remove(&id);
+            delete_smart_row_lib(lib, &id)?;
+            st.adopted.insert(id);
             changed = true;
             continue;
         }
-        if st.adopted.contains(id) {
+        if st.adopted.contains(&id) {
             continue;
         }
-        // First time adopting this legacy `smart.<id>` row: use timestamp 1 so newer remote
-        // edits and tombstones always win.
+        // First time adopting this genuinely unowned legacy `smart.<id>` row: use timestamp 1 so
+        // newer remote edits and tombstones always win.
         let stored = to_stored_smart(&sp, 1);
         let synced_kind = stored.rules.reach != "suggested";
-        st.items.insert(id.to_string(), stored);
-        st.adopted.insert(id.to_string());
+        if let Some(f) = sp.feed {
+            st.feeds.insert(id.clone(), f);
+        }
+        st.items.insert(id.clone(), stored);
+        st.adopted.insert(id.clone());
         if synced_kind {
-            st.pending.insert(id.to_string());
+            st.pending.insert(id);
             st.needs_full = true;
         }
         changed = true;
     }
-
     Ok(changed)
+}
+
+fn current_owner_key_lib(lib: &pm_library::Library) -> Option<String> {
+    lib.get_setting(OWNER_SMART_ROWS_OWNER_KEY)
+        .ok()
+        .flatten()
+        .or_else(|| lib.get_setting(crate::sync::OWNER_Z32_KEY).ok().flatten())
+        .map(|k| crate::sync::raw_key(&k).to_string())
 }
 
 fn load_and_reconcile_owner_lib(
     lib: &pm_library::Library,
     explicit_owner: Option<&str>,
 ) -> Result<(OwnerSmartState, bool), ApiError> {
-    let mut st = load_owner_raw_lib(lib)?;
-    let changed = sync_owner_account_and_legacy(lib, &mut st, explicit_owner)?;
+    let owner = explicit_owner
+        .map(|k| crate::sync::raw_key(k).to_string())
+        .or_else(|| current_owner_key_lib(lib));
+    if let Some(ref cur) = owner {
+        switch_active_owner_storage_lib(lib, cur)?;
+    }
+    let mut st = load_owner_raw_lib(lib, owner.as_deref())?;
+    let mut changed = false;
+    if let Some(ref cur) = owner {
+        if st.owner.as_deref() != Some(cur.as_str()) {
+            st.owner = Some(cur.clone());
+            changed = true;
+        }
+    }
+    changed |= adopt_legacy_rows_into(lib, owner.as_deref(), &mut st)?;
     if changed {
-        save_owner_state_lib(lib, &st)?;
+        save_owner_state_lib(lib, owner.as_deref(), &st)?;
     }
     Ok((st, changed))
 }
@@ -883,15 +1063,19 @@ fn load_and_reconcile_owner_lib(
 /// Reconcile legacy `smart.<id>` rows (for instance right after `restore_settings` or
 /// `take_in_settings` reads an older node's `settings.json`) without resurrecting deletions or
 /// overwriting newer `prefs.json` edits.
-pub(crate) fn reconcile_adopted_smart_locked(lib: &pm_library::Library) -> Result<(), ApiError> {
-    let _ = load_and_reconcile_owner_lib(lib, None)?;
+pub(crate) fn reconcile_adopted_smart_for_locked(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+) -> Result<(), ApiError> {
+    let _ = load_and_reconcile_owner_lib(lib, owner)?;
     Ok(())
 }
 
 /// Record an owner smart collection save/update/pin into `OwnerSmartState` alongside `smart.<id>`.
 fn record_owner_upsert(s: &NodeState, prev_reach: Option<&str>, p: &SmartPlaylist) -> Result<(), ApiError> {
+    let owner = s.active_owner_z32();
     let lib = s.library.lock().expect("library poisoned");
-    let (mut st, _) = load_and_reconcile_owner_lib(&lib, s.test_owner_z32().as_deref())?;
+    let (mut st, _) = load_and_reconcile_owner_lib(&lib, owner.as_deref())?;
     let prev_item_at = st.items.get(&p.id).map_or(0, |x| x.updated_at);
     let prev_del_at = st.deleted.get(&p.id).copied().unwrap_or(0);
     let extra_del_at = st
@@ -902,6 +1086,11 @@ fn record_owner_upsert(s: &NodeState, prev_reach: Option<&str>, p: &SmartPlaylis
     let new_at = pm_pubky::smart_prefs::next_timestamp(prev_item_at.max(prev_del_at).max(extra_del_at));
     store_smart_row_lib(&lib, p)?;
     st.adopted.insert(p.id.clone());
+    if let Some(f) = p.feed.clone() {
+        st.feeds.insert(p.id.clone(), f);
+    } else {
+        st.feeds.remove(&p.id);
+    }
     st.items.insert(p.id.clone(), to_stored_smart(p, new_at));
     if p.rules.reach == "suggested" {
         if prev_reach.is_some_and(|r| r != "suggested") {
@@ -912,13 +1101,15 @@ fn record_owner_upsert(s: &NodeState, prev_reach: Option<&str>, p: &SmartPlaylis
         st.deleted.remove(&p.id);
         st.pending.insert(p.id.clone());
     }
-    save_owner_state_lib(&lib, &st)
+    save_owner_state_lib(&lib, owner.as_deref(), &st)
 }
 
 fn record_owner_delete(s: &NodeState, prev: &SmartPlaylist) -> Result<bool, ApiError> {
+    let owner = s.active_owner_z32();
     let lib = s.library.lock().expect("library poisoned");
-    let (mut st, _) = load_and_reconcile_owner_lib(&lib, s.test_owner_z32().as_deref())?;
+    let (mut st, _) = load_and_reconcile_owner_lib(&lib, owner.as_deref())?;
     let prev_item = st.items.remove(&prev.id);
+    st.feeds.remove(&prev.id);
     delete_smart_row_lib(&lib, &prev.id)?;
     let was_suggested =
         prev.rules.reach == "suggested" && prev_item.as_ref().is_none_or(|it| it.rules.reach == "suggested");
@@ -931,15 +1122,19 @@ fn record_owner_delete(s: &NodeState, prev: &SmartPlaylist) -> Result<bool, ApiE
     } else {
         !st.pending.is_empty() || st.needs_full
     };
-    save_owner_state_lib(&lib, &st)?;
+    save_owner_state_lib(&lib, owner.as_deref(), &st)?;
     Ok(queue_tombstone)
 }
 
-pub(crate) fn merge_owner_from_remote_prefs_lib(
+pub(crate) fn merge_owner_from_remote_prefs_for_lib(
     lib: &pm_library::Library,
+    owner: Option<&str>,
     prefs_val: &serde_json::Value,
 ) -> Result<bool, ApiError> {
-    let (mut st, _) = load_and_reconcile_owner_lib(lib, None)?;
+    let owner_norm = owner
+        .map(|k| crate::sync::raw_key(k).to_string())
+        .or_else(|| current_owner_key_lib(lib));
+    let (mut st, _) = load_and_reconcile_owner_lib(lib, owner_norm.as_deref())?;
     let old_items = st.items.clone();
     let old_deleted = st.deleted.clone();
     let old_extra = st.extra.clone();
@@ -957,11 +1152,13 @@ pub(crate) fn merge_owner_from_remote_prefs_lib(
     }
     for (id, old) in &old_items {
         if !st.items.contains_key(id) {
-            if let Ok(Some(row)) = load_row_lib(lib, id) {
-                if let Some(f) = row.feed {
-                    queue_gone_feed_lib(lib, f);
-                }
+            if let Some(f) = load_row_lib(lib, id)?
+                .and_then(|r| r.feed)
+                .or_else(|| st.feeds.remove(id))
+            {
+                queue_gone_feed_lib(lib, owner_norm.as_deref(), f)?;
             }
+            st.feeds.remove(id);
             delete_smart_row_lib(lib, id)?;
             let _ = old;
         }
@@ -970,18 +1167,25 @@ pub(crate) fn merge_owner_from_remote_prefs_lib(
         let existing = load_row_lib(lib, id)?;
         let prev_changed = old_items.get(id) != Some(item) || existing.is_none();
         if prev_changed {
-            let mut feed = existing.and_then(|r| r.feed);
+            let mut feed = existing
+                .and_then(|r| r.feed)
+                .or_else(|| st.feeds.get(id).cloned());
             if matches!(item.rules.reach.as_str(), "me" | "suggested") {
                 if let Some(f) = feed.take() {
-                    queue_gone_feed_lib(lib, f);
+                    queue_gone_feed_lib(lib, owner_norm.as_deref(), f)?;
                 }
+            }
+            if let Some(ref f) = feed {
+                st.feeds.insert(id.clone(), f.clone());
+            } else {
+                st.feeds.remove(id);
             }
             store_smart_row_lib(lib, &from_stored_smart(item.clone(), feed))?;
         }
         st.adopted.insert(id.clone());
     }
     if st.items != old_items || st.deleted != old_deleted || st.extra != old_extra || !to_queue.is_empty() {
-        save_owner_state_lib(lib, &st)?;
+        save_owner_state_lib(lib, owner_norm.as_deref(), &st)?;
     }
     let has_remote_obj = prefs_val
         .get("smart_collections")
@@ -993,44 +1197,38 @@ pub(crate) fn merge_owner_from_remote_prefs_lib(
     Ok(local_unsaved)
 }
 
-pub(crate) fn merge_owner_from_remote_prefs(
-    s: &NodeState,
-    prefs_val: &serde_json::Value,
-) -> Result<bool, ApiError> {
-    let lib = s.library.lock().expect("library poisoned");
-    merge_owner_from_remote_prefs_lib(&lib, prefs_val)
-}
-
 fn owner_state_has_remote_entries(st: &OwnerSmartState) -> bool {
     st.items.values().any(|it| it.rules.reach != "suggested")
         || !st.deleted.is_empty()
         || !st.extra.is_empty()
 }
 
-pub(crate) fn owner_has_pending_prefs_lib(lib: &pm_library::Library) -> Result<bool, ApiError> {
-    let (st, _) = load_and_reconcile_owner_lib(lib, None)?;
+pub(crate) fn owner_has_pending_prefs_for_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+) -> Result<bool, ApiError> {
+    let (st, _) = load_and_reconcile_owner_lib(lib, owner)?;
     Ok(!st.pending.is_empty() || st.needs_full)
 }
 
-pub(crate) fn owner_has_pending_prefs(s: &NodeState) -> Result<bool, ApiError> {
-    let lib = s.library.lock().expect("library poisoned");
-    owner_has_pending_prefs_lib(&lib)
-}
-
-pub(crate) fn owner_has_synced_data_lib(lib: &pm_library::Library) -> Result<bool, ApiError> {
-    let (st, _) = load_and_reconcile_owner_lib(lib, None)?;
+pub(crate) fn owner_has_synced_data_for_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+) -> Result<bool, ApiError> {
+    let (st, _) = load_and_reconcile_owner_lib(lib, owner)?;
     Ok(!st.pending.is_empty() || st.needs_full || owner_state_has_remote_entries(&st))
 }
 
 /// Overlay merged `smart_collections` onto `prefs`, starting from `remote_base`'s
 /// `smart_collections` (when present) so newer local layout edits never wipe remote smart
 /// collections, nor drop tombstones/unknown future entries.
-pub(crate) fn apply_owner_smart_to_prefs_lib(
+pub(crate) fn apply_owner_smart_to_prefs_for_lib(
     lib: &pm_library::Library,
+    owner: Option<&str>,
     prefs: &mut crate::prefs::Prefs,
     remote_base: Option<&crate::prefs::Prefs>,
 ) -> Result<bool, ApiError> {
-    let (st, _) = load_and_reconcile_owner_lib(lib, None)?;
+    let (st, _) = load_and_reconcile_owner_lib(lib, owner)?;
     let remote_smart = remote_base.and_then(|r| r.extra.get("smart_collections"));
     let local_smart = prefs.extra.get("smart_collections");
     if !owner_state_has_remote_entries(&st) && remote_smart.is_none() && local_smart.is_none() {
@@ -1040,6 +1238,10 @@ pub(crate) fn apply_owner_smart_to_prefs_lib(
         .map_err(|e| ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if let Some(rs) = remote_smart {
         val["smart_collections"] = rs.clone();
+    } else if remote_base.is_some() || local_smart.is_some_and(serde_json::Value::is_object) {
+        if let Some(obj) = val.as_object_mut() {
+            obj.remove("smart_collections");
+        }
     }
     let now_ms = (pm_pubky::ids::now_micros() / 1000) as u64;
     let (_at, changed) = pm_pubky::smart_prefs::prepare_prefs_for_smart_write(
@@ -1057,21 +1259,15 @@ pub(crate) fn apply_owner_smart_to_prefs_lib(
     Ok(changed)
 }
 
-pub(crate) fn apply_owner_smart_to_prefs(
-    s: &NodeState,
-    prefs: &mut crate::prefs::Prefs,
-    remote_base: Option<&crate::prefs::Prefs>,
-) -> Result<(), ApiError> {
-    let lib = s.library.lock().expect("library poisoned");
-    let _ = apply_owner_smart_to_prefs_lib(&lib, prefs, remote_base)?;
-    Ok(())
-}
-
-pub(crate) fn mark_owner_smart_synced_lib(
+pub(crate) fn mark_owner_smart_synced_for_lib(
     lib: &pm_library::Library,
+    owner: Option<&str>,
     settled: &crate::prefs::Prefs,
 ) -> Result<(), ApiError> {
-    let (mut st, _) = load_and_reconcile_owner_lib(lib, None)?;
+    let owner_norm = owner
+        .map(|k| crate::sync::raw_key(k).to_string())
+        .or_else(|| current_owner_key_lib(lib));
+    let (mut st, _) = load_and_reconcile_owner_lib(lib, owner_norm.as_deref())?;
     let val = serde_json::to_value(settled)
         .map_err(|e| ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let still_needed = pm_pubky::smart_prefs::merge_smart_map(
@@ -1088,27 +1284,36 @@ pub(crate) fn mark_owner_smart_synced_lib(
     for (id, item) in &st.items {
         let existing = load_row_lib(lib, id)?;
         if existing.is_none() {
-            store_smart_row_lib(lib, &from_stored_smart(item.clone(), None))?;
+            let feed = st.feeds.get(id).cloned();
+            store_smart_row_lib(lib, &from_stored_smart(item.clone(), feed))?;
         }
         st.adopted.insert(id.clone());
     }
-    save_owner_state_lib(lib, &st)
+    save_owner_state_lib(lib, owner_norm.as_deref(), &st)
 }
 
-pub(crate) fn mark_owner_smart_synced(s: &NodeState, settled: &crate::prefs::Prefs) -> Result<(), ApiError> {
-    let lib = s.library.lock().expect("library poisoned");
-    mark_owner_smart_synced_lib(&lib, settled)
-}
-
-/// Retry any deleted smart collection feeds still queued in [`GONE_FEEDS_KEY`].
+/// Retry any deleted smart collection feeds still queued in `GONE_FEEDS_KEY`.
 pub(crate) async fn retry_gone_feeds(s: &NodeState) {
-    let pending = gone(s);
+    let owner = s.active_owner_z32();
+    let pending = {
+        let lib = s.library.lock().expect("library poisoned");
+        match gone_lib(&lib, owner.as_deref()) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e.message, "skipping smart feed cleanup on unreadable queue");
+                return;
+            }
+        }
+    };
     if pending.is_empty() || s.sync_handle().is_none() {
         return;
     }
     for f in pending {
         if crate::smart_network::delete_feed(s, &f).await.is_ok() {
-            edit_gone(s, |v| v.retain(|g| g.id != f.id));
+            let lib = s.library.lock().expect("library poisoned");
+            if let Err(e) = edit_gone_lib(&lib, owner.as_deref(), |v| v.retain(|g| g.id != f.id)) {
+                tracing::warn!(error = %e.message, "keeping the music feeds left to delete");
+            }
         }
     }
 }
@@ -1134,7 +1339,7 @@ pub(crate) async fn list(
     } else {
         sweep_gone(&s);
     }
-    Ok(Json(load_all(&s)).into_response())
+    Ok(Json(load_all(&s)?).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1198,48 +1403,27 @@ async fn sync_feed(s: &Arc<NodeState>, p: &mut SmartPlaylist) -> Result<(), ApiE
 async fn forget_feed(s: &NodeState, f: crate::smart_network::FeedRef) {
     if let Err(e) = crate::smart_network::delete_feed(s, &f).await {
         tracing::warn!(error = %e, "removing a smart playlist's music feed; tried again later");
-        edit_gone(s, |v| {
-            if !v.iter().any(|g| g.id == f.id) {
-                v.push(f);
-            }
-        });
-    }
-}
-
-fn gone(s: &NodeState) -> Vec<crate::smart_network::FeedRef> {
-    s.library
-        .lock()
-        .expect("library poisoned")
-        .get_setting(GONE_FEEDS_KEY)
-        .ok()
-        .flatten()
-        .and_then(|j| serde_json::from_str(&j).ok())
-        .unwrap_or_default()
-}
-
-/// Changes the feeds left to delete, read and written under one lock.
-fn edit_gone(s: &NodeState, f: impl FnOnce(&mut Vec<crate::smart_network::FeedRef>)) {
-    let lib = s.library.lock().expect("library poisoned");
-    let mut v: Vec<crate::smart_network::FeedRef> = lib
-        .get_setting(GONE_FEEDS_KEY)
-        .ok()
-        .flatten()
-        .and_then(|j| serde_json::from_str(&j).ok())
-        .unwrap_or_default();
-    f(&mut v);
-    let r = if v.is_empty() {
-        lib.delete_setting(GONE_FEEDS_KEY).map(|_| ())
-    } else {
-        lib.set_setting(GONE_FEEDS_KEY, &serde_json::to_string(&v).expect("serializes"))
-    };
-    if let Err(e) = r {
-        tracing::warn!(error = %e, "keeping the music feeds left to delete");
+        let owner = s.active_owner_z32();
+        let lib = s.library.lock().expect("library poisoned");
+        if let Err(e) = queue_gone_feed_lib(&lib, owner.as_deref(), f) {
+            tracing::warn!(error = %e.message, "keeping the music feeds left to delete");
+        }
     }
 }
 
 /// Tries the feeds left to delete again, in the background (a delete that still fails stays).
 fn sweep_gone(s: &Arc<NodeState>) {
-    let pending = gone(s);
+    let owner = s.active_owner_z32();
+    let pending = {
+        let lib = s.library.lock().expect("library poisoned");
+        match gone_lib(&lib, owner.as_deref()) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e.message, "skipping smart feed cleanup on unreadable queue");
+                return;
+            }
+        }
+    };
     if pending.is_empty() || s.sync_handle().is_none() {
         return;
     }
@@ -1247,7 +1431,10 @@ fn sweep_gone(s: &Arc<NodeState>) {
     tokio::spawn(async move {
         for f in pending {
             if crate::smart_network::delete_feed(&s, &f).await.is_ok() {
-                edit_gone(&s, |v| v.retain(|g| g.id != f.id));
+                let lib = s.library.lock().expect("library poisoned");
+                if let Err(e) = edit_gone_lib(&lib, owner.as_deref(), |v| v.retain(|g| g.id != f.id)) {
+                    tracing::warn!(error = %e.message, "keeping the music feeds left to delete");
+                }
             }
         }
     });

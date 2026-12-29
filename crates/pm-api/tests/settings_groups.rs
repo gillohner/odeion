@@ -613,9 +613,12 @@ mod mem_hs_support {
         if path == "/info" {
             return axum::Json(json!({"features": []})).into_response();
         }
-        let expected = format!("{}=prefs-test-cookie", hs.owner);
-        if req.headers().get("cookie").and_then(|v| v.to_str().ok()) != Some(&expected) {
-            return StatusCode::UNAUTHORIZED.into_response();
+        let is_public_read = path.starts_with("/pub/") && matches!(*req.method(), Method::GET | Method::HEAD);
+        if !is_public_read {
+            let expected = format!("{}=prefs-test-cookie", hs.owner);
+            if req.headers().get("cookie").and_then(|v| v.to_str().ok()) != Some(&expected) {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
         }
         if path == "/session" {
             return hs.session.clone().into_response();
@@ -1141,6 +1144,340 @@ async fn owner_smart_collections_sync_clean_feeds_migrate_legacy_and_survive_off
     assert!(
         !ids_b.contains(&"legacy_sug"),
         "suggested never leaked to B: {ids_b:?}"
+    );
+
+    h.server.shutdown();
+}
+
+#[tokio::test]
+async fn owner_account_switch_a_b_a_isolates_smart_collections_and_prefs() {
+    use pm_pubky::homeserver::PREFS_PATH;
+    use std::sync::atomic::Ordering;
+
+    let h_a = mem_hs_support::start_mem_hs().await;
+    let h_b = mem_hs_support::start_mem_hs().await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = node(dir.path());
+    let app = router(s.clone());
+
+    // 1. Owner A creates synced, suggested, and to-delete smart collections + personal prefs.
+    let sync_a = mem_hs_support::attach(&h_a, &s).await;
+    let (st, a_keep) = call(
+        &app,
+        OWNER,
+        "POST",
+        "/v1/smart",
+        Some(json!({ "name": "A Synced", "reach": "me", "tags": ["dub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{a_keep}");
+    let a_keep_id = a_keep["id"].as_str().unwrap().to_string();
+
+    let (st, a_sug) = call(
+        &app,
+        OWNER,
+        "POST",
+        "/v1/smart",
+        Some(json!({ "name": "A Local Sug", "reach": "suggested", "tags": ["jazz"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{a_sug}");
+    let a_sug_id = a_sug["id"].as_str().unwrap().to_string();
+
+    let (st, a_del) = call(
+        &app,
+        OWNER,
+        "POST",
+        "/v1/smart",
+        Some(json!({ "name": "A Pending Del", "reach": "me", "tags": ["ambient"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{a_del}");
+    let a_del_id = a_del["id"].as_str().unwrap().to_string();
+
+    let (st, _) = call(
+        &app,
+        OWNER,
+        "PUT",
+        "/v1/me/prefs",
+        Some(json!({ "quality": { "tidal": "max" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Offline changes on A: pending delete of `a_del_id`, offline create, and offline pref update.
+    h_a.hs.down.store(true, Ordering::SeqCst);
+    let (st, _) = call(&app, OWNER, "DELETE", &format!("/v1/smart/{a_del_id}"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, a_off) = call(
+        &app,
+        OWNER,
+        "POST",
+        "/v1/smart",
+        Some(json!({ "name": "A Offline", "reach": "me", "tags": ["soul"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{a_off}");
+    let a_off_id = a_off["id"].as_str().unwrap().to_string();
+    let (st, _) = call(
+        &app,
+        OWNER,
+        "PUT",
+        "/v1/me/prefs",
+        Some(json!({ "appearance": { "colour_from": "art" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Seed B with an older prefs.json (timestamp 10) so A's newer local me.prefs.updated_at would
+    // win any unpartitioned comparison.
+    h_b.hs.files.lock().unwrap().insert(
+        PREFS_PATH.to_string(),
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "updated_at": 10,
+            "quality": { "qobuz": "cd" }
+        }))
+        .unwrap(),
+    );
+
+    // 2. Switch owner to B (`set_sync`), and open /v1/smart BEFORE any sync_once runs.
+    let sync_b = mem_hs_support::attach(&h_b, &s).await;
+    let (st, list_b) = call(&app, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list_b}");
+    assert!(
+        list_b.as_array().unwrap().is_empty(),
+        "B must not see A's smart collections before first sync: {list_b}"
+    );
+    let (st, prefs_b_view) = call(&app, OWNER, "GET", "/v1/me/prefs", None).await;
+    assert_eq!(st, StatusCode::OK, "{prefs_b_view}");
+    assert_eq!(prefs_b_view["quality"].get("tidal"), None, "{prefs_b_view}");
+    assert_eq!(prefs_b_view["quality"]["qobuz"]["value"], "cd", "{prefs_b_view}");
+
+    let (st, b_sc) = call(
+        &app,
+        OWNER,
+        "POST",
+        "/v1/smart",
+        Some(json!({ "name": "B Own", "reach": "me", "tags": ["techno"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b_sc}");
+    let b_sc_id = b_sc["id"].as_str().unwrap().to_string();
+
+    sync_b.sync(&s.library).await.unwrap();
+    sync_b.backup_settings(&s).await.unwrap();
+
+    let b_prefs: Value =
+        serde_json::from_slice(h_b.hs.files.lock().unwrap().get(PREFS_PATH).unwrap()).unwrap();
+    let b_sc_map = b_prefs["smart_collections"].as_object().unwrap();
+    assert!(b_sc_map.contains_key(&b_sc_id), "{b_prefs}");
+    assert!(
+        !b_sc_map.contains_key(&a_keep_id),
+        "A's sc leaked into B's prefs.json: {b_prefs}"
+    );
+    assert!(
+        !b_sc_map.contains_key(&a_sug_id),
+        "A's sug leaked into B's prefs.json: {b_prefs}"
+    );
+    assert!(
+        !b_sc_map.contains_key(&a_del_id),
+        "A's tombstone leaked into B's prefs.json: {b_prefs}"
+    );
+    assert!(
+        !b_sc_map.contains_key(&a_off_id),
+        "A's offline leaked into B's prefs.json: {b_prefs}"
+    );
+    assert!(
+        b_prefs["quality"].get("tidal").is_none(),
+        "A's quality leaked to B: {b_prefs}"
+    );
+
+    let b_settings: Value = serde_json::from_slice(
+        h_b.hs
+            .files
+            .lock()
+            .unwrap()
+            .get("/priv/pubky.music/settings.json")
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        b_settings["settings"].get(format!("smart.{a_keep_id}")).is_none(),
+        "A's smart.<id> leaked into B's settings.json: {b_settings}"
+    );
+
+    // 3. Switch back to A (still offline at first): A's own collections, local suggested, prefs,
+    // and pending delete must still be there, without B's collection.
+    let sync_a2 = mem_hs_support::attach(&h_a, &s).await;
+    let _ = sync_a;
+    let (st, list_a_off) = call(&app, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list_a_off}");
+    let ids_a_off: Vec<&str> = list_a_off
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|x| x["id"].as_str())
+        .collect();
+    assert!(ids_a_off.contains(&a_keep_id.as_str()), "{ids_a_off:?}");
+    assert!(ids_a_off.contains(&a_sug_id.as_str()), "{ids_a_off:?}");
+    assert!(ids_a_off.contains(&a_off_id.as_str()), "{ids_a_off:?}");
+    assert!(!ids_a_off.contains(&a_del_id.as_str()), "{ids_a_off:?}");
+    assert!(!ids_a_off.contains(&b_sc_id.as_str()), "{ids_a_off:?}");
+
+    // Bring A's homeserver back online -> pending delete and offline create sync to A's prefs.json.
+    h_a.hs.down.store(false, Ordering::SeqCst);
+    sync_a2.sync(&s.library).await.unwrap();
+    let (st, list_a_on) = call(&app, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list_a_on}");
+    let a_prefs: Value =
+        serde_json::from_slice(h_a.hs.files.lock().unwrap().get(PREFS_PATH).unwrap()).unwrap();
+    let a_sc_map = a_prefs["smart_collections"].as_object().unwrap();
+    assert!(a_sc_map.contains_key(&a_keep_id), "{a_prefs}");
+    assert!(a_sc_map.contains_key(&a_off_id), "{a_prefs}");
+    assert!(
+        a_sc_map[&a_del_id].get("deleted_at").is_some(),
+        "A's pending delete must survive A->B->A and upload to A's prefs.json: {a_prefs}"
+    );
+    assert!(
+        !a_sc_map.contains_key(&b_sc_id),
+        "B's sc leaked into A: {a_prefs}"
+    );
+    assert_eq!(a_prefs["quality"]["tidal"], "max", "{a_prefs}");
+    assert_eq!(a_prefs["appearance"]["colour_from"], "art", "{a_prefs}");
+
+    h_a.server.shutdown();
+    h_b.server.shutdown();
+}
+
+#[tokio::test]
+async fn damaged_owner_state_and_non_object_remote_prefs_are_never_overwritten() {
+    use pm_pubky::homeserver::PREFS_PATH;
+    use std::sync::atomic::Ordering;
+
+    let h = mem_hs_support::start_mem_hs().await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = node(dir.path());
+    mem_hs_support::attach(&h, &s).await;
+    let app = router(s.clone());
+
+    let (st, created) = call(
+        &app,
+        OWNER,
+        "POST",
+        "/v1/smart",
+        Some(json!({ "name": "Fragile", "reach": "me", "tags": ["dub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{created}");
+    let sc_id = created["id"].as_str().unwrap().to_string();
+
+    // 1. Delete offline so a pending tombstone sits in owner replication state, then corrupt it.
+    h.hs.down.store(true, Ordering::SeqCst);
+    let (st, _) = call(&app, OWNER, "DELETE", &format!("/v1/smart/{sc_id}"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let owner_key = h.hs.owner.clone();
+    let corrupted_smart_key = {
+        let lib = s.library.lock().unwrap();
+        let key = if lib
+            .get_setting(&format!("smart_collections.owner.{owner_key}"))
+            .unwrap()
+            .is_some()
+        {
+            format!("smart_collections.owner.{owner_key}")
+        } else {
+            "smart_collections.owner".to_string()
+        };
+        lib.set_setting(&key, "{corrupt-smart").unwrap();
+        key
+    };
+    h.hs.down.store(false, Ordering::SeqCst);
+
+    let (st, _) = call(&app, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(
+        st,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "damaged owner state must error"
+    );
+    assert_eq!(
+        s.library
+            .lock()
+            .unwrap()
+            .get_setting(&corrupted_smart_key)
+            .unwrap()
+            .as_deref(),
+        Some("{corrupt-smart"),
+        "damaged owner state must not be overwritten"
+    );
+
+    // 2. Corrupt me.prefs & smart_feeds.gone -> GET/PUT /v1/me/prefs must fail without overwriting.
+    {
+        let lib = s.library.lock().unwrap();
+        lib.delete_setting(&corrupted_smart_key).unwrap();
+        lib.set_setting("me.prefs", "{corrupt-prefs").unwrap();
+    }
+    let (st, _) = call(&app, OWNER, "GET", "/v1/me/prefs", None).await;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+    let (st, _) = call(
+        &app,
+        OWNER,
+        "PUT",
+        "/v1/me/prefs",
+        Some(json!({ "quality": { "tidal": "high" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(
+        s.library
+            .lock()
+            .unwrap()
+            .get_setting("me.prefs")
+            .unwrap()
+            .as_deref(),
+        Some("{corrupt-prefs")
+    );
+
+    // 3. Valid remote prefs.json with non-object `smart_collections: []` must never be overwritten,
+    // even by PUT /v1/me/prefs or POST /v1/smart.
+    {
+        let lib = s.library.lock().unwrap();
+        lib.delete_setting("me.prefs").unwrap();
+    }
+    let non_obj_bytes = serde_json::to_vec(&json!({
+        "version": 2,
+        "updated_at": 100,
+        "smart_collections": ["newer-format"]
+    }))
+    .unwrap();
+    h.hs.files
+        .lock()
+        .unwrap()
+        .insert(PREFS_PATH.to_string(), non_obj_bytes.clone());
+
+    let (st, _) = call(
+        &app,
+        OWNER,
+        "POST",
+        "/v1/smart",
+        Some(json!({ "name": "New Local", "reach": "me", "tags": ["dub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, p_res) = call(
+        &app,
+        OWNER,
+        "PUT",
+        "/v1/me/prefs",
+        Some(json!({ "quality": { "tidal": "max" } })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p_res}");
+    assert_eq!(p_res["saved_on"], "node", "{p_res}");
+    assert_eq!(
+        h.hs.files.lock().unwrap().get(PREFS_PATH).unwrap(),
+        &non_obj_bytes,
+        "non-object smart_collections on remote prefs.json must never be overwritten"
     );
 
     h.server.shutdown();
