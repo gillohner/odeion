@@ -480,10 +480,9 @@ html[data-shell="phone"] .dialog.tagdialog[open] > :is(.tagdlg-head, .tagdlg-for
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdbody { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdbody:not(:empty) { min-height: 36px; }
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdbody:has(.chips, [data-tdconnect]) { min-height: 52px; }
-html[data-shell="phone"] .dialog.tagdialog[open]:has(> #tdsugg:not(:empty)) > #tdbody { flex: 0 1 auto; max-height: 22vh; max-height: 22dvh; }
-html[data-shell="phone"] .dialog.tagdialog[open] > #tdnotice { flex: 0 2 auto; min-height: 0; overflow-y: auto; }
+html[data-shell="phone"] .dialog.tagdialog[open]:has(> #tdsugg:not(:empty)) > #tdbody { flex: 0 0 auto; max-height: 22vh; max-height: 22dvh; }
+html[data-shell="phone"] .dialog.tagdialog[open] > #tdnotice { flex: 0 4 auto; min-height: 0; overflow-y: auto; }
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdnotice:not(:empty) { min-height: 2.1em; }
-html[data-shell="phone"] .dialog.tagdialog[open]:has(> #tdsugg:not(:empty)) > #tdnotice:not(:empty) { max-height: 16vh; max-height: 16dvh; }
 /* flex-basis 0 lets #tdsugg take only remaining scrollable space instead of shrinking #tdbody and #tdnotice */
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdsugg { flex: 1 1 0; min-height: 0; overflow-y: auto; }
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdsugg:not(:empty) { min-height: 44px; }
