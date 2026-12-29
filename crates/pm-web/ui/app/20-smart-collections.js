@@ -112,7 +112,14 @@
     state.colSugg = state.colSugg || {};
     const key = `${kind}:${id}`;
     const entry = state.colSugg[key] || (state.colSugg[key] = { offset: 0, want: null, page: null, err: null, reqSeq: 0 });
-    if (!again) entry.err = null;
+    if (!again) {
+      entry.err = null;
+      // (opened again after Show others reached an empty end: from the first page, not that end again)
+      if (entry.offset > 0 && entry.page && !(entry.page.items || []).length && !entry.page.has_more) { entry.offset = 0; entry.want = null; entry.page = null; }
+    }
+    // (usedNav: the page visit in which a song was added or dismissed here, or Try again / Show others
+    // pressed; drawn again in that visit, after a pin or a library change, it still counts)
+    const used = () => entry.usedNav === navGen;
     const toRow = (s, k) => ({
       no: k + 1,
       title: s.title || 'Unknown track',
@@ -180,6 +187,7 @@
       const had = captureFocus();
       const items = (entry.page && entry.page.items) || [];
       const more = !!(entry.page && entry.page.has_more);
+      box.hidden = false;
       const head = `<div class="section-head"><h3>Suggested songs</h3><button type="button" class="btn sm" id="sgsothers"${more ? '' : ' hidden'}>Show others</button></div>`;
       if (!items.length && entry.err) {
         if ($('.sg-note', box)) return;
@@ -196,6 +204,11 @@
         return;
       }
       if (!items.length) {
+        // Nothing to suggest, and nothing asked here: no heading over a "none" line at the end of
+        // every such collection (a person's empty sections are hidden alike). After an add, a Not
+        // this, Try again or Show others in this visit the line stays: it answers that press, and
+        // the keyboard, when it is in the section, keeps it.
+        if (!more && !had && !used()) { box.hidden = true; box.textContent = ''; return; }
         box.innerHTML = head + '<p class="muted small">No suggested songs right now.</p>';
         const ob = $('#sgsothers', box);
         if (ob) ob.onclick = () => fetchPage(0, ob);
@@ -214,6 +227,7 @@
       const writeSuggestion = async (e, r, fn, after) => {
         e.stopPropagation();
         if (!r || !r.rawUri) return;
+        entry.usedNav = navGen;
         entry.reqSeq++;
         try {
           await fn(r);
@@ -263,6 +277,7 @@
     const fetchPage = async (offset, anchorBtn = null) => {
       const seq = ++entry.reqSeq;
       entry.want = offset;
+      if (anchorBtn) entry.usedNav = navGen;
       const load = () => api('GET', `/${kind}/${encodeURIComponent(id)}/suggestions?offset=${offset}`);
       const act = anchorBtn && document.activeElement === anchorBtn ? watchAct(true, anchorBtn) : null;
       try {
