@@ -305,10 +305,140 @@ fn local_song_item(p: &Phone, uri: &str, key: &str, s: &super::songs::Song) -> D
     }
 }
 
-fn cached_item(uri: &str, c: &CachedName, active: ActiveSources) -> DiscoverItem {
+struct SavedMediaCache<'a> {
+    phone: &'a Phone,
+    stations: Option<Vec<pm_sources::radio::Station>>,
+    feeds: Option<Vec<pm_sources::podcasts::Feed>>,
+}
+
+impl<'a> SavedMediaCache<'a> {
+    fn new(phone: &'a Phone) -> Self {
+        Self {
+            phone,
+            stations: None,
+            feeds: None,
+        }
+    }
+
+    fn resolve(&mut self, uri: &str, key: &str, active: ActiveSources) -> Option<DiscoverItem> {
+        let stations = self
+            .stations
+            .get_or_insert_with(|| super::radio_podcasts::saved_stations(self.phone));
+        for st in stations.iter() {
+            if st.url == uri
+                || st.url == key
+                || st.homepage.as_deref() == Some(uri)
+                || st.homepage.as_deref() == Some(key)
+            {
+                let plays_from = active.radio.then(|| PlaysFrom {
+                    service: "radio".into(),
+                    kind: "track".into(),
+                    id: format!("track:{}", st.id),
+                    label: "Internet radio".into(),
+                    url: st.homepage.clone().or_else(|| Some(st.url.clone())),
+                    mode: "full".into(),
+                });
+                let playable = active.radio.then(|| pm_sources::radio::track_uri(&st.url));
+                return Some(DiscoverItem {
+                    uri: uri.to_string(),
+                    title: Some(st.name.clone()),
+                    artist: st.country.clone(),
+                    image: st.favicon.as_deref().and_then(valid_image_url),
+                    kind: "track".into(),
+                    site: Some("Internet radio".into()),
+                    playable,
+                    page: Some(key.to_string()),
+                    plays_from,
+                    ..Default::default()
+                });
+            }
+        }
+        let feeds = self
+            .feeds
+            .get_or_insert_with(|| super::radio_podcasts::feeds(self.phone));
+        for f in feeds.iter() {
+            if f.url == uri
+                || f.url == key
+                || f.link.as_deref() == Some(uri)
+                || f.link.as_deref() == Some(key)
+            {
+                let plays_from = active.podcasts.then(|| PlaysFrom {
+                    service: "podcasts".into(),
+                    kind: "album".into(),
+                    id: format!("album:{}", f.id),
+                    label: "Podcasts".into(),
+                    url: f.link.clone().or_else(|| Some(f.url.clone())),
+                    mode: "full".into(),
+                });
+                return Some(DiscoverItem {
+                    uri: uri.to_string(),
+                    title: Some(f.title.clone()),
+                    artist: f.author.clone(),
+                    image: f.image.as_deref().and_then(valid_image_url),
+                    kind: "album".into(),
+                    site: Some("Podcasts".into()),
+                    page: Some(key.to_string()),
+                    plays_from,
+                    ..Default::default()
+                });
+            }
+            if let Some(ep) = f.episodes.iter().find(|e| e.url == uri || e.url == key) {
+                let playable = active
+                    .podcasts
+                    .then(|| super::radio_podcasts::episode_track_uri(feeds, &ep.id, &ep.url));
+                let plays_from = active.podcasts.then(|| PlaysFrom {
+                    service: "podcasts".into(),
+                    kind: "track".into(),
+                    id: format!("track:{}", ep.id),
+                    label: "Podcasts".into(),
+                    url: Some(ep.url.clone()),
+                    mode: "full".into(),
+                });
+                return Some(DiscoverItem {
+                    uri: uri.to_string(),
+                    title: Some(ep.title.clone()),
+                    artist: f.author.clone().or_else(|| Some(f.title.clone())),
+                    image: ep
+                        .image
+                        .as_deref()
+                        .or(f.image.as_deref())
+                        .and_then(valid_image_url),
+                    kind: "track".into(),
+                    site: Some("Podcasts".into()),
+                    playable,
+                    page: Some(key.to_string()),
+                    plays_from,
+                    ..Default::default()
+                });
+            }
+        }
+        None
+    }
+}
+
+fn cached_item(
+    uri: &str,
+    c: &CachedName,
+    active: ActiveSources,
+    saved_media: &mut SavedMediaCache<'_>,
+) -> DiscoverItem {
     let key = cache_key(uri);
     let page = page_url(uri, &key);
     let svc_info = service_item_of_url(&key).or_else(|| service_item_of_url(uri));
+    if svc_info.is_none() {
+        if let Some(mut resolved) = saved_media.resolve(uri, &key, active) {
+            if resolved.title.is_none() {
+                resolved.title = Some(c.title.clone());
+            }
+            if resolved.artist.is_none() {
+                resolved.artist = c.artist.clone();
+            }
+            if resolved.image.is_none() {
+                resolved.image = c.image.clone();
+            }
+            return resolved;
+        }
+    }
     let (plays_from, connect) = match &svc_info {
         Some((svc, k, id)) => access_fields(svc, k, id, &page, active),
         None => (None, Vec::new()),
@@ -713,6 +843,7 @@ pub(crate) async fn describe(
     let local_songs = p.songs.find_by_canonical(&mb_keys);
 
     let mut out: Vec<Option<DiscoverItem>> = vec![None; uris.len()];
+    let mut saved_media = SavedMediaCache::new(&p);
     let mut tidal_jobs = Vec::new();
     let mut qobuz_jobs = Vec::new();
     let mut jamendo_jobs = Vec::new();
@@ -729,7 +860,11 @@ pub(crate) async fn describe(
             continue;
         }
         if let Some(c) = p.names.get(key) {
-            out[idx] = Some(cached_item(u, &c, active));
+            out[idx] = Some(cached_item(u, &c, active, &mut saved_media));
+            continue;
+        }
+        if let Some(item) = saved_media.resolve(u, key, active) {
+            out[idx] = Some(item);
             continue;
         }
         if req.cached_only {

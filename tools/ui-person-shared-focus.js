@@ -88,6 +88,13 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
       let plPublic = false;
       let plFail = false;
       let addedToCol = [];
+      let shTagList = [];
+      let shTagPutDone = false;
+      let shTagPutGate = null;
+      let shTagPutSeen = null;
+      let shTagsRefreshGate = null;
+      let shTagsRefreshGate2 = null;
+      let shTagsRefreshCount = 0;
 
       const { page, context, state } = await fx.create(browser, w, {
         mobile,
@@ -150,6 +157,33 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         if (copyGate) await copyGate;
         return json(r, { summary: { ...fx.summary, id: 'c1', name: 'Late Night Dub' } });
       });
+      await page.route('**/v1/tags**', async (r) => {
+        if (r.request().method() === 'PUT') {
+          if (shTagPutSeen) shTagPutSeen();
+          if (shTagPutGate) await shTagPutGate;
+          const b = JSON.parse(r.request().postData() || '{}');
+          if (b.label && !shTagList.some((t) => t.label === b.label)) shTagList.push({ label: b.label, mine: true, count: 1 });
+          shTagPutDone = true;
+          return json(r, { uri: `pubky://${PK1}/pub/social/v1/posts/${SH1}`, label: b.label });
+        }
+        if (r.request().method() === 'DELETE') {
+          const lbl = new URL(r.request().url()).searchParams.get('label');
+          shTagList = shTagList.filter((t) => t.label !== lbl);
+          return json(r, { ok: true });
+        }
+        if (shTagPutDone && shTagsRefreshGate2) {
+          const idx = ++shTagsRefreshCount;
+          if (idx === 1) {
+            const snap = [...shTagList];
+            await shTagsRefreshGate2;
+            return json(r, { uri: `pubky://${PK1}/pub/social/v1/posts/${SH1}`, tags: snap });
+          }
+          return json(r, { uri: `pubky://${PK1}/pub/social/v1/posts/${SH1}`, tags: [...shTagList] });
+        }
+        if (shTagPutDone && shTagsRefreshGate) await shTagsRefreshGate;
+        return json(r, { uri: `pubky://${PK1}/pub/social/v1/posts/${SH1}`, tags: [...shTagList] });
+      });
+      await page.route('**/v1/tags/suggestions**', (r) => json(r, { mine: [], following: [], network: [], suggested: [], genres: [] }));
       await page.route('**/v1/playlists/c1/visibility', async (r) => {
         const b = JSON.parse(r.request().postData() || '{}');
         plPublic = !!b.public;
@@ -400,6 +434,115 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         await fx.go(page, `/shared/${PK1}/${SH_NOLINK}`);
         await page.waitForSelector('#shfollow[aria-pressed]');
         check(await page.locator('#shtags #shtag').count() === 0, `${tag}: shared collection without link omits #shtag`);
+
+        // Shared collection #shtag: clicking elsewhere while post-dialog GET /tags is in flight does not steal focus back,
+        // while closing via keyboard without acting elsewhere restores focus to #shtag
+        shTagList = [];
+        shTagPutDone = false;
+        let relRefreshTags; shTagsRefreshGate = new Promise((res) => { relRefreshTags = res; });
+        await fx.go(page, `/shared/${PK1}/${SH1}`);
+        await page.waitForSelector('#shtag');
+        await page.focus('#shtag');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog.tagdialog #tdinput');
+        await page.fill('dialog.tagdialog #tdinput', 'dub');
+        await page.click('dialog.tagdialog #tdadd');
+        await page.waitForSelector('dialog.tagdialog [data-tdrm="dub"]');
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        // Click outside while onDone's GET /tags is still in flight
+        await page.mouse.click(2, 2);
+        relRefreshTags(); shTagsRefreshGate = null;
+        await page.waitForSelector('#shtags [data-shtag-open="dub"]', { timeout: 5000 });
+        const afterOutsideFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+        check(afterOutsideFocus !== 'shtag', `${tag}: #shtag post-dialog refresh does not steal focus back after outside click (${afterOutsideFocus})`);
+        // Now reopen #shtag via keyboard, remove #dub, and press Escape without clicking elsewhere -> focus returns to #shtag
+        await page.focus('#shtag');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog.tagdialog [data-tdrm="dub"]');
+        await page.click('dialog.tagdialog [data-tdrm="dub"]');
+        await page.waitForFunction(() => !document.querySelector('dialog.tagdialog [data-tdrm="dub"]'));
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.waitForFunction(() => !document.querySelector('#shtags [data-shtag-open="dub"]'), null, { timeout: 5000 });
+        const kbRestoreFocus = await until(() => page.evaluate(() => document.activeElement?.id === 'shtag'));
+        check(!!kbRestoreFocus, `${tag}: #shtag keyboard Escape without outside activity restores focus to #shtag`);
+
+        // Late onDone after early dialog close (watchAct already stopped): must not steal focus back after outside click
+        shTagList = [];
+        shTagPutDone = false;
+        shTagsRefreshCount = 0;
+        let relPutA; shTagPutGate = new Promise((res) => { relPutA = res; });
+        const seenPutA = new Promise((res) => { shTagPutSeen = res; });
+        await page.focus('#shtag');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog.tagdialog #tdinput');
+        await page.fill('dialog.tagdialog #tdinput', 'dub');
+        await page.click('dialog.tagdialog #tdadd');
+        await Promise.race([seenPutA, sleep(5000).then(() => { throw new Error('PUT /tags A not sent'); })]);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.mouse.click(2, 2);
+        shTagPutGate = null; shTagPutSeen = null;
+        relPutA();
+        await page.waitForSelector('#shtags [data-shtag-open="dub"]', { timeout: 5000 });
+        const lateDoneFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+        check(lateDoneFocus !== 'shtag', `${tag}: late #shtag onDone after watchAct stopped does not steal focus back (${lateDoneFocus})`);
+
+        // Late onDone after early dialog close WITHOUT outside click: focus returned to #shtag when the dialog closed,
+        // so the delayed refresh must restore focus to the replacement #shtag instead of leaving it on body.
+        shTagPutDone = false;
+        shTagsRefreshCount = 0;
+        let relPutB; shTagPutGate = new Promise((res) => { relPutB = res; });
+        const seenPutB = new Promise((res) => { shTagPutSeen = res; });
+        await page.focus('#shtag');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog.tagdialog #tdinput');
+        await page.fill('dialog.tagdialog #tdinput', 'calm');
+        await page.click('dialog.tagdialog #tdadd');
+        await Promise.race([seenPutB, sleep(5000).then(() => { throw new Error('PUT /tags B not sent'); })]);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.waitForFunction(() => document.activeElement?.id === 'shtag', null, { timeout: 3000 });
+        shTagPutGate = null; shTagPutSeen = null;
+        relPutB();
+        await page.waitForSelector('#shtags [data-shtag-open="calm"]', { timeout: 5000 });
+        const lateKeepFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+        check(lateKeepFocus === 'shtag', `${tag}: late #shtag onDone without outside click keeps focus on #shtag (${lateKeepFocus})`);
+
+        // Out-of-order post-dialog GET /tags reads: slow GET #1 must not overwrite newer GET #2 tags
+        shTagPutDone = false;
+        shTagsRefreshCount = 0;
+        let relPut1; shTagPutGate = new Promise((res) => { relPut1 = res; });
+        const seenPut1 = new Promise((res) => { shTagPutSeen = res; });
+        let relRefresh1; shTagsRefreshGate2 = new Promise((res) => { relRefresh1 = res; });
+        await page.focus('#shtag');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog.tagdialog #tdinput');
+        await page.fill('dialog.tagdialog #tdinput', 'late');
+        await page.click('dialog.tagdialog #tdadd');
+        await Promise.race([seenPut1, sleep(5000).then(() => { throw new Error('PUT /tags #1 not sent'); })]);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        shTagPutGate = null; shTagPutSeen = null;
+        relPut1();
+        await until(async () => shTagsRefreshCount >= 1);
+        await page.click('#shtag');
+        await page.waitForSelector('dialog.tagdialog #tdinput');
+        await page.fill('dialog.tagdialog #tdinput', 'ambient');
+        await page.click('dialog.tagdialog #tdadd');
+        await page.waitForSelector('dialog.tagdialog [data-tdrm="ambient"]');
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.waitForSelector('#shtags [data-shtag-open="ambient"]', { timeout: 5000 });
+        relRefresh1(); shTagsRefreshGate2 = null;
+        await sleep(100);
+        const keptNewer = await page.evaluate(() => ({
+          hasDub: !!document.querySelector('#shtags [data-shtag-open="dub"]'),
+          hasLate: !!document.querySelector('#shtags [data-shtag-open="late"]'),
+          hasAmbient: !!document.querySelector('#shtags [data-shtag-open="ambient"]'),
+        }));
+        check(keptNewer.hasDub && keptNewer.hasLate && keptNewer.hasAmbient, `${tag}: stale #shtag GET /tags never overwrites newer tags (${JSON.stringify(keptNewer)})`);
 
         if (mobile) {
           // Phone mode: playSharedAt non-add overtaken by This browser add stays silent

@@ -258,7 +258,8 @@ const keepsOnLibraryChange = async (browser) => {
         return { song: box(s), album: box(a) };
       });
       check(big.song && big.song.tag === 'A' && big.song.href === SONG_PATH && big.song.display === 'inline-block', `${at}: Now playing's song name is a link to its page (${JSON.stringify(big.song)})`);
-      check(big.album && big.album.tag === 'A' && big.album.href === ALBUM_PATH && big.album.display === 'inline-block', `${at}: Now playing's album name is a link to its page (${JSON.stringify(big.album)})`);
+      // (the album is a box of its own on the flex line: 'block' there)
+      check(big.album && big.album.tag === 'A' && big.album.href === ALBUM_PATH && ['inline-block', 'block'].includes(big.album.display), `${at}: Now playing's album name is a link to its page (${JSON.stringify(big.album)})`);
       const npFit = await fits('#nowplaying', '.artist');
       check(npFit.every((x) => x === 'ok'), `${at}: Now playing's song and album boxes fill their lines (${npFit.join(', ')})`);
       await page.screenshot({ path: path.join(SHOTS, `np-${w}.png`) });

@@ -323,9 +323,9 @@ async function connectEdges(browser, width) {
   await page.waitForSelector('#isongs [data-srow="0"]');
   m = state.hits.length;
   await page.click('#isongs [data-splay="0"]', { force: true });
-  for (let i = 0; i < 100 && !state.hits.slice(m).some((h) => /discover\/play|spotify\/play/.test(h.v)); i++) await page.waitForTimeout(50);
-  const sent7 = state.hits.slice(m).filter((h) => /discover\/play|spotify\/play/.test(h.v));
-  check(sent7.length === 1 && /discover\/play/.test(sent7[0].v), `${tag}: row Play on a page-only song looks that song up (${sent7.map((h) => h.v).join(', ') || 'none'})`);
+  for (let i = 0; i < 100 && !state.hits.slice(m).some((h) => h.v === '/sources/spotify/play'); i++) await page.waitForTimeout(50);
+  const sent7 = state.hits.slice(m).filter((h) => /^\/(discover|sources\/spotify)\/play$/.test(h.v));
+  check(sent7.map((h) => (h.m === 'GET' ? new URLSearchParams(h.q).get('uri') : JSON.parse(h.body).uris.join())).join(' | ') === 'https://example.com/t1 | spotify:track:found9', `${tag}: row Play on a page-only song looks that song up (${sent7.map((h) => `${h.v} ${h.q || h.body || ''}`).join(', ') || 'none'})`);
 
   // 8. Non-Connect page-only + library album (lib-13): Add to queue, Play next, and Select Play/Queue note the page-only song left out in a single toast
   await fx.go(page, '/album/lib-13');
@@ -662,7 +662,7 @@ async function connectEdges(browser, width) {
   await fx.landed(page, read24, go24);
   for (let i = 0; i < 100 && !loads().length; i++) await page.waitForTimeout(50);
   const list24 = await page.evaluate(() => window.__told);
-  check(reads24 === 1 && loads().join('|') === '1' && !list24.some((s) => /library is busy/.test(s)), `${tag}: a Play whose read fails says nothing once a newer Play is asked (${JSON.stringify(list24)}; ${loads().join('|')})`);
+  check(reads24 === 1 && loads().join('|') === '1' && !list24.some((s) => /library is busy/.test(s)), `${tag}: a Play whose read fails says nothing once a newer Play is asked (reads24=${reads24}; ${JSON.stringify(list24)}; ${loads().join('|')})`);
   await page.unroute(read24, hold24);
   // (on This browser an add calls the Play off as well: its songs gone aren't said over the add)
   await fx.go(page, '/album/lib-20');

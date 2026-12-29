@@ -15,7 +15,7 @@ use super::{err, qobuz, tidal, Phone};
 use axum::body::Body;
 use axum::extract::{Path, State};
 use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use std::io::Read;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -97,7 +97,7 @@ impl Streams {
     }
 
     fn kept(&self, name: &str) -> Option<PathBuf> {
-        ["flac", "m4a", "mp3", "ogg"]
+        ["flac", "m4a", "mp3", "ogg", "aac", "opus"]
             .iter()
             .map(|ext| self.dir.join(format!("{name}.{ext}")))
             .find(|p| p.is_file())
@@ -634,19 +634,27 @@ fn audio_kind_from(ext_hint: Option<&str>, content_type: Option<&str>) -> (&'sta
     if ct.contains("flac") {
         return ("flac", "audio/flac");
     }
+    if ct.contains("opus") {
+        return ("opus", "audio/opus");
+    }
     if ct.contains("ogg") || ct.contains("vorbis") {
         return ("ogg", "audio/ogg");
     }
-    if ct.contains("mp4") || ct.contains("aac") {
+    if ct.contains("mp4") || ct.contains("m4a") {
         return ("m4a", "audio/mp4");
+    }
+    if ct.contains("aac") {
+        return ("aac", "audio/aac");
     }
     if ct.contains("mpeg") || ct.contains("mp3") {
         return ("mp3", "audio/mpeg");
     }
     match ext_hint.unwrap_or("").to_ascii_lowercase().as_str() {
         "flac" => ("flac", "audio/flac"),
+        "opus" => ("opus", "audio/opus"),
         "ogg" | "oga" => ("ogg", "audio/ogg"),
         "m4a" | "mp4" => ("m4a", "audio/mp4"),
+        "aac" => ("aac", "audio/aac"),
         _ => ("mp3", "audio/mpeg"),
     }
 }
@@ -897,6 +905,168 @@ pub(crate) async fn archive(
         format!("{item_id}/{file}"),
     )
     .await
+}
+
+/// `GET /v1/sources/podcasts/stream/{id}`: podcast episode audio fetched whole into stream cache
+/// with Range seeking support.
+pub(crate) async fn podcasts(
+    State(p): State<Arc<Phone>>,
+    Path(id): Path<String>,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = p.ensure_source_on(pm_sources::podcasts::SOURCE_ID) {
+        return super::source_err(e);
+    }
+    let url = match super::radio_podcasts::resolve_episode_url(&p, &id) {
+        Ok(u) => u,
+        Err(e) => return super::source_err(e),
+    };
+    if let Err(e) = pm_sources::guarded::parse_public_http_url(&url, &p.test_origins) {
+        return super::source_err(e);
+    }
+    let hint_ext = url
+        .split('?')
+        .next()
+        .and_then(|s| s.rsplit('/').next())
+        .and_then(|s| s.rsplit('.').next())
+        .map(str::to_string);
+    let p_stream = p.clone();
+    let name = cache_key_hash("podcasts", &id);
+    serve_blocking_fetch(
+        &p,
+        name,
+        &headers,
+        raw_query.as_deref(),
+        move |_stop| open_http_guarded(&p_stream, &url, hint_ext.as_deref(), "Podcasts"),
+        "Podcasts",
+        id,
+    )
+    .await
+}
+
+/// `GET /v1/sources/radio/stream/{id}`: continuous live internet radio proxy on local origin
+/// (resolves `.pls` / `.m3u` playlist URLs when given, never buffered whole or bounded as finite).
+pub(crate) async fn radio(State(p): State<Arc<Phone>>, Path(token): Path<String>) -> Response {
+    if let Err(e) = p.ensure_source_on(pm_sources::radio::SOURCE_ID) {
+        return super::source_err(e);
+    }
+    let raw_url = match pm_sources::radio::parse_stream_token(&token) {
+        Ok(u) => u,
+        Err(e) => return super::source_err(e),
+    };
+    if let Err(e) = pm_sources::guarded::parse_public_http_url(&raw_url, &p.test_origins) {
+        return super::source_err(e);
+    }
+    let client = &p.guarded_radio_http;
+    let resp =
+        match tokio::time::timeout(std::time::Duration::from_secs(15), client.get(&raw_url).send()).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                return err(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("Internet radio: {}", e.without_url()),
+                )
+            }
+            Err(_) => return err(StatusCode::GATEWAY_TIMEOUT, "Internet radio timed out"),
+        };
+    if !resp.status().is_success() {
+        return err(
+            StatusCode::BAD_GATEWAY,
+            &format!("Internet radio answered {}", resp.status()),
+        );
+    }
+    let ct = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let path_lower = raw_url.split('?').next().unwrap_or("").to_ascii_lowercase();
+    let is_pls = ct.contains("scpls")
+        || ct.contains("pls+xml")
+        || ct.contains("mpegurl")
+        || path_lower.ends_with(".pls")
+        || path_lower.ends_with(".m3u");
+    let (resolved_url, final_resp) = if is_pls {
+        let Ok(body_bytes) = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            pm_sources::capped::bytes(resp, 64 << 10),
+        )
+        .await
+        else {
+            return err(StatusCode::BAD_GATEWAY, "Internet radio playlist timed out");
+        };
+        let Ok(bytes) = body_bytes else {
+            return err(StatusCode::BAD_GATEWAY, "Internet radio playlist unreadable");
+        };
+        let text = String::from_utf8_lossy(&bytes);
+        let Some(stream_url) = pm_sources::radio::playlist_stream_url(&text) else {
+            return err(
+                StatusCode::BAD_GATEWAY,
+                "Internet radio playlist listed no stream",
+            );
+        };
+        if pm_sources::guarded::parse_public_http_url(&stream_url, &p.test_origins).is_err() {
+            return err(
+                StatusCode::BAD_GATEWAY,
+                "Internet radio playlist points to a disallowed address",
+            );
+        }
+        match tokio::time::timeout(std::time::Duration::from_secs(15), client.get(&stream_url).send()).await {
+            Ok(Ok(r)) if r.status().is_success() => (stream_url, r),
+            Ok(Ok(r)) => {
+                return err(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("Internet radio answered {}", r.status()),
+                )
+            }
+            Ok(Err(e)) => {
+                return err(
+                    StatusCode::BAD_GATEWAY,
+                    &format!("Internet radio: {}", e.without_url()),
+                )
+            }
+            Err(_) => return err(StatusCode::GATEWAY_TIMEOUT, "Internet radio timed out"),
+        }
+    } else {
+        (raw_url.clone(), resp)
+    };
+    let raw_ct = final_resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+    let fallback = audio_kind_from(
+        resolved_url.split('?').next().and_then(|s| s.rsplit('.').next()),
+        None,
+    )
+    .1;
+    let Ok(final_ct) = pm_sources::guarded::safe_audio_mime(raw_ct, fallback) else {
+        return err(StatusCode::BAD_GATEWAY, "Internet radio sent non-audio content");
+    };
+    let stream = futures_util::stream::try_unfold(final_resp.bytes_stream(), |mut s| async move {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            futures_util::StreamExt::next(&mut s),
+        )
+        .await
+        {
+            Ok(Some(Ok(chunk))) => Ok(Some((chunk, s))),
+            Ok(Some(Err(e))) => Err(std::io::Error::other(e)),
+            Ok(None) => Ok(None),
+            Err(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "Internet radio stream stalled",
+            )),
+        }
+    });
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, final_ct)
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 #[cfg(test)]

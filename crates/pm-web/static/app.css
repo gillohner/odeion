@@ -1878,17 +1878,21 @@ html[data-shell="phone"] .list-row > .row-actions:not(.q-actions) .icon-btn:acti
 .crumbs li + li::before { content: '›'; margin-right: var(--sp-1); color: var(--muted); }
 .crumbs li[aria-current] { color: var(--fg-2); max-width: 32ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .crumbs .lnk { color: var(--muted); }
-.np-title .lnk, .np-sub .lnk { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-title .lnk, .np-sub .lnk, .np-titles .lnk { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* The song and album names there are links (a new tab on Ctrl/⌘-click), boxed as the buttons they were: a
    long name ends in "…" inside its own box, so its focus ring stays whole, and the line keeps its place */
 :is(.player, #nowplaying) a.lnk:is([data-np-song], [data-np-album]) { display: inline-block; vertical-align: top; }
-/* A narrow bar's artists · album line: each name is cut with "…" inside its own box (by its length), so
+/* A narrow bar's or Now playing's artists · album line: each name is cut with "…" inside its own box (by its length), so
    the album stays on screen and clickable (an atomic box that did not fit whole became the line's "…") */
-.player .np-sub.has-album { display: flex; }
-.player .np-sub.has-album > * { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.player .np-sub.has-album > .np-sep { flex: none; white-space: pre; }
+.player .np-sub.has-album, .np-titles .artist.has-album { display: flex; }
+.player .np-sub.has-album > *, .np-titles .artist.has-album > * { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.player .np-sub.has-album > .np-sep, .np-titles .artist.has-album > .np-sep { flex: none; white-space: pre; }
 /* (room on the artists' right for a focused artist's ring, which their box would clip; the line stays put) */
-.player .np-sub.has-album > span:not(.np-sep) { padding-right: var(--sp-1); margin-right: calc(-1 * var(--sp-1)); }
+.player .np-sub.has-album > span:not(.np-sep), .np-titles .artist.has-album > span:not(.np-sep) { padding-right: var(--sp-1); margin-right: calc(-1 * var(--sp-1)); }
+/* In Now playing, a short artist ("Al") keeps its whole name while a long album trims instead, and
+   a long artist still leaves room for the album */
+.np-titles .artist.has-album > span:not(.np-sep) { max-width: 65%; }
+.np-titles .artist.has-album > a[data-np-album] { flex: 1 1 0; max-width: max-content; }
 /* Appearance switch (Settings) */
 .themeswitch, .layoutswitch { gap: var(--sp-1h); }
 /* A field the user is sent to (Sources › Search …): a short ring */
@@ -2898,8 +2902,9 @@ html[data-shell="phone"] .smtaghits .chip { min-height: 44px; }
 .chip.tag-sugg { border-style: dashed; }
 .chip .tag-plus { margin-right: 3px; opacity: .75; }
 .chip.tag-sugg-mine { border-style: solid; }
-.np-tagform { display: inline-flex; align-items: center; gap: var(--sp-1); max-width: 100%; }
-.np-tagform .taginput { min-width: 0; }
+.np-tagform { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-1); max-width: 100%; }
+.np-tagform .taginput { flex: 1 1 160px; min-width: 0; max-width: 100%; }
+.np-tagform .btn { flex: none; max-width: 100%; }
 .np-tagsugg { width: 100%; margin-top: var(--sp-2); }
 .htag-sugg { width: 100%; margin-top: var(--sp-1); }
 .tagdlg-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); }
@@ -2920,6 +2925,10 @@ html[data-shell="phone"] .smtaghits .chip { min-height: 44px; }
 .danger-text { color: var(--danger, #e05252); }
 html[data-shell="phone"] :is(.chip.tag-sugg, .tag-sugg-groups .chip, .htag-sugg .chip, .np-tagsugg .chip, [data-tsugg], .yourtag-acts .btn, .yourtag-open, .yourtag-sel, .np-tagform .btn, .np-pubky .btn.sm) { min-height: 44px; }
 html[data-shell="phone"] .np-tagform .btn { min-width: 44px; justify-content: center; }
+@media (pointer: coarse) {
+  .np-tagform .btn { min-height: 44px; min-width: 44px; justify-content: center; }
+  .np-tagform .btn.sm::before { content: none; }
+}
 html[data-shell="phone"] .yourtag-sel { min-width: 44px; }
 #hsnote { overflow-wrap: anywhere; }
 html[data-shell="phone"] #ytagain { min-height: 44px; }
@@ -3351,6 +3360,8 @@ html[data-shell="phone"] .np2 .np-top #npq { min-height: 44px; }
 .np-sheet-meta { margin: 0 0 var(--sp-1h); }
 .np-queue { margin-top: var(--sp-1); }
 .np-sheet-foot { margin-top: var(--sp-3); }
+.np-sheet-foot .btn { max-width: 100%; white-space: normal; text-align: left; }
+.np-sheet-foot .btn .ic { flex: none; }
 .np-qitem { width: 100%; min-height: 48px; text-align: left; background: none; border: 0; border-top: 1px solid var(--line); font: inherit; color: var(--fg); cursor: pointer; }
 .np-qitem:first-child { border-top: 0; }
 .np-qitem:hover { background: var(--surface-2); }

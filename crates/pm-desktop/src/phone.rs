@@ -363,6 +363,11 @@ async fn open(
             phone.set_archive_base(fixture_base);
             phone.set_audius_base(fixture_base);
             phone.set_jamendo(fixture_base, "fixture-jamendo");
+            phone.set_radio_bases(
+                &format!("{fixture_base}/json"),
+                &format!("{fixture_base}/somafm/channels.json"),
+            );
+            phone.set_itunes_base(&format!("{fixture_base}/search"));
         }
         phone.enable_nexus_notice();
         let key = phone.key().to_string();
