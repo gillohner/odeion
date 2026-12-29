@@ -2896,8 +2896,9 @@ html[data-shell="phone"] .smtaghits .chip { min-height: 44px; }
 .chip.tag-sugg { border-style: dashed; }
 .chip .tag-plus { margin-right: 3px; opacity: .75; }
 .chip.tag-sugg-mine { border-style: solid; }
-.np-tagform { display: inline-flex; align-items: center; gap: var(--sp-1); max-width: 100%; }
-.np-tagform .taginput { min-width: 0; }
+.np-tagform { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-1); max-width: 100%; }
+.np-tagform .taginput { flex: 1 1 160px; min-width: 0; max-width: 100%; }
+.np-tagform .btn { flex: none; max-width: 100%; }
 .np-tagsugg { width: 100%; margin-top: var(--sp-2); }
 .htag-sugg { width: 100%; margin-top: var(--sp-1); }
 .tagdlg-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); }
@@ -2918,6 +2919,10 @@ html[data-shell="phone"] .smtaghits .chip { min-height: 44px; }
 .danger-text { color: var(--danger, #e05252); }
 html[data-shell="phone"] :is(.chip.tag-sugg, .tag-sugg-groups .chip, .htag-sugg .chip, .np-tagsugg .chip, [data-tsugg], .yourtag-acts .btn, .yourtag-open, .yourtag-sel, .np-tagform .btn, .np-pubky .btn.sm) { min-height: 44px; }
 html[data-shell="phone"] .np-tagform .btn { min-width: 44px; justify-content: center; }
+@media (pointer: coarse) {
+  .np-tagform .btn { min-height: 44px; min-width: 44px; justify-content: center; }
+  .np-tagform .btn.sm::before { content: none; }
+}
 html[data-shell="phone"] .yourtag-sel { min-width: 44px; }
 #hsnote { overflow-wrap: anywhere; }
 html[data-shell="phone"] #ytagain { min-height: 44px; }

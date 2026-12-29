@@ -215,7 +215,7 @@
     const ctl = on ? new AbortController() : null;
     if (ctl) {
       const same = (ev) => ev.type === 'pointerdown' || ev.key === 'Enter' || ev.key === ' ';
-      const hit = (ev) => (typeof self === 'string' ? (ev.target.closest ? ev.target.closest(self) : null) : self && self.contains(ev.target) ? self : null);
+      const hit = (ev) => (typeof self === 'function' ? self(ev) : typeof self === 'string' ? (ev.target.closest ? ev.target.closest(self) : null) : self && self.contains(ev.target) ? self : null);
       const again = (ev) => { const h = hit(ev); return !!h && ((h.matches && h.matches('dialog, .menu')) || same(ev)); };
       const mark = (ev) => { if (!ev.repeat && !again(ev)) { acted = true; ctl.abort(); } };
       for (const ev of ['pointerdown', 'keydown']) document.addEventListener(ev, mark, { capture: true, passive: true, signal: ctl.signal });
