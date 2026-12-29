@@ -846,6 +846,19 @@
     };
     // (after a tap on a phone not the field: that would bring the keyboard up over the player, as in the Tag dialog)
     const besideField = () => (shellMode() !== 'phone' || keyedLast ? $('#nptagadd', overlay) : $('[data-np-tag]', overlay) || $('#nptagbtn', overlay));
+    const npSuggEls = (root, lbl) => {
+      const want = cleanTag(lbl);
+      return want && root ? $$('[data-tsugg]', root).filter((el) => cleanTag(el.dataset.tsugg) === want) : [];
+    };
+    const reapplyNpSugg = (root) => {
+      if (!root) return;
+      for (const j of npTagJobs.values()) {
+        if (j.song !== song || !j.sugg || !j.p) continue;
+        for (const el of npSuggEls(root, j.label)) {
+          if (!BUSY.has(el)) busy(el, () => j.p, j.ev || { type: 'redrawn' });
+        }
+      }
+    };
     const sugBox = $('#nptagsugg', box);
     if (sugBox && !tagsErr) {
       const pickSug = (lbl, btn, ev) => {
@@ -858,24 +871,23 @@
         const had = document.activeElement === btn;
         const wa = had ? watchAct(true, btn) : null;
         const stopAct = wa ? () => wa.stop() : null;
-        const sel = `[data-tsugg="${CSS.escape(clean)}" i]`;
-        const p = trackBusyJob(npTagJobs, jobKey, sel, ev, async () => {
+        const p = trackBusyJob(npTagJobs, jobKey, null, ev, async () => {
           try {
             await saveNpTag(clean, had ? { focus: { kind: 'sugg', label: clean, idx }, acted: () => wa.acted(), stopAct } : {});
           } catch (er) {
             if (!btn.isConnected && npTagSong === song && had && !wa.acted() && (lostFocus() || $('#nppubky', overlay)?.contains(document.activeElement))) {
-              const to = $(sel, overlay) || $('[data-tsugg]', overlay) || besideField();
+              const to = npSuggEls(overlay, clean)[0] || $('[data-tsugg]', overlay) || besideField();
               if (to) to.focus({ preventScroll: true });
             }
             throw er;
           } finally { stopIfUnused(stopAct); }
-        }, { song, label: clean, form: false });
-        reapplyBusyJobs(sugBox, npTagJobs, (j) => j.song === song);
+        }, { song, label: clean, form: false, sugg: true });
+        reapplyNpSugg(sugBox);
         return p;
       };
       const bindNpSugg = () => {
         bindTagSuggestions(sugBox, pickSug);
-        reapplyBusyJobs(sugBox, npTagJobs, (j) => j.song === song);
+        reapplyNpSugg(sugBox);
       };
       bindNpSugg();
       if (sugAsk) sugAsk.then(async (sug) => {
@@ -888,7 +900,7 @@
         sugBox.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, tags.map((x) => x.label))); bindNpSugg();
         if (on != null) {
           const rest = $$('[data-tsugg]', sugBox);
-          const to = $(`[data-tsugg="${CSS.escape(on)}" i]`, sugBox) || (onIdx >= 0 && rest.length ? rest[Math.min(onIdx, rest.length - 1)] : rest[0]) || besideField();
+          const to = npSuggEls(sugBox, on)[0] || (onIdx >= 0 && rest.length ? rest[Math.min(onIdx, rest.length - 1)] : rest[0]) || besideField();
           if (to) to.focus({ preventScroll: true });
         }
         if (wait && state.npWant && state.npWant.gen === gen && !state.npWant.kept && TAG_WANT_SEL.test(state.npWant.focus || '')) state.npWant.focus = null;
@@ -917,7 +929,7 @@
           const to = focusInfo.kind === 'rm'
             ? $(`[data-nptagrm="${escVal(focusInfo.label)}"]`, box) || (focusInfo.idx != null && rmRest.length ? rmRest[Math.min(focusInfo.idx, rmRest.length - 1)] : rmRest[0]) || besideField()
             : focusInfo.kind === 'sugg'
-              ? $(`[data-tsugg="${escVal(focusInfo.label)}" i]`, box) || (focusInfo.idx != null && sugRest.length ? sugRest[Math.min(focusInfo.idx, sugRest.length - 1)] : sugRest[0]) || besideField()
+              ? npSuggEls(box, focusInfo.label)[0] || (focusInfo.idx != null && sugRest.length ? sugRest[Math.min(focusInfo.idx, sugRest.length - 1)] : sugRest[0]) || besideField()
               : focusInfo.kind === 'open'
                 ? $(`[data-np-tag="${escVal(focusInfo.label)}"]`, box) || $('[data-np-tag]', box) || besideField()
                 : focusInfo.kind === 'retry'
@@ -947,8 +959,8 @@
         const stopAct = wa ? () => wa.stop() : null;
         let done;
         const p = new Promise((res) => { done = res; });
-        const job = { song, label: clean, form: true, sel: `[data-tsugg="${CSS.escape(clean)}" i]`, p, ev: { type: 'saving' } };
-        npTagJobs.set(jobKey, job); setFormBusy(true, btn); reapplyBusyJobs(sugBox, npTagJobs, (j) => j.song === song);
+        const job = { song, label: clean, form: true, sugg: true, sel: null, p, ev: { type: 'saving' } };
+        npTagJobs.set(jobKey, job); setFormBusy(true, btn); reapplyNpSugg(sugBox);
         try {
           await saveNpTag(clean, had ? { focus: wasBtn ? { kind: 'btn' } : { kind: 'input', sel }, acted: () => wa.acted(), stopAct } : {});
         } catch (er) {

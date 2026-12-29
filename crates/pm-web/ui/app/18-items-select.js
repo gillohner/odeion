@@ -386,7 +386,11 @@
       const newSame = $$(sel, scope).filter((x) => x.getClientRects().length && sameRow(x.closest(rowSel)));
       const idx = oldSame.indexOf(b);
       if (idx < 0 || idx >= newSame.length) return null;
-      if (newSame.length > oldSame.length && keyName) return newSame.find((x) => x.dataset[keyName] === b.dataset[keyName]) || newSame[idx];
+      const keyOf = typeof keyName === 'function' ? keyName : (x) => x.dataset[keyName];
+      if (newSame.length > oldSame.length && keyName) {
+        const want = keyOf(b);
+        return (want != null && want !== '' ? newSame.find((x) => keyOf(x) === want) : null) || newSame[idx];
+      }
       return newSame[idx];
     };
     if (row.classList.contains('srow')) {
@@ -398,7 +402,7 @@
     if (row.classList.contains('track')) {
       const ids = (r) => [r.dataset.tid, r.dataset.np, $('[data-act="song"]', r)?.getAttribute('href')];
       const was = ids(row);
-      return pickCopy('.track [data-act="more"]', '.track', (r) => !!r && ids(r).some((id, k) => id && !id.endsWith('undefined') && id === was[k]), 'i') || b;
+      return pickCopy('.track [data-act="more"]', '.track', (r) => !!r && ids(r).some((id, k) => id && !id.endsWith('undefined') && id === was[k]), (x) => x.closest('.track')?.dataset.i) || b;
     }
     if (row.hasAttribute('data-qrow')) {
       const qId = $('[data-qid]', row)?.dataset.qid;
@@ -420,11 +424,12 @@
   liveMenuAnchor = liveMore;
   const itemMenu = async (anchorEl, o) => {
     const gen = navGen; const pressed = anchorEl;
+    const pick = takeMenuPick(pressed);
     await pubkyUser();
     if (offers('collections')) await readPlaylists();
-    if (gen !== navGen || signedOut() || accountForgotten) { clearMenuPick(pressed); return; }
+    if (gen !== navGen || signedOut() || accountForgotten) { clearMenuPick(pressed, pick); return; }
     anchorEl = liveMore(anchorEl);
-    if (!anchorEl || !anchorEl.isConnected) { clearMenuPick(pressed); return; }
+    if (!anchorEl || !anchorEl.isConnected) { clearMenuPick(pressed, pick); return; }
     if (anchorEl !== pressed && anchorEl._itemMenuOpts) o = anchorEl._itemMenuOpts();
     const col = collectionItems(o.songs, o.uri);
     const trackIds = (o.songs || []).filter((t) => t && t.track_id != null).map((t) => t.track_id); // (every library song of the list)
@@ -490,7 +495,7 @@
       // as Clear queue ends Queue's own ⋯
       ...(isOwner() && offers('library-admin') && song && song.track_id != null ? [{ label: 'Remove from library', icon: 'trash', run: () => keepItemFocus(() => removeFromLibrary(song.track_id, song.title)) }] : []),
       ...(o.extra || []).filter((it) => it.out).map((it) => (it.run ? { ...it, run: () => keepItemFocus(it.run) } : it)),
-    ]);
+    ], pick);
   };
   // One song row: title → song page, artist → artist page, album → album page, ⋯ = the item menu.
   // A collection item that doesn't play (a web page, a post): its Pinakes card in the list, with

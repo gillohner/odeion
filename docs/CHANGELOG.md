@@ -4,6 +4,13 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **On a phone without a node, tapping a person’s *Recently tagged* album, artist, non-library MusicBrainz song, or external-service song opens its own site instead of a broken page,** while TIDAL, Qobuz, and your library songs still open in Odeion. Test: `tools/ui-person-shared-focus.js`.
+- **In *Collections › Following*, unfollowing a collection and leaving *Collections* before it finishes removes it when you return, and unfollowing several at once keeps keyboard focus on the next collection in line.** Tests: `tools/ui-phone-social-collections.js`, `tools/ui-collections-main.js`.
+- **Swiping a song row whose *⋯* button is still busy no longer leaves a stale swipe action behind, opening another menu clears it, a second swipe after a redraw wins cleanly, and a *⋯* menu loaded while the list redraws keeps its spinner and uses the updated song.** Row focus across redraws with duplicate songs also stays on the row you pressed. Tests: `tools/ui-phone-track-menu-focus.js`, `tools/ui-item-redraw.js`.
+- **In *Now playing*, tapping or typing a tag suggestion with `#` or non-ASCII letters like `İndie` keeps that chip marked busy and holds keyboard focus across suggestion refreshes.** Test: `tools/ui-tagging-one-tap.js`.
+
 ### 2026-12-28
 
 - **A result in *Search* that several sources have opens your library's page again, not Qobuz's.** Qobuz was missing from the order the sources are sorted in and came before all others. Test: `tools/ui-search-top-once.js`.
