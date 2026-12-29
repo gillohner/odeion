@@ -385,6 +385,48 @@ async function setupWakePage(browser, width, { mobile = false, initialTitle = 'B
       await context.close();
     }
 
+    // 5) Node Queue page wake reconciles zone name, Radio state & zone list even when queue_version is unchanged
+    {
+      const { context, page, state, env } = await setupWakePage(browser, 1280, { initialTitle: 'Queue Page Wake' });
+      await fx.go(page, '/queue');
+      await page.waitForFunction(() => (document.querySelector('.page-head')?.textContent || '').includes('Living Room') && /Radio off/.test(document.querySelector('#qradio')?.textContent || ''));
+
+      await sleep(150);
+      await page.evaluate(() => {
+        const b = document.querySelector('#main [data-qi="0"]');
+        if (b) { b.dataset.qProbe = '1'; b.focus(); }
+      });
+      await sleep(150);
+      const qBeforeSame = env.queueFetches;
+      const zBeforeSame = env.zonesFetches;
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+      await until(() => env.zonesFetches > zBeforeSame, 2500);
+      await sleep(150);
+      const keptQueueRow = await page.evaluate(() => {
+        const b = document.querySelector('#main [data-qi="0"]');
+        return { sameNode: !!b && b.dataset.qProbe === '1', focused: document.activeElement === b };
+      });
+      check(keptQueueRow.sameNode && keptQueueRow.focused && env.queueFetches === qBeforeSame,
+        `queue page unchanged wake [${ENGINE}]: keeps row DOM & focus without extra /queue fetch (${JSON.stringify(keptQueueRow)}, q=${qBeforeSame}->${env.queueFetches})`);
+
+      await sleep(150);
+      const zBeforeMeta = env.zonesFetches;
+      const qBeforeMeta = env.queueFetches;
+      const renamedZone = makeZone('living', 'Dining Room', 'upnp:living', 'playing', makeSong(1, 'Queue Page Wake'));
+      renamedZone.radio = true;
+      env.currentZones = [renamedZone, makeZone('kitchen', 'Kitchen', 'upnp:kitchen', 'stopped', null)];
+      await page.evaluate(() => { window.dispatchEvent(new Event('focus')); });
+      const reconciled = await until(() => page.evaluate(() => (
+        (document.querySelector('.page-head')?.textContent || '').includes('Dining Room')
+        && /Radio on/.test(document.querySelector('#qradio')?.textContent || '')
+        && !!document.querySelector('#qtransfer')
+      )), 2500);
+      check(!!reconciled && env.zonesFetches > zBeforeMeta && env.queueFetches === qBeforeMeta + 1 && state.errors.length === 0,
+        `queue page wake [${ENGINE}]: reconciles zone name, Radio state & zone list with unchanged queue_version (reconciled=${!!reconciled}, q=${qBeforeMeta}->${env.queueFetches})`);
+
+      await context.close();
+    }
+
     console.log(`wake-sync (${ENGINE}): ${passed} passed, ${failed} failed`);
     process.exit(failed ? 1 : 0);
   } finally {

@@ -413,7 +413,7 @@
       && (state.view === 'queue' || overlay.hidden || overlay.dataset.sheet === 'queue');
     if (zoneChanged || (!isBrowser() && (reason === 'snapshot' || (prevActive && !cur) || (cur && (queueChanged || retryQueue))))) {
       refreshQueue(queueChanged || state.view === 'queue');
-    } else if (isBrowser() && state.view === 'queue') {
+    } else if (state.view === 'queue') {
       queueShown();
     }
     renderBar();
