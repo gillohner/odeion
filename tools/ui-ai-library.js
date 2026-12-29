@@ -824,6 +824,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       const errors = []; p.on('pageerror', (e) => errors.push(e.message));
       let reviewStatus = 200;
       let holdAsk = null;
+      let holdNotThis = null;
       const dismissedKeys = [];
       const bodyWithNoCover = () => {
         const base = sampleReviewBody(false, dismissedKeys);
@@ -859,6 +860,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
           return route.fulfill({ status: 200, contentType: 'application/json', body: '{"stopped":true}' });
         }
         if (url.pathname === '/v1/ai/library-review/not-this') {
+          if (holdNotThis) await holdNotThis.wait();
           const payload = JSON.parse(route.request().postData() || '{}');
           if (payload.key && !dismissedKeys.includes(payload.key)) dismissedKeys.push(payload.key);
           return route.fulfill({ status: 200, contentType: 'application/json', body: '{"ok":true}' });
@@ -928,9 +930,9 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
           right: el.getBoundingClientRect().right,
           bodyRight: bodyR.right,
         }));
-        return { overflowX: document.documentElement.scrollWidth - innerWidth, cards, rows };
+        return { overflowX: document.documentElement.scrollWidth - innerWidth, mainOverflow: document.getElementById('main').scrollWidth - document.getElementById('main').clientWidth, cards, rows };
       });
-      check(geo2.overflowX === 0, `360px /ideas 200% zoom has 0 overflow (got ${geo2.overflowX})`);
+      check(geo2.overflowX === 0 && geo2.mainOverflow <= 0, `360px /ideas 200% zoom has 0 overflow (got doc=${geo2.overflowX}, main=${geo2.mainOverflow})`);
       check(geo2.cards.every((c) => c.right <= c.bodyRight + 1 && c.growW >= 180 && c.thumbW >= 43.5 && c.thumbH >= 43.5), `360px /ideas 200% zoom keeps cards inside column, grow >= 180 px, and 44x44 monograms (${JSON.stringify(geo2.cards)})`);
       check(geo2.rows.length >= 2 && geo2.rows.every((r) => r.right <= r.bodyRight + 1), `360px /ideas 200% zoom wraps missing album and missing music rows inside column (${JSON.stringify(geo2.rows)})`);
 
@@ -986,14 +988,82 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       }), '360px /ideas #ideas-ai-stop moves focus to #ideas-ai-retry and clears busy attributes');
       holdAsk = null;
 
+      let relNotThis;
+      const notThisGate = new Promise((r) => { relNotThis = r; });
+      holdNotThis = { wait: () => notThisGate };
       const groupsBefore = await p.locator('[data-ideagroup]').count();
       await p.locator('[data-ideagroup="0"] [data-ideanotthis]').focus();
       await p.keyboard.press('Enter');
+      await p.keyboard.press('Enter');
+      relNotThis();
+      holdNotThis = null;
       await p.waitForFunction((n) => document.querySelectorAll('[data-ideagroup]').length === n - 1, groupsBefore);
       await p.waitForTimeout(50);
-      check(await p.evaluate(() => !!document.activeElement && document.activeElement !== document.body && document.querySelector('#main').contains(document.activeElement)), '360px /ideas Not this keeps keyboard focus inside #main after removing card');
+      check(await p.evaluate(() => !!document.activeElement && document.activeElement !== document.body && document.querySelector('#main').contains(document.activeElement)), '360px /ideas Not this keeps keyboard focus inside #main even after repeat Enter while in flight');
+
+      // Dismissing the last AI collection card keeps focus inside #ideas-ai (missing music or #ideas-ai-run), not jumping up to [data-ideatag]
+      await p.locator('#ideas-ai-run').click();
+      await p.locator('[data-aicolcard="0"]').waitFor({ state: 'visible' });
+      await p.locator('[data-aicolcard="0"] [data-ideanotthis]').focus();
+      await p.keyboard.press('Enter');
+      await p.locator('[data-aicolcard]').waitFor({ state: 'detached' });
+      await p.waitForTimeout(50);
+      check(await p.evaluate(() => {
+        const ae = document.activeElement;
+        const ai = document.getElementById('ideas-ai');
+        return !!ae && !!ai && ai.contains(ae);
+      }), '360px /ideas dismissing last AI collection card keeps focus inside #ideas-ai');
+
+      await p.locator('[data-aimiss="0"] [data-ideanotthis]').focus();
+      await p.keyboard.press('Enter');
+      await p.locator('[data-aimiss]').waitFor({ state: 'detached' });
+      await p.waitForTimeout(50);
+      check(await p.evaluate(() => document.activeElement?.id === 'ideas-ai-run'), '360px /ideas dismissing last AI card overall moves focus to #ideas-ai-run');
 
       check(errors.length === 0, `360px /ideas zero page errors (${errors.join('; ')})`);
+      await run.context.close();
+    }
+
+    // 5. Desktop Settings > Layout > Phone (pointer: fine at 360px): already-44 px /ideas controls add no ::before expansion
+    {
+      const run = await fx.create(browser, 360, {
+        mobile: false,
+        tracks: REAL_TRACKS,
+        fixtures: {
+          '/info': {
+            body: {
+              name: 'Fixture node',
+              offline: false,
+              capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'home', 'ai'],
+              library: { tracks: LIB_COUNTS.tracks, albums: LIB_COUNTS.albums, artists: LIB_COUNTS.artists, files: LIB_COUNTS.tracks, missing_files: 0 },
+            },
+          },
+          '/ai/status': { body: { available: true, enabled: true, configured: true, provider: 'openai_compatible', model: 'library-model', running: false, disclosure: 'Sends summary.' } },
+          '/ai/library-review': { body: sampleReviewBody(false, []) },
+          ...fx.twoSongs,
+        },
+      });
+      const p = run.page;
+      await p.setViewportSize({ width: 360, height: 740 });
+      await fx.go(p, '/ideas');
+      await p.locator('.ideas-chips .chip').first().waitFor({ state: 'visible' });
+      const fineBefore = await p.evaluate(() => {
+        const undo = document.getElementById('ideas-tag-undo');
+        if (undo) undo.hidden = false;
+        const els = [
+          document.querySelector('.ideas-chips .chip'),
+          document.querySelector('.ideas-item-actions .btn.sm'),
+          document.querySelector('.ideas-album-row .btn.sm'),
+          undo,
+        ].filter(Boolean);
+        return els.map((el) => ({
+          cls: el.className,
+          id: el.id,
+          before: getComputedStyle(el, '::before').content,
+          h: el.getBoundingClientRect().height,
+        }));
+      });
+      check(fineBefore.length === 4 && fineBefore.every((x) => x.before === 'none' && x.h >= 43.5), `360px fine-pointer Layout > Phone /ideas keeps 44px controls without ::before (${JSON.stringify(fineBefore)})`);
       await run.context.close();
     }
   } finally {

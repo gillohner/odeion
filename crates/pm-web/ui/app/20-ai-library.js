@@ -345,7 +345,7 @@
           const idx = attr ? Number(card.getAttribute(attr)) : (card ? $$('.ideas-album-row', main).indexOf(card) : 0);
           const had = document.activeElement === b;
           const gen = navGen;
-          const act = watchAct(had);
+          const act = watchAct(had, b);
           let redrew = false;
           try {
             const sig = b.dataset.ideasig || '';
@@ -695,8 +695,14 @@
         if (focusInfo.kind === 'album') to = pickFrom('.ideas-album-row', focusInfo.idx || 0);
         else if (focusInfo.kind && focusInfo.kind.startsWith('data-')) to = pickFrom(`[${focusInfo.kind}]`, focusInfo.idx || 0);
         if (!to) {
-          to = $$('[data-ideatag], [data-ideagroup] button, .ideas-album-row button, [data-untagged] button, #ideas-ai-run', main)
-            .find((el) => !el.disabled && !el.closest('[hidden]'));
+          const aiKind = focusInfo.kind === 'data-aicolcard' || focusInfo.kind === 'data-aitagcard' || focusInfo.kind === 'data-aimiss';
+          const sels = aiKind
+            ? ['[data-aicolcard] button', '[data-aitagcard] button', '[data-aimiss] button', '#ideas-ai-run', '#ideas-tag-undo', '[data-ideatag]', '[data-ideagroup] button', '.ideas-album-row button', '[data-untagged] button']
+            : ['[data-ideatag]', '[data-ideagroup] button', '.ideas-album-row button', '[data-untagged] button', '#ideas-ai-run', '[data-aicolcard] button', '[data-aitagcard] button', '[data-aimiss] button'];
+          for (const sel of sels) {
+            to = $$(sel, main).find((el) => !el.disabled && !el.closest('[hidden]'));
+            if (to) break;
+          }
         }
         if (to) to.focus({ preventScroll: true });
         else focusPage($('.page-head h2', main));
