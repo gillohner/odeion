@@ -110,20 +110,29 @@ const SIZES = [[1280, {}, '1280'], [1024, {}, '1024'], [768, {}, '768'], [412, {
           const songs = [song(1, 'Alpha'), song(2, 'Bravo')];
           const sum = { ...fx.summary, id: 'k1', name: 'Kept briefly', items: 2 };
           const body = { summary: sum, playlist: { ...sum, items: songs.map((t) => ({ uri: t.canonical_uri })) }, tracks: songs, entries: songs.map((t) => ({ kind: 'track', uri: t.canonical_uri })), local_tracks: [] };
-          let gone = false; let reads = 0; let release; const held = new Promise((r) => { release = r; });
+          let gone = false; let reads = 0; let deletes = 0; let release; const held = new Promise((r) => { release = r; });
           await page.route(/\/v1\/playlists\/k1(\/.*)?$/, async (r) => {
             const u = new URL(r.request().url()); const m = r.request().method(); const sub = u.pathname.split('/').slice(4).join('/');
-            if (m === 'DELETE' && sub.startsWith('items/')) { await held; return r.fulfill({ json: {} }); }
+            if (m === 'DELETE' && sub.startsWith('items/')) { deletes++; await held; return r.fulfill({ json: {} }); }
             if (m === 'GET' && !sub) { reads++; return gone ? r.fulfill({ status: 404, json: { error: 'no playlist k1' } }) : r.fulfill({ json: body }); }
-            if (m === 'GET' && sub === 'play-from') return gone ? r.fulfill({ status: 404, json: { error: 'no playlist k1' } }) : r.fulfill({ json: { order: { order: ['library'], services: [] }, own_order: false, items: [] } });
+            if (m === 'GET' && sub === 'play-from') return gone ? r.fulfill({ status: 404, json: { error: 'no playlist k1' } }) : r.fulfill({ json: { order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, own_order: false, items: songs.map((t, k) => ({ index: k, uri: t.canonical_uri, title: t.title, artist: 'Sefa', track_id: t.id, plays_from: { service: 'library', label: 'Your library' }, sources: [] })) } });
             return r.fallback();
           });
           await fx.go(page, '/playlist/k1');
-          const drawn = await until(() => page.evaluate(() => (document.querySelector('#main h1') || {}).textContent === 'Kept briefly' && !!document.querySelector('#plsongs [data-rm]')));
+          const drawn = await until(() => page.evaluate(() => (document.querySelector('#main h1') || {}).textContent === 'Kept briefly' && !!document.querySelector('#plsongs [data-rm]')), 12000);
           check(!!drawn, `${what}: the collection is drawn first`);
-          await page.focus('#plsongs [data-rm]'); await page.keyboard.press('Enter');
-          const inert = await until(() => page.evaluate(() => !!document.querySelector('#plsongs') && document.querySelector('#plsongs').inert));
-          check(!!inert, `${what}: the Remove holds the list`);
+          // (the list can be drawn again while its page opens, by where its songs play from or the socket's
+          // snapshot: the Enter is sent only while the focus is on a row's x that takes presses, and again if a draw came between)
+          const listHeld = () => page.evaluate(() => { const l = document.querySelector('#plsongs'); return !!l && l.inert; });
+          await until(async () => {
+            if (deletes) return true;
+            const on = await page.evaluate(() => { const l = document.querySelector('#plsongs'); const b = l && !l.inert && l.querySelector('.srcchip:not(.wait), [data-psrc]') && l.querySelector('[data-rm]'); if (!b) return false; b.focus(); return document.activeElement === b; });
+            if (!on) return false;
+            await page.keyboard.press('Enter');
+            return until(async () => deletes > 0, 500);
+          }, 12000);
+          const inert = await until(listHeld);
+          check(!!inert && deletes === 1, `${what}: the Remove holds the list`);
           gone = true; release();
           const g = await until(() => shown(page));
           check(!!g && g.text === WORDS && !g.retry, `${what}: says it isn't here any more (${g ? JSON.stringify(g) : 'no notice'})`);
