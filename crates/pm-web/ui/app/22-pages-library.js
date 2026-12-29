@@ -71,7 +71,7 @@
 
           // Collections row
           if (visible.includes('collections')) {
-            rowChecks.push(askPlaylists().then(() => {
+            const drawCollections = () => {
               const pls = state.playlists || [];
               const el = $('#h-collections .hbody', main);
               if (!el || !here()) return;
@@ -86,7 +86,11 @@
               el.parentElement.hidden = false; el.parentElement.classList.add('fadein');
               $$('[data-pl]', el).forEach((t) => { t.onclick = (e) => { if (!e.target.closest('[data-plplay]')) setView('playlist', t.dataset.pl); }; keyAct(t, () => setView('playlist', t.dataset.pl)); });
               $$('[data-plplay]', el).forEach((b) => { b.onclick = (e) => { e.stopPropagation(); return playPlaylist(b.dataset.plplay); }; keyAct(b); });
-            }).catch(() => { const s = $('#h-collections', main); if (s) s.remove(); }));
+            };
+            rowChecks.push(askPlaylists().then(drawCollections, () => {
+              if (!signedOut() && !accountForgotten && (state.playlists || []).length) drawCollections();
+              else { const s = $('#h-collections', main); if (s && here()) s.remove(); }
+            }));
           }
 
           // Local + phone library/history rows (played, added, forgotten) + service bookmarks in added
