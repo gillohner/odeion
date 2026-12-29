@@ -88,13 +88,18 @@ const where = () => {
           check(row.gap >= 6 && row.gap <= 10, `${at}: a row scrolled to the top sits just below the chips (${row.gap} px)`);
           await page.screenshot({ path: path.join(SHOTS, `after-${width}-${p.name}.png`) });
           // Larger text makes the chips taller: the room above the row grows with them
+          const waitChipsSettled = (minH) => page.waitForFunction((h0) => {
+            const m = document.getElementById('main');
+            const nav = m && m.querySelector(':scope > .libnav');
+            return !!nav && nav.offsetHeight >= h0 && m.style.getPropertyValue('--libnav-h') === `${nav.offsetHeight}px`;
+          }, minH, { timeout: 5000 }).catch(() => {});
           await page.evaluate(() => { const s = document.createElement('style'); s.textContent = '.libnav .chip { font-size: 30px; }'; document.body.append(s); });
-          await sleep(200);
+          await waitChipsSettled(70);
           const big = await toTop(p.rows, 0.25);
           check(big.h >= 70 && big.gap >= 6 && big.gap <= 10, `${at}: with larger text (chips ${big.h} px tall) a row scrolled to the top still sits just below them (${big.gap} px)`);
           // The chips grow again with nothing added to the page (no DOM insert, no window resize)
           await page.evaluate(() => document.querySelectorAll('.main > .libnav .chip').forEach((c) => { c.style.fontSize = '44px'; }));
-          await sleep(200);
+          await waitChipsSettled(big.h + 11);
           const bigger = await toTop(p.rows, 0.6);
           check(bigger.h > big.h + 10 && bigger.gap >= 6 && bigger.gap <= 10, `${at}: the chips growing alone (${big.h} to ${bigger.h} px) keep a row scrolled to the top just below them (${bigger.gap} px)`);
           await page.screenshot({ path: path.join(SHOTS, `chips-grown-${width}-${p.name}.png`) });
