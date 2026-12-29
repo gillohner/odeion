@@ -705,7 +705,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await page.click('#plsongs [data-selstart]'); await page.click('.selbar [data-sel="all"]'); await page.click('.selbar [data-sel="tag"]');
       const opened = await page.waitForSelector('.tagdialog #tdinput', { timeout: 5000 }).then(() => true, () => false);
       const dlgWords = opened ? await page.evaluate(() => ({ h2: document.querySelector('.tagdialog h2')?.textContent?.trim(), btn: document.querySelector('.tagdialog #tdadd')?.textContent?.trim() })) : {};
-      check(dlgWords.h2 === 'Tag 1 item' && dlgWords.btn === 'Tag items', `listener: Tag dialog says items for a listener's album (${JSON.stringify(dlgWords)})`);
+      check(dlgWords.h2 === 'Tag 1 item' && dlgWords.btn === 'Tag item', `listener: Tag dialog says item for a listener's album (${JSON.stringify(dlgWords)})`);
       if (opened) { await page.fill('#tdinput', 'mine'); await page.click('#tdadd'); }
       const closed = await page.waitForFunction(() => !document.querySelector('.tagdialog') && !document.querySelector('.selbar'), null, { timeout: 5000 }).then(() => true, () => false);
       const itemToast = await page.textContent('#toast');
@@ -716,7 +716,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await page.click('#plmore'); await page.locator('.menu .pop-item', { hasText: /^Tag 1 item…$/ }).click();
       await page.waitForSelector('.tagdialog #tdinput', { timeout: 5000 });
       const menuBtnWord = await page.textContent('.tagdialog #tdadd');
-      check(menuBtnWord.trim() === 'Tag items', `listener: collection menu Tag… button says Tag items (${menuBtnWord})`);
+      check(menuBtnWord.trim() === 'Tag item', `listener: collection menu Tag… button says Tag item (one album) (${menuBtnWord})`);
       await page.fill('#tdinput', 'mine'); await page.click('#tdadd');
       const done = await page.waitForFunction(() => !document.querySelector('.tagdialog'), null, { timeout: 5000 }).then(() => true, () => false);
       check(done && puts.length === 1 && puts[0].uri === REL, `listener: Tag… in the collection's menu leaves the link out (${done}, ${JSON.stringify(puts)})`);

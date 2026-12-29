@@ -206,10 +206,10 @@
 
     const d = document.createElement('dialog'); d.className = 'dialog tagdialog';
     d.innerHTML = `<div class="tagdlg-head"><h2>Tag ${esc(title || (multi ? countOf(items.length, itemNoun) : 'item'))}</h2><button type="button" class="icon-btn" id="tdclose" aria-label="Close">${icon('close')}</button></div>
-      <div id="tdbody">${multi ? '<p class="muted small">Tap a tag below or type one.</p>' : '<p class="muted small"><span class="spin"></span> Loading tags…</p>'}</div>
+      <div id="tdbody">${multi ? '' : '<p class="muted small"><span class="spin"></span> Loading tags…</p>'}</div>
       <div id="tdnotice">${tagNoticeHtml()}</div>
       <div id="tdsugg"></div>
-      <form class="toolbar tagdlg-form" id="tdform"><input class="input" id="tdinput" placeholder="New tag…" maxlength="20" autocomplete="off" enterkeyhint="done" aria-label="Add a new tag"><button class="btn primary" type="submit" id="tdadd">${multi ? `Tag ${itemNoun}` : 'Add tag'}</button></form>
+      <form class="toolbar tagdlg-form" id="tdform"><input class="input" id="tdinput" placeholder="New tag…" maxlength="20" autocomplete="off" enterkeyhint="done" aria-label="Add a new tag"><button class="btn primary" type="submit" id="tdadd">${multi ? `Tag ${items.length === 1 ? itemNoun.replace(/s$/, '') : itemNoun}` : 'Add tag'}</button></form>
       <p class="muted small" id="tdmsg" role="status"></p>`;
     document.body.appendChild(d);
 
@@ -336,7 +336,9 @@
           landed();
           finish();
         } else {
-          say(res.refused ? `No ${itemNoun} tagged: your homeserver refused this tag.` : `No ${itemNoun} tagged (${res.unmatched} need a MusicBrainz match first).`, true);
+          // (one song: "Not tagged", and "needs" agrees with it)
+          const none = items.length === 1 ? 'Not tagged' : `No ${itemNoun} tagged`;
+          say(res.refused ? `${none}: your homeserver refused this tag.` : items.length === 1 ? `${none}: it needs a MusicBrainz match first.` : `${none} (${res.unmatched} need a MusicBrainz match first).`, true);
         }
         return;
       }
