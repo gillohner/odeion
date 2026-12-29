@@ -124,15 +124,7 @@ pub struct StoredSuggested {
     pub next_retry_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct StoredSmart {
-    pub id: String,
-    pub name: String,
-    #[serde(flatten)]
-    pub rules: pm_pubky::smart_rules::Rules,
-    #[serde(default)]
-    pub updated_at: i64,
-}
+pub use pm_pubky::smart_prefs::StoredSmart;
 
 /// A write the homeserver hasn't had yet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1546,80 +1538,17 @@ async fn write_collection(
 
 /// Merge remote `prefs["smart_collections"]` with local `l.smart`, `l.smart_deleted`, and
 /// pending smart IDs. Missing or older remote entries stay and are queued again; tombstones
-/// (`{"deleted_at": <micros>}`) delete for good, and unreadable entries stay byte for byte.
+/// (`{"deleted_at": <micros>}`) beat copies that do not post-date them, and unreadable entries stay
+/// byte for byte.
 fn merge_smart_map(l: &mut Local, prefs: &Value) -> bool {
-    let remote_obj = prefs
-        .get("smart_collections")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-
-    let mut next_smart: BTreeMap<String, StoredSmart> = BTreeMap::new();
-    let mut next_extra: BTreeMap<String, Value> = BTreeMap::new();
-    let mut deleted_remote: BTreeMap<String, i64> = BTreeMap::new();
-    let mut to_queue: Vec<(String, i64)> = Vec::new();
-
-    for (id, val) in &remote_obj {
-        if let Some(rem_del) = val.get("deleted_at").and_then(Value::as_i64) {
-            // An id with deleted_at is deleted for good; keep the tombstone byte for byte.
-            deleted_remote.insert(id.clone(), rem_del);
-            next_extra.insert(id.clone(), val.clone());
-            continue;
-        }
-        match serde_json::from_value::<StoredSmart>(val.clone()) {
-            Ok(rem) => {
-                if rem.rules.reach == "suggested"
-                    || l.smart.get(id).is_some_and(|loc| loc.rules.reach == "suggested")
-                {
-                    continue;
-                }
-                if let Some(&del_at) = l.smart_deleted.get(id) {
-                    if del_at >= rem.updated_at {
-                        to_queue.push((id.clone(), del_at));
-                        continue;
-                    }
-                    l.smart_deleted.remove(id);
-                }
-                if let Some(loc) = l.smart.get(id) {
-                    if rem.updated_at > loc.updated_at {
-                        next_smart.insert(id.clone(), rem);
-                    } else {
-                        if loc.updated_at > rem.updated_at {
-                            to_queue.push((id.clone(), loc.updated_at));
-                        }
-                        next_smart.insert(id.clone(), loc.clone());
-                    }
-                } else {
-                    next_smart.insert(id.clone(), rem);
-                }
-            }
-            Err(_) => {
-                next_extra.insert(id.clone(), val.clone());
-            }
-        }
-    }
-
-    for (id, loc) in &l.smart {
-        if loc.rules.reach == "suggested" {
-            // Suggested collections stay local to this device (`F`) and are never queued to prefs.json.
-            next_smart.insert(id.clone(), loc.clone());
-            continue;
-        }
-        if next_smart.contains_key(id) || next_extra.contains_key(id) || deleted_remote.contains_key(id) {
-            continue;
-        }
-        // Missing remotely: ours stays and is queued again.
-        next_smart.insert(id.clone(), loc.clone());
-        to_queue.push((id.clone(), loc.updated_at));
-    }
-
-    // Retire local smart_deleted once remote holds a deleted_at >= our local deletion.
-    l.smart_deleted
-        .retain(|id, del_at| deleted_remote.get(id).is_none_or(|rem_del| *del_at > *rem_del));
-    for (id, &del_at) in &l.smart_deleted {
-        to_queue.push((id.clone(), del_at));
-    }
-
+    let to_queue = pm_pubky::smart_prefs::merge_smart_map(
+        pm_pubky::smart_prefs::SmartStoreMut {
+            items: &mut l.smart,
+            deleted: &mut l.smart_deleted,
+            extra: &mut l.smart_extra,
+        },
+        prefs,
+    );
     let mut queued_any = false;
     for (id, at) in to_queue {
         let already = l
@@ -1631,28 +1560,20 @@ fn merge_smart_map(l: &mut Local, prefs: &Value) -> bool {
             queued_any = true;
         }
     }
-
-    l.smart = next_smart;
-    l.smart_extra = next_extra;
     queued_any
 }
 
 async fn write_smart_prefs(acct: &Account, p: &Phone) -> Result<WriteOutcome, WriteFailure> {
-    let mut prefs = acct
+    let prefs = acct
         .hs
         .read_prefs(&acct.session)
         .await
         .map_err(WriteFailure::from_hs)?
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({ "version": 1 }));
-    let (queued_obj, start_rev) = {
+    let (prepared, at, start_rev) = {
         let mut l = load(p).map_err(|e| WriteFailure::permanent(e.to_string()))?;
-        let mut obj = prefs
-            .get("smart_collections")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let queued_ids: HashSet<String> = l
+        let queued_ids: Vec<String> = l
             .pending
             .iter()
             .filter_map(|op| match op {
@@ -1664,56 +1585,33 @@ async fn write_smart_prefs(acct: &Account, p: &Phone) -> Result<WriteOutcome, Wr
             && l.pending
                 .iter()
                 .any(|op| matches!(op, Pending::Smart { id: None, .. }));
-        let keys: Vec<String> = if all_local {
-            l.smart
-                .iter()
-                .filter(|(_, sm)| sm.rules.reach != "suggested")
-                .map(|(id, _)| id.clone())
-                .chain(l.smart_deleted.keys().cloned())
-                .collect()
+        let scope = if all_local {
+            pm_pubky::smart_prefs::SmartWriteScope::All
         } else {
-            queued_ids.iter().cloned().collect()
+            pm_pubky::smart_prefs::SmartWriteScope::Ids(&queued_ids)
         };
-        for id in keys {
-            let rem_del = obj
-                .get(&id)
-                .and_then(|v| v.get("deleted_at"))
-                .and_then(Value::as_i64);
-            let rem_at = rem_del
-                .or_else(|| {
-                    obj.get(&id)
-                        .and_then(|v| v.get("updated_at"))
-                        .and_then(Value::as_i64)
-                })
-                .unwrap_or(0);
-            if let Some(sm) = l.smart.get(&id).filter(|sm| sm.rules.reach != "suggested") {
-                if rem_del.is_none() && sm.updated_at >= rem_at {
-                    if let Ok(v) = serde_json::to_value(sm) {
-                        obj.insert(id, v);
-                    }
-                }
-            } else if let Some(&del_at) = l.smart_deleted.get(&id) {
-                if del_at >= rem_at {
-                    obj.insert(id, json!({ "deleted_at": del_at }));
-                }
-            }
-        }
+        let mut next_prefs = prefs.clone();
+        let now_ms = (pm_pubky::ids::now_micros() / 1000) as u64;
+        let (at, _) = pm_pubky::smart_prefs::prepare_prefs_for_smart_write(
+            &l.smart,
+            &l.smart_deleted,
+            &l.smart_extra,
+            &mut next_prefs,
+            scope,
+            now_ms,
+        );
         l.smart_synced = true;
-        (obj, l.smart_rev)
+        (next_prefs, at, l.smart_rev)
     };
     let _ = apply_if_newer(p, &prefs).map_err(WriteFailure::permanent)?;
-    let now = (pm_pubky::ids::now_micros() / 1000) as u64;
-    let at = (prefs["updated_at"].as_u64().unwrap_or(0) + 1).max(now);
-    prefs["smart_collections"] = Value::Object(queued_obj);
-    prefs["updated_at"] = json!(at);
     acct.hs
-        .write_prefs(&acct.session, &prefs)
+        .write_prefs(&acct.session, &prepared)
         .await
         .map_err(WriteFailure::from_hs)?;
     change(p, |l| {
         l.prefs_at = at;
         l.smart_synced = true;
-        let _ = merge_smart_map(l, &prefs);
+        let _ = merge_smart_map(l, &prepared);
         if l.smart_rev == start_rev {
             l.pending.retain(|op| !matches!(op, Pending::Smart { .. }));
         }
