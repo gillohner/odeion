@@ -258,13 +258,21 @@ fn apply_one_id(
         })
         .unwrap_or(0);
     if let Some(sm) = items.get(id).filter(|sm| sm.rules.reach != "suggested") {
-        if rem_del.is_none_or(|d| sm.updated_at > d) && sm.updated_at >= rem_at {
+        let should_write = match rem_del {
+            Some(d) => sm.updated_at > d,
+            None => !obj.contains_key(id) || sm.updated_at > rem_at,
+        };
+        if should_write {
             if let Ok(v) = serde_json::to_value(sm) {
                 obj.insert(id.to_string(), v);
             }
         }
     } else if let Some(&del_at) = deleted.get(id) {
-        if del_at >= rem_at {
+        let should_write = match rem_del {
+            Some(rd) => del_at > rd,
+            None => !obj.contains_key(id) || del_at >= rem_at,
+        };
+        if should_write {
             obj.insert(id.to_string(), json!({ "deleted_at": del_at }));
         }
     }
@@ -449,5 +457,36 @@ mod tests {
         );
         assert!(prefs_out["smart_collections"]["x"].get("deleted_at").is_none());
         assert_eq!(prefs_out["smart_collections"]["x"]["reach"], "all");
+    }
+
+    #[test]
+    fn apply_keeps_equal_timestamp_remote_entry_verbatim() {
+        let raw_remote = json!({
+            "id": "p1",
+            "name": "Phone Dub",
+            "reach": "me",
+            "tags": ["dub"],
+            "match": "any",
+            "updated_at": 4_000_000
+        });
+        let mut st = SmartState::default();
+        let mut prefs = json!({
+            "version": 1,
+            "updated_at": 5_000,
+            "smart_collections": { "p1": raw_remote.clone() }
+        });
+        let queued = merge_smart_map(st.as_mut(), &prefs);
+        assert!(queued.is_empty());
+
+        let (_, changed) = prepare_prefs_for_smart_write(
+            &st.items,
+            &st.deleted,
+            &st.extra,
+            &mut prefs,
+            SmartWriteScope::All,
+            6_000,
+        );
+        assert!(!changed);
+        assert_eq!(prefs["smart_collections"]["p1"], raw_remote);
     }
 }

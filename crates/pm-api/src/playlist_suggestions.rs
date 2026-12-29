@@ -1183,8 +1183,21 @@ pub(crate) async fn smart_suggestions(
     Path(id): Path<String>,
     Query(q): Query<SuggestQuery>,
 ) -> ApiResult<SongSuggestionsPage> {
-    let sp = crate::smart::load_playlist(&s, &id)?;
-    let res = crate::smart::evaluate_playlist_pool(&s, &sp.rules).await?;
+    let listener_key = (caller.role == Role::Listener)
+        .then(|| caller.key.clone())
+        .flatten();
+    if caller.role == Role::Listener && listener_key.is_none() {
+        return Err(ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "listener identity missing",
+        ));
+    }
+    let sp = if let Some(key) = listener_key.as_deref() {
+        crate::personal_smart::load_for_suggestions(&s, key, &id).await?
+    } else {
+        crate::smart::load_playlist(&s, &id)?
+    };
+    let res = crate::smart::evaluate_playlist_pool_for(&s, &caller, &sp.rules).await?;
     let seeds = {
         let lib = s.library.lock().expect("library poisoned");
         let mut seeds = CollectionSeeds::new(sp.name, sp.rules.tags.clone());
@@ -1267,7 +1280,7 @@ pub(crate) async fn smart_suggestions(
         }
         seeds
     };
-    let dkey = dismiss_key(None, "smart", &id);
+    let dkey = dismiss_key(listener_key.as_deref(), "smart", &id);
     let page = gather_and_rank(&s, &caller, caller_who(&caller), seeds, None, dkey, q.offset).await?;
     Ok(Json(page))
 }
@@ -1275,11 +1288,19 @@ pub(crate) async fn smart_suggestions(
 /// `POST /v1/smart/{id}/suggestions/dismiss { uri }`.
 pub(crate) async fn dismiss_smart_suggestion(
     State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     Json(body): Json<DismissBody>,
 ) -> ApiResult<serde_json::Value> {
-    let _ = crate::smart::load_playlist(&s, &id)?;
-    let key = dismiss_key(None, "smart", &id);
+    let listener_key = (caller.role == Role::Listener)
+        .then(|| caller.key.clone())
+        .flatten();
+    if let Some(key) = listener_key.as_deref() {
+        let _ = crate::personal_smart::load_for_suggestions(&s, key, &id).await?;
+    } else {
+        let _ = crate::smart::load_playlist(&s, &id)?;
+    }
+    let key = dismiss_key(listener_key.as_deref(), "smart", &id);
     let lib = s.library.lock().expect("library poisoned");
     let _ = store_dismissed(&lib, &key, &body.uri)?;
     Ok(Json(serde_json::json!({ "dismissed": body.uri.trim() })))
@@ -1474,8 +1495,9 @@ mod tests {
         assert!(!page2.items.is_empty(), "Show others yields next songs");
 
         // 3) Smart collection: suggestions exclude matching song and + pins a song locally
-        let Json(sm) = crate::smart::create(
+        let resp_sm = crate::smart::create(
             State(s.clone()),
+            Extension(owner.clone()),
             Json(crate::smart::SaveSmart {
                 name: "Sub Club".into(),
                 rules: serde_json::from_value(serde_json::json!({
@@ -1487,9 +1509,16 @@ mod tests {
         )
         .await
         .unwrap();
+        let sm: crate::smart::SmartPlaylist = serde_json::from_slice(
+            &axum::body::to_bytes(resp_sm.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         // Exclude Scientist from auto rules? Instead create smart collection matching only Night Dub Step artist
-        let Json(sm2) = crate::smart::create(
+        let resp_sm2 = crate::smart::create(
             State(s.clone()),
+            Extension(owner.clone()),
             Json(crate::smart::SaveSmart {
                 name: "Tubby Core".into(),
                 rules: serde_json::from_value(serde_json::json!({
@@ -1499,6 +1528,12 @@ mod tests {
             }),
         )
         .await
+        .unwrap();
+        let sm2: crate::smart::SmartPlaylist = serde_json::from_slice(
+            &axum::body::to_bytes(resp_sm2.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
         .unwrap();
         let Json(sm_sugs) = smart_suggestions(
             State(s.clone()),
@@ -1514,8 +1549,9 @@ mod tests {
             .find(|x| x.title == "Echoes in Dub")
             .cloned()
             .expect("Echoes in Dub suggested for Tubby Core");
-        let Json(pinned_sm) = crate::smart::pin(
+        let resp_pin = crate::smart::pin(
             State(s.clone()),
+            Extension(owner.clone()),
             Path(sm2.id.clone()),
             Json(crate::smart::PinSong {
                 uri: pick.uri.clone(),
@@ -1523,10 +1559,22 @@ mod tests {
         )
         .await
         .unwrap();
+        let pinned_sm: crate::smart::SmartPlaylist = serde_json::from_slice(
+            &axum::body::to_bytes(resp_pin.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         assert!(pinned_sm.feed.is_none(), "pin never publishes by itself");
-        let Json(sm_tracks) = crate::smart::tracks(State(s.clone()), Path(sm2.id.clone()))
+        let resp_tr = crate::smart::tracks(State(s.clone()), Extension(owner.clone()), Path(sm2.id.clone()))
             .await
             .unwrap();
+        let sm_tracks: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp_tr.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         let titles: Vec<&str> = sm_tracks["items"]
             .as_array()
             .unwrap()

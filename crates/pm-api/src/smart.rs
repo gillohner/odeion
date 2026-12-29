@@ -7,11 +7,13 @@
 //! The rules are kept on the node (`smart.<id>`) and travel to the homeserver with the owner's
 //! other settings; no new public object type.
 
+use crate::accounts::{Caller, Who};
 use crate::state::NodeState;
 use crate::types::{DiscoverItem, PlayPlaylist, PlaySource, PlayedPlaylist, PlaysFrom};
 use crate::{ApiError, ApiResult};
 use axum::extract::{Path, State};
-use axum::Json;
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use pm_model::{MusicUri, Track};
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
@@ -121,6 +123,7 @@ pub struct SmartResult {
 struct Facts {
     bookmarks: HashSet<i64>,
     plays: HashMap<i64, (u64, i64)>,
+    has_play_stats: bool,
     now: i64,
 }
 
@@ -488,6 +491,7 @@ struct PoolTarget<'a> {
     bookmarked: bool,
     plays: u64,
     last_played: Option<i64>,
+    has_play_stats: bool,
 }
 
 impl<'a> PoolTarget<'a> {
@@ -521,6 +525,7 @@ impl<'a> PoolTarget<'a> {
             bookmarked,
             plays,
             last_played,
+            has_play_stats: facts.has_play_stats,
         }
     }
 }
@@ -530,7 +535,7 @@ impl RuleTarget for PoolTarget<'_> {
         self.entry.track.is_some()
     }
     fn has_play_stats(&self) -> bool {
-        self.entry.track.is_some()
+        self.entry.track.is_some() && self.has_play_stats
     }
     fn has_artists(&self) -> bool {
         self.entry.track.is_some()
@@ -570,10 +575,22 @@ impl RuleTarget for PoolTarget<'_> {
     }
 }
 
-fn check(r: &Rules) -> Result<(), ApiError> {
+pub(crate) fn check(r: &Rules) -> Result<(), ApiError> {
     check_rules(r).map_err(ApiError::bad_request)?;
     crate::smart_network::check(r)?;
     Ok(())
+}
+
+fn listener_key(c: &Caller) -> Result<Option<&str>, ApiError> {
+    if c.role == crate::accounts::Role::Listener {
+        let k = c
+            .key
+            .as_deref()
+            .ok_or_else(|| ApiError::new(axum::http::StatusCode::FORBIDDEN, "listener identity missing"))?;
+        Ok(Some(k))
+    } else {
+        Ok(None)
+    }
 }
 
 /// The songs these rules pick right now.
@@ -582,6 +599,7 @@ fn facts(lib: &pm_library::Library) -> Result<Facts, ApiError> {
     Ok(Facts {
         bookmarks: marked.tracks.iter().filter_map(|t| t.id.map(|i| i.0)).collect(),
         plays: lib.play_stats()?,
+        has_play_stats: true,
         now: pm_library::db::now_unix(),
     })
 }
@@ -1093,13 +1111,27 @@ pub(crate) async fn retry_gone_feeds(s: &NodeState) {
 }
 
 /// `GET /v1/smart`.
-pub(crate) async fn list(State(s): State<Arc<NodeState>>) -> ApiResult<Vec<SmartPlaylist>> {
+pub(crate) async fn list(
+    State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, ApiError> {
+    if let Some(key) = listener_key(&caller)? {
+        let (items, smart_needs_connect) = crate::personal_smart::list(&s, key).await?;
+        let mut resp = Json(items).into_response();
+        if smart_needs_connect {
+            resp.headers_mut().insert(
+                axum::http::HeaderName::from_static("x-smart-needs-connect"),
+                axum::http::HeaderValue::from_static("1"),
+            );
+        }
+        return Ok(resp);
+    }
     if s.sync_handle().is_some() {
         crate::prefs::settle_owner_if_signed_in(&s).await;
     } else {
         sweep_gone(&s);
     }
-    Ok(Json(load_all(&s)))
+    Ok(Json(load_all(&s)).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1112,8 +1144,12 @@ pub struct SaveSmart {
 /// `POST /v1/smart {name, rules, matches, sort, limit}`.
 pub(crate) async fn create(
     State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
     Json(b): Json<SaveSmart>,
-) -> ApiResult<SmartPlaylist> {
+) -> Result<Response, ApiError> {
+    if let Some(key) = listener_key(&caller)? {
+        return crate::personal_smart::create(&s, key, b).await;
+    }
     check(&b.rules)?;
     let name = b.name.trim().chars().take(100).collect::<String>();
     if name.is_empty() {
@@ -1137,7 +1173,7 @@ pub(crate) async fn create(
     if p.rules.reach != "suggested" && s.sync_handle().is_some() {
         crate::prefs::settle_owner_if_signed_in(&s).await;
     }
-    Ok(Json(p))
+    Ok(Json(p).into_response())
 }
 
 /// With tags from the network the smart playlist is also a music feed on the homeserver; back to
@@ -1215,21 +1251,32 @@ fn sweep_gone(s: &Arc<NodeState>) {
 }
 
 /// `GET /v1/smart/{id}`: the saved collection and its rules (no evaluation).
-pub(crate) async fn get(State(s): State<Arc<NodeState>>, Path(id): Path<String>) -> ApiResult<SmartPlaylist> {
+pub(crate) async fn get(
+    State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    if let Some(key) = listener_key(&caller)? {
+        return crate::personal_smart::get(&s, key, &id).await;
+    }
     if s.sync_handle().is_some() {
         crate::prefs::settle_owner_if_signed_in(&s).await;
     } else {
         sweep_gone(&s);
     }
-    Ok(Json(load(&s, &id)?))
+    Ok(Json(load(&s, &id)?).into_response())
 }
 
 /// `PUT /v1/smart/{id}`.
 pub(crate) async fn update(
     State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     Json(b): Json<SaveSmart>,
-) -> ApiResult<SmartPlaylist> {
+) -> Result<Response, ApiError> {
+    if let Some(key) = listener_key(&caller)? {
+        return crate::personal_smart::update(&s, key, &id, b).await;
+    }
     check(&b.rules)?;
     sweep_gone(&s);
     let mut p = load(&s, &id)?;
@@ -1256,14 +1303,18 @@ pub(crate) async fn update(
             });
         }
     }
-    Ok(Json(p))
+    Ok(Json(p).into_response())
 }
 
 /// `DELETE /v1/smart/{id}`.
 pub(crate) async fn delete(
     State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
-) -> ApiResult<serde_json::Value> {
+) -> Result<Response, ApiError> {
+    if let Some(key) = listener_key(&caller)? {
+        return crate::personal_smart::delete(&s, key, &id).await;
+    }
     sweep_gone(&s);
     let p = load(&s, &id)?;
     if let Some(f) = p.feed.clone() {
@@ -1273,7 +1324,7 @@ pub(crate) async fn delete(
     if needs_push && s.sync_handle().is_some() {
         crate::prefs::settle_owner_if_signed_in(&s).await;
     }
-    Ok(Json(serde_json::json!({ "deleted": id })))
+    Ok(Json(serde_json::json!({ "deleted": id })).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1285,17 +1336,25 @@ pub(crate) fn load_playlist(s: &NodeState, id: &str) -> Result<SmartPlaylist, Ap
     load(s, id)
 }
 
-pub(crate) async fn evaluate_playlist_pool(s: &Arc<NodeState>, r: &Rules) -> Result<SmartResult, ApiError> {
-    Ok(evaluate_pool(s, r).await?.0)
+pub(crate) async fn evaluate_playlist_pool_for(
+    s: &Arc<NodeState>,
+    caller: &Caller,
+    r: &Rules,
+) -> Result<SmartResult, ApiError> {
+    Ok(evaluate_pool_for(s, caller, r).await?.0)
 }
 
 /// `POST /v1/smart/{id}/pin { uri }`: pin one song into a smart collection locally (never
 /// adds to or publishes any homeserver feed on its own).
 pub(crate) async fn pin(
     State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     Json(body): Json<PinSong>,
-) -> ApiResult<SmartPlaylist> {
+) -> Result<Response, ApiError> {
+    if let Some(key) = listener_key(&caller)? {
+        return crate::personal_smart::pin(&s, key, &id, &body.uri).await;
+    }
     let uri = body.uri.trim();
     if uri.is_empty() {
         return Err(ApiError::bad_request("uri is required"));
@@ -1311,18 +1370,26 @@ pub(crate) async fn pin(
     if p.rules.reach != "suggested" && s.sync_handle().is_some() {
         crate::prefs::settle_owner_if_signed_in(&s).await;
     }
-    Ok(Json(p))
+    Ok(Json(p).into_response())
 }
 
 /// `GET /v1/smart/{id}/tracks`: its songs right now.
 pub(crate) async fn tracks(
     State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
-) -> ApiResult<serde_json::Value> {
-    if s.sync_handle().is_some() {
-        crate::prefs::settle_owner_if_signed_in(&s).await;
-    }
-    let p = load(&s, &id)?;
+) -> Result<Response, ApiError> {
+    let p = if let Some(key) = listener_key(&caller)? {
+        match crate::personal_smart::load_for_eval(&s, key, &id).await? {
+            Ok(p) => p,
+            Err(resp) => return Ok(resp),
+        }
+    } else {
+        if s.sync_handle().is_some() {
+            crate::prefs::settle_owner_if_signed_in(&s).await;
+        }
+        load(&s, &id)?
+    };
     if !pm_pubky::smart_rules::is_known_reach(&p.rules.reach) {
         return Ok(Json(serde_json::json!({
             "playlist": p,
@@ -1332,10 +1399,11 @@ pub(crate) async fn tracks(
             "unchecked": 0,
             "network": [],
             "network_note": "This version of Odeion can\u{2019}t fill collections with that choice yet.",
-        })));
+        }))
+        .into_response());
     }
     check(&p.rules)?;
-    let (r, _) = evaluate_pool(&s, &p.rules).await?;
+    let (r, _) = evaluate_pool_for(&s, &caller, &p.rules).await?;
     Ok(Json(serde_json::json!({
         "playlist": p,
         "matched": r.matched,
@@ -1344,13 +1412,18 @@ pub(crate) async fn tracks(
         "unchecked": r.unchecked,
         "network": r.network,
         "network_note": r.network_note,
-    })))
+    }))
+    .into_response())
 }
 
 /// `POST /v1/smart/preview {rules, matches, sort, limit}`: what the rules pick, while editing.
-pub(crate) async fn preview(State(s): State<Arc<NodeState>>, Json(r): Json<Rules>) -> ApiResult<SmartResult> {
+pub(crate) async fn preview(
+    State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
+    Json(r): Json<Rules>,
+) -> ApiResult<SmartResult> {
     check(&r)?;
-    let (out, _) = evaluate_pool(&s, &r).await?;
+    let (out, _) = evaluate_pool_for(&s, &caller, &r).await?;
     Ok(Json(out))
 }
 
@@ -1358,26 +1431,46 @@ pub(crate) async fn preview(State(s): State<Arc<NodeState>>, Json(r): Json<Rules
 /// queue it into the zone.
 pub(crate) async fn play(
     State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     Json(body): Json<PlayPlaylist>,
-) -> ApiResult<PlayedPlaylist> {
+) -> Result<Response, ApiError> {
+    let listener = listener_key(&caller)?.map(str::to_string);
+    if listener.is_some() && !crate::accounts::may_use_zone(&s, &caller, &body.zone) {
+        return Err(ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "the owner has not opened that zone to listeners",
+        ));
+    }
     let zone = s
         .zones
         .get(&pm_zones::ZoneId::new(&body.zone))
         .ok_or_else(|| ApiError::not_found(format!("no zone {}", body.zone)))?;
-    let p = load(&s, &id)?;
+    let p = if let Some(ref key) = listener {
+        match crate::personal_smart::load_for_eval(&s, key, &id).await? {
+            Ok(p) => p,
+            Err(resp) => return Ok(resp),
+        }
+    } else {
+        load(&s, &id)?
+    };
     if !pm_pubky::smart_rules::is_known_reach(&p.rules.reach) {
         return Err(ApiError::bad_request(
             "This version of Odeion can\u{2019}t fill collections with that choice yet.",
         ));
     }
     check(&p.rules)?;
-    let (res, queues) = evaluate_pool(&s, &p.rules).await?;
+    let (res, queues) = evaluate_pool_for(&s, &caller, &p.rules).await?;
     let mut items = Vec::new();
     let mut missing = Vec::new();
     for (it, q) in res.items.iter().zip(queues) {
         match q {
-            Some(qi) => items.push(qi),
+            Some(mut qi) => {
+                if let Some(ref k) = listener {
+                    qi.by = Some(k.clone());
+                }
+                items.push(qi);
+            }
             None => missing.push(it.uri.clone()),
         }
     }
@@ -1390,9 +1483,9 @@ pub(crate) async fn play(
     let replace = body.replace.unwrap_or(true);
     crate::queue_room(&zone, items.len(), replace)?;
     let queued = items.len();
-    crate::listens::zone_changed_by(&s, &body.zone, true);
+    crate::listens::zone_changed_by(&s, &body.zone, listener.is_none());
     crate::playlists::queue_into(&zone, items, body.replace).await;
-    Ok(Json(PlayedPlaylist { queued, missing }))
+    Ok(Json(PlayedPlaylist { queued, missing }).into_response())
 }
 
 fn saved_hit_url(src: &str, hit: &pm_sources::types::SourceHit) -> String {
@@ -2490,8 +2583,41 @@ async fn expand_tagged_groups(
     (lib_anns, svc_entries)
 }
 
+#[cfg(test)]
 async fn evaluate_pool(
     s: &Arc<NodeState>,
+    r: &Rules,
+) -> Result<(SmartResult, Vec<Option<pm_zones::QueueItem>>), ApiError> {
+    let caller = match crate::accounts::asking() {
+        Who::Listener(key) | Who::ListenerOnNode(key) => Caller {
+            role: crate::accounts::Role::Listener,
+            key: Some(key),
+        },
+        Who::Owner | Who::Nobody => Caller {
+            role: crate::accounts::Role::Owner,
+            key: None,
+        },
+    };
+    evaluate_pool_inner(s, &caller, r).await
+}
+
+async fn evaluate_pool_for(
+    s: &Arc<NodeState>,
+    caller: &Caller,
+    r: &Rules,
+) -> Result<(SmartResult, Vec<Option<pm_zones::QueueItem>>), ApiError> {
+    let who = match Who::of(caller) {
+        w @ Who::Listener(_) => w.resolved(&s.library.lock().expect("library poisoned")),
+        w => w,
+    };
+    crate::accounts::ASKING
+        .scope(who, evaluate_pool_inner(s, caller, r))
+        .await
+}
+
+async fn evaluate_pool_inner(
+    s: &Arc<NodeState>,
+    caller: &Caller,
     r: &Rules,
 ) -> Result<(SmartResult, Vec<Option<pm_zones::QueueItem>>), ApiError> {
     let net_res = crate::smart_network::network(s, r).await;
@@ -2514,12 +2640,58 @@ async fn evaluate_pool(
         ));
     }
 
+    let listener = listener_key(caller)?.map(str::to_string);
+    let is_owner = listener.is_none();
+    let (listener_tags, listener_bookmarks) = if let Some(ref key) = listener {
+        let tags = crate::personal_tags::all_tags(s, key).await?;
+        let (bms, _) = crate::personal::bookmark_uris(s, key).await?;
+        (Some(tags), Some(bms))
+    } else {
+        (None, None)
+    };
+
     let (tag_rows, pending_tags, bookmark_rows, seed_lib_tracks, pool_facts) = {
         let lib = s.library.lock().expect("library poisoned");
-        let f = facts(&lib)?;
-        let tag_rows = lib.list_tags(None)?;
-        let pending = crate::tags::pending_labels(&lib);
-        let bookmark_rows = lib.list_bookmarks()?;
+        let (f, tag_rows, pending, bookmark_rows) = if listener.is_some() {
+            let bms = listener_bookmarks.unwrap_or_default();
+            let track_bms = crate::bookmarks::join_track_ids(&lib, &bms)?;
+            let f = Facts {
+                bookmarks: track_bms,
+                plays: HashMap::new(),
+                has_play_stats: false,
+                now: pm_library::db::now_unix(),
+            };
+            let t_rows: Vec<pm_library::db::TagRow> = listener_tags
+                .unwrap_or_default()
+                .into_iter()
+                .map(|t| pm_library::db::TagRow {
+                    id: String::new(),
+                    uri: t.uri,
+                    label: t.label,
+                    created_at: t.created_at,
+                    synced_at: None,
+                    deleted: false,
+                })
+                .collect();
+            let b_rows: Vec<pm_library::db::BookmarkRow> = bms
+                .into_iter()
+                .map(|uri| pm_library::db::BookmarkRow {
+                    id: String::new(),
+                    uri,
+                    created_at: 0,
+                    synced_at: None,
+                    deleted: false,
+                })
+                .collect();
+            (f, t_rows, HashMap::new(), b_rows)
+        } else {
+            (
+                facts(&lib)?,
+                lib.list_tags(None)?,
+                crate::tags::pending_labels(&lib),
+                lib.list_bookmarks()?,
+            )
+        };
         let seed_pool = if r.seeds.is_empty() {
             None
         } else {
@@ -2581,7 +2753,7 @@ async fn evaluate_pool(
                     .map(|(tid, lbls)| (tid, lbls.into_iter().collect()))
                     .collect();
                 let wanted: Vec<_> = lib
-                    .search_wanted_uris_by_suggested_tags(&want_tags_c, match_all, true, true)?
+                    .search_wanted_uris_by_suggested_tags(&want_tags_c, match_all, is_owner, is_owner)?
                     .into_iter()
                     .map(|wm| {
                         let name = crate::discover::kept_name(&lib, &wm);

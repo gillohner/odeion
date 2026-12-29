@@ -132,20 +132,19 @@ pub(crate) async fn network(s: &Arc<NodeState>, r: &Rules) -> Result<NetworkAnsw
         return Ok(NetworkAnswer::default());
     }
     let tags = pubky_music_specs::feed_tags(&r.tags)?.unwrap_or_default();
+    let caller_viewer = match crate::accounts::asking() {
+        crate::accounts::Who::Listener(k) | crate::accounts::Who::ListenerOnNode(k) => {
+            Some(raw_key(&k).to_string())
+        }
+        crate::accounts::Who::Owner | crate::accounts::Who::Nobody => s
+            .sync_handle()
+            .map(|h| raw_key(h.z32()).to_string())
+            .or_else(|| s.test_owner_z32().map(|k| raw_key(&k).to_string())),
+    };
     let viewer = match r.reach.as_str() {
         "all" => None,
-        "wot" => Some(
-            s.sync_handle()
-                .map(|h| raw_key(h.z32()).to_string())
-                .or_else(|| s.test_owner_z32().map(|k| raw_key(&k).to_string()))
-                .ok_or("Sign in with Pubky to use tags from your network")?,
-        ),
-        _ => Some(
-            s.sync_handle()
-                .map(|h| raw_key(h.z32()).to_string())
-                .or_else(|| s.test_owner_z32().map(|k| raw_key(&k).to_string()))
-                .ok_or("Sign in with Pubky to use tags from people you follow")?,
-        ),
+        "wot" => Some(caller_viewer.ok_or("Sign in with Pubky to use tags from your network")?),
+        _ => Some(caller_viewer.ok_or("Sign in with Pubky to use tags from people you follow")?),
     };
     let d = s
         .discovery()
