@@ -604,6 +604,12 @@ impl Phone {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((id, cancel.clone()));
+        // Serialize with `Phone::close`: `close` marks `life.closed = true` before locking
+        // `youtube_ops`, so checking `self.closed()` after inserting guarantees either `close`
+        // cancels this token or we cancel it here.
+        if self.closed() {
+            cancel.cancel();
+        }
         YoutubeOpGuard { phone: self, id }
     }
 
@@ -2154,5 +2160,34 @@ mod tests {
         .await;
         assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
         reloaded.close();
+    }
+
+    #[tokio::test]
+    async fn register_youtube_op_after_close_cancels_token_and_reopen_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::open(config(dir.path())).unwrap();
+        let open_tok = pm_sources::youtube::Cancel::new();
+        {
+            let _g = p.register_youtube_op(&open_tok);
+            assert!(!open_tok.is_cancelled());
+        }
+        p.close();
+        let late_tok = pm_sources::youtube::Cancel::new();
+        let _late_guard = p.register_youtube_op(&late_tok);
+        assert!(
+            late_tok.is_cancelled(),
+            "registering a YouTube op after Phone::close must cancel its token"
+        );
+        drop(_late_guard);
+
+        let (_addr, task) = serve(p.clone()).await.unwrap();
+        let reopened_tok = pm_sources::youtube::Cancel::new();
+        let _reopened_guard = p.register_youtube_op(&reopened_tok);
+        assert!(
+            !reopened_tok.is_cancelled(),
+            "reopening phone mode via serve must allow fresh YouTube ops"
+        );
+        task.abort();
+        p.close();
     }
 }

@@ -1221,3 +1221,192 @@ async fn stop_skip_and_off_cancel_blocked_lookups_with_zero_audio_requests() {
     );
     assert!(ser.cancel_seen.lock().unwrap().as_ref().unwrap().is_cancelled());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn close_cancels_in_flight_and_late_youtube_operations_without_backend_or_audio_hits() {
+    let dir = tempfile::tempdir().unwrap();
+    let flac = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../pm-audio/tests/fixtures/60_mono_audio.flac"
+    ))
+    .unwrap();
+    let state = Arc::new(StallState::default());
+    let st_audio = state.clone();
+    let mock = Router::new().route(
+        "/audio/{file}",
+        get(move |Path(f): Path<String>| {
+            let st = st_audio.clone();
+            let flac = flac.clone();
+            async move {
+                st.audio_urls.lock().unwrap().push(f);
+                (StatusCode::OK, [(header::CONTENT_TYPE, "audio/flac")], flac)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, mock).await;
+    });
+
+    let backend = Arc::new(BlockingBackend {
+        mock_base: mock_base.clone(),
+        state: state.clone(),
+        release_late: Arc::new(AtomicBool::new(false)),
+    });
+    let phone = Phone::open(Config {
+        dir: dir.path().join("data"),
+        cache: dir.path().join("cache"),
+        version: "0.2.4-test".into(),
+        pubky: None,
+        tidal: TidalConf::default(),
+    })
+    .unwrap();
+    phone.set_youtube_backend(Some(backend));
+    phone.set_youtube_bases(SearchBases {
+        music_base: Some(mock_base.clone()),
+        web_base: Some(mock_base.clone()),
+        watch_base: Some(mock_base.clone()),
+        releases_base: None,
+    });
+    let (addr, srv_task) = pm_offline::phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://{addr}");
+    let http = reqwest::Client::new();
+
+    // Keep an existing connection router listener mimicking an in-flight connection task surviving
+    // `srv_task.abort(); phone.close();` (as `Running::stop` in `crates/pm-desktop/src/phone.rs`).
+    let late_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let late_base = format!("http://127.0.0.1:{}", late_listener.local_addr().unwrap().port());
+    let late_router = pm_offline::phone::router(phone.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(late_listener, late_router).await;
+    });
+
+    let en = http
+        .put(format!("{base}/v1/sources/youtube/enabled"))
+        .bearer_auth(phone.key())
+        .json(&json!({"enabled": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(en.status(), StatusCode::OK);
+
+    // 1. In-flight blocked search and blocked stream resolve while open.
+    let h_srch = http.clone();
+    let b_srch = base.clone();
+    let k_srch = phone.key().to_string();
+    let inflight_search = tokio::spawn(async move {
+        let resp = h_srch
+            .get(format!("{b_srch}/v1/search?q=closeblk&in=youtube"))
+            .bearer_auth(k_srch)
+            .send()
+            .await
+            .unwrap();
+        resp.text().await
+    });
+    let h_stm = http.clone();
+    let b_stm = base.clone();
+    let k_stm = phone.key().to_string();
+    let inflight_stream = tokio::spawn(async move {
+        h_stm
+            .get(format!(
+                "{b_stm}/v1/sources/youtube/stream/ytStallCls1?pmp=p9&pms=1"
+            ))
+            .bearer_auth(k_stm)
+            .send()
+            .await
+    });
+
+    let dl = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !state.search_entered.load(Ordering::SeqCst)
+        || !state.cancels.lock().unwrap().contains_key("ytStallCls1")
+    {
+        assert!(
+            std::time::Instant::now() < dl,
+            "in-flight close test never entered backend search and resolve"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    // Abort accept loop and close Phone mode while lookups block.
+    srv_task.abort();
+    phone.close();
+
+    let close_t0 = std::time::Instant::now();
+    let srch_res = tokio::time::timeout(std::time::Duration::from_secs(2), inflight_search)
+        .await
+        .expect("in-flight search stayed blocked after Phone::close")
+        .unwrap();
+    let stm_res = tokio::time::timeout(std::time::Duration::from_secs(2), inflight_stream)
+        .await
+        .expect("in-flight stream resolve stayed blocked after Phone::close")
+        .unwrap();
+    let _ = (srch_res, stm_res);
+    assert!(
+        close_t0.elapsed() < std::time::Duration::from_secs(2),
+        "close cancellation took {:?}",
+        close_t0.elapsed()
+    );
+    assert!(state
+        .cancels
+        .lock()
+        .unwrap()
+        .get("search:closeblk")
+        .unwrap()
+        .is_cancelled());
+    assert!(state
+        .cancels
+        .lock()
+        .unwrap()
+        .get("ytStallCls1")
+        .unwrap()
+        .is_cancelled());
+
+    // 2. Late resumed search, item lookup, and stream requests after Phone::close (while enabled
+    //    remains true) must register-and-cancel without invoking backend search/resolve or audio HTTP.
+    let late_search = http
+        .get(format!("{late_base}/v1/search?q=lateClose&in=youtube"))
+        .bearer_auth(phone.key())
+        .send()
+        .await
+        .unwrap();
+    let _ = late_search.text().await;
+
+    let late_item = http
+        .get(format!("{late_base}/v1/item/song/youtube-ytLateClose"))
+        .bearer_auth(phone.key())
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(late_item.status(), StatusCode::OK);
+
+    let late_stream = http
+        .get(format!(
+            "{late_base}/v1/sources/youtube/stream/ytLateClose?pmp=p9&pms=2"
+        ))
+        .bearer_auth(phone.key())
+        .send()
+        .await
+        .unwrap();
+    assert_ne!(late_stream.status(), StatusCode::OK);
+
+    assert!(
+        !state.cancels.lock().unwrap().contains_key("search:lateClose"),
+        "late search after Phone::close must not call backend.search"
+    );
+    assert_eq!(
+        *state
+            .resolve_entries
+            .lock()
+            .unwrap()
+            .get("ytLateClose")
+            .unwrap_or(&0),
+        0,
+        "late item/stream after Phone::close must not call backend.resolve"
+    );
+    assert!(
+        state.audio_urls.lock().unwrap().is_empty(),
+        "unexpected audio HTTP requests: {:?}",
+        *state.audio_urls.lock().unwrap()
+    );
+}

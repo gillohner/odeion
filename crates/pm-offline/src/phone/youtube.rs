@@ -168,6 +168,21 @@ fn off_err() -> SourceError {
     SourceError::not_found("YouTube is turned off in Settings › Music services")
 }
 
+fn check_lookup_active(p: &Phone, cancel: &Cancel) -> Result<(), SourceError> {
+    if !is_enabled(p) {
+        cancel.cancel();
+        return Err(off_err());
+    }
+    if p.closed() || cancel.is_cancelled() {
+        cancel.cancel();
+        return Err(SourceError::new(
+            StatusCode::PRECONDITION_FAILED,
+            "YouTube lookup cancelled",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn search(p: &Arc<Phone>, q: &str, limit: u32) -> Result<Vec<SourceHit>, SourceError> {
     let backend = require_enabled(p)?;
     let bases = bases_of(p);
@@ -175,19 +190,14 @@ pub(crate) async fn search(p: &Arc<Phone>, q: &str, limit: u32) -> Result<Vec<So
     let cancel = Cancel::new();
     let mut drop_cancel = CancelOnDrop(Some(cancel.clone()));
     let _op_guard = p.register_youtube_op(&cancel);
-    if !is_enabled(p) {
-        cancel.cancel();
-        return Err(off_err());
-    }
+    check_lookup_active(p, &cancel)?;
     let p_c = p.clone();
     let cancel_c = cancel.clone();
     let res = tokio::task::spawn_blocking(move || backend.search(&q, limit, &bases, &cancel_c))
         .await
         .map_err(|_| SourceError::new(StatusCode::BAD_GATEWAY, "YouTube search stopped"))?;
     drop_cancel.disarm();
-    if cancel.is_cancelled() || !is_enabled(&p_c) {
-        return Err(off_err());
-    }
+    check_lookup_active(&p_c, &cancel)?;
     match res {
         Ok(entries) => {
             record_result(&p_c, &Ok(()));
@@ -209,19 +219,14 @@ pub(crate) async fn item(p: &Arc<Phone>, id: &str) -> Result<SourceItem, SourceE
     let cancel = Cancel::new();
     let mut drop_cancel = CancelOnDrop(Some(cancel.clone()));
     let _op_guard = p.register_youtube_op(&cancel);
-    if !is_enabled(p) {
-        cancel.cancel();
-        return Err(off_err());
-    }
+    check_lookup_active(p, &cancel)?;
     let p_c = p.clone();
     let cancel_c = cancel.clone();
     let res = tokio::task::spawn_blocking(move || backend.resolve(&vid_c, &bases, &cancel_c))
         .await
         .map_err(|_| SourceError::new(StatusCode::BAD_GATEWAY, "YouTube lookup stopped"))?;
     drop_cancel.disarm();
-    if cancel.is_cancelled() || !is_enabled(&p_c) {
-        return Err(off_err());
-    }
+    check_lookup_active(&p_c, &cancel)?;
     match res {
         Ok(tr) => {
             record_result(&p_c, &Ok(()));
@@ -254,12 +259,12 @@ pub(crate) fn resolve_stream_blocking(
 ) -> Result<pm_sources::youtube::ResolvedTrack, String> {
     let vid = valid_video(id).map_err(|e| e.message)?;
     let backend = require_backend(p).map_err(|e| e.message)?;
-    if cancel.is_cancelled() || !is_enabled(p) {
+    if p.closed() || cancel.is_cancelled() || !is_enabled(p) {
         return Err("YouTube playback stopped".into());
     }
     let bases = bases_of(p);
     let res = backend.resolve(vid, &bases, cancel);
-    if cancel.is_cancelled() || !is_enabled(p) {
+    if p.closed() || cancel.is_cancelled() || !is_enabled(p) {
         return Err("YouTube playback stopped".into());
     }
     match res {

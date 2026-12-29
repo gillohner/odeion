@@ -229,9 +229,9 @@ jobs:
           sysroot="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
           {
             echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME"
-            echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=--sysroot=$sysroot"
-            echo "BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android=--sysroot=$sysroot"
-            echo "BINDGEN_EXTRA_CLANG_ARGS_armv7_linux_androideabi=--sysroot=$sysroot"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android=--sysroot=$sysroot --target=aarch64-linux-android26"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_x86_64_linux_android=--sysroot=$sysroot --target=x86_64-linux-android26"
+            echo "BINDGEN_EXTRA_CLANG_ARGS_armv7_linux_androideabi=--sysroot=$sysroot --target=armv7a-linux-androideabi26"
           } >> "$GITHUB_ENV"
           export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           npm ci --no-audit --no-fund
