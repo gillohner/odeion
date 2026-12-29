@@ -780,9 +780,12 @@ pub(crate) async fn track_isrc(s: &NodeState, id: &str) -> Option<String> {
 }
 
 /// An album read with the asking person's own full-tracks sign-in: for a node without a TIDAL app.
-pub(crate) async fn album_facts(s: &NodeState, id: &str) -> Option<crate::one_page::AlbumFacts> {
-    let sess = session_of(s, &crate::accounts::asking()).await?;
-    let a = pm_sources::tidal::catalog::get(
+pub(crate) async fn album_facts(s: &NodeState, id: &str) -> crate::one_page::FactsAnswer {
+    use crate::one_page::FactsAnswer;
+    let Some(sess) = session_of(s, &crate::accounts::asking()).await else {
+        return FactsAnswer::Unavailable;
+    };
+    let a = match pm_sources::tidal::catalog::get(
         &s.http_client(),
         &v1_base(s),
         &sess,
@@ -790,7 +793,19 @@ pub(crate) async fn album_facts(s: &NodeState, id: &str) -> Option<crate::one_pa
         &[],
     )
     .await
-    .ok()?;
+    {
+        Ok(a) => a,
+        Err(e) if e.status == axum::http::StatusCode::NOT_FOUND => return FactsAnswer::Missing,
+        Err(_) => return FactsAnswer::Unavailable,
+    };
+    let Some(title) = a["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+    else {
+        return FactsAnswer::Unavailable;
+    };
     let by = if a["artist"]["id"].is_u64() {
         &a["artist"]
     } else {
@@ -802,8 +817,8 @@ pub(crate) async fn album_facts(s: &NodeState, id: &str) -> Option<crate::one_pa
         Some(_) => Some("AAC"),
         None => None,
     };
-    Some(crate::one_page::AlbumFacts {
-        title: a["title"].as_str()?.to_string(),
+    FactsAnswer::Found(crate::one_page::AlbumFacts {
+        title,
         upc: a["upc"].as_str().map(str::to_string),
         quality: quality.map(str::to_string),
         artist: by["name"].as_str().zip(by["id"].as_u64()).map(|(name, aid)| {

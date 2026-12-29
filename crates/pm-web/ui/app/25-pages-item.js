@@ -106,7 +106,7 @@
           if (localRef && (songOwn.needsMatch || songUnmatched)) unmatched();
           else if (!songRef && linkRef) ht.note = `Tags here go on this ${linkName} link only: no MusicBrainz ${kind} is known for it here.`;
           state.heroTagsOpen = { page: `${kind}:${id}`, set: ht.open };
-          const favKey = pg.uri; const isFav = () => !!(state.favUris && ((favKey && state.favUris.has(favKey)) || (target.track_id != null && state.favUris.has(`track:${target.track_id}`)) || (target.album_id != null && state.favUris.has(`album:${target.album_id}`)) || (target.artist_id != null && state.favUris.has(`artist:${target.artist_id}`)))); const fav = isFav();
+          const favKey = pg.uri; const isFav = () => !!(state.favUris && ((favKey && state.favUris.has(favKey)) || (target.uri && state.favUris.has(target.uri)) || (target.track_id != null && state.favUris.has(`track:${target.track_id}`)) || (target.album_id != null && state.favUris.has(`album:${target.album_id}`)) || (target.artist_id != null && state.favUris.has(`artist:${target.artist_id}`)))); const fav = isFav();
           const sectionName = { albums: 'Albums', artists: 'Artists', tracks: 'Songs', home: 'Home', playlists: 'Collections' }[pg.section] || 'Home';
           const pf = pg.plays_from;
           const where = pf ? (pf.service === 'library' ? 'your library' : (SERVICE_NAMES[pf.service] || pf.service) + (pf.mode === 'preview' ? ' (previews)' : '')) : null;
@@ -464,7 +464,7 @@
           };
           const extra = [...(commentUri ? [{ label: 'Post about this…', icon: 'notes', run: () => postAbout(commentUri, pg.title) }] : [])];
           const im = $('#imore');
-          const imOpts = () => ({ kind, target, title: pg.title, songs, playNone: phoneArtist && !songs.length ? (how, b) => playAll(false, how, b) : null, plays_from: pf, svcDl: kind !== 'artist' ? svcRefOf(pg.uri) || svcRefOf(pg.link) : null, dl: kind === 'album' && /^lib-\d+$/.test(String(pg.id || id)) ? { kind: 'album', id: String(pg.id || id).slice(4), sub: pg.artist && pg.artist.name, songs: (songs || []).length } : null, fallback, artistId: pg.artist && pg.artist.id, artistName: pg.artist && pg.artist.name, albumId: kind === 'album' ? null : pg.album && pg.album.id, openOn: pg.open_on, alsoHere: iconAlso ? alsoHere.map(({ v, k }) => ({ label: instName(v), svc: alsoSvc(v), k })) : [], switchTo: (k) => setView('item', { kind, id: pg.also_on[k].page }), path: pathFor('item', { kind, id }), uri: pg.uri, extra });
+          const imOpts = () => ({ kind, target, title: pg.title, songs, playNone: phoneArtist && !songs.length ? (how, b) => playAll(false, how, b) : null, plays_from: pf, svcDl: kind !== 'artist' ? svcRefOf(pg.uri) || svcRefOf(pg.link) : null, dl: kind === 'album' && /^lib-\d+$/.test(String(pg.id || id)) ? { kind: 'album', id: String(pg.id || id).slice(4), sub: pg.artist && pg.artist.name, songs: (songs || []).length } : null, fallback, artistId: pg.artist && pg.artist.id, artistName: pg.artist && pg.artist.name, albumId: kind === 'album' ? null : pg.album && pg.album.id, openOn: pg.open_on, alsoHere: iconAlso ? alsoHere.map(({ v, k }) => ({ label: instName(v), svc: alsoSvc(v), k })) : [], switchTo: (k) => setView('item', { kind, id: pg.also_on[k].page }), path: pathFor('item', { kind, id: pg.id || id }), uri: pg.uri, extra });
           im._itemMenuOpts = imOpts;
           im.onclick = (e) => itemMenu(e.currentTarget, imOpts());
           // (`name`: the version's own, for "Starting…")
@@ -500,8 +500,9 @@
           // Play from another of the album's sources: its songs, and the page marks it
           $$('[data-avail]', main).forEach((b) => b.onclick = () => { const v = pg.joined[Number(b.dataset.avail)];
             return readAndPlay(pg.title || '', (signal) => api('GET', `/item/${kind}/${encodeURIComponent(pg.id || id)}?from=${encodeURIComponent(v.source)}`, undefined, signal ? { signal } : {}), (np, ask, turn, gen2) => {
+              if (!np || !np.plays_from || np.plays_from.service !== v.source || !np.songs || !np.songs.length) { toast(`Could not load songs from ${instName(v)}`, 'error'); return false; }
               if (live()) { state.viewArg.from = v.source; render(); }
-              return playSongs(np.songs || [], 0, 'replace', np.plays_from, b, fallback, { ask, gen: gen2, ...(turn ? { turn } : {}) });
+              return playSongs(np.songs, 0, 'replace', np.plays_from, b, fallback, { ask, gen: gen2, ...(turn ? { turn } : {}) });
             }); });
           $$('[data-also]', main).forEach((a) => a.onclick = () => setView('item', { kind, id: pg.also_on[Number(a.dataset.also)].page }));
           const smore = $('[data-srcmore]', main); if (smore) smore.onclick = () => { const had = document.activeElement === smore; const wrap = smore.closest('.srcmore-wrap'); const rest = (wrap || smore).nextElementSibling; const dot = wrap && smore.previousElementSibling; rest.hidden = false; if (dot && rest.firstElementChild) { const pair = document.createElement('span'); pair.className = 'srcmore-wrap'; rest.firstElementChild.before(pair); pair.append(dot, pair.nextElementSibling); } if (wrap) wrap.remove(); else smore.remove(); if (!had) return; const first = [...$$('a[href], button', rest), ...$$('#iglobal, #htags button, .actions button', main)].find((el) => shown(el) && !el.disabled); if (first) first.focus({ preventScroll: !keyedLast }); };
@@ -522,9 +523,9 @@
               if (!here()) return;
               let np; try { np = await api('GET', `/item/${kind}/${encodeURIComponent(id)}${from ? `?${from}` : ''}`); } catch { return; }
               if (!here()) return;
-              if (np.about_pending) { if (tries < 12) poll(tries + 1); return; }
-              const sources = (p) => JSON.stringify([(p.also_on || []).map((v) => v.url), (p.open_on || []).map((v) => v.url), (p.joined || []).map((v) => v.page), (p.albums || []).map((v) => v.id), (p.songs || []).length]);
-              if (sources(np) !== sources(pg)) { const redraw = () => { if (!here()) return; if (commentTyping()) { setTimeout(redraw, 3000); return; } render(); }; redraw(); return; }
+              const sources = (p) => JSON.stringify([p.plays_from && p.plays_from.service, p.total_ms, (p.also_on || []).map((v) => v.url), (p.open_on || []).map((v) => v.url), (p.joined || []).map((v) => `${v.source}:${v.page}:${v.label}`), (p.albums || []).map((v) => v.id), (p.songs || []).map((s) => s.id || s.uri || s.track_id || s.title)]);
+              if (sources(np) !== sources(pg)) { state.viewArg.aboutTries = (state.viewArg.aboutTries || 0) + tries; const redraw = () => { if (!here()) return; if (commentTyping()) { setTimeout(redraw, 3000); return; } render(); }; redraw(); return; }
+              if (np.about_pending) { if (tries < 12 && (state.viewArg.aboutTries || 0) + tries < 24) poll(tries + 1); return; }
               if (isListener()) np.about = (np.about || []).filter((f) => f.label !== 'File');
               // With an article now: the top part in place and Details at the foot; else About whole, as drawn
               const sec = $('#iabout', main); const got = { ...np, about: np.about || [] };

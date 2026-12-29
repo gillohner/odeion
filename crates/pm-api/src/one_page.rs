@@ -144,37 +144,68 @@ fn maybe(a: &pm_pubky::pinakes::AlsoOn) -> bool {
     a.extra.get("maybe").and_then(serde_json::Value::as_bool) == Some(true)
 }
 
-/// The links Pinakes is sure are the same thing as `uri`.
-async fn pinakes_links(s: &NodeState, uri: &str) -> Vec<String> {
+const FAIL_COOLDOWN: Duration = Duration::from_secs(60);
+
+fn cooldowns() -> &'static Mutex<HashMap<String, std::time::Instant>> {
+    static C: OnceLock<Mutex<HashMap<String, std::time::Instant>>> = OnceLock::new();
+    C.get_or_init(Default::default)
+}
+
+fn mb_cooling(key: &str) -> bool {
+    let now = std::time::Instant::now();
+    let mut map = cooldowns().lock().unwrap_or_else(|p| p.into_inner());
+    map.retain(|_, until| *until > now);
+    map.contains_key(key)
+}
+
+fn mb_cool(key: &str) {
+    let now = std::time::Instant::now();
+    let mut map = cooldowns().lock().unwrap_or_else(|p| p.into_inner());
+    map.retain(|_, until| *until > now);
+    map.insert(key.to_string(), now + FAIL_COOLDOWN);
+}
+
+/// The links Pinakes is sure are the same thing as `uri`, and whether Pinakes answered cleanly
+/// (so a missing discovery client or transient network/5xx error is never cached as empty).
+async fn pinakes_links(s: &NodeState, uri: &str) -> (Vec<String>, bool) {
     let Some(d) = s.discovery() else {
-        return Vec::new();
+        return (Vec::new(), false);
     };
     let card = d.pinakes().card_with_also_on(uri);
     match tokio::time::timeout(Duration::from_secs(5), card).await {
-        Ok(Ok(Some((_, also)))) => also.iter().filter(|a| !maybe(a)).map(|a| a.uri.clone()).collect(),
-        _ => Vec::new(),
+        Ok(Ok(Some((_, also)))) => (
+            also.iter().filter(|a| !maybe(a)).map(|a| a.uri.clone()).collect(),
+            true,
+        ),
+        Ok(Ok(None)) => (Vec::new(), true),
+        _ => (Vec::new(), false),
     }
 }
 
 /// The services' pages Pinakes groups with an artist's page, for one whose MusicBrainz id isn't
 /// known.
-async fn grouped_with(s: &NodeState, r: &Ref) -> Vec<Ref> {
+async fn grouped_with(s: &NodeState, r: &Ref, refresh: bool) -> Vec<Ref> {
     let key = format!("artist.group.{}.{}", r.service, r.id);
-    let urls = match kept::<Vec<String>>(s, &key, LINKS_FOR, NO_LINKS_FOR) {
+    let urls = match (!refresh)
+        .then(|| kept::<Vec<String>>(s, &key, LINKS_FOR, NO_LINKS_FOR))
+        .flatten()
+    {
         Some(urls) => urls.unwrap_or_default(),
         None => {
-            let mut urls = pinakes_links(s, &r.url).await;
+            let (mut urls, ok) = pinakes_links(s, &r.url).await;
             urls.retain(|u| Ref::of(u, "artist").is_some());
-            keep(s, &key, &(!urls.is_empty()).then(|| urls.clone()));
+            if ok {
+                keep(s, &key, &(!urls.is_empty()).then(|| urls.clone()));
+            }
             urls
         }
     };
     urls.iter().filter_map(|u| Ref::of(u, "artist")).collect()
 }
 
-/// An artist's pages at the services, by MusicBrainz id: from Pinakes' card of that id, and from
-/// MusicBrainz itself when the card names none that is listed here.
-async fn links_of(s: &Arc<NodeState>, mbid: Mbid) -> Vec<Ref> {
+/// An artist's pages at the services, by MusicBrainz id: from Pinakes' card of that id, merged
+/// with MusicBrainz whenever any listed service (`tidal`, `qobuz`) is still missing.
+async fn links_of(s: &Arc<NodeState>, mbid: Mbid, refresh: bool) -> Vec<Ref> {
     let key = format!("artist.links.{mbid}");
     let refs = |urls: &[String]| {
         let mut out = Vec::new();
@@ -183,31 +214,49 @@ async fn links_of(s: &Arc<NodeState>, mbid: Mbid) -> Vec<Ref> {
         }
         out
     };
-    if let Some(urls) = kept::<Vec<String>>(s, &key, LINKS_FOR, NO_LINKS_FOR) {
-        return refs(&urls.unwrap_or_default());
+    if !refresh {
+        if let Some(urls) = kept::<Vec<String>>(s, &key, LINKS_FOR, NO_LINKS_FOR) {
+            return refs(&urls.unwrap_or_default());
+        }
     }
     let uri = format!("https://musicbrainz.org/artist/{mbid}");
-    let mut urls: Vec<String> = Vec::new();
-    urls.extend(pinakes_links(s, &uri).await);
-    if !refs(&urls).iter().any(|r| LISTED.contains(&r.service)) {
+    let (mut urls, pinakes_ok) = pinakes_links(s, &uri).await;
+    let missing_listed = LISTED
+        .iter()
+        .any(|svc| !refs(&urls).iter().any(|r| r.service == *svc));
+    let mut mb_ok = !missing_listed;
+    if missing_listed && !s.contact().trim().is_empty() {
         let base = s.info_bases.read().expect("info bases").musicbrainz.clone();
         let url = format!(
             "{}/ws/2/artist/{mbid}?inc=url-rels&fmt=json",
             base.trim_end_matches('/')
         );
-        let v = crate::about::get_json(s, &url).await.unwrap_or_default();
-        urls.extend(
-            v["relations"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter(|r| r["ended"].as_bool() != Some(true))
-                .filter_map(|r| r["url"]["resource"].as_str().map(str::to_string)),
-        );
+        if refresh || !mb_cooling(&url) {
+            match crate::about::get_json_status(s, &url).await {
+                crate::about::MbResponse::Json(v) => {
+                    urls.extend(
+                        v["relations"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|r| r["ended"].as_bool() != Some(true))
+                            .filter_map(|r| r["url"]["resource"].as_str().map(str::to_string)),
+                    );
+                    mb_ok = true;
+                }
+                crate::about::MbResponse::Missing => mb_ok = true,
+                crate::about::MbResponse::Unavailable => {
+                    mb_cool(&url);
+                    mb_ok = false;
+                }
+            }
+        }
     }
     urls.retain(|u| Ref::of(u, "artist").is_some());
     let found = refs(&urls);
-    keep(s, &key, &(!urls.is_empty()).then_some(urls));
+    if pinakes_ok && mb_ok {
+        keep(s, &key, &(!urls.is_empty()).then_some(urls));
+    }
     found
 }
 
@@ -250,7 +299,7 @@ fn artist_mbid(uri: Option<&str>) -> Option<Mbid> {
     }
 }
 
-async fn find_artist(s: Arc<NodeState>, a: Asked) -> Artist {
+async fn find_artist(s: Arc<NodeState>, a: Asked, refresh: bool) -> Artist {
     let mut out = Artist {
         lib: a.lib,
         mbid: a.mbid,
@@ -261,7 +310,11 @@ async fn find_artist(s: Arc<NodeState>, a: Asked) -> Artist {
         // links naming this very page
         let called = artists_called(&s.library.lock().expect("library poisoned"), &a.name);
         for (n, mbid) in called {
-            if links_of(&s, mbid).await.iter().any(|l| a.refs.contains(l)) {
+            if links_of(&s, mbid, refresh)
+                .await
+                .iter()
+                .any(|l| a.refs.contains(l))
+            {
                 out.lib = Some(n);
                 out.mbid = Some(mbid);
                 break;
@@ -270,7 +323,7 @@ async fn find_artist(s: Arc<NodeState>, a: Asked) -> Artist {
     }
     let Some(mbid) = out.mbid else {
         for r in a.refs {
-            for other in grouped_with(&s, &r).await {
+            for other in grouped_with(&s, &r, refresh).await {
                 add(&mut out.refs, other);
             }
         }
@@ -287,7 +340,7 @@ async fn find_artist(s: Arc<NodeState>, a: Asked) -> Artist {
         });
     }
     // The links of the id first: they are the same whichever page was opened
-    let mut refs = links_of(&s, mbid).await;
+    let mut refs = links_of(&s, mbid, refresh).await;
     for r in a.refs {
         add(&mut refs, r);
     }
@@ -352,19 +405,29 @@ impl Release {
     }
 }
 
-/// Whether two services' releases of one title are the same: typed the same, and out the same year.
+fn release_year(x: &ItemAlbum) -> Option<i32> {
+    x.year
+        .or_else(|| x.release.released.as_deref()?.get(..4)?.parse().ok())
+}
+
+fn compatible_year(a: &ItemAlbum, b: &ItemAlbum) -> bool {
+    !matches!((release_year(a), release_year(b)), (Some(x), Some(y)) if x != y)
+}
+
+/// Whether two services' releases of one title are the same: typed the same (compilation and
+/// secondary types too), and out the same year.
 fn alike(a: &ItemAlbum, b: &ItemAlbum) -> bool {
-    let year = |x: &ItemAlbum| {
-        x.year
-            .or_else(|| x.release.released.as_deref()?.get(..4)?.parse().ok())
-    };
-    a.release.release_type == b.release.release_type && year(a).is_some() && year(a) == year(b)
+    a.release.release_type == b.release.release_type
+        && a.release.compilation == b.release.compilation
+        && a.release.secondary_types == b.release.secondary_types
+        && release_year(a).is_some()
+        && release_year(a) == release_year(b)
 }
 
 /// The library's releases, then those the services have beyond them, each once. The same release:
 /// the same barcode or release group. In this list alone, where the artist is known by id, also the
 /// same whole title (its edition words included), when it is the only one of that title on both
-/// sides: that hides a tile, it joins no page.
+/// sides and nothing (barcode, release group, year) conflicts: that hides a tile, it joins no page.
 fn releases(
     mine: Vec<Release>,
     services: Vec<Vec<ItemAlbum>>,
@@ -379,30 +442,38 @@ fn releases(
             let group = code.as_ref().and_then(|c| groups.get(c)).copied();
             let same_title = |x: &ItemAlbum| plain_name(&x.title) == title;
             let known = out[..here].iter().position(|r| {
-                if code.is_some() && r.album.upc.as_deref().and_then(barcode) == code {
-                    return true;
+                let r_code = r.album.upc.as_deref().and_then(barcode);
+                if let (Some(c1), Some(c2)) = (code.as_deref(), r_code.as_deref()) {
+                    return c1 == c2;
                 }
-                if r.title() != title {
+                if title.is_empty() || r.title() != title {
                     return false;
                 }
-                if group.is_some() && r.group == group {
-                    return true;
+                if let (Some(g1), Some(g2)) = (group, r.group) {
+                    return g1 == g2;
                 }
-                // The only one of its title that fits, among theirs and among those listed already
-                let fits = |x: &ItemAlbum| match r.mine {
+                if !compatible_year(&r.album, a) {
+                    return false;
+                }
+                // The only one of its title that fits, among theirs (without hiding eponymous albums
+                // from another year as unambiguous) and among those listed already
+                let fits_pool = |x: &ItemAlbum| match r.mine {
                     true => !r.long || x.release.release_type.as_deref() == Some("album"),
                     false => alike(&r.album, x),
                 };
                 let listed =
                     |x: &Release| x.mine == r.mine && x.title() == title && (x.mine || alike(&x.album, a));
-                fits(a)
-                    && list.iter().filter(|x| same_title(x) && fits(x)).count() == 1
+                fits_pool(a)
+                    && list.iter().filter(|x| same_title(x) && fits_pool(x)).count() == 1
                     && out[..here].iter().filter(|x| listed(x)).count() == 1
             });
             if let Some(k) = known {
                 let had = &mut out[k].album;
                 had.upc = had.upc.take().or_else(|| a.upc.clone());
                 had.year = had.year.or(a.year);
+                if out[k].group.is_none() {
+                    out[k].group = group;
+                }
                 continue;
             }
             out.push(Release {
@@ -425,11 +496,17 @@ fn releases(
 }
 
 /// The MusicBrainz release group a barcode names, when it names one only.
-async fn group_of(s: &NodeState, upc: &str) -> Option<Mbid> {
+async fn group_of(s: &NodeState, upc: &str, refresh: bool) -> Option<Mbid> {
     let code = barcode(upc)?;
     let key = format!("mb.group.{code}");
-    if let Some(v) = kept::<String>(s, &key, FACTS_FOR, LINKS_FOR) {
-        return Mbid::parse(&v?).ok();
+    if !refresh {
+        if let Some(v) = kept::<String>(s, &key, FACTS_FOR, LINKS_FOR) {
+            return Mbid::parse(&v?).ok();
+        }
+    }
+    let cool_key = format!("group:{code}");
+    if s.contact().trim().is_empty() || (!refresh && mb_cooling(&cool_key)) {
+        return None;
     }
     let base = s.info_bases.read().expect("info bases").musicbrainz.clone();
     // As printed on the sleeve: 12 digits, or 13 with a zero before them
@@ -439,8 +516,18 @@ async fn group_of(s: &NodeState, upc: &str) -> Option<Mbid> {
         base.trim_end_matches('/'),
         crate::about::urlencode(&query)
     );
-    // (no answer is not "none": it is asked again next time)
-    let v = crate::about::get_json(s, &url).await?;
+    // Transient upstream failure is cooled down in memory only; confirmed absence / empty hit is kept
+    let v = match crate::about::get_json_status(s, &url).await {
+        crate::about::MbResponse::Json(v) => v,
+        crate::about::MbResponse::Missing => {
+            keep(s, &key, &None::<String>);
+            return None;
+        }
+        crate::about::MbResponse::Unavailable => {
+            mb_cool(&cool_key);
+            return None;
+        }
+    };
     let groups: HashSet<&str> = v["releases"]
         .as_array()?
         .iter()
@@ -455,10 +542,14 @@ async fn group_of(s: &NodeState, upc: &str) -> Option<Mbid> {
 }
 
 /// The release groups kept for these barcodes, and the barcodes not asked yet.
-fn groups_kept(s: &NodeState, codes: Vec<String>) -> (HashMap<String, Mbid>, Vec<String>) {
+fn groups_kept(s: &NodeState, codes: Vec<String>, refresh: bool) -> (HashMap<String, Mbid>, Vec<String>) {
     let mut known = HashMap::new();
     let mut left = Vec::new();
     for c in codes {
+        if refresh {
+            left.push(c);
+            continue;
+        }
         match kept::<String>(s, &format!("mb.group.{c}"), FACTS_FOR, LINKS_FOR) {
             Some(Some(m)) => {
                 if let Ok(m) = Mbid::parse(&m) {
@@ -466,7 +557,11 @@ fn groups_kept(s: &NodeState, codes: Vec<String>) -> (HashMap<String, Mbid>, Vec
                 }
             }
             Some(None) => {}
-            None => left.push(c),
+            None => {
+                if !mb_cooling(&format!("group:{c}")) {
+                    left.push(c);
+                }
+            }
         }
     }
     (known, left)
@@ -492,8 +587,18 @@ fn library_releases(lib: &Library, albums: &[ItemAlbum]) -> Vec<Release> {
         .collect()
 }
 
+fn song_key(t: &ItemTrack) -> (String, Vec<String>) {
+    let base = plain_title(&t.title);
+    let base = if base.is_empty() {
+        t.title.trim().to_lowercase()
+    } else {
+        base
+    };
+    (base, pm_library::album_fit::qualifiers(&t.title))
+}
+
 /// The top songs, from the sources in the play order, a song once (a service's "2011 Remaster" of
-/// one already listed is left out, not joined).
+/// one already listed is left out, while distinct live/remix/acoustic versions stay).
 fn top_songs(sources: Vec<Vec<ItemTrack>>) -> Vec<ItemTrack> {
     let mut seen = HashSet::new();
     let mut out: Vec<ItemTrack> = Vec::new();
@@ -503,7 +608,7 @@ fn top_songs(sources: Vec<Vec<ItemTrack>>) -> Vec<ItemTrack> {
             if out.len() >= TOP_SONGS {
                 return out;
             }
-            let title = plain_title(&t.title);
+            let title = song_key(&t);
             if k > 0 && had.contains(&title) {
                 continue;
             }
@@ -515,6 +620,15 @@ fn top_songs(sources: Vec<Vec<ItemTrack>>) -> Vec<ItemTrack> {
 }
 
 // ---- albums --------------------------------------------------------------------------------------
+
+/// Outcome of reading album metadata from a streaming service.
+pub(crate) enum FactsAnswer {
+    Found(AlbumFacts),
+    /// Confirmed absent (HTTP 404).
+    Missing,
+    /// Disabled source, unsigned-in caller, or transient failure: never cached globally.
+    Unavailable,
+}
 
 /// What a service says of an album, kept: it doesn't change.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -530,18 +644,32 @@ pub(crate) struct AlbumFacts {
     pub artist: Option<(String, String)>,
 }
 
-async fn facts_of(s: &NodeState, r: &Ref) -> Option<AlbumFacts> {
-    let key = format!("album.facts.{}.{}", r.service, r.id);
-    if let Some(v) = kept(s, &key, FACTS_FOR, NO_ANSWER_FOR) {
-        return v;
+async fn facts_of(s: &NodeState, r: &Ref, refresh: bool) -> Option<AlbumFacts> {
+    if !s.source_enabled(r.service) {
+        return None;
     }
-    let found = match r.service {
+    let key = format!("album.facts.{}.{}", r.service, r.id);
+    if !refresh {
+        if let Some(v) = kept(s, &key, FACTS_FOR, NO_ANSWER_FOR) {
+            return v;
+        }
+    }
+    let ans = match r.service {
         "tidal" => crate::tidal::album_facts(s, &r.id).await,
         "qobuz" => crate::qobuz::facts_of_album(s, &r.id).await,
         _ => return None,
     };
-    keep(s, &key, &found);
-    found
+    match ans {
+        FactsAnswer::Found(f) => {
+            keep(s, &key, &Some(f.clone()));
+            Some(f)
+        }
+        FactsAnswer::Missing => {
+            keep(s, &key, &None::<AlbumFacts>);
+            None
+        }
+        FactsAnswer::Unavailable => None,
+    }
 }
 
 /// An album as it is compared with another one.
@@ -552,31 +680,34 @@ struct Known {
     group: Option<Mbid>,
 }
 
-/// The same release: the same barcode, or the same release group under the same whole title (a
-/// deluxe edition is in its album's group too). The release group of a barcode is asked only when
-/// that decides it.
-async fn same_album(s: &NodeState, a: &Known, b: &Known) -> bool {
+/// The same release: the same barcode (two different barcodes never match), or the same release
+/// group under the same whole title (a deluxe edition is in its album's group too). The release
+/// group of a barcode is asked only when that decides it.
+async fn same_album(s: &NodeState, a: &Known, b: &Known, refresh: bool) -> bool {
     let code = |k: &Known| k.upc.as_deref().and_then(barcode);
-    if code(a).is_some() && code(a) == code(b) {
-        return true;
+    let (ca, cb) = (code(a), code(b));
+    if let (Some(ca), Some(cb)) = (ca, cb) {
+        return ca == cb;
     }
     let (ta, tb) = (plain_name(&a.title), plain_name(&b.title));
-    // (a MusicBrainz id whose title didn't come: the release group both name is enough)
+    // (a MusicBrainz id whose title didn't come: the release group both name is enough,
+    // unlike two different punctuation-only titles whose plain_name stripped everything)
     if ta.is_empty() || tb.is_empty() {
-        return a.group.is_some() && a.group == b.group;
+        let missing_raw = a.title.trim().is_empty() || b.title.trim().is_empty();
+        return missing_raw && a.group.is_some() && a.group == b.group;
     }
     if ta != tb {
         return false;
     }
     let ga = match (a.group, &a.upc) {
         (Some(g), _) => Some(g),
-        (None, Some(u)) => group_of(s, u).await,
+        (None, Some(u)) => group_of(s, u, refresh).await,
         _ => None,
     };
     let Some(ga) = ga else { return false };
     let gb = match (b.group, &b.upc) {
         (Some(g), _) => Some(g),
-        (None, Some(u)) => group_of(s, u).await,
+        (None, Some(u)) => group_of(s, u, refresh).await,
         _ => None,
     };
     gb == Some(ga)
@@ -608,7 +739,7 @@ fn artist_of(lib: &Library, album: i64) -> Option<i64> {
     first.track.artists.first()?.id
 }
 
-async fn find_album(s: Arc<NodeState>, a: AskedAlbum) -> Album {
+async fn find_album(s: Arc<NodeState>, a: AskedAlbum, refresh: bool) -> Album {
     let mut out = Album {
         lib: a.lib,
         ..Album::default()
@@ -616,7 +747,7 @@ async fn find_album(s: Arc<NodeState>, a: AskedAlbum) -> Album {
     let mut known = a.known.clone();
     let mut artist = Asked::default();
     if let Some(own) = &a.own {
-        if let Some(f) = facts_of(&s, own).await {
+        if let Some(f) = facts_of(&s, own, refresh).await {
             known.upc = known.upc.or(f.upc);
             if !f.title.is_empty() {
                 known.title = f.title;
@@ -670,7 +801,7 @@ async fn find_album(s: Arc<NodeState>, a: AskedAlbum) -> Album {
                 .collect()
         };
         for (n, k) in candidates {
-            if same_album(&s, &known, &k).await {
+            if same_album(&s, &known, &k, refresh).await {
                 out.lib = Some(n);
                 if known.title.is_empty() {
                     known.title = k.title;
@@ -692,9 +823,9 @@ async fn find_album(s: Arc<NodeState>, a: AskedAlbum) -> Album {
         artist.mbid = lib.artist_match(n).ok().flatten().map(|m| m.mbid);
     }
     if artist.mbid.is_some() || !artist.refs.is_empty() {
-        let found = find_artist(s.clone(), artist).await;
+        let found = find_artist(s.clone(), artist, refresh).await;
         let refs = playing(&s, &found.refs);
-        let lists = read(&s, &refs, false, crate::discover::CONTENTS_BUDGET * 4).await;
+        let lists = read(&s, &refs, refresh, crate::discover::CONTENTS_BUDGET * 4).await;
         for ext in lists.into_iter().flatten() {
             for x in ext.contents.albums {
                 if plain_name(&x.title) == plain_name(&known.title) {
@@ -707,13 +838,15 @@ async fn find_album(s: Arc<NodeState>, a: AskedAlbum) -> Album {
         if out.refs.iter().any(|(had, _)| had.service == r.service) {
             continue;
         }
-        let Some(f) = facts_of(&s, &r).await else { continue };
+        let Some(f) = facts_of(&s, &r, refresh).await else {
+            continue;
+        };
         let theirs = Known {
             title: f.title,
             upc: f.upc,
             group: None,
         };
-        if same_album(&s, &known, &theirs).await {
+        if same_album(&s, &known, &theirs, refresh).await {
             out.refs.push((r, f.quality));
         }
     }
@@ -736,7 +869,7 @@ pub(crate) async fn join(
     let opened = pg.id.clone();
     let joined = match pg.kind.as_str() {
         "artist" => join_artist(s, pg, lang, refresh).await?,
-        "album" => join_album(s, pg, lang, from).await?,
+        "album" => join_album(s, pg, lang, refresh, from).await?,
         _ => false,
     };
     if pg.id != opened {
@@ -790,7 +923,7 @@ async fn join_artist(
     };
     let key = format!("artist|{}|{}", crate::accounts::asking().tag(), pg.id);
     let wait = first_wait(pg);
-    let Some(a) = soon(s, key, wait, find_artist(s.clone(), asked)).await else {
+    let Some(a) = soon(s, key, wait, find_artist(s.clone(), asked, refresh)).await else {
         pg.about_pending = true;
         return Ok(false);
     };
@@ -810,7 +943,7 @@ async fn join_artist(
     if first != pg.id {
         let target = opened_mb.then(|| pg.target.clone());
         // (that page gone meanwhile: this one stays as it was opened)
-        let Ok(page) = crate::item::raw_page(s, "artist", &first, lang, false).await else {
+        let Ok(page) = crate::item::raw_page(s, "artist", &first, lang, refresh).await else {
             return Ok(false);
         };
         let old = std::mem::replace(pg, page);
@@ -840,6 +973,8 @@ async fn join_artist(
         songs.push(std::mem::take(&mut pg.songs));
         mine = library_releases(&s.library.lock().expect("library poisoned"), &pg.albums);
     }
+    let mut before_lib = 0usize;
+    let mut pre_plays = None;
     let mut plays = pg.plays_from.take();
     for (r, ext) in play.iter().zip(&lists) {
         let Some(ext) = ext else { continue };
@@ -854,9 +989,12 @@ async fn join_artist(
             .cloned()
             .collect();
         if !top.is_empty() {
-            if a.lib.is_some() && songs.len() == 1 && !library_first(s, r.service) {
-                songs.insert(0, top);
-                plays = c.plays_from.clone().or(plays);
+            if a.lib.is_some() && !library_first(s, r.service) {
+                songs.insert(before_lib, top);
+                before_lib += 1;
+                if pre_plays.is_none() {
+                    pre_plays = c.plays_from.clone();
+                }
             } else {
                 songs.push(top);
             }
@@ -868,6 +1006,7 @@ async fn join_artist(
             }
         }
     }
+    plays = pre_plays.or(plays);
     // Which of the services' releases are his under another barcode: asked beside the page
     let titles: HashSet<String> = mine
         .iter()
@@ -880,14 +1019,14 @@ async fn join_artist(
         .filter(|x| titles.contains(&plain_name(&x.title)))
         .filter_map(|x| barcode(x.upc.as_deref()?))
         .collect();
-    let (groups, left) = groups_kept(s, codes.into_iter().collect());
+    let (groups, left) = groups_kept(s, codes.into_iter().collect(), refresh);
     let asking = !left.is_empty();
     if asking {
         let st = s.clone();
         let ask = async move {
             for code in left.into_iter().take(GROUPS_ASKED) {
-                if group_of(&st, &format!("{code:0>12}")).await.is_none()
-                    && kept::<String>(&st, &format!("mb.group.{code}"), FACTS_FOR, LINKS_FOR).is_none()
+                if group_of(&st, &format!("{code:0>12}"), refresh).await.is_none()
+                    && mb_cooling(&format!("group:{code}"))
                 {
                     // MusicBrainz doesn't answer: the rest another time
                     break;
@@ -951,8 +1090,16 @@ async fn join_album(
     s: &Arc<NodeState>,
     pg: &mut ItemPage,
     lang: &str,
+    refresh: bool,
     from: Option<&str>,
 ) -> Result<bool, crate::ApiError> {
+    if let Some(req) = from {
+        if !matches!(req, "library" | "tidal" | "qobuz") {
+            return Err(crate::ApiError::bad_request(format!(
+                "cannot read album from {req}"
+            )));
+        }
+    }
     let own = own_ref(pg);
     let lib = library_id(pg);
     let group = pg
@@ -963,7 +1110,14 @@ async fn join_album(
             _ => None,
         });
     if own.is_none() && lib.is_none() && group.is_none() {
-        return Ok(false);
+        return match from {
+            Some("library") => Err(crate::ApiError::not_found("this album is not in your library")),
+            Some(req) => Err(crate::ApiError::not_found(format!(
+                "this album is not on {}",
+                crate::discover::service_title(req)
+            ))),
+            None => Ok(false),
+        };
     }
     let asked = AskedAlbum {
         lib,
@@ -992,7 +1146,21 @@ async fn join_album(
         }),
     };
     let key = format!("album|{}|{}", crate::accounts::asking().tag(), pg.id);
-    let Some(a) = soon(s, key, first_wait(pg), find_album(s.clone(), asked)).await else {
+    let wait = if from.is_some() { WAIT } else { first_wait(pg) };
+    let Some(a) = soon(s, key, wait, find_album(s.clone(), asked, refresh)).await else {
+        if let Some(req) = from {
+            return Err(crate::ApiError::new(
+                axum::http::StatusCode::GATEWAY_TIMEOUT,
+                format!(
+                    "still looking up album on {}",
+                    if req == "library" {
+                        "your library".to_string()
+                    } else {
+                        crate::discover::service_title(req)
+                    }
+                ),
+            ));
+        }
         pg.about_pending = true;
         return Ok(false);
     };
@@ -1002,20 +1170,19 @@ async fn join_album(
         pg.artist = a.artist.clone();
     }
     let play = playing(s, &a.refs.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>());
-    if a.lib.is_none() && a.refs.len() < 2 {
+    if from.is_none() && ((a.lib.is_none() && a.refs.len() < 2) || a.refs.is_empty()) {
         return Ok(false);
     }
-    if a.refs.is_empty() {
-        return Ok(false);
-    }
+    let opened_mb = pg.id.starts_with("mb-");
     let first = a
         .lib
         .map(|n| format!("lib-{n}"))
         .or_else(|| play.first().map(Ref::page))
         .unwrap_or_else(|| pg.id.clone());
     if first != pg.id {
+        let target = opened_mb.then(|| pg.target.clone());
         // (that page gone meanwhile: this one stays as it was opened)
-        let Ok(page) = crate::item::raw_page(s, "album", &first, lang, false).await else {
+        let Ok(page) = crate::item::raw_page(s, "album", &first, lang, refresh).await else {
             return Ok(false);
         };
         let old = std::mem::replace(pg, page);
@@ -1023,34 +1190,60 @@ async fn join_album(
         pg.versions.extend(old.versions);
         if a.lib.is_none() {
             pg.artist = old.artist.or(pg.artist.take());
+            if let Some(t) = target {
+                pg.target = t;
+            }
         }
     }
-    // The songs: the source that was asked for, else the first in the play order
-    let source = from
-        .filter(|f| *f == "library" || play.iter().any(|r| r.service == *f))
-        .map(str::to_string)
-        .or_else(|| {
-            let r = play.first()?;
-            (a.lib.is_none() || !library_first(s, r.service)).then(|| r.service.to_string())
-        });
-    if let Some(r) = source
-        .as_deref()
-        .and_then(|svc| play.iter().find(|r| r.service == svc))
-        .filter(|r| r.page() != pg.id)
-    {
-        let ext = read(
-            s,
-            std::slice::from_ref(r),
-            false,
-            crate::discover::CONTENTS_BUDGET,
-        )
-        .await;
-        if let Some(ext) = ext.into_iter().next().flatten() {
-            if !ext.contents.tracks.is_empty() {
-                pg.songs = ext.contents.tracks;
-                pg.total_ms = ext.contents.total_ms;
-                pg.plays_from = ext.contents.plays_from;
+    if let (None, None) = (a.lib, &pg.song_uri) {
+        if let Some(g) = group {
+            pg.song_uri = Some(format!("https://musicbrainz.org/release-group/{g}"));
+        }
+    }
+    // The songs: the explicit source when asked (never falling back silently), else the first in
+    // the play order
+    if let Some(req) = from {
+        if req == "library" {
+            if a.lib.is_none() {
+                return Err(crate::ApiError::not_found("this album is not in your library"));
             }
+        } else if let Some(r) = play.iter().find(|r| r.service == req) {
+            let loaded_same = pg.id == r.page()
+                && pg.plays_from.as_ref().is_some_and(|p| p.service == req)
+                && !pg.songs.is_empty()
+                && !refresh;
+            if !loaded_same {
+                let (tracks, pf) =
+                    crate::discover::load_album_from(s, r.service, &r.id, &r.url, Duration::from_secs(10))
+                        .await?;
+                pg.total_ms = tracks.iter().filter_map(|t| t.duration_ms).sum();
+                pg.songs = tracks;
+                pg.plays_from = Some(pf);
+            }
+        } else if a.refs.iter().any(|(x, _)| x.service == req)
+            || own.as_ref().is_some_and(|x| x.service == req)
+        {
+            return Err(crate::ApiError::new(
+                axum::http::StatusCode::PRECONDITION_FAILED,
+                format!("{} is off or not signed in", crate::discover::service_title(req)),
+            ));
+        } else {
+            return Err(crate::ApiError::not_found(format!(
+                "this album is not on {}",
+                crate::discover::service_title(req)
+            )));
+        }
+    } else if let Some(r) = play
+        .first()
+        .filter(|r| (a.lib.is_none() || !library_first(s, r.service)) && r.page() != pg.id)
+    {
+        if let Ok((tracks, pf)) =
+            crate::discover::load_album_from(s, r.service, &r.id, &r.url, crate::discover::CONTENTS_BUDGET)
+                .await
+        {
+            pg.total_ms = tracks.iter().filter_map(|t| t.duration_ms).sum();
+            pg.songs = tracks;
+            pg.plays_from = Some(pf);
         }
     }
     let format = pg
@@ -1211,5 +1404,95 @@ mod tests {
             ["Bohemian Rhapsody", "Bohemian Rhapsody (Live)", "Under Pressure"]
         );
         assert_eq!(out[2].uri.as_deref(), Some("tidal:track:2"));
+    }
+
+    #[test]
+    fn top_songs_keep_live_and_remix_from_later_sources() {
+        let t = |title: &str, uri: Option<&str>| ItemTrack {
+            title: title.into(),
+            uri: uri.map(str::to_string),
+            ..Default::default()
+        };
+        let out = top_songs(vec![
+            vec![t("Bohemian Rhapsody", Some("lib:1"))],
+            vec![
+                t("Bohemian Rhapsody - Remastered 2011", Some("tidal:track:1")),
+                t("Bohemian Rhapsody (Live)", Some("tidal:track:2")),
+                t("Bohemian Rhapsody - Remix", Some("tidal:track:3")),
+            ],
+        ]);
+        let got: Vec<&str> = out.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(
+            got,
+            [
+                "Bohemian Rhapsody",
+                "Bohemian Rhapsody (Live)",
+                "Bohemian Rhapsody - Remix"
+            ]
+        );
+    }
+
+    #[test]
+    fn releases_keep_conflicting_barcodes_groups_years_compilations_and_empty_names_apart() {
+        let g1 = Mbid::parse("0383dadf-2a4e-4d10-a46a-e9e041da8eb3").unwrap();
+        let g2 = Mbid::parse("b1a9c0e9-d987-4042-ae91-78d6a3267d69").unwrap();
+        let typed = |id: &str, title: &str, compilation: bool, sec: &[&str]| ItemAlbum {
+            release: ReleaseKind {
+                release_type: Some("album".into()),
+                compilation,
+                secondary_types: sec.iter().map(|s| (*s).to_string()).collect(),
+                ..Default::default()
+            },
+            ..rel(id, title, Some("album"), 2000, None)
+        };
+        let out = releases(
+            vec![
+                mine("lib-1", "Blue Album", 1994, true, Some(g1)),
+                Release {
+                    album: rel("lib-2", "Same Title", None, 1995, Some("0602527717005")),
+                    mine: true,
+                    long: true,
+                    group: Some(g1),
+                },
+            ],
+            vec![
+                vec![
+                    rel("tidal-yr", "Blue Album", Some("album"), 2001, None),
+                    rel(
+                        "tidal-upc",
+                        "Same Title",
+                        Some("album"),
+                        1995,
+                        Some("0602527717006"),
+                    ),
+                    rel("tidal-punct", "!!!", Some("album"), 2005, None),
+                    typed("tidal-comp", "Hits", true, &[]),
+                    typed("tidal-live", "Wembley", false, &["Live"]),
+                ],
+                vec![
+                    rel("u-grp", "Blue Album", Some("album"), 1994, Some("0720642462999")),
+                    rel("u-punct", "???", Some("album"), 2005, None),
+                    typed("u-comp", "Hits", false, &[]),
+                    typed("u-live", "Wembley", false, &[]),
+                ],
+            ],
+            &HashMap::from([("720642462999".to_string(), g2)]),
+        );
+        let got = ids(&out);
+        for kept_id in [
+            "lib-1",
+            "lib-2",
+            "tidal-yr",
+            "tidal-upc",
+            "tidal-punct",
+            "u-grp",
+            "u-punct",
+            "tidal-comp",
+            "u-comp",
+            "tidal-live",
+            "u-live",
+        ] {
+            assert!(got.contains(&kept_id), "{kept_id} was wrongly merged: {got:?}");
+        }
     }
 }

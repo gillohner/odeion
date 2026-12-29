@@ -476,3 +476,395 @@ async fn without_an_answer_the_pages_stay_as_they_were() {
     assert_eq!(pg["id"], "tidal-8992", "{pg}");
     assert_eq!(pg["albums"].as_array().unwrap().len(), 5, "{pg}");
 }
+
+#[tokio::test]
+async fn from_query_returns_error_on_failure_and_ignores_pinakes_library_link() {
+    let _api_guard = crate::qobuz::API_TEST_LOCK.lock().await;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (base, _) = services().await;
+    // Wrap Qobuz + Pinakes with toggleable failure and Pinakes library-link metadata on q55.
+    let fail_qobuz = Arc::new(AtomicBool::new(false));
+    let f = fail_qobuz.clone();
+    let client = reqwest::Client::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_base = format!("http://{}", listener.local_addr().unwrap());
+    let up = base.clone();
+    let mock = Router::new().fallback(move |req: axum::extract::Request| {
+        let up = up.clone();
+        let f = f.clone();
+        let client = client.clone();
+        async move {
+            let path = req.uri().path().to_string();
+            let query = req.uri().query().unwrap_or_default().to_string();
+            if path == "/album/get" && f.load(Ordering::SeqCst) {
+                return (StatusCode::SERVICE_UNAVAILABLE, "qobuz down").into_response();
+            }
+            if path == "/v1/resources/by-uri" && query.contains("q55") {
+                return Json(json!({
+                    "id": "q55-card",
+                    "uri": "https://open.qobuz.com/album/q55",
+                    "status": "ok",
+                    "type": "MusicAlbum",
+                    "name": "A Night at the Opera",
+                    "site": "Qobuz",
+                    "details": {"facts": {"upc": "0602527717005"}},
+                    "also_on": []
+                }))
+                .into_response();
+            }
+            let target = if query.is_empty() {
+                format!("{up}{path}")
+            } else {
+                format!("{up}{path}?{query}")
+            };
+            let r = client.get(target).send().await.unwrap();
+            let st = r.status();
+            let body = r.bytes().await.unwrap();
+            (st, body).into_response()
+        }
+    });
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _, _) = node_with(dir.path(), &proxy_base, false).await;
+    let opera = {
+        let lib = s.library.lock().unwrap();
+        let mut t = untagged_track(dir.path().join("0.flac"), "Death on Two Legs", "Queen");
+        t.track_no = Some(1);
+        t.artists[0].mbid = pm_model::Mbid::parse(QUEEN).ok();
+        t.album = Some(pm_model::Album {
+            id: None,
+            title: "A Night at the Opera".into(),
+            album_artist: Some("Queen".into()),
+            release_mbid: None,
+            release_group_mbid: Some(pm_model::Mbid::parse(OPERA).unwrap()),
+            year: Some(1975),
+            upc: Some(pm_model::Upc::parse("0602527717005").unwrap()),
+            total_discs: None,
+        });
+        let tid = lib.upsert_track(&t).unwrap();
+        lib.get_track(tid).unwrap().unwrap().album.unwrap().id.unwrap()
+    };
+    let app = router(s);
+    // Populate joined state once, then verify ?from=qobuz bypasses Pinakes' library album resolution
+    let _ = whole(&app, &format!("/v1/item/album/lib-{opera}")).await;
+    let (st, pg) = call(
+        &app,
+        "GET",
+        &format!("/v1/item/album/lib-{opera}?from=qobuz"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg}");
+    assert_eq!(pg["plays_from"]["service"], "qobuz", "{pg}");
+    assert_eq!(pg["songs"][0]["uri"], "qobuz:track:701", "{pg}");
+
+    // Bad source name fails cleanly with 400
+    let (st, _) = call(
+        &app,
+        "GET",
+        &format!("/v1/item/album/lib-{opera}?from=spotify"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // Upstream failure on ?from=qobuz returns an error instead of falling back silently to library
+    fail_qobuz.store(true, Ordering::SeqCst);
+    let (st, body) = call(
+        &app,
+        "GET",
+        &format!("/v1/item/album/lib-{opera}?from=qobuz"),
+        None,
+    )
+    .await;
+    assert!(
+        st.is_server_error(),
+        "expected 5xx on failed ?from=qobuz, got {st}: {body}"
+    );
+}
+
+async fn as_token(app: &Router, token: &str, path: &str) -> (StatusCode, Value) {
+    let req = Request::builder()
+        .method("GET")
+        .uri(path)
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let r = app.clone().oneshot(req).await.unwrap();
+    let st = r.status();
+    let b = r.into_body().collect().await.unwrap().to_bytes();
+    (st, serde_json::from_slice(&b).unwrap_or(Value::Null))
+}
+
+async fn whole_as(app: &Router, token: &str, path: &str) -> Value {
+    for _ in 0..200 {
+        let (st, pg) = as_token(app, token, path).await;
+        assert_eq!(st, StatusCode::OK, "{path}: {pg}");
+        if pg["pending"] != true && pg["about_pending"] != true && pg["reading"] != true {
+            return pg;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("{path} never settled");
+}
+
+#[tokio::test]
+async fn transient_mb_error_and_unsigned_listener_never_poison_caches() {
+    let _api_guard = crate::qobuz::API_TEST_LOCK.lock().await;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (base, _) = services().await;
+    let fail_mb = Arc::new(AtomicBool::new(true));
+    let fm = fail_mb.clone();
+    let client = reqwest::Client::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_base = format!("http://{}", listener.local_addr().unwrap());
+    let up = base.clone();
+    let mock = Router::new().fallback(move |req: axum::extract::Request| {
+        let up = up.clone();
+        let fm = fm.clone();
+        let client = client.clone();
+        async move {
+            let path = req.uri().path().to_string();
+            let query = req.uri().query().unwrap_or_default().to_string();
+            // Pinakes returns ONLY TIDAL (partial listed services), so MusicBrainz must still run
+            if path == "/v1/resources/by-uri" && query.contains(QUEEN) {
+                return Json(json!({
+                    "id": "a1",
+                    "uri": format!("https://musicbrainz.org/artist/{QUEEN}"),
+                    "status": "ok",
+                    "type": "MusicGroup",
+                    "name": "Queen",
+                    "site": "MusicBrainz",
+                    "details": {"facts": {"mbid": QUEEN}},
+                    "also_on": [{"uri": "https://tidal.com/artist/8992", "site": "TIDAL", "derived": true}]
+                }))
+                .into_response();
+            }
+            if path == format!("/ws/2/artist/{QUEEN}") {
+                if fm.load(Ordering::SeqCst) {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                return Json(json!({
+                    "id": QUEEN,
+                    "relations": [{"ended": false, "url": {"resource": QOBUZ_QUEEN}}]
+                }))
+                .into_response();
+            }
+            let target = if query.is_empty() {
+                format!("{up}{path}")
+            } else {
+                format!("{up}{path}?{query}")
+            };
+            let r = client.get(target).send().await.unwrap();
+            let st = r.status();
+            let body = r.bytes().await.unwrap();
+            (st, body).into_response()
+        }
+    });
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state_with(
+        dir.path(),
+        Some("owner-tok"),
+        pm_pubky::config::PmPubkyConfig {
+            pinakes_base: proxy_base.clone(),
+            nexus_base: format!("{proxy_base}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        },
+    )
+    .await;
+    s.set_contact("test@example.org").unwrap();
+    crate::qobuz::set_api_base(&proxy_base);
+    {
+        let mut bases = s.info_bases.write().unwrap();
+        let b = &mut *bases;
+        b.musicbrainz = proxy_base.clone();
+        for other in [
+            &mut b.wikidata,
+            &mut b.wikipedia,
+            &mut b.commons,
+            &mut b.fanart,
+            &mut b.audiodb,
+        ] {
+            *other = "http://127.0.0.1:9".into();
+        }
+    }
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.api_base = proxy_base.clone();
+        ep.auth_base = proxy_base.clone();
+        ep.creds = tidal::TidalCredentials {
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            scopes: String::new(),
+        };
+    }
+    let artist;
+    {
+        let lib = s.library.lock().unwrap();
+        let session = json!({"access_token": "owner-token", "refresh_token": "r", "user_id": "1", "scope": "playback",
+            "expires_at": pm_library::db::now_unix() + 3600});
+        lib.set_setting("tidal.user", &session.to_string()).unwrap();
+        lib.set_setting(
+            crate::qobuz::APP_KEY,
+            r#"{"id": "100000000", "secret": "s3cret", "from": "settings"}"#,
+        )
+        .unwrap();
+        lib.set_setting(
+            crate::qobuz::STATE_KEY,
+            r#"{"enabled": true, "quality": "max", "session": {"token": "tok-1", "hires": true}}"#,
+        )
+        .unwrap();
+        lib.set_setting(
+            "people",
+            &json!({"people": [{"key": "tbepfp8fisyiqpskbmxsmpub47gxb7xdsh5x9ut9qrb97gcq9phy", "access": "music", "music_enabled": true, "added_at": 1}]}).to_string(),
+        )
+        .unwrap();
+        let mut t = untagged_track(dir.path().join("0.flac"), "Death on Two Legs", "Queen");
+        t.track_no = Some(1);
+        t.artists[0].mbid = pm_model::Mbid::parse(QUEEN).ok();
+        t.album = Some(pm_model::Album {
+            id: None,
+            title: "A Night at the Opera".into(),
+            album_artist: Some("Queen".into()),
+            release_mbid: None,
+            release_group_mbid: Some(pm_model::Mbid::parse(OPERA).unwrap()),
+            year: Some(1975),
+            upc: None,
+            total_discs: None,
+        });
+        let tid = lib.upsert_track(&t).unwrap();
+        artist = lib.get_track(tid).unwrap().unwrap().artists[0].id.unwrap();
+    }
+    let listener_tok = accounts::mint(&s, "tbepfp8fisyiqpskbmxsmpub47gxb7xdsh5x9ut9qrb97gcq9phy").unwrap();
+    let app = router(s);
+
+    // 1. MB 503 while Pinakes had only TIDAL must not poison cache for ?refresh=1 once MB recovers
+    let pg = whole_as(&app, "owner-tok", &format!("/v1/item/artist/lib-{artist}")).await;
+    assert_eq!(all(&pg, "joined", "source"), ["library", "tidal"], "{pg}");
+    fail_mb.store(false, Ordering::SeqCst);
+    let _ = as_token(
+        &app,
+        "owner-tok",
+        &format!("/v1/item/artist/lib-{artist}?refresh=1"),
+    )
+    .await;
+    let pg = whole_as(&app, "owner-tok", &format!("/v1/item/artist/lib-{artist}")).await;
+    assert_eq!(
+        all(&pg, "joined", "source"),
+        ["library", "tidal", "qobuz"],
+        "partial Pinakes + recovered MB must add Qobuz: {pg}"
+    );
+
+    // 2. Listener without Qobuz sign-in opening Qobuz's album page must not write negative Qobuz facts cache
+    let qobuz_album = discover::page_id("https://open.qobuz.com/album/q55");
+    let lpg = whole_as(&app, &listener_tok, &format!("/v1/item/album/{qobuz_album}")).await;
+    assert!(!all(&lpg, "joined", "source").contains(&"qobuz"), "{lpg}");
+    let opg = whole_as(&app, "owner-tok", "/v1/item/album/tidal-55").await;
+    assert!(
+        all(&opg, "joined", "source").contains(&"qobuz"),
+        "owner must still join Qobuz after unsigned listener opened it: {opg}"
+    );
+}
+
+#[tokio::test]
+async fn mb_album_keeps_target_and_builtin_tidal_app_uses_unofficial_facts() {
+    let _api_guard = crate::qobuz::API_TEST_LOCK.lock().await;
+    let (base, _) = services().await;
+    let client = reqwest::Client::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_base = format!("http://{}", listener.local_addr().unwrap());
+    let up = base.clone();
+    let mock = Router::new().fallback(move |req: axum::extract::Request| {
+        let up = up.clone();
+        let client = client.clone();
+        async move {
+            let path = req.uri().path().to_string();
+            let query = req.uri().query().unwrap_or_default().to_string();
+            if path == "/v1/resources/by-uri" && query.contains(OPERA) {
+                return Json(json!({
+                    "id": "rg-opera",
+                    "uri": format!("https://musicbrainz.org/release-group/{OPERA}"),
+                    "status": "ok",
+                    "type": "MusicAlbum",
+                    "name": "A Night at the Opera",
+                    "site": "MusicBrainz",
+                    "details": {"facts": {"mbid": OPERA}},
+                    "also_on": [
+                        {"uri": "https://tidal.com/album/55", "site": "TIDAL", "derived": true},
+                        {"uri": "https://open.qobuz.com/album/q55", "site": "Qobuz", "derived": true}
+                    ]
+                }))
+                .into_response();
+            }
+            if path == "/v1/albums/55" {
+                return Json(json!({
+                    "id": 55,
+                    "title": "Unofficial Opera",
+                    "upc": "0602527717005",
+                    "audioQuality": "HI_RES_LOSSLESS",
+                    "artist": {"id": 8992, "name": "Queen"}
+                }))
+                .into_response();
+            }
+            let target = if query.is_empty() {
+                format!("{up}{path}")
+            } else {
+                format!("{up}{path}?{query}")
+            };
+            let r = client.get(target).send().await.unwrap();
+            let st = r.status();
+            let body = r.bytes().await.unwrap();
+            (st, body).into_response()
+        }
+    });
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _, _) = node_with(dir.path(), &proxy_base, false).await;
+    let app = router(s.clone());
+    let pg = whole(&app, &format!("/v1/item/album/mb-{OPERA}")).await;
+    assert_eq!(pg["id"], "tidal-55", "{pg}");
+    assert_eq!(
+        pg["target"]["uri"],
+        format!("https://musicbrainz.org/release-group/{OPERA}"),
+        "mb- album without library copy must keep its target: {pg}"
+    );
+
+    // Built-in TIDAL app (client_id set, client_secret empty) without user v2 login uses unofficial v1 facts
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.v1_base = format!("{proxy_base}/v1");
+        ep.creds = tidal::TidalCredentials {
+            client_id: "built-in-cid".into(),
+            client_secret: String::new(),
+            scopes: String::new(),
+        };
+    }
+    {
+        let lib = s.library.lock().unwrap();
+        lib.delete_setting("tidal.user").unwrap();
+        let st = json!({
+            "enabled": true,
+            "quality": "max",
+            "session": {
+                "access_token": "u-tok",
+                "expires_at": pm_library::db::now_unix() + 3600,
+                "country": "US"
+            }
+        });
+        lib.set_setting(pm_sources::tidal::full::STATE_KEY, &st.to_string())
+            .unwrap();
+    }
+    match crate::accounts::as_owner(crate::tidal::album_facts(&s, "55")).await {
+        crate::one_page::FactsAnswer::Found(f) => {
+            assert_eq!(f.title, "Unofficial Opera");
+            assert_eq!(f.quality.as_deref(), Some("FLAC hi-res"));
+        }
+        crate::one_page::FactsAnswer::Missing => panic!("expected unofficial facts, got Missing"),
+        crate::one_page::FactsAnswer::Unavailable => panic!("expected unofficial facts, got Unavailable"),
+    }
+}

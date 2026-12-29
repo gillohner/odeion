@@ -308,6 +308,6 @@
           });
           bindRelRetry();
           state.drawnPage = pageKey; if (place) place();
-          if (pg.pending && !stuck) { const tries = (state.viewArg.tries || 0) + 1; setTimeout(() => { if (!live()) return; state.viewArg.tries = tries; render(); }, 3000); }
+          if ((pg.pending || pg.about_pending) && !stuck) { const tries = (state.viewArg.tries || 0) + 1; setTimeout(() => { if (!live()) return; state.viewArg.tries = tries; render(); }, 3000); }
           break;
         }

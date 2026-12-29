@@ -1510,13 +1510,19 @@ pub async fn album_facts(
 ) -> Result<AlbumFacts, CallError> {
     let query = [("album_id", album_id(id)?.to_string())];
     let a = get_json(http, app, token, "album/get", &query).await?;
+    let title = a["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| SourceError::new(StatusCode::BAD_GATEWAY, "Qobuz album had no title"))?
+        .to_string();
     let quality = a["maximum_bit_depth"]
         .as_u64()
         .zip(a["maximum_sampling_rate"].as_f64())
         .map(|(bits, khz)| format!("FLAC {bits}/{khz}"));
     let by = &a["artist"];
     Ok(AlbumFacts {
-        title: a["title"].as_str().unwrap_or_default().to_string(),
+        title,
         upc: a["upc"].as_str().map(str::to_string),
         quality,
         artist: by["name"]

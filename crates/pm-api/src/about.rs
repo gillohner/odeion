@@ -66,8 +66,25 @@ async fn wikimedia_turn(interval: Duration) {
     *next = Some(Instant::now() + interval);
 }
 
+/// What a MusicBrainz / Wikimedia JSON lookup returned, separating confirmed absence (404)
+/// from transient upstream failures so temporary errors are never cached negatively.
+pub(crate) enum MbResponse {
+    Json(Value),
+    Missing,
+    Unavailable,
+}
+
 /// A GET of JSON: MusicBrainz (`/ws/2/`) through the node's gate, Wikimedia at its pace.
 pub(crate) async fn get_json(s: &NodeState, url: &str) -> Option<Value> {
+    match get_json_status(s, url).await {
+        MbResponse::Json(v) => Some(v),
+        _ => None,
+    }
+}
+
+/// Like [`get_json`], reporting whether a failure was 404 ([`MbResponse::Missing`]) or a
+/// network / 5xx / 429 error ([`MbResponse::Unavailable`]).
+pub(crate) async fn get_json_status(s: &NodeState, url: &str) -> MbResponse {
     let http = s.http_client();
     let bases = s.info_bases.read().expect("info bases").clone();
     let mut turn = None;
@@ -76,12 +93,14 @@ pub(crate) async fn get_json(s: &NodeState, url: &str) -> Option<Value> {
     } else if bases.is_wikimedia(url) {
         wikimedia_turn(bases.wikimedia_interval).await;
     }
-    let resp = http
+    let Ok(resp) = http
         .get(url)
         .header(reqwest::header::ACCEPT, "application/json")
         .send()
         .await
-        .ok()?;
+    else {
+        return MbResponse::Unavailable;
+    };
     if matches!(resp.status().as_u16(), 503 | 429) {
         if let Some(t) = turn.as_mut() {
             t.back_off(pm_library::musicbrainz::retry_after(
@@ -90,10 +109,16 @@ pub(crate) async fn get_json(s: &NodeState, url: &str) -> Option<Value> {
             ));
         }
     }
-    if !resp.status().is_success() {
-        return None;
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return MbResponse::Missing;
     }
-    resp.json().await.ok()
+    if !resp.status().is_success() {
+        return MbResponse::Unavailable;
+    }
+    match resp.json::<Value>().await {
+        Ok(v) => MbResponse::Json(v),
+        Err(_) => MbResponse::Unavailable,
+    }
 }
 
 pub(crate) fn urlencode(s: &str) -> String {

@@ -41,9 +41,11 @@ const album = {
 };
 const onQobuz = { ...album, plays_from: from('qobuz', 'album', 'q55'), songs: TITLES.map((t, i) => ({ ...far('qobuz', 700 + i, t), no: i + 1 })) };
 const alone = { ...base, kind: 'album', id: 'tidal-53', title: 'Jazz', year: 1978, source: 'TIDAL', source_id: 'tidal', section: 'albums', link: 'https://tidal.com/album/53', artist: { id: 'tidal-8992', name: 'Queen' }, songs: [far('tidal', 531, 'Mustapha')], plays_from: from('tidal', 'album', '53') };
+const mbFav = { ...alone, id: 'mb-99', uri: null, target: { uri: 'https://musicbrainz.org/release-group/mb-fav' } };
 const fixtures = {
   '/item/artist/lib-628': { body: artist }, '/item/artist/tidal-8992': { body: { ...artist, opened_as: 'tidal-8992' } },
   '/item/album/tidal-53': { body: alone },
+  '/item/album/mb-99': { body: mbFav },
   '/sources': { body: ['tidal', 'qobuz'].map((id) => ({ id, name: id === 'tidal' ? 'TIDAL' : 'Qobuz', enabled: true, healthy: true })) },
   '/play-order': { body: { order: ['library', 'tidal', 'qobuz'], services: ['library', 'tidal', 'qobuz'].map((id) => ({ id, connected: true })) } },
   ...Object.fromEntries(tracks.map((t) => [`/library/tracks/${t.id}`, { body: t }])),
@@ -68,10 +70,13 @@ const words = (page, sel) => page.locator(sel).allTextContents().then((l) => l.m
   const browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM } : {});
   try {
     for (const w of [412, 1280]) {
-      const { context, page, state } = await fx.create(browser, w, { mobile: w < 600, tracks, fixtures });
+      const { context, page, state } = await fx.create(browser, w, { mobile: w < 600, tracks, fixtures, favs: ['https://musicbrainz.org/release-group/mb-fav'] });
       await searching(context);
+      let failTidal = false;
+      let pending90 = 0;
       // The album answers by the source asked for (`from`)
-      await context.route((u) => ['/v1/item/album/lib-7', '/v1/item/album/tidal-55'].includes(u.pathname), (r) => { const q = new URL(r.request().url()).searchParams.get('from'); state.hits.push({ v: '/item/album/lib-7', q }); return r.fulfill({ contentType: 'application/json', body: JSON.stringify(q === 'qobuz' ? onQobuz : album) }); });
+      await context.route((u) => ['/v1/item/album/lib-7', '/v1/item/album/tidal-55'].includes(u.pathname), (r) => { const q = new URL(r.request().url()).searchParams.get('from'); state.hits.push({ v: '/item/album/lib-7', q }); if (q === 'tidal' && failTidal) return r.fulfill({ contentType: 'application/json', body: JSON.stringify(album) }); return r.fulfill({ contentType: 'application/json', body: JSON.stringify(q === 'qobuz' ? onQobuz : album) }); });
+      await context.route((u) => u.pathname === '/v1/item/album/tidal-90', (r) => { pending90 += 1; return r.fulfill({ contentType: 'application/json', body: JSON.stringify(pending90 === 1 ? { ...alone, id: 'tidal-90', about_pending: true, joined: [] } : { ...album, id: 'lib-7', opened_as: 'tidal-90', about_pending: true }) }); });
       const shot = (name) => page.screenshot({ path: path.join(SHOTS, `${name}-${w}.png`) });
       const flat = async (what) => { const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth); check(over <= 0, `${w} ${what}: no sideways scroll (${over})`); };
 
@@ -115,6 +120,31 @@ const words = (page, sel) => page.locator(sel).allTextContents().then((l) => l.m
       const queued = () => page.evaluate(() => JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').map((q) => q.uri));
       for (let i = 0; i < 50 && (await queued()).length !== 4; i++) await page.waitForTimeout(100);
       check((await queued()).length === 4 && (await queued()).every((u) => String(u).startsWith('qobuz:track:')), `${w} album: and they play (${await queued()})`);
+
+      // Canonical id in #imore menu ('Rename album…' requires /album/lib-<n>)
+      await page.click('#imore');
+      await page.waitForSelector('.menu .pop-item, [role="menuitem"]').catch(() => {});
+      const menuItems = await words(page, '.menu .pop-item, [role="menuitem"]');
+      check(menuItems.some((m) => m.includes('Rename album')), `${w} album #imore: uses canonical lib-7 (${menuItems.join(' | ')})`);
+      await page.keyboard.press('Escape');
+      await page.locator('.menu .pop-item, [role="menuitem"]').first().waitFor({ state: 'hidden', timeout: 2000 }).catch(() => {});
+
+      // Failed ?from= switch keeps Qobuz pressed and queue intact
+      failTidal = true;
+      await page.locator('#iavail [data-avail]', { hasText: 'TIDAL' }).click().catch(() => {});
+      await page.waitForTimeout(400);
+      check((await chips()).filter((c) => c.endsWith('*')).join() === 'Qobuz · FLAC 24/96 *', `${w} album: failed ?from=tidal keeps Qobuz selected (${await chips()})`);
+      check((await queued()).every((u) => String(u).startsWith('qobuz:track:')), `${w} album: failed ?from=tidal keeps queue`);
+
+      // Progressive about_pending redraw brings #iavail even while about_pending stays true
+      await fx.go(page, '/album/tidal-90');
+      await page.waitForSelector('#iavail [data-avail]', { timeout: 5000 }).catch(() => {});
+      check(await page.locator('#iavail [data-avail]').count() === 3, `${w} about_pending: redraws when joined arrives before about finishes`);
+
+      // #ifav checks target.uri when pg.uri is null
+      await fx.go(page, '/album/mb-99');
+      await page.waitForSelector('#ifav').catch(() => {});
+      check((await page.locator('#ifav').getAttribute('aria-pressed')) === 'true', `${w} #ifav: matches bookmarked target.uri`);
 
       await fx.go(page, '/album/tidal-53');
       await page.waitForSelector('#isongs .list-row').catch(() => {});
