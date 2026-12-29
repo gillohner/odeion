@@ -287,6 +287,14 @@ pub fn judge(v: &Value) -> Result<(), CallError> {
     })
 }
 
+async fn read_json(resp: reqwest::Response) -> Result<Value, CallError> {
+    let v: Value = crate::capped::json(resp, crate::capped::SERVICE_JSON_MAX)
+        .await
+        .map_err(|e| CallError::Other(format!("Last.fm: {e}")))?;
+    judge(&v)?;
+    Ok(v)
+}
+
 /// `POST` a signed method (`sk` when a session is along).
 async fn call(
     s: &NodeState,
@@ -319,12 +327,7 @@ async fn call(
         .send()
         .await
         .map_err(|e| CallError::Other(format!("Last.fm: {}", e.without_url())))?;
-    let v: Value = resp
-        .json()
-        .await
-        .map_err(|e| CallError::Other(format!("Last.fm: {e}")))?;
-    judge(&v)?;
-    Ok(v)
+    read_json(resp).await
 }
 
 /// `GET` a public method (no signature): similar artists and the like.
@@ -346,12 +349,7 @@ pub(crate) async fn get(
         .send()
         .await
         .map_err(|e| CallError::Other(format!("Last.fm: {}", e.without_url())))?;
-    let v: Value = resp
-        .json()
-        .await
-        .map_err(|e| CallError::Other(format!("Last.fm: {e}")))?;
-    judge(&v)?;
-    Ok(v)
+    read_json(resp).await
 }
 
 /// A session Last.fm no longer takes is marked, so the card says to sign in again: only the one
@@ -1233,5 +1231,102 @@ mod tests {
         assert_eq!(q(Some("st?token=tok"), None).parts(), ("st", "tok"));
         assert_eq!(q(None, Some("tok")).parts(), ("", "tok"));
         assert_eq!(q(Some("st"), None).parts(), ("st", ""));
+    }
+
+    async fn check_lastfm_oversized(post: bool, stated: bool) {
+        let _api_guard = API_TEST_LOCK.lock().await;
+        let base = crate::capped::test_http::serve(move |_| crate::capped::test_http::MockReply::Oversized {
+            status: "200 OK",
+            content_type: "application/json",
+            stated_len: stated,
+            prefix: br#"{"ok":1"#,
+            suffix: b"}",
+            total_len: crate::capped::SERVICE_JSON_MAX + 1,
+        });
+        set_api_base(&base);
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let app = App {
+            api_key: "k".into(),
+            api_secret: "sec".into(),
+            from: "settings".into(),
+        };
+        let e = if post {
+            call(&s, &app, "track.scrobble", Some("sk"), Vec::new())
+                .await
+                .unwrap_err()
+        } else {
+            get(&s, &app, "artist.getSimilar", &[]).await.unwrap_err()
+        };
+        let needle = format!("longer than {} KiB", crate::capped::SERVICE_JSON_MAX >> 10);
+        assert!(
+            matches!(e, CallError::Other(ref msg) if msg.contains(&needle)),
+            "{e}"
+        );
+    }
+
+    #[tokio::test]
+    async fn call_stated_oversized_is_refused() {
+        check_lastfm_oversized(true, true).await;
+    }
+
+    #[tokio::test]
+    async fn call_unstated_oversized_is_refused() {
+        check_lastfm_oversized(true, false).await;
+    }
+
+    #[tokio::test]
+    async fn get_stated_oversized_is_refused() {
+        check_lastfm_oversized(false, true).await;
+    }
+
+    #[tokio::test]
+    async fn get_unstated_oversized_is_refused() {
+        check_lastfm_oversized(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn normal_and_status_errors_stay_the_same() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let _api_guard = API_TEST_LOCK.lock().await;
+        let mode = Arc::new(AtomicUsize::new(0));
+        let m = mode.clone();
+        let base = crate::capped::test_http::serve(move |_| match m.load(Ordering::SeqCst) {
+            0 => crate::capped::test_http::MockReply::Small(
+                "401 Unauthorized",
+                "application/json",
+                br#"{"error":9,"message":"Invalid session key"}"#.to_vec(),
+            ),
+            1 => crate::capped::test_http::MockReply::Small(
+                "503 Service Unavailable",
+                "text/plain",
+                b"down".to_vec(),
+            ),
+            _ => crate::capped::test_http::MockReply::Small(
+                "200 OK",
+                "application/json",
+                br#"{"ok":1}"#.to_vec(),
+            ),
+        });
+        set_api_base(&base);
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let app = App {
+            api_key: "k".into(),
+            api_secret: "sec".into(),
+            from: "settings".into(),
+        };
+        mode.store(0, Ordering::SeqCst);
+        assert!(matches!(
+            call(&s, &app, "track.scrobble", Some("sk"), Vec::new()).await,
+            Err(CallError::Session(_))
+        ));
+        mode.store(1, Ordering::SeqCst);
+        assert!(matches!(
+            get(&s, &app, "artist.getSimilar", &[]).await,
+            Err(CallError::Other(_))
+        ));
+        mode.store(2, Ordering::SeqCst);
+        assert_eq!(get(&s, &app, "artist.getSimilar", &[]).await.unwrap()["ok"], 1);
     }
 }

@@ -423,6 +423,22 @@ pub struct ClientCheck {
     pub client_secret: String,
 }
 
+async fn check_post(s: &NodeState, path: &str, body: String) -> Result<(reqwest::StatusCode, Value), String> {
+    let resp = s
+        .http_client()
+        .post(format!("{}{path}", auth_base(s)))
+        .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| e.without_url().to_string())?;
+    let status = resp.status();
+    let v = crate::capped::lossy_json(resp, crate::capped::SMALL_JSON_MAX, status.is_success())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok((status, v))
+}
+
 /// `POST /v1/sources/tidal/unofficial/client/check {client_id, client_secret}`: asks TIDAL whether
 /// this is a device client it knows, and whether the secret goes with it, without saving anything
 /// and without an account: a device-code request (the ID), then one token request for that code
@@ -437,24 +453,16 @@ pub(crate) async fn check_client(
     if id.is_empty() || secret.is_empty() {
         return answer(false, "Enter the device client's ID and secret.".into());
     }
-    let post = |path: &str, body: String| {
-        s.http_client()
-            .post(format!("{}{path}", auth_base(&s)))
-            .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(body)
-            .send()
-    };
-    let resp = match post(
+    let (status, v) = match check_post(
+        &s,
         "/v1/oauth2/device_authorization",
         form(&[("client_id", id), ("scope", SCOPE)]),
     )
     .await
     {
         Ok(r) => r,
-        Err(e) => return answer(false, format!("Couldn't reach TIDAL: {}", e.without_url())),
+        Err(e) => return answer(false, format!("Couldn't reach TIDAL: {e}")),
     };
-    let status = resp.status();
-    let v: Value = resp.json().await.unwrap_or(Value::Null);
     let detail_of = |v: &Value| {
         v["error_description"]
             .as_str()
@@ -489,7 +497,8 @@ pub(crate) async fn check_client(
     let Some(device_code) = v["deviceCode"].as_str().filter(|d| !d.is_empty()) else {
         return answer(false, "TIDAL sent no device code".into());
     };
-    let resp = match post(
+    let (status, v) = match check_post(
+        &s,
         "/v1/oauth2/token",
         form(&[
             ("client_id", id),
@@ -502,10 +511,8 @@ pub(crate) async fn check_client(
     .await
     {
         Ok(r) => r,
-        Err(e) => return answer(false, format!("Couldn't reach TIDAL: {}", e.without_url())),
+        Err(e) => return answer(false, format!("Couldn't reach TIDAL: {e}")),
     };
-    let status = resp.status();
-    let v: Value = resp.json().await.unwrap_or(Value::Null);
     Ok(Json(judge_client_check(status.as_u16(), &v)))
 }
 
@@ -912,4 +919,171 @@ fn quality_at<'a>(asked: Option<&'a str>, mode: &'a str) -> &'a str {
 /// Retry switches it on again).
 pub fn record(library: &pm_library::LibraryLock, who: &Who, r: &Result<Option<FullStream>, FullError>) {
     pm_sources::tidal::full::record(&PersonStore::new(library, who), r);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn check_step_oversized(device_auth: bool, stated: bool) {
+        let base = crate::capped::test_http::serve(move |line| {
+            let path = line.split_whitespace().nth(1).unwrap_or("");
+            if path.starts_with("/v1/oauth2/device_authorization") {
+                if device_auth {
+                    crate::capped::test_http::MockReply::Oversized {
+                        status: "200 OK",
+                        content_type: "application/json",
+                        stated_len: stated,
+                        prefix: br#"{"deviceCode":"dc""#,
+                        suffix: b"}",
+                        total_len: crate::capped::SMALL_JSON_MAX + 1,
+                    }
+                } else {
+                    crate::capped::test_http::MockReply::Small(
+                        "200 OK",
+                        "application/json",
+                        br#"{"deviceCode":"dc"}"#.to_vec(),
+                    )
+                }
+            } else if !device_auth {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/json",
+                    stated_len: stated,
+                    prefix: br#"{"access_token":"t""#,
+                    suffix: b"}",
+                    total_len: crate::capped::SMALL_JSON_MAX + 1,
+                }
+            } else {
+                crate::capped::test_http::MockReply::Small(
+                    "200 OK",
+                    "application/json",
+                    br#"{"access_token":"t"}"#.to_vec(),
+                )
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        s.tidal.write().unwrap().auth_base = base;
+        let r = check_client(
+            State(s),
+            Json(ClientCheck {
+                client_id: "cid".into(),
+                client_secret: "sec".into(),
+            }),
+        )
+        .await
+        .unwrap()
+        .0;
+        let needle = format!("longer than {} KiB", crate::capped::SMALL_JSON_MAX >> 10);
+        assert!(!r.ok && r.detail.contains(&needle), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn device_auth_stated_oversized_is_refused() {
+        check_step_oversized(true, true).await;
+    }
+
+    #[tokio::test]
+    async fn device_auth_unstated_oversized_is_refused() {
+        check_step_oversized(true, false).await;
+    }
+
+    #[tokio::test]
+    async fn token_check_stated_oversized_is_refused() {
+        check_step_oversized(false, true).await;
+    }
+
+    #[tokio::test]
+    async fn token_check_unstated_oversized_is_refused() {
+        check_step_oversized(false, false).await;
+    }
+
+    #[tokio::test]
+    async fn normal_and_status_errors_stay_the_same() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mode = Arc::new(AtomicUsize::new(0));
+        let m = mode.clone();
+        let base = crate::capped::test_http::serve(move |line| {
+            let path = line.split_whitespace().nth(1).unwrap_or("");
+            let cur = m.load(Ordering::SeqCst);
+            if path.starts_with("/v1/oauth2/device_authorization") {
+                return match cur {
+                    0 => crate::capped::test_http::MockReply::Small(
+                        "503 Service Unavailable",
+                        "text/html",
+                        b"<html>down</html>".to_vec(),
+                    ),
+                    1 => crate::capped::test_http::MockReply::Small(
+                        "429 Too Many Requests",
+                        "text/plain",
+                        b"slow down".to_vec(),
+                    ),
+                    2 => crate::capped::test_http::MockReply::Small(
+                        "404 Not Found",
+                        "application/json",
+                        br#"{"error":"invalid_client"}"#.to_vec(),
+                    ),
+                    _ => crate::capped::test_http::MockReply::Small(
+                        "200 OK",
+                        "application/json",
+                        br#"{"deviceCode":"dc"}"#.to_vec(),
+                    ),
+                };
+            }
+            match cur {
+                3 => crate::capped::test_http::MockReply::Small(
+                    "401 Unauthorized",
+                    "application/json",
+                    br#"{"error":"invalid_client"}"#.to_vec(),
+                ),
+                _ => crate::capped::test_http::MockReply::Small(
+                    "200 OK",
+                    "application/json",
+                    br#"{"access_token":"t"}"#.to_vec(),
+                ),
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        s.tidal.write().unwrap().auth_base = base;
+        let check = || {
+            let s = s.clone();
+            async move {
+                check_client(
+                    State(s),
+                    Json(ClientCheck {
+                        client_id: "cid".into(),
+                        client_secret: "sec".into(),
+                    }),
+                )
+                .await
+                .unwrap()
+                .0
+            }
+        };
+        mode.store(0, Ordering::SeqCst);
+        let r = check().await;
+        assert!(
+            !r.ok && r.detail.contains("couldn't answer right now (503"),
+            "{r:?}"
+        );
+        mode.store(1, Ordering::SeqCst);
+        let r = check().await;
+        assert!(
+            !r.ok && r.detail.contains("couldn't answer right now (429"),
+            "{r:?}"
+        );
+        mode.store(2, Ordering::SeqCst);
+        let r = check().await;
+        assert!(
+            !r.ok && r.detail.contains("doesn't know this client ID (404"),
+            "{r:?}"
+        );
+        mode.store(3, Ordering::SeqCst);
+        let r = check().await;
+        assert!(!r.ok && r.detail.contains("secret"), "{r:?}");
+        mode.store(4, Ordering::SeqCst);
+        assert!(check().await.ok);
+    }
 }

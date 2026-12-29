@@ -309,7 +309,9 @@ async fn token_request(s: &NodeState, form: &[(&str, &str)]) -> Result<Value, Ap
     }
     let resp = req.body(body).send().await.map_err(upstream)?;
     let status = resp.status();
-    let v: Value = resp.json().await.map_err(upstream)?;
+    let v: Value = crate::capped::json(resp, crate::capped::SMALL_JSON_MAX)
+        .await
+        .map_err(upstream)?;
     if !status.is_success() {
         return Err(upstream(format!(
             "token endpoint answered {status}: {}",
@@ -346,7 +348,11 @@ async fn token_request_public(s: &NodeState, form: &[(&str, &str)]) -> Result<Va
         .await
         .map_err(|e| (0, e.to_string()))?;
     let status = resp.status();
-    let text = resp.text().await.unwrap_or_default();
+    let text = match crate::capped::lossy_text(resp, crate::capped::SMALL_JSON_MAX, status.is_success()).await
+    {
+        Ok(t) => t,
+        Err(e) => return Err((status.as_u16(), e.to_string())),
+    };
     if status.is_success() {
         serde_json::from_str(&text).map_err(|e| (status.as_u16(), e.to_string()))
     } else {
@@ -563,7 +569,9 @@ pub(crate) async fn get_json(s: &NodeState, path: &str, query: &[(&str, String)]
             tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
             continue;
         }
-        let text = resp.text().await.map_err(upstream)?;
+        let text = crate::capped::text(resp, crate::capped::SERVICE_JSON_MAX)
+            .await
+            .map_err(upstream)?;
         let v: Value = match serde_json::from_str(&text) {
             Ok(v) => v,
             Err(e) => {
@@ -1379,7 +1387,7 @@ async fn finish_login(
             .send()
             .await;
         if let Ok(resp) = me {
-            if let Ok(v) = resp.json::<Value>().await {
+            if let Ok(v) = crate::capped::json::<Value>(resp, crate::capped::SMALL_JSON_MAX).await {
                 session.country = v["data"]["attributes"]["country"].as_str().map(str::to_string);
             }
         }
@@ -2914,7 +2922,7 @@ async fn stream_with_query(
                 .await?
                 .ok_or_else(|| ApiError::new(StatusCode::PRECONDITION_FAILED, not_connected(&who)))?;
             let api = api_base(&s);
-            let v: Value = s
+            let resp = s
                 .http_client()
                 .get(format!("{api}/trackManifests/{id}"))
                 .bearer_auth(&token)
@@ -2928,8 +2936,8 @@ async fn stream_with_query(
                 ])
                 .send()
                 .await
-                .map_err(upstream)?
-                .json()
+                .map_err(upstream)?;
+            let v: Value = crate::capped::json(resp, crate::capped::PLAYBACK_JSON_MAX)
                 .await
                 .map_err(upstream)?;
             let m = parse_manifest(&v).map_err(upstream)?;
@@ -3068,16 +3076,16 @@ fn user_token_blocking(
         .append_pair("refresh_token", &refresh)
         .append_pair("client_id", &ep.creds.client_id)
         .finish();
-    let v: Value = client
+    let resp = client
         .post(format!("{}/v1/oauth2/token", ep.auth_base.trim_end_matches('/')))
         .basic_auth(&ep.creds.client_id, Some(&ep.creds.client_secret))
         .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(body)
         .send()
         .and_then(|r| r.error_for_status())
-        .map_err(|e| format!("TIDAL token refresh: {e}"))?
-        .json()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("TIDAL token refresh: {e}"))?;
+    let v: Value =
+        crate::capped::json_blocking(resp, crate::capped::SMALL_JSON_MAX).map_err(|e| e.to_string())?;
     let fresh = session_from(&v, Some(&u)).map_err(|e| e.message)?;
     let lib = library.lock().map_err(|_| "library poisoned")?;
     // Only over the session this refresh started from: one signed out (or a person removed)
@@ -3159,7 +3167,7 @@ pub(crate) fn open_track_blocking(
     }
     let client = crate::sources::http_client();
     let token = user_token_blocking(library, &ep, client, who).map_err(err)?;
-    let v: Value = client
+    let resp = client
         .get(format!(
             "{}/trackManifests/{id}",
             ep.api_base.trim_end_matches('/')
@@ -3174,8 +3182,8 @@ pub(crate) fn open_track_blocking(
             ("usage", "PLAYBACK"),
         ])
         .send()
-        .map_err(|e| err(format!("manifest request: {e}")))?
-        .json()
+        .map_err(|e| err(format!("manifest request: {e}")))?;
+    let v: Value = crate::capped::json_blocking(resp, crate::capped::PLAYBACK_JSON_MAX)
         .map_err(|e| err(format!("manifest body: {e}")))?;
     let m = parse_manifest(&v).map_err(err)?;
     if m.drm {
@@ -3288,5 +3296,493 @@ mod tests {
             user_id_from(&serde_json::json!({"user_id": 7}), "nojwt").as_deref(),
             Some("7")
         );
+    }
+
+    async fn tidal_oversized_state(stated: bool) -> (tempfile::TempDir, Arc<NodeState>) {
+        let base = crate::capped::test_http::serve(move |line| {
+            let path = line.split_whitespace().nth(1).unwrap_or("");
+            if path.starts_with("/v1/oauth2/token") {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/json",
+                    stated_len: stated,
+                    prefix: br#"{"access_token":"t","expires_in":3600"#,
+                    suffix: b"}",
+                    total_len: crate::capped::SMALL_JSON_MAX + 1,
+                }
+            } else if path.starts_with("/trackManifests/") {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/json",
+                    stated_len: stated,
+                    prefix: br#"{"data":{"attributes":{"uri":"u","trackPresentation":"PREVIEW","drmData":{"system":"WIDEVINE"}}}"#,
+                    suffix: b"}",
+                    total_len: crate::capped::PLAYBACK_JSON_MAX + 1,
+                }
+            } else {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/json",
+                    stated_len: stated,
+                    prefix: br#"{"data":[]"#,
+                    suffix: b"}",
+                    total_len: crate::capped::SERVICE_JSON_MAX + 1,
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        {
+            let mut ep = s.tidal.write().unwrap();
+            ep.api_base = base.clone();
+            ep.auth_base = base;
+            ep.creds = TidalCredentials {
+                client_id: "cid".into(),
+                client_secret: "sec".into(),
+                scopes: String::new(),
+            };
+        }
+        store_user(
+            &s,
+            &Who::Owner,
+            Some(&UserSession {
+                access_token: "u-tok".into(),
+                refresh_token: None,
+                expires_at: now_unix() + 3600,
+                user_id: Some("42".into()),
+                country: None,
+                scope: String::new(),
+                access_tier: None,
+            }),
+        )
+        .unwrap();
+        (dir, s)
+    }
+
+    async fn check_finish_users_oversized(stated: bool) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let asked_user = Arc::new(AtomicBool::new(false));
+        let asked = asked_user.clone();
+        let base = crate::capped::test_http::serve(move |line| {
+            let path = line.split_whitespace().nth(1).unwrap_or("");
+            if path.starts_with("/v1/oauth2/token") {
+                crate::capped::test_http::MockReply::Small(
+                    "200 OK",
+                    "application/json",
+                    br#"{"access_token":"tok","expires_in":3600,"user_id":99}"#.to_vec(),
+                )
+            } else {
+                asked.store(true, Ordering::SeqCst);
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/json",
+                    stated_len: stated,
+                    prefix: br#"{"data":{"attributes":{"country":"DE"}}"#,
+                    suffix: b"}",
+                    total_len: crate::capped::SMALL_JSON_MAX + 1,
+                }
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        {
+            let mut ep = s.tidal.write().unwrap();
+            ep.api_base = base.clone();
+            ep.auth_base = base;
+            ep.creds = TidalCredentials {
+                client_id: "cid".into(),
+                client_secret: "sec".into(),
+                scopes: String::new(),
+            };
+        }
+        let nonce = format!("fin-{stated}");
+        pending().lock().unwrap().insert(
+            nonce.clone(),
+            Pending {
+                verifier: "v".into(),
+                redirect: "http://127.0.0.1/cb".into(),
+                who: Who::Owner,
+                binding: None,
+                started: std::time::Instant::now(),
+            },
+        );
+        finish_login(
+            &s,
+            CallbackQuery {
+                code: Some("c".into()),
+                state: Some(nonce),
+                error: None,
+                error_description: None,
+            },
+            crate::accounts::LoginFinish::Pasted(Who::Owner),
+        )
+        .await
+        .unwrap();
+        assert!(asked_user.load(Ordering::SeqCst));
+        assert_eq!(load_user(&s, &Who::Owner).unwrap().country, None);
+    }
+
+    fn blocking_tidal_setup(stated: bool, expired: bool) -> (pm_library::LibraryLock, TidalEndpoints) {
+        let base = crate::capped::test_http::serve(move |line| {
+            let path = line.split_whitespace().nth(1).unwrap_or("");
+            if path.starts_with("/v1/oauth2/token") {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/json",
+                    stated_len: stated,
+                    prefix: br#"{"access_token":"fresh","expires_in":3600"#,
+                    suffix: b"}",
+                    total_len: crate::capped::SMALL_JSON_MAX + 1,
+                }
+            } else {
+                crate::capped::test_http::MockReply::Oversized {
+                    status: "200 OK",
+                    content_type: "application/json",
+                    stated_len: stated,
+                    prefix: br#"{"data":{"attributes":{"uri":"u","trackPresentation":"PREVIEW","drmData":{"system":"WIDEVINE"}}}"#,
+                    suffix: b"}",
+                    total_len: crate::capped::PLAYBACK_JSON_MAX + 1,
+                }
+            }
+        });
+        let lib = pm_library::LibraryLock::new(pm_library::Library::open_in_memory().unwrap());
+        let sess = UserSession {
+            access_token: "ok".into(),
+            refresh_token: Some("rt".into()),
+            expires_at: if expired { 1 } else { now_unix() + 3600 },
+            user_id: Some("42".into()),
+            country: None,
+            scope: String::new(),
+            access_tier: None,
+        };
+        lib.lock()
+            .unwrap()
+            .set_setting(USER_KEY, &serde_json::to_string(&sess).unwrap())
+            .unwrap();
+        let ep = TidalEndpoints {
+            creds: TidalCredentials {
+                client_id: "cid".into(),
+                client_secret: "sec".into(),
+                scopes: String::new(),
+            },
+            api_base: base.clone(),
+            auth_base: base,
+            login_base: String::new(),
+            v1_base: String::new(),
+            browser_client: None,
+        };
+        (lib, ep)
+    }
+
+    #[tokio::test]
+    async fn token_request_stated_oversized_is_refused() {
+        let (_dir, s) = tidal_oversized_state(true).await;
+        let e = token_request(&s, &[("grant_type", "client_credentials")])
+            .await
+            .unwrap_err();
+        assert!(e.message.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SMALL_JSON_MAX >> 10
+        )));
+    }
+
+    #[tokio::test]
+    async fn token_request_unstated_oversized_is_refused() {
+        let (_dir, s) = tidal_oversized_state(false).await;
+        let e = token_request(&s, &[("grant_type", "client_credentials")])
+            .await
+            .unwrap_err();
+        assert!(e.message.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SMALL_JSON_MAX >> 10
+        )));
+    }
+
+    #[tokio::test]
+    async fn token_request_public_stated_oversized_is_refused() {
+        let (_dir, s) = tidal_oversized_state(true).await;
+        let (st, msg) = token_request_public(&s, &[("grant_type", "client_credentials")])
+            .await
+            .unwrap_err();
+        assert_eq!(st, 200);
+        assert!(msg.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SMALL_JSON_MAX >> 10
+        )));
+    }
+
+    #[tokio::test]
+    async fn token_request_public_unstated_oversized_is_refused() {
+        let (_dir, s) = tidal_oversized_state(false).await;
+        let (st, msg) = token_request_public(&s, &[("grant_type", "client_credentials")])
+            .await
+            .unwrap_err();
+        assert_eq!(st, 200);
+        assert!(msg.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SMALL_JSON_MAX >> 10
+        )));
+    }
+
+    #[tokio::test]
+    async fn get_json_stated_oversized_is_refused() {
+        let (_dir, s) = tidal_oversized_state(true).await;
+        let e = crate::accounts::as_owner(get_json(&s, "/tracks/1", &[]))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SERVICE_JSON_MAX >> 10
+        )));
+    }
+
+    #[tokio::test]
+    async fn get_json_unstated_oversized_is_refused() {
+        let (_dir, s) = tidal_oversized_state(false).await;
+        let e = crate::accounts::as_owner(get_json(&s, "/tracks/1", &[]))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SERVICE_JSON_MAX >> 10
+        )));
+    }
+
+    #[tokio::test]
+    async fn finish_login_users_stated_oversized_is_ignored() {
+        check_finish_users_oversized(true).await;
+    }
+
+    #[tokio::test]
+    async fn finish_login_users_unstated_oversized_is_ignored() {
+        check_finish_users_oversized(false).await;
+    }
+
+    #[tokio::test]
+    async fn stream_manifest_stated_oversized_is_refused() {
+        let (_dir, s) = tidal_oversized_state(true).await;
+        let e = stream(
+            State(s),
+            axum::Extension(crate::accounts::Caller {
+                role: crate::accounts::Role::Owner,
+                key: None,
+            }),
+            axum::extract::Path("1".into()),
+            axum::http::HeaderMap::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.message.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::PLAYBACK_JSON_MAX >> 10
+        )));
+    }
+
+    #[tokio::test]
+    async fn stream_manifest_unstated_oversized_is_refused() {
+        let (_dir, s) = tidal_oversized_state(false).await;
+        let e = stream(
+            State(s),
+            axum::Extension(crate::accounts::Caller {
+                role: crate::accounts::Role::Owner,
+                key: None,
+            }),
+            axum::extract::Path("1".into()),
+            axum::http::HeaderMap::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.message.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::PLAYBACK_JSON_MAX >> 10
+        )));
+    }
+
+    #[test]
+    fn user_token_blocking_stated_oversized_is_refused() {
+        let (lib, ep) = blocking_tidal_setup(true, true);
+        let e = user_token_blocking(&lib, &ep, crate::sources::http_client(), &Who::Owner).unwrap_err();
+        assert!(e.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SMALL_JSON_MAX >> 10
+        )));
+    }
+
+    #[test]
+    fn user_token_blocking_unstated_oversized_is_refused() {
+        let (lib, ep) = blocking_tidal_setup(false, true);
+        let e = user_token_blocking(&lib, &ep, crate::sources::http_client(), &Who::Owner).unwrap_err();
+        assert!(e.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SMALL_JSON_MAX >> 10
+        )));
+    }
+
+    #[test]
+    fn open_track_blocking_stated_oversized_is_refused() {
+        let (lib, ep) = blocking_tidal_setup(true, false);
+        let sep = Arc::new(std::sync::RwLock::new(ep));
+        let err = match open_track_blocking(&lib, &sep, "1", &Who::Owner) {
+            Ok(_) => panic!("expected error"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains(&format!(
+            "longer than {} KiB",
+            crate::capped::PLAYBACK_JSON_MAX >> 10
+        )));
+    }
+
+    #[test]
+    fn open_track_blocking_unstated_oversized_is_refused() {
+        let (lib, ep) = blocking_tidal_setup(false, false);
+        let sep = Arc::new(std::sync::RwLock::new(ep));
+        let err = match open_track_blocking(&lib, &sep, "1", &Who::Owner) {
+            Ok(_) => panic!("expected error"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains(&format!(
+            "longer than {} KiB",
+            crate::capped::PLAYBACK_JSON_MAX >> 10
+        )));
+    }
+
+    #[tokio::test]
+    async fn normal_and_status_errors_stay_the_same() {
+        use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+        let mode = Arc::new(AtomicUsize::new(0));
+        let attempts = Arc::new(AtomicU32::new(0));
+        let m = mode.clone();
+        let a = attempts.clone();
+        let base = crate::capped::test_http::serve(move |line| {
+            let path = line.split_whitespace().nth(1).unwrap_or("");
+            let cur = m.load(Ordering::SeqCst);
+            if path.starts_with("/v1/oauth2/token") {
+                return match cur {
+                    0 => crate::capped::test_http::MockReply::Small(
+                        "401 Unauthorized",
+                        "application/json",
+                        br#"{"error":"invalid_client"}"#.to_vec(),
+                    ),
+                    _ => crate::capped::test_http::MockReply::Small(
+                        "503 Service Unavailable",
+                        "text/plain",
+                        b"down".to_vec(),
+                    ),
+                };
+            }
+            match cur {
+                0 => crate::capped::test_http::MockReply::Small(
+                    "401 Unauthorized",
+                    "application/json",
+                    br#"{"errors":[{"detail":"bad token"}]}"#.to_vec(),
+                ),
+                1 => crate::capped::test_http::MockReply::Small(
+                    "404 Not Found",
+                    "application/json",
+                    br#"{"errors":[{"detail":"missing"}]}"#.to_vec(),
+                ),
+                2 => {
+                    if a.fetch_add(1, Ordering::SeqCst) == 0 {
+                        crate::capped::test_http::MockReply::Raw(
+                            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 2\r\nConnection: close\r\n\r\n"
+                                .into(),
+                            b"{}".to_vec(),
+                        )
+                    } else {
+                        crate::capped::test_http::MockReply::Small(
+                            "200 OK",
+                            "application/json",
+                            br#"{"data":{"id":"1"}}"#.to_vec(),
+                        )
+                    }
+                }
+                3 => crate::capped::test_http::MockReply::Raw(
+                    "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 2\r\nConnection: close\r\n\r\n"
+                        .into(),
+                    b"{}".to_vec(),
+                ),
+                _ => crate::capped::test_http::MockReply::Small(
+                    "503 Service Unavailable",
+                    "text/plain",
+                    b"down".to_vec(),
+                ),
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        {
+            let mut ep = s.tidal.write().unwrap();
+            ep.api_base = base.clone();
+            ep.auth_base = base;
+            ep.creds = TidalCredentials {
+                client_id: "cid".into(),
+                client_secret: "sec".into(),
+                scopes: String::new(),
+            };
+        }
+        store_user(
+            &s,
+            &Who::Owner,
+            Some(&UserSession {
+                access_token: "u-tok".into(),
+                refresh_token: None,
+                expires_at: now_unix() + 3600,
+                user_id: Some("42".into()),
+                country: None,
+                scope: String::new(),
+                access_tier: None,
+            }),
+        )
+        .unwrap();
+
+        mode.store(0, Ordering::SeqCst);
+        assert_eq!(
+            token_request_public(&s, &[("grant_type", "client_credentials")])
+                .await
+                .unwrap_err()
+                .0,
+            401
+        );
+        let e = crate::accounts::as_owner(get_json(&s, "/tracks/1", &[]))
+            .await
+            .unwrap_err();
+        assert!(
+            e.message.contains("401") && e.message.contains("bad token"),
+            "{}",
+            e.message
+        );
+
+        mode.store(1, Ordering::SeqCst);
+        assert_eq!(
+            token_request_public(&s, &[("grant_type", "client_credentials")])
+                .await
+                .unwrap_err()
+                .0,
+            503
+        );
+        let e = crate::accounts::as_owner(get_json(&s, "/tracks/1", &[]))
+            .await
+            .unwrap_err();
+        assert_eq!(e.status, StatusCode::NOT_FOUND);
+
+        mode.store(2, Ordering::SeqCst);
+        assert_eq!(
+            crate::accounts::as_owner(get_json(&s, "/tracks/1", &[]))
+                .await
+                .unwrap()["data"]["id"],
+            "1"
+        );
+
+        mode.store(3, Ordering::SeqCst);
+        let e = crate::accounts::as_owner(get_json(&s, "/tracks/1", &[]))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("429"), "{}", e.message);
+
+        mode.store(4, Ordering::SeqCst);
+        let e = crate::accounts::as_owner(get_json(&s, "/tracks/1", &[]))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("503"), "{}", e.message);
     }
 }
