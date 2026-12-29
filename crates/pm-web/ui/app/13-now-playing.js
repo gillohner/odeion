@@ -80,6 +80,14 @@
       return o.seek(e) || [...(e.changedTouches || [])].map((t) => t.target && t.target.closest && o.seek({ target: t.target })).find(Boolean) || null;
     };
     el.addEventListener('touchstart', (e) => {
+      // Chromium/Android WebView can dispatch pointerdown before touchstart, so adopt the primary
+      // finger's touch identifier once the overlay capture listener has recorded it in npTouches.
+      if (el === overlay && s && s.touchId == null && e.touches.length === 1) {
+        const t = e.changedTouches && e.changedTouches[0];
+        s.touchId = (t && npTouches.has(t.identifier) && Math.hypot(t.clientX - s.x, t.clientY - s.y) < 25)
+          ? t.identifier
+          : matchNpTouch({ pointerType: 'touch', clientX: s.x, clientY: s.y });
+      }
       if (!o.seek || (o.when && !o.when(e))) return;
       const hit = seekFromTouch(e);
       if (e.touches.length !== 1) {
@@ -162,7 +170,7 @@
           setTimeout(() => { m.classList.remove('snap'); m.style.transform = `translateX(${dx < 0 ? w * 0.4 : -w * 0.4}px)`; void m.offsetWidth; m.classList.add('snap'); m.style.transform = ''; m.style.opacity = ''; setTimeout(() => m.classList.remove('snap'), 260); }, 200);
         } else { m.style.transform = ''; m.style.opacity = ''; setTimeout(() => m.classList.remove('snap'), 260); }
       } else if (m) { m.classList.remove('dragging'); m.style.transform = ''; m.style.opacity = ''; }
-      if (g.dir && el === overlay) { endNpPress(false); if (g.touchId != null) dropNpTouch(g.touchId); } // (its touchend is still to come: the swipe's own draw doesn't wait for it; keep any other resting finger)
+      if (g.dir && el === overlay) { endNpPress(false); const tid = g.touchId != null ? g.touchId : matchNpTouch(e); if (tid != null) dropNpTouch(tid); } // (its touchend is still to come: the swipe's own draw doesn't wait for it; keep any other resting finger)
       if (run) run(g.from);
       if (g.dir && el === overlay) {
         flushNpPress();

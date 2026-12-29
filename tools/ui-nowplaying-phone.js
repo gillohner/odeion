@@ -220,6 +220,30 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
     }, big);
     const drawnAfterOwnUp = await page.waitForFunction(() => /Illusions/.test(document.querySelector('#nowplaying .np-titles h1')?.textContent || ''), null, { timeout: 3000 }).then(() => true, () => false);
     check(drawnAfterOwnUp, '360x800 swipe pointerId: own pointerup releases the swipe hold');
+    // 3b. pointerdown before touchstart (Chromium/Android WebView): pointerup releases touch hold without waiting for touchend
+    await page.waitForFunction(() => Date.now() - Number(document.querySelector('#nowplaying')?.dataset.swiped || 0) >= 420, null, { timeout: 2000 });
+    await page.evaluate(({ x, y }) => {
+      const t = document.querySelector('#nowplaying .np-big');
+      const p = typeof Touch === 'function' ? new Touch({ identifier: 13, target: t, clientX: x + 15, clientY: y }) : { identifier: 13, target: t, clientX: x + 15, clientY: y };
+      t.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 33, pointerType: 'touch', isPrimary: true, button: 0, clientX: x + 15, clientY: y }));
+      t.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [p], targetTouches: [p], changedTouches: [p] }));
+      for (let i = 1; i <= 3; i++) t.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, pointerId: 33, pointerType: 'touch', isPrimary: true, clientX: x + 15 - i * 6, clientY: y }));
+    }, big);
+    sock.send(JSON.stringify({ type: 'zone', seq: 21, state: { ...zone, queue_index: 2, now_playing: { ...np, index: 2, item: { ...np.item, id: 30, uri: 'track:30', title: 'Midnight Echo' } } } }));
+    await page.waitForFunction(() => /Midnight Echo/.test(document.querySelector('#np .np-title')?.textContent || ''), null, { timeout: 5000 });
+    await sleep(100);
+    const heldBeforePtrUp = await page.$eval('#nowplaying .np-titles h1', (h) => h.textContent);
+    await page.evaluate(({ x, y }) => {
+      const t = document.querySelector('#nowplaying .np-big');
+      t.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 33, pointerType: 'touch', isPrimary: true, clientX: x - 3, clientY: y }));
+    }, big);
+    const drawnAtPtrUp = await page.waitForFunction(() => /Midnight Echo/.test(document.querySelector('#nowplaying .np-titles h1')?.textContent || ''), null, { timeout: 1200 }).then(() => true, () => false);
+    await page.evaluate(({ x, y }) => {
+      const t = document.querySelector('#nowplaying .np-big');
+      const p = typeof Touch === 'function' ? new Touch({ identifier: 13, target: t, clientX: x - 3, clientY: y }) : { identifier: 13, target: t, clientX: x - 3, clientY: y };
+      t.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], targetTouches: [], changedTouches: [p] }));
+    }, big);
+    check(/Illusions/.test(heldBeforePtrUp) && drawnAtPtrUp, `360x800 pointerdown-before-touchstart: pointerup releases touch hold before touchend (held="${heldBeforePtrUp}", drawn=${drawnAtPtrUp})`);
     // 4. Real touch drag on #npvol far from thumb without a pending track redraw, then visibilitychange hidden:
     // clears both [data-dragging] and internal touchDrag so a later near-thumb touch does not snap back
     const volBox = await page.$eval('#nowplaying #npvol', (el) => { const r = el.getBoundingClientRect(); return { left: r.left, top: r.top, width: r.width, height: r.height }; });
@@ -253,6 +277,24 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       return { prevented: down.defaultPrevented, val: Number(v.value) };
     }, { x: nearX, y: volY });
     check(volDraggingBeforeVis && !volDraggingAfterVis && !nearDragPrevented.prevented && nearDragPrevented.val === 60, `360x800 visibilitychange: real touch drag on #npvol clears touchDrag and data-dragging without track redraw (${JSON.stringify({ volDraggingBeforeVis, volDraggingAfterVis, nearDragPrevented })})`);
+    // 4b. Near-thumb drag on #npvol (touchDrag === null) interrupted by visibilitychange restores committed volume
+    await page.evaluate(({ x, y }) => {
+      const v = document.querySelector('#nowplaying #npvol');
+      v.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 43, pointerType: 'touch', isPrimary: true, button: 0, clientX: x, clientY: y }));
+      v.value = '85';
+      v.dispatchEvent(new Event('input', { bubbles: true }));
+    }, { x: nearX, y: volY });
+    const nearChangedDuring = await page.evaluate(() => ({ val: Number(document.querySelector('#nowplaying #npvol').value), drag: !!document.querySelector('#nowplaying #npvol').dataset.dragging, lbl: document.querySelector('#nowplaying [data-vollevel]')?.textContent }));
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      delete document.hidden;
+      delete document.visibilityState;
+    });
+    const nearAfterCancel = await page.evaluate(() => ({ val: Number(document.querySelector('#nowplaying #npvol').value), drag: !!document.querySelector('#nowplaying #npvol').dataset.dragging, lbl: document.querySelector('#nowplaying [data-vollevel]')?.textContent }));
+    check(nearChangedDuring.drag && nearChangedDuring.val === 85 && !nearAfterCancel.drag && nearAfterCancel.val === 60 && nearAfterCancel.lbl === '60 %',
+      `360x800 visibilitychange: near-thumb drag without change restores committed #npvol (${JSON.stringify({ nearChangedDuring, nearAfterCancel })})`);
     // 5. visibilitychange hidden also clears [data-dragging] on #npseek and #npvol and flushes held song redraw
     await page.evaluate(() => {
       document.querySelector('#nowplaying #npseek').dataset.dragging = '1';

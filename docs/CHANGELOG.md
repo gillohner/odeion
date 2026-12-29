@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-29
+
+- **On a phone, swiping *Now playing* shows song updates right away, backgrounding mid-drag resets *Now playing*’s volume slider, and Home’s *Discover more music* button meets 44 px on *Layout › Phone*.** Swiping in Android WebView no longer holds back song changes after your finger lifts when pointer events arrive before touch events, switching away while dragging near the volume thumb restores *Now playing*’s slider to the zone’s volume instead of leaving the uncommitted level shown, and *Discover more music* at the foot of Home grows from 40 px to 44 px. Tests: `tools/ui-nowplaying-phone.js`, `tools/ui-home-mine-and-discover.js`.
+
 ### 2026-12-28
 
 - **Homeserver listings and external service lookups cap each answer's size,** so an oversized answer stops cleanly instead of filling memory. Tests: `crates/pm-pubky/tests/list_bounds.rs`, `crates/pm-pubky/src/pinakes.rs`, `crates/pm-pubky/src/nexus.rs`, `crates/pm-sources/src/qobuz/mod.rs`, `crates/pm-sources/src/tidal/catalog.rs`, `crates/pm-sources/src/lrclib.rs`, `crates/pm-library/src/musicbrainz.rs`, `crates/pm-library/src/identify.rs`.

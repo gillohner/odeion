@@ -770,8 +770,10 @@
     el.addEventListener('pm-drag-cancel', () => {
       clearTimeout(dragClearTimer); dragClearTimer = null;
       dragZoneId = null;
+      const syncBack = !touchDrag || touchDrag.axis !== 'x';
       if (touchDrag && touchDrag.axis !== 'x') { el.value = String(touchDrag.startVal); setFill(el); }
       done();
+      if (syncBack) syncVolumeSliders(zoneOf());
     });
     const guardFarTouch = () => el.id === 'npvol' || el.id === 'volpopvol' || !!el.closest('#volpop');
     const guardScrollTouch = () => el.hasAttribute('data-zvol');
