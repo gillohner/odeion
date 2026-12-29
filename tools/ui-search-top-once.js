@@ -25,6 +25,7 @@
 //   * a source still answering: the Artists row keeps its place with a placeholder tile (never the
 //     Top result's cover); when the source answers with no other artist the row goes, and when it
 //     brings one the row shows both covers where the placeholder was;
+//   * one artist from four sources opens your library's page, whichever source answered first;
 //   * no sideways scroll, no page errors.
 // Real candidate assets, isolated responses: node tools/ui-search-top-once.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -100,6 +101,26 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
         check(!!r.song && r.song.rows === 2, `${at} artist: both songs are listed (${r.song ? r.song.rows : 0}; the first at y ${r.songY} px)`);
         check(r.over <= 0, `${at} artist: no sideways scroll (${r.over})`);
         await done(run, 'artist');
+      }
+      // The same artist from four sources is one Top result, and it opens your library's page,
+      // whichever answered first; without a library copy TIDAL's, and a source nobody ranked after both
+      for (const [what, sources, want] of [['library', ['qobuz', 'pubky', 'tidal', 'library'], '/artist/lib-11'], ['services', ['newservice', 'pubky', 'qobuz', 'tidal'], '/artist/tidal-8992']]) {
+        const ids = { library: 'lib-11', tidal: 'tidal-8992', qobuz: 'qobuz-43821', pubky: 'mb-sefa', newservice: 'new-1' };
+        const run = await open('sefa', sources.join(','), sources.map((x) => line(x, [{ kind: 'artist', id: ids[x], title: 'Sefa', subtitle: '', keys: [] }])));
+        await settle(run.page, '#stop [data-sopen="top"]');
+        const r = await run.page.evaluate(() => ({ href: document.querySelector('#stop [data-sopen="top"]')?.getAttribute('href') || '', badges: document.querySelectorAll('#stop .src-badges > *').length }));
+        check(r.href.endsWith(want), `${at} one artist, four sources (${what}): opens ${want} (${r.href})`);
+        check(r.badges === 4, `${at} one artist, four sources (${what}): all four are named (${r.badges})`);
+        await done(run, `four sources (${what})`);
+      }
+      // Joined by a shared id, the library's copy without a cover keeps the one a service has
+      for (const kind of ['song', 'album']) {
+        const mine = { kind, id: kind === 'song' ? 'lib-1' : 'lib-7', title: 'Journey', subtitle: 'Sefa', keys: ['same:1'], ...(kind === 'song' ? { track_id: 1 } : {}) };
+        const run = await open('journey', 'qobuz,library', [line('qobuz', [{ kind, id: 'qobuz-9', title: 'Journey', subtitle: 'Sefa', keys: ['same:1'], image: '/icon-192.png' }]), line('library', [mine])]);
+        await settle(run.page, '#stop [data-sopen="top"]');
+        const r = await run.page.evaluate(() => ({ href: document.querySelector('#stop [data-sopen="top"]')?.getAttribute('href') || '', img: document.querySelector('#stop .art img')?.getAttribute('src') || '' }));
+        check(r.href.endsWith(`/${mine.id}`) && r.img.includes('icon-192'), `${at} ${kind} in the library without a cover: its page, the service's cover (${r.href}, ${r.img || 'no picture'})`);
+        await done(run, `${kind} with a service's cover`);
       }
       // The Top result an album, the only one found
       {

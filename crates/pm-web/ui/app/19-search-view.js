@@ -1,4 +1,4 @@
-  const SOURCE_RANK = ['library', 'tidal', 'deezer', 'spotify', 'archive', 'audius', 'pubky'];
+  const SOURCE_RANK = ['library', 'tidal', 'qobuz', 'deezer', 'spotify', 'jamendo', 'archive', 'audius'];
   // Groups in the order people scan them: who, then what (UX review #4)
   const SEARCH_KINDS = [['artist', 'Artists'], ['album', 'Albums'], ['song', 'Songs'], ['playlist', 'Collections'], ['person', 'People'], ['post', 'Posts'], ['podcast', 'Podcasts'], ['concert', 'Concerts']];
   // Facets (TASK-pinakes-social-ux A2): chips under the scope chips, counted from the merged
@@ -80,7 +80,9 @@
     // (a merged row plays from its first source: in the app without a node, the one that is first in
     // Settings › Playback; the phone's own songs before both)
     const own = !phoneMode() ? SOURCE_RANK : ['library', ...(state.svcRank && !state.svcRank.failed && state.svcRank.order.length ? state.svcRank.order : ['tidal', 'qobuz']).filter((x) => x !== 'library')];
-    const at = (src) => own.indexOf(src);
+    // (a source not named there comes after those that are, Pubky last: a merged row opens the page of
+    // its first source, and an unlisted Qobuz used to come before your library)
+    const at = (src) => { const i = own.indexOf(src); return src === 'pubky' ? 99 : i < 0 ? 98 : i; };
     const answers = Object.values(run.answers).filter((x) => x.status === 'ok').sort((x, y) => at(x.source) - at(y.source));
     for (const ans of answers) for (const h of ans.hits) {
       if (!byKind[h.kind]) continue;
@@ -93,9 +95,9 @@
         const same = index.get('artist-name|' + byName);
         if (same && same.sources.includes(ans.source)) continue;
         found = same;
-        if (found && !found.image && h.image) found.image = h.image;
       }
-      if (found) { if (h.tagged && !found.tagged) found.tagged = h.tagged; if (h.suggested && !found.suggested) found.suggested = h.suggested; if (h.exact) { found.exact = true; found.also = h.also; } if (!found.sources.includes(ans.source)) found.sources.push(ans.source); for (const k of h.keys || []) index.set(h.kind + '|' + k, found); continue; }
+      // (the row is its first source's; a picture that one hasn't comes from the next)
+      if (found) { if (!found.image && h.image) found.image = h.image; if (h.tagged && !found.tagged) found.tagged = h.tagged; if (h.suggested && !found.suggested) found.suggested = h.suggested; if (h.exact) { found.exact = true; found.also = h.also; } if (!found.sources.includes(ans.source)) found.sources.push(ans.source); for (const k of h.keys || []) index.set(h.kind + '|' + k, found); continue; }
       const m = { ...h, sources: [ans.source] };
       // Your playlist's count as the Playlists page writes it ("1,200 songs", not "1200 songs")
       if (h.kind === 'playlist' && ans.source === 'library' && h.subtitle) m.subtitle = h.subtitle.replace(/^\d+(?= )/, (d) => fmtCount(Number(d)));
