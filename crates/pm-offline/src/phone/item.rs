@@ -821,6 +821,41 @@ fn own_source(source: &str) -> Result<&'static str, SourceError> {
     }
 }
 
+/// `GET /v1/podcasts/shows/{id}` and `/v1/sources/podcasts/items/{id}` share one loader.
+pub(crate) async fn podcast_show(State(p): State<Arc<Phone>>, Path(id): Path<String>) -> Response {
+    if let Err(e) = p.ensure_source_on(pm_sources::podcasts::SOURCE_ID) {
+        return source_err(e);
+    }
+    podcast_show_response(&p, &id).await
+}
+
+async fn podcast_show_response(p: &Phone, id: &str) -> Response {
+    let feeds = super::radio_podcasts::feeds(p);
+    let sid = id
+        .strip_prefix("album:")
+        .or_else(|| id.strip_prefix("show:"))
+        .unwrap_or(id);
+    let in_saved = feeds
+        .iter()
+        .any(|f| f.id == sid || pm_sources::podcasts::show_id(&f.url) == sid);
+    if !in_saved {
+        if let Some(u) = pm_sources::podcasts::feed_from_show_id(sid) {
+            if let Err(e) = pm_sources::guarded::parse_public_http_url(&u, &p.test_origins) {
+                return source_err(e);
+            }
+        }
+    }
+    let f = match pm_sources::podcasts::resolve_feed(&p.guarded_http, &feeds, sid).await {
+        Ok(f) => f,
+        Err(e) => return source_err(e),
+    };
+    let prog = super::radio_podcasts::progress_map(p);
+    let val = pm_sources::podcasts::item_json(&f, &feeds, &prog, |ep| {
+        super::radio_podcasts::episode_track_uri(&feeds, &ep.id, &ep.url)
+    });
+    Json(val).into_response()
+}
+
 /// `GET /v1/sources/{source}/items/{id}`: the service's own item, as on the node.
 pub(crate) async fn source_item(
     State(p): State<Arc<Phone>>,
@@ -834,30 +869,7 @@ pub(crate) async fn source_item(
         return source_err(e);
     }
     if svc == "podcasts" {
-        let feeds = super::radio_podcasts::feeds(&p);
-        let sid = id
-            .strip_prefix("album:")
-            .or_else(|| id.strip_prefix("show:"))
-            .unwrap_or(&id);
-        let in_saved = feeds
-            .iter()
-            .any(|f| f.id == sid || pm_sources::podcasts::show_id(&f.url) == sid);
-        if !in_saved {
-            if let Some(u) = pm_sources::podcasts::feed_from_show_id(sid) {
-                if let Err(e) = pm_sources::guarded::parse_public_http_url(&u, &p.test_origins) {
-                    return source_err(e);
-                }
-            }
-        }
-        let f = match pm_sources::podcasts::resolve_feed(&p.guarded_http, &feeds, sid).await {
-            Ok(f) => f,
-            Err(e) => return source_err(e),
-        };
-        let prog = super::radio_podcasts::progress_map(&p);
-        let val = pm_sources::podcasts::item_json(&f, &feeds, &prog, |ep| {
-            super::radio_podcasts::episode_track_uri(&feeds, &ep.id, &ep.url)
-        });
-        return Json(val).into_response();
+        return podcast_show_response(&p, &id).await;
     }
     match read_item(&p, svc, &id).await {
         Ok(it) => Json(it).into_response(),

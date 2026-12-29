@@ -48,6 +48,8 @@ fn item(uri: String, meta: Meta, peer: Option<std::net::IpAddr>) -> QueueItem {
         limit: Some(pm_zones::FetchLimit { peer, lan: true }),
         by: None,
         reason: None,
+        ep_id: None,
+        resume_ms: None,
     }
 }
 

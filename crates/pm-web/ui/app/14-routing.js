@@ -161,8 +161,8 @@
   // ---- paths and back (navigation brief): real URLs, back/forward restore view and scroll ----
   // Which speakers the node finds and how to add squeezelite, MPD and Snapcast (Home's setup card, Settings › Zones and outputs)
   const SPEAKERS_GUIDE = 'https://github.com/gillohner/pubky-music-node/blob/main/docs/guides/speakers.md';
-  const NAV_VIEWS = ['library', 'home', 'favourites', 'albums', 'artists', 'genres', 'tags', 'tracks', 'playlists', 'radio', 'sources', 'queue', 'zones', 'settings', 'identify', 'add-music', 'downloads'];
-  const VIEW_LABELS = { library: 'Your library', downloads: 'Downloads', 'add-music': 'Add music', home: 'Home', favourites: 'Bookmarks', albums: 'Albums', artists: 'Artists', genres: 'Genres', tags: 'Your tags', tracks: 'Songs', playlists: 'Collections', ideas: 'Library ideas', radio: 'Radio', sources: 'Sources', search: 'Discover', discover: 'Discover', queue: 'Queue', zones: 'Zones', settings: 'Settings', identify: 'Confirm matches', album: 'Album', artist: 'Artist', genre: 'Genre', playlist: 'Collection', shared: 'Shared collection' };
+  const NAV_VIEWS = ['library', 'home', 'favourites', 'albums', 'artists', 'genres', 'tags', 'tracks', 'playlists', 'radio', 'podcasts', 'sources', 'queue', 'zones', 'settings', 'identify', 'add-music', 'downloads'];
+  const VIEW_LABELS = { library: 'Your library', downloads: 'Downloads', 'add-music': 'Add music', home: 'Home', favourites: 'Bookmarks', albums: 'Albums', artists: 'Artists', genres: 'Genres', tags: 'Your tags', tracks: 'Songs', playlists: 'Collections', ideas: 'Library ideas', radio: 'Radio', podcasts: 'Podcasts', podcast: 'Podcast', sources: 'Sources', search: 'Discover', discover: 'Discover', queue: 'Queue', zones: 'Zones', settings: 'Settings', identify: 'Confirm matches', album: 'Album', artist: 'Artist', genre: 'Genre', playlist: 'Collection', shared: 'Shared collection' };
   const b64u = (x) => btoa(unescape(encodeURIComponent(x))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const unb64u = (x) => decodeURIComponent(escape(atob(x.replace(/-/g, '+').replace(/_/g, '/'))));
   const itemSeg = (kind) => (kind === 'artist' ? 'artist' : kind === 'album' ? 'album' : 'song');
@@ -261,6 +261,7 @@
     if (v === 'shared' && arg && arg.user) return `/shared/${arg.user}${arg.id ? '/' + arg.id : ''}`;
     if (v === 'genre' && arg != null) return `/genre/${encodeURIComponent(arg)}`;
     if (v === 'sources' && arg && arg.source) return `/sources/${encodeURIComponent(arg.source)}`;
+    if (v === 'podcast' && arg && (arg.id || typeof arg === 'string')) return `/podcast/${encodeURIComponent(arg.id || arg)}`;
     if (v === 'source-item' || v === 'source-artist') return null;
     if (v === 'discover-item' && arg && arg.uri) return `/${linkSeg(arg.kind, arg.uri)}/${idOf(arg.uri)}`;
     if (v === 'search') return arg && arg.q ? `/search?q=${encodeURIComponent(arg.q)}${arg.in && arg.in !== 'everywhere' ? `&in=${encodeURIComponent(arg.in)}` : ''}` : '/search';
@@ -306,6 +307,8 @@
     if (p.startsWith('/discover/')) return { v: 'search', arg: null };
     if (p === '/collections') return { v: 'playlists' };
     if (p === '/ideas') return { v: 'ideas' };
+    m = p.match(/^\/podcast\/([^/]+)$/);
+    if (m) { const a = seg(m[1]); if (a) return { v: 'podcast', arg: { id: a } }; }
     m = p.match(/^\/(playlist|genre|sources?)\/([^/]+)$/);
     if (m) { const a = seg(m[2]); if (a) return m[1] === 'playlist' ? { v: 'playlist', arg: a } : m[1] === 'genre' ? { v: 'genre', arg: /^\d+$/.test(a) ? Number(a) : a } : { v: 'settings', arg: { tab: 'services', source: a } }; }
     if (p === '/now-playing') return { v: 'dashboard', arg: new URLSearchParams(location.search).get('zone') || null };
@@ -344,7 +347,7 @@
     return null;
   };
   // What the back arrow says on the next page.
-  const hereLabel = () => (state.view === 'item' || state.view === 'person' || state.view === 'smart') ? (state.itemTitle || 'Back') : state.view === 'releases' ? (state.relTitle || 'Back') : state.view === 'tag' ? `#${String(state.viewArg).split(',').join(' #')}` : state.view === 'home-section' ? (HOME_TITLES[state.viewArg && state.viewArg.section] || 'Home') : state.view === 'playlist' || state.view === 'shared' ? (state.itemTitle || 'Collection') : state.view === 'search' ? (state.viewArg && state.viewArg.q ? `Results for “${state.viewArg.q}”` : 'Discover') : (VIEW_LABELS[state.view] || 'Back');
+  const hereLabel = () => (state.view === 'item' || state.view === 'person' || state.view === 'smart' || state.view === 'podcast') ? (state.itemTitle || 'Back') : state.view === 'releases' ? (state.relTitle || 'Back') : state.view === 'tag' ? `#${String(state.viewArg).split(',').join(' #')}` : state.view === 'home-section' ? (HOME_TITLES[state.viewArg && state.viewArg.section] || 'Home') : state.view === 'playlist' || state.view === 'shared' ? (state.itemTitle || 'Collection') : state.view === 'search' ? (state.viewArg && state.viewArg.q ? `Results for “${state.viewArg.q}”` : 'Discover') : (VIEW_LABELS[state.view] || 'Back');
   // The browser tab (and its Back list, and a screen reader on each page) names the page, not only
   // the app: "Journey · Odeion"; Home is the app's own name. The name is the one Back gives this
   // page, else its heading (a person, a smart playlist); a Back that names no page leaves the app's.
@@ -363,7 +366,7 @@
   // For tests (tools/ui-item-pages.js): every view with a path round-trips through routeFromPath.
   window.pmRoutes = {
     check: () => {
-      const cases = [['home'], ['albums'], ['artists'], ['tracks'], ['playlists'], ['queue'], ['zones'], ['settings'], ['favourites'], ['genres'], ['tags'], ['radio'], ['identify'],
+      const cases = [['home'], ['albums'], ['artists'], ['tracks'], ['playlists'], ['queue'], ['zones'], ['settings'], ['favourites'], ['genres'], ['tags'], ['radio'], ['podcasts'], ['podcast', { id: 'feed-1' }], ['identify'],
         ['item', { kind: 'song', id: 'lib-3' }], ['item', { kind: 'album', id: 'lib-1' }], ['item', { kind: 'artist', id: 'mb-0383dadf-2a4e-4d10-a46a-e9e041da8eb3' }],
         ['item', { kind: 'album', id: idOf('https://tidal.com/album/199574241') }], ['item', { kind: 'song', id: 'isrc-GBUM71029604' }],
         ['releases', { id: 'tidal-4805908', section: 'albums' }], ['releases', { id: 'lib-3', section: 'eps-singles', page: 2 }], ['releases', { id: 'mb-0383dadf-2a4e-4d10-a46a-e9e041da8eb3', section: 'other' }],
@@ -392,6 +395,7 @@
     if (searchOver && how !== 'pop') { searchOver = null; overDone(); }
     if (how !== 'pop') overUndo = null; // (an undo's Forward still to land goes nowhere now: no later pop is a step of it)
     { const t = toItem(v, arg); if (t) { v = 'item'; arg = t; } }
+    if (v === 'source-item' && arg && arg.source === 'podcasts') { v = 'podcast'; arg = { id: arg.id, ...(arg.feed ? { feed: arg.feed } : {}) }; }
     if (v === 'sources') { v = 'settings'; arg = arg && arg.source ? { tab: 'services', source: arg.source } : { tab: 'services' }; }
     if (v === 'discover') { if (arg && arg.tag) { v = 'tag'; arg = arg.tag; } else { v = 'search'; } }
     if (v === 'settings' && arg) {

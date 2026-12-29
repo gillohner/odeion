@@ -61,6 +61,9 @@ pub struct SearchHit {
     /// The other sites the same thing is on (an exact hit's group): "Also on".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<String>,
+    /// Resolved RSS feed URL when `kind == "podcast"` and a feed link is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_url: Option<String>,
 }
 
 /// One source's answer (one NDJSON line).
@@ -107,6 +110,14 @@ pub fn hit_of(h: &SourceHit, page_id: impl Fn(&str) -> String) -> Option<SearchH
         ("podcast", _, _) if !h.id.is_empty() => h.id.clone(),
         _ => page_id(&h.url),
     };
+    let feed_url = if kind == "podcast" {
+        crate::podcasts::feed_from_show_id(&id).or_else(|| (!h.url.is_empty()).then(|| h.url.clone()))
+    } else {
+        None
+    };
+    if kind == "podcast" {
+        keys.push(format!("pod:{id}"));
+    }
     Some(SearchHit {
         kind: kind.into(),
         title: h.title.clone(),
@@ -119,6 +130,7 @@ pub fn hit_of(h: &SourceHit, page_id: impl Fn(&str) -> String) -> Option<SearchH
         duration_ms: h.duration_ms,
         year: h.year,
         keys,
+        feed_url,
         ..Default::default()
     })
 }

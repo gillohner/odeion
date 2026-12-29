@@ -190,8 +190,8 @@ const baseSources = () => [
       return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ position_ms: ep2PosMs, played: ep2Played, updated: 1792000001 }) });
     });
 
-    await context.route(/\/v1\/sources\/podcasts\/items\/([^/]+)$/, async (route) => {
-      const m = route.request().url().match(/\/v1\/sources\/podcasts\/items\/([^/]+)$/);
+    await context.route(/\/v1\/(?:podcasts\/shows|sources\/podcasts\/items)\/([^/]+)$/, async (route) => {
+      const m = route.request().url().match(/\/v1\/(?:podcasts\/shows|sources\/podcasts\/items)\/([^/]+)$/);
       const reqId = decodeURIComponent(m ? m[1] : '');
       podItemRequests.push(reqId);
       if (reqId === SHOW_B_ID) {

@@ -1214,6 +1214,8 @@ pub(crate) fn local_queue_item(t: &Track) -> pm_zones::QueueItem {
         limit: None,
         by: None,
         reason: None,
+        ep_id: None,
+        resume_ms: None,
     }
 }
 

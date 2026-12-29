@@ -668,6 +668,15 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Delete, "/devices/{id}"),
             (Get, "/devices/{id}/downloads"),
             (Put, "/devices/{id}/downloads"),
+            (Get, "/podcasts/subscriptions"),
+            (Post, "/podcasts/subscriptions"),
+            (Get, "/podcasts/subscriptions/{id}"),
+            (Delete, "/podcasts/subscriptions/{id}"),
+            (Get, "/podcasts/shows/{id}"),
+            (Get, "/podcasts/new"),
+            (Post, "/podcasts/refresh"),
+            (Post, "/podcasts/play"),
+            (Put, "/podcasts/progress/{id}"),
             (Get, "/ai/status"),
             (Post, "/ai/ask"),
             (Post, "/ai/stop"),
@@ -826,18 +835,10 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Put, "/radio/stations"),
             (Delete, "/radio/stations/{id}"),
             (Post, "/radio/play"),
-            (Get, "/podcasts/subscriptions"),
-            (Post, "/podcasts/subscriptions"),
-            (Get, "/podcasts/subscriptions/{id}"),
-            (Delete, "/podcasts/subscriptions/{id}"),
-            (Get, "/podcasts/new"),
-            (Post, "/podcasts/refresh"),
             (Get, "/podcasts/gpodder"),
             (Put, "/podcasts/gpodder"),
             (Delete, "/podcasts/gpodder"),
             (Post, "/podcasts/gpodder/sync"),
-            (Post, "/podcasts/play"),
-            (Put, "/podcasts/progress/{id}"),
             (Put, "/profiles/{id}/follow"),
             (Delete, "/profiles/{id}/follow"),
             (Get, "/me/listens"),
@@ -1546,12 +1547,22 @@ mod tests {
                                         | (Verb::Post, "/ai/library-review/dismiss")
                                         | (Verb::Post, "/ai/library-review/not-this")
                                 );
+                                let opened_podcasts = matches!(
+                                    *route,
+                                    "/podcasts/subscriptions"
+                                        | "/podcasts/subscriptions/{id}"
+                                        | "/podcasts/shows/{id}"
+                                        | "/podcasts/new"
+                                        | "/podcasts/refresh"
+                                        | "/podcasts/play"
+                                        | "/podcasts/progress/{id}"
+                                );
                                 if closed {
                                     assert!(was.is_none() && now.is_some(), "listener: {ctx}");
                                 } else if sign_out {
                                     assert_eq!(was, Some(crate::accounts::NODE_SOURCES_ONLY), "{ctx}");
                                     assert_eq!(now, None, "listener: {ctx}");
-                                } else if opened_tags || opened_ai {
+                                } else if opened_tags || opened_ai || opened_podcasts {
                                     assert!(was.is_some() && now.is_none(), "listener opened: {ctx}");
                                 } else {
                                     assert_eq!(

@@ -174,6 +174,8 @@ fn link_candidate(l: ServiceLink, a: Access, it: &DiscoverItem) -> Candidate {
                 limit: None,
                 by: None,
                 reason: None,
+                ep_id: None,
+                resume_ms: None,
             })
     };
     Candidate {

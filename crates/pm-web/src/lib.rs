@@ -51,6 +51,7 @@ pub fn router() -> Router {
         .route("/shared/{user}", get(web_ui))
         .route("/shared/{user}/{id}", get(web_ui))
         .route("/genre/{id}", get(web_ui))
+        .route("/podcast/{id}", get(web_ui))
         .route("/source/{id}", get(web_ui))
         .route("/sources/{id}", get(web_ui))
         .route("/settings/{tab}", get(web_ui))
@@ -109,7 +110,7 @@ pub fn router() -> Router {
 }
 
 /// Top-level views of the web UI that have their own path.
-pub const WEB_VIEWS: [&str; 17] = [
+pub const WEB_VIEWS: [&str; 18] = [
     "library",
     "add-music",
     "downloads",
@@ -121,6 +122,7 @@ pub const WEB_VIEWS: [&str; 17] = [
     "tracks",
     "playlists",
     "radio",
+    "podcasts",
     "sources",
     "queue",
     "zones",

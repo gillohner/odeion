@@ -18,6 +18,7 @@ pub const PROGRESS_SETTING: &str = "podcasts.progress";
 pub const MAX_EPISODES: usize = 300;
 pub const REFRESH_EVERY: Duration = Duration::from_secs(6 * 3600);
 pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
+pub const MAX_UNSUBSCRIBED_PROGRESS: usize = 2000;
 pub const FEED_MAX: usize = 32 << 20;
 const SEARCH_MAX: usize = 8 << 20;
 pub const TRACK_URI_PREFIX: &str = "podcasts:track:";
@@ -65,6 +66,10 @@ pub struct Feed {
     pub episodes: Vec<Episode>,
 }
 
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
 pub struct Progress {
     pub position_ms: u64,
@@ -73,6 +78,10 @@ pub struct Progress {
     /// Unix seconds.
     #[serde(default)]
     pub updated: i64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub writer_tag: u64,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub seq: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -426,6 +435,32 @@ fn is_directory(uri: &str) -> bool {
     DIRECTORY_SITES.iter().any(|d| uri.contains(d))
 }
 
+/// Extract a direct RSS feed URL from a Pinakes `PodcastSeries` card (`own_uri` or non-derived
+/// `also_on` entries), skipping podcast directory websites.
+pub fn feed_url_from_card(own_uri: &str, also_on: &[(&str, bool)]) -> Option<String> {
+    if !is_directory(own_uri) && (own_uri.starts_with("http://") || own_uri.starts_with("https://")) {
+        return Some(own_uri.to_string());
+    }
+    also_on
+        .iter()
+        .find(|(uri, derived)| {
+            !derived
+                && !uri.is_empty()
+                && !is_directory(uri)
+                && (uri.starts_with("http://") || uri.starts_with("https://"))
+        })
+        .map(|(uri, _)| (*uri).to_string())
+}
+
+/// Whether `id` is a well-formed podcast episode identifier (`episode_id`).
+pub fn is_valid_episode_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// Pinakes search results (`PodcastSeries`) grouped into shows that have an RSS feed.
 pub fn shows_from_pinakes(json: &serde_json::Value) -> Vec<Show> {
     let mut out: Vec<Show> = Vec::new();
@@ -439,14 +474,13 @@ pub fn shows_from_pinakes(json: &serde_json::Value) -> Vec<Show> {
         }
         let own = it["uri"].as_str().unwrap_or_default();
         let mut links: Vec<Link> = Vec::new();
-        let mut feed: Option<String> =
-            (!is_directory(own) && own.starts_with("http")).then(|| own.to_string());
         if is_directory(own) {
             links.push(Link {
                 site: it["site"].as_str().unwrap_or_default().to_string(),
                 uri: own.to_string(),
             });
         }
+        let mut also_refs: Vec<(&str, bool)> = Vec::new();
         for a in it["also_on"].as_array().into_iter().flatten() {
             let uri = a["uri"].as_str().unwrap_or_default();
             if uri.is_empty() {
@@ -457,11 +491,12 @@ pub fn shows_from_pinakes(json: &serde_json::Value) -> Vec<Show> {
                     site: a["site"].as_str().unwrap_or_default().to_string(),
                     uri: uri.to_string(),
                 });
-            } else if feed.is_none() && a["derived"].as_bool() != Some(true) && uri.starts_with("http") {
-                feed = Some(uri.to_string());
             }
+            also_refs.push((uri, a["derived"].as_bool() == Some(true)));
         }
-        let Some(feed) = feed else { continue };
+        let Some(feed) = feed_url_from_card(own, &also_refs) else {
+            continue;
+        };
         let mut sites: Vec<String> = Vec::new();
         links.retain(|l| {
             let new = !sites.contains(&l.site);
@@ -658,6 +693,103 @@ pub fn find_episode(feeds: &[Feed], id: &str) -> Option<(Feed, Episode)> {
     })
 }
 
+fn writer_tag(writer: Option<&str>) -> u64 {
+    let Some(w) = writer.map(str::trim).filter(|s| !s.is_empty()) else {
+        return 0;
+    };
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in w.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    if h == 0 {
+        1
+    } else {
+        h
+    }
+}
+
+/// Update or insert episode progress with writer/sequence ordering, 95% auto-played detection,
+/// and bounded eviction (`MAX_UNSUBSCRIBED_PROGRESS`) for unsubscribed episode IDs.
+#[allow(clippy::too_many_arguments)]
+pub fn upsert_progress(
+    prog: &mut HashMap<String, Progress>,
+    feeds: &[Feed],
+    ep_id: String,
+    pos_ms: Option<u64>,
+    played: Option<bool>,
+    duration_ms: Option<u64>,
+    writer: Option<&str>,
+    seq: Option<u64>,
+    now: i64,
+) -> (Progress, bool) {
+    let wtag = writer_tag(writer);
+    if wtag != 0 {
+        if let (Some(s), Some(prev)) = (seq, prog.get(&ep_id)) {
+            if prev.writer_tag == wtag && s <= prev.seq {
+                return (*prev, false);
+            }
+        }
+    }
+    let sub_ep = find_episode(feeds, &ep_id);
+    if sub_ep.is_none() && !prog.contains_key(&ep_id) {
+        let subscribed: std::collections::HashSet<&str> = feeds
+            .iter()
+            .flat_map(|f| f.episodes.iter().map(|e| e.id.as_str()))
+            .collect();
+        let mut unsub_count = prog.keys().filter(|k| !subscribed.contains(k.as_str())).count();
+        while unsub_count >= MAX_UNSUBSCRIBED_PROGRESS {
+            let Some(oldest) = prog
+                .iter()
+                .filter(|(k, _)| !subscribed.contains(k.as_str()))
+                .min_by_key(|(_, p)| p.updated)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            prog.remove(&oldest);
+            unsub_count -= 1;
+        }
+    }
+    let dur = duration_ms
+        .or_else(|| sub_ep.as_ref().and_then(|(_, ep)| ep.duration_ms))
+        .filter(|&d| d > 0);
+    let existed = prog.contains_key(&ep_id);
+    let mut entry = prog.get(&ep_id).copied().unwrap_or_default();
+    let prev = entry;
+    if let Some(ms) = pos_ms {
+        entry.position_ms = ms;
+        if played.is_none() && dur.is_some_and(|d| ms.saturating_mul(100) >= d.saturating_mul(95)) {
+            entry.played = true;
+        }
+    }
+    if let Some(pl) = played {
+        entry.played = pl;
+        if !pl && pos_ms.is_none() {
+            entry.position_ms = 0;
+        }
+    }
+    let meta_changed = entry.position_ms != prev.position_ms || entry.played != prev.played;
+    let seq_changed = if wtag != 0 {
+        if let Some(s) = seq {
+            let differs = entry.writer_tag != wtag || entry.seq != s;
+            entry.writer_tag = wtag;
+            entry.seq = s;
+            differs
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    let changed = !existed || meta_changed || seq_changed;
+    if changed {
+        entry.updated = now;
+        prog.insert(ep_id, entry);
+    }
+    (entry, changed)
+}
+
 pub async fn resolve_feed(http: &reqwest::Client, feeds: &[Feed], id: &str) -> Result<Feed, SourceError> {
     if let Some(f) = feeds.iter().find(|f| f.id == id) {
         return Ok(f.clone());
@@ -733,6 +865,8 @@ pub fn item_json(
 }
 
 pub fn hit_from_show(sh: Show) -> SourceHit {
+    let feed = sh.feed.clone();
+    let url = sh.links.first().map(|l| l.uri.clone()).unwrap_or(feed);
     SourceHit {
         id: sh.id,
         title: sh.title,
@@ -750,7 +884,7 @@ pub fn hit_from_show(sh: Show) -> SourceHit {
         uri: None,
         album: None,
         album_url: None,
-        url: sh.links.first().map(|l| l.uri.clone()).unwrap_or(sh.feed),
+        url,
     }
 }
 

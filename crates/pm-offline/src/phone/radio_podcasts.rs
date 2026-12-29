@@ -411,6 +411,10 @@ pub(crate) struct SetProgressBody {
     position_ms: Option<u64>,
     #[serde(default)]
     played: Option<bool>,
+    #[serde(default)]
+    writer: Option<String>,
+    #[serde(default)]
+    seq: Option<u64>,
 }
 
 pub(crate) async fn podcasts_set_progress(
@@ -422,33 +426,27 @@ pub(crate) async fn podcasts_set_progress(
         return source_err(e);
     }
     let feed_list = feeds(&p);
-    let Some((_, ep)) = find_episode(&feed_list, &id) else {
+    if !pm_sources::podcasts::is_valid_episode_id(&id) {
         return err(StatusCode::NOT_FOUND, &format!("no episode {id}"));
-    };
+    }
     let out = {
         let _g = p.podcasts_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut prog = progress_map(&p);
-        let entry: &mut Progress = prog.entry(id).or_default();
-        if let Some(ms) = b.position_ms {
-            entry.position_ms = ms;
-            if b.played.is_none() {
-                if let Some(dur) = ep.duration_ms.filter(|&d| d > 0) {
-                    if ms.saturating_mul(100) >= dur.saturating_mul(95) {
-                        entry.played = true;
-                    }
-                }
+        let (copy, changed) = pm_sources::podcasts::upsert_progress(
+            &mut prog,
+            &feed_list,
+            id,
+            b.position_ms,
+            b.played,
+            None,
+            b.writer.as_deref(),
+            b.seq,
+            now_unix(),
+        );
+        if changed {
+            if let Err(e) = store_json(&p, PROGRESS_KEY, &prog) {
+                return source_err(e);
             }
-        }
-        if let Some(played) = b.played {
-            entry.played = played;
-            if !played && b.position_ms.is_none() {
-                entry.position_ms = 0;
-            }
-        }
-        entry.updated = now_unix();
-        let copy = *entry;
-        if let Err(e) = store_json(&p, PROGRESS_KEY, &prog) {
-            return source_err(e);
         }
         copy
     };

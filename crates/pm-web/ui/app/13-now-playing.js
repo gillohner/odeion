@@ -595,6 +595,10 @@
           </section>`;
     const artist = np.stream_title ? esc(it.artist || '') : links.artistsHtml;
     const under = one && sheet ? ' inert' : ''; // (what the phone's sheet covers)
+    const podEp = isPodcastEp(it) || npSvc(np) === 'podcasts';
+    const canSpeed = podEp && isBrowser() && !state.natOn && !state.ytOn && !np.stream_title;
+    const podRate = canSpeed ? podcastSpeed() : 1;
+    const podRateText = `${podRate}×`;
     overlay.innerHTML = `
       <div class="np-page np2${sheet && !one ? ' has-sheet' : ''}${one ? ' compact' : ''}">
         <div class="np-top"${under}><button class="icon-btn" id="npclose" aria-label="Close Now playing" title="Close (swipe down)">${icon('chevron')}</button><span class="spacer"></span><button class="chip np-zone" id="npzone" aria-haspopup="dialog" aria-controls="zonepop" aria-expanded="${!zonePop.hidden && zOpener === '#npzone'}" aria-label="Playing on ${esc(z.name)}: choose another zone">${icon('zone')}<span class="np-zone-name">${esc(z.name)}</span></button><span class="spacer"></span><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" id="npmore" aria-label="More" title="More">${icon('more')}</button></div>
@@ -604,6 +608,7 @@
             <div class="np-titlerow"><div class="np-titles">${np.stream_title ? `<div class="eyebrow">Live${it.title ? ` · ${esc(it.title)}` : ''}</div>` : ''}<h1>${title}</h1><div class="artist${links && links.hasAlbum ? ' has-album' : ''}">${artist}</div></div><span id="npheart"></span></div>
             <button class="quality np-quality" id="npquality" title="How the sound gets to you"><span class="qdot" style="background:${h ? colour[h] : 'var(--muted)'}"></span><span>${streamLabel(np) ? esc(streamLabel(np)) : `${h ? LABEL[h] : hereName()}${fmtLine ? ` · ${esc(fmtFormat(np.source_format))}` : ''}`}</span></button>
             <div class="np-progress"><input type="range" id="npseek" min="0" max="1000" value="${np.duration_ms ? Math.round((np.position_ms / np.duration_ms) * 1000) : 0}" aria-label="Seek"><div class="muted small np-times"><span id="nppos">${fmt(np.position_ms)}</span><span>${np.duration_ms ? fmt(np.duration_ms) : ''}</span></div></div>
+            ${podEp ? `<div class="np-podcast-ctrls" role="group" aria-label="Episode controls"><button type="button" class="btn ghost sm" id="npback15" data-repeat aria-label="Back 15 seconds" title="Back 15 seconds">-15 s</button>${canSpeed ? `<button type="button" class="btn ghost sm" id="npspeed" aria-label="Playback speed ${esc(podRateText)}" title="Playback speed">${esc(podRateText)}</button>` : ''}<button type="button" class="btn ghost sm" id="npfwd30" data-repeat aria-label="Forward 30 seconds" title="Forward 30 seconds">+30 s</button></div>` : ''}
             <div class="np-transport" role="group" aria-label="Playback"><button class="icon-btn mode-btn" data-npt="shuffle" data-repeat aria-pressed="false" aria-label="Shuffle: off">${icon('shuffle')}</button><button class="icon-btn" data-npt="prev" data-repeat aria-label="Previous">${icon('prev')}</button><button class="icon-btn play" data-npt="toggle" data-repeat aria-label="${z.transport === 'playing' ? 'Pause' : 'Play'}">${icon(z.transport === 'playing' ? 'pause' : 'play')}</button><button class="icon-btn" data-npt="next" data-repeat aria-label="Next">${icon('next')}</button><button class="icon-btn mode-btn" data-npt="repeat" data-repeat aria-pressed="false" aria-label="Repeat: off">${icon('repeat')}</button></div>${(() => { const zv = zoneVolume(z); const iosReadOnly = !zv && z && z.id === BROWSER && !appVolume() && !browserVolumeWritable(); return zv ? `<div class="np-vol">${npMuteHtml(z)}<input type="range" id="npvol" ${volAttrsHtml(zv)} aria-label="Volume of ${esc(z.name)}"><span class="vol-level" data-vollevel="${esc(z.id)}"></span></div>` : iosReadOnly ? `<div class="np-vol">${npMuteHtml(z)}<span class="muted small">Use the volume buttons on your device</span></div>` : ''; })()}
             ${one ? '' : `<nav class="np-tabs" aria-label="More about this song">${npSheets().map((t) => tab(t, 'np-tab')).join('')}</nav>`}
           </section>
@@ -661,6 +666,34 @@
     const npAct = { shuffle: toggleShuffle, repeat: cycleRepeat, prev: () => transport({ action: 'previous' }), toggle: (b) => { const p = transport({ action: 'toggle', shown: b.getAttribute('aria-label') }); const zt = currentZone(); if (zt) { const pl = zt.transport === 'playing'; const lbl = pl ? 'Pause' : 'Play'; const ic = icon(pl ? 'pause' : 'play'); $$('[data-npt="toggle"]', overlay).forEach((tb) => { if (tb.isConnected && tb.getAttribute('aria-label') !== lbl) { tb.setAttribute('aria-label', lbl); tb.innerHTML = ic; } }); } return p; }, next: () => transport({ action: 'next' }) };
     $$('[data-npt]', overlay).forEach((b) => b.onclick = () => { if (!npDrawn || npDrawn.zone !== state.zone) { npStale(); return; } return npAct[b.dataset.npt](b); });
     renderModes();
+    const skipEpisode = (deltaMs) => {
+      if (!npDrawn || npDrawn.zone !== state.zone) { npStale(); return; }
+      if (!npOnSong()) { npStale(); return; }
+      const cz = currentZone(); const cnp = cz && cz.now_playing; if (!cnp) return;
+      const curMs = isBrowser() ? Math.round((browserTime() || 0) * 1000) : Number(cnp.position_ms || 0);
+      const durMs = Number(cnp.duration_ms || (cnp.item && cnp.item.duration_ms) || 0);
+      const nextMs = Math.max(0, durMs > 0 ? Math.min(durMs, curMs + deltaMs) : curMs + deltaMs);
+      if (sk && !sk.dataset.dragging) {
+        sk.value = String(durMs > 0 ? Math.round((nextMs / durMs) * 1000) : 0);
+        setFill(sk);
+        const posEl = $('#nppos', overlay); if (posEl) posEl.textContent = fmt(nextMs);
+      }
+      transport({ action: 'seek', position_ms: nextMs });
+    };
+    const b15 = $('#npback15', overlay); if (b15) b15.onclick = () => skipEpisode(-15000);
+    const f30 = $('#npfwd30', overlay); if (f30) f30.onclick = () => skipEpisode(30000);
+    const spd = $('#npspeed', overlay);
+    if (spd) spd.onclick = () => {
+      const curRate = podcastSpeed();
+      const idx = POD_RATES.indexOf(curRate);
+      const next = POD_RATES[(idx + 1) % POD_RATES.length];
+      podcastSpeed(next);
+      try { audioEl.playbackRate = next; if ('preservesPitch' in audioEl) audioEl.preservesPitch = true; } catch { /* unsupported */ }
+      const label = `${next}×`;
+      spd.textContent = label;
+      spd.setAttribute('aria-label', `Playback speed ${label}`);
+      mediaSessionPosition(true);
+    };
     sk.addEventListener('input', () => { sk.dataset.dragging = '1'; setFill(sk); $('#nppos').textContent = fmt((sk.value / 1000) * (np.duration_ms || 0)); sk.setAttribute('aria-valuetext', np.duration_ms ? `${fmt((sk.value / 1000) * (np.duration_ms || 0))} of ${fmt(np.duration_ms)}` : fmt((sk.value / 1000) * (np.duration_ms || 0))); });
     // (a seek refused puts the thumb and the time back where the song is)
     const skBack = () => { sk.value = String(np.duration_ms ? Math.round((np.position_ms / np.duration_ms) * 1000) : 0); setFill(sk); $('#nppos').textContent = fmt(np.position_ms); sk.setAttribute('aria-valuetext', np.duration_ms ? `${fmt(np.position_ms)} of ${fmt(np.duration_ms)}` : fmt(np.position_ms)); };

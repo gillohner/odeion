@@ -416,78 +416,7 @@
     const ssa = $('#ssearchall', bodyEl); if (ssa) ssa.onclick = () => { state.searchScope = cur.id; search.placeholder = `Search ${cur.name}…`; search.focus(); search.select(); if (search.value.trim()) runSearch(); else { const box = search.closest('.search') || search; box.classList.remove('nudge'); void box.offsetWidth; box.classList.add('nudge'); } };
     const sbr = $('#sbroweradio', bodyEl); if (sbr) sbr.onclick = () => setView('radio');
     const podBox = $('#srcpodcasts', bodyEl);
-    if (podBox) (async () => {
-      const drawPods = async () => {
-        if (!live() || !podBox.isConnected) return;
-        const [subs, newest] = await Promise.all([
-          api('GET', '/podcasts/subscriptions').catch(() => ({ feeds: [] })),
-          api('GET', '/podcasts/new?limit=15').catch(() => ({ episodes: [] })),
-        ]);
-        if (!live() || !podBox.isConnected) return;
-        const feeds = (subs && (subs.subscriptions || subs.feeds)) || [];
-        const eps = (newest && newest.episodes) || [];
-        const subForm = `<form class="toolbar" id="podaddform"><input class="input" id="podurl" type="url" placeholder="https://example.com/feed.xml" aria-label="Podcast RSS feed address" required><button class="btn primary" id="podaddbtn" type="submit">${icon('plus')} Subscribe</button>${feeds.length ? `<button class="btn ghost sm" type="button" id="podrefresh">Refresh</button>` : ''}</form>`;
-        const epRows = eps.length ? `<div class="list">${eps.map((ep, k) => {
-          const prog = ep.played ? '<span class="pill ok">Played</span>' : ep.position_ms > 5000 ? `<span class="pill">Resume ${fmt(ep.position_ms)}</span>` : '';
-          const pub = typeof ep.published === 'number' ? new Date(ep.published * 1000).toLocaleDateString() : ep.published;
-          return `<div class="list-row clickable" data-pod-ep="${k}"><button class="icon-btn" data-pod-play="${k}" title="${ep.position_ms > 5000 && !ep.played ? 'Resume' : 'Play'}" aria-label="Play ${esc(ep.title)}">${icon('play')}</button><div class="grow" style="min-width:0"><div class="name">${esc(ep.title)}</div><div class="sub">${esc([ep.feed_title || ep.show_title, pub, ep.duration_ms ? fmt(ep.duration_ms) : ''].filter(Boolean).join(' · '))}${prog ? ` ${prog}` : ''}</div></div><button class="btn ghost sm" data-pod-mark="${k}">${ep.played ? 'Unplay' : 'Played'}</button></div>`;
-        }).join('')}</div>` : '<p class="muted small">Subscribe to a show above or search Podcasts to see new episodes here.</p>';
-        const feedRows = feeds.length ? `<div class="list">${feeds.map((f) => `<div class="list-row clickable" data-pod-feed="${esc(f.id)}">${srcThumb(f.title, f.image)}<div class="grow" style="min-width:0"><div class="name">${esc(f.title)}</div><div class="sub">${esc([f.author, countOf(f.episodes || 0, 'episodes')].filter(Boolean).join(' · '))}</div></div><button class="btn ghost sm" data-pod-unsub="${esc(f.id)}">Remove</button></div>`).join('')}</div>` : '<p class="muted small">No podcast subscriptions yet.</p>';
-        podBox.innerHTML = group('Subscribe by RSS', block('', '', subForm)) + group('Newest episodes', epRows) + group('Subscriptions', feedRows);
-        const pf = $('#podaddform', podBox);
-        if (pf) pf.onsubmit = async (ev) => {
-          ev.preventDefault();
-          const u = $('#podurl', podBox).value.trim(); const b = $('#podaddbtn', podBox);
-          if (!u) return;
-          b.disabled = true;
-          try {
-            const r = await api('POST', '/podcasts/subscriptions', { feed: u });
-            toast(`Subscribed to ${r.title || 'podcast'}`);
-            homeCache.clear();
-            await drawPods();
-          } catch (e) { toast(e.message, 'error'); b.disabled = false; }
-        };
-        const pr = $('#podrefresh', podBox);
-        if (pr) pr.onclick = async () => {
-          pr.disabled = true;
-          try { await api('POST', '/podcasts/refresh'); toast('Podcasts refreshed'); await drawPods(); }
-          catch (e) { toast(e.message, 'error'); pr.disabled = false; }
-        };
-        $$('[data-pod-play]', podBox).forEach((b) => b.onclick = (ev) => {
-          ev.stopPropagation();
-          const ep = eps[Number(b.dataset.podPlay)]; if (!ep) return;
-          const uri = phone ? (ep.stream_uri || `podcasts:track:${ep.id}`) : ep.url;
-          playSourceItems([{ uri, title: ep.title, artist: ep.feed_title || ep.show_title || '', album: ep.feed_title || ep.show_title || 'Podcasts', duration_ms: ep.duration_ms || null, image: ep.image || null, ep_id: ep.id, resume_ms: ep.played ? 0 : (ep.position_ms || 0) }], true, 'end', { shuffle: false });
-        });
-        $$('[data-pod-ep]', podBox).forEach((r) => r.onclick = (ev) => {
-          if (ev.target.closest('button')) return;
-          const b = $('[data-pod-play]', r); if (b) b.click();
-        });
-        $$('[data-pod-mark]', podBox).forEach((b) => b.onclick = async (ev) => {
-          ev.stopPropagation();
-          const ep = eps[Number(b.dataset.podMark)]; if (!ep) return;
-          try {
-            await api('PUT', `/podcasts/progress/${encodeURIComponent(ep.id)}`, { position_ms: ep.played ? 0 : (ep.duration_ms || ep.position_ms || 0), played: !ep.played });
-            homeCache.clear();
-            await drawPods();
-          } catch (e) { toast(e.message, 'error'); }
-        });
-        $$('[data-pod-feed]', podBox).forEach((r) => r.onclick = (ev) => {
-          if (ev.target.closest('button')) return;
-          setView('source-item', { source: 'podcasts', id: r.dataset.podFeed });
-        });
-        $$('[data-pod-unsub]', podBox).forEach((b) => b.onclick = async (ev) => {
-          ev.stopPropagation();
-          try {
-            await api('DELETE', `/podcasts/subscriptions/${encodeURIComponent(b.dataset.podUnsub)}`);
-            toast('Unsubscribed');
-            homeCache.clear();
-            await drawPods();
-          } catch (e) { toast(e.message, 'error'); }
-        });
-      };
-      drawPods();
-    })();
+    if (podBox) mountPodcastsHub(podBox, { api, phone, live, isSettings: true });
     if (phone) return;
     // YouTube speakers
     const yz = $('#ytzones', bodyEl);
@@ -788,6 +717,174 @@
       } else if (state.openSvc === d.dataset.svc) svcOpened(null);
     }));
   };
+  // Shared Podcasts hub (Library > Podcasts AND Settings > Music services > Podcasts).
+  // Works identically in phone mode, for a node's owner, and for each listener.
+  const mountPodcastsHub = async (box, opts = {}) => {
+    if (!box || !box.isConnected) return;
+    const callApi = opts.api || api;
+    const phone = opts.phone ?? phoneMode();
+    const isSettings = !!opts.isSettings;
+    const mine = box.mountNo = (box.mountNo || 0) + 1;
+    const alive = () => box.isConnected && box.mountNo === mine && (!opts.live || opts.live());
+    const [subsRes, newsRes] = await Promise.allSettled([
+      callApi('GET', '/podcasts/subscriptions'),
+      callApi('GET', '/podcasts/new?limit=25'),
+    ]);
+    if (!alive()) return;
+    if (subsRes.status === 'rejected') {
+      const err = subsRes.reason;
+      const turnedOff = err && (err.status === 404 || /turned off|not enabled/i.test(err.message || ''));
+      box.innerHTML = turnedOff
+        ? `<div class="notice" role="status">Podcasts are turned off${isSettings ? ' right now.' : '.'}${!isListener() && !isSettings ? ' Turn Podcasts back on in Settings › Music services.' : ''}</div>`
+        : failedHtml(err, 'podretry');
+      const retryBtn = $('[data-retry]', box);
+      if (retryBtn) retryBtn.onclick = (ev) => busy(retryBtn, () => mountPodcastsHub(box, opts), ev);
+      return;
+    }
+    const subs = (subsRes.value && subsRes.value.subscriptions) || [];
+    if (opts.onSubs) opts.onSubs(subs);
+    const eps = (newsRes.status === 'fulfilled' && newsRes.value && (newsRes.value.episodes || newsRes.value.items)) || [];
+    const newErr = newsRes.status === 'rejected' ? newsRes.reason : null;
+    const thumb = (title, img) => `<span class="thumbwrap">${rowMono(title)}${img ? `<img class="thumb" src="${esc(imgSrc(img))}" alt="" loading="lazy" data-err="remove">` : ''}</span>`;
+    const epItem = (ep) => {
+      const showName = ep.feed_title || ep.show_title || '';
+      return {
+        uri: (phone && ep.id) ? 'podcasts:track:' + ep.id : (ep.url || (ep.id ? 'podcasts:track:' + ep.id : '')),
+        title: ep.title,
+        artist: showName,
+        album: showName || 'Podcasts',
+        duration_ms: ep.duration_ms || null,
+        image: ep.image || null,
+        ep_id: ep.id || null,
+        resume_ms: ep.played ? 0 : (ep.position_ms || 0),
+      };
+    };
+    const redraw = () => (isSettings ? mountPodcastsHub(box, opts) : render());
+    const formHtml = `<form class="set-group" id="podaddform"><div class="set-rows"><div class="set-row set-block"><div class="set-label"><div class="set-name">Subscribe by RSS feed</div><p class="set-help">Paste any podcast RSS or Atom feed address, or search for shows.</p></div><div class="set-body"><div class="toolbar"><input class="input" type="url" name="feed" id="podurl" placeholder="https://example.com/feed.xml" autocomplete="off" spellcheck="false" required aria-label="Podcast RSS feed address"><button class="btn primary" id="podaddbtn" type="submit">${icon('plus')} Subscribe</button>${subs.length ? `<button class="btn" id="podrefbtn" type="button">${icon('scan')} Refresh</button>` : ''}${!isSettings ? `<button class="btn" id="podfindbtn" type="button">${icon('search')} Find podcasts</button>` : ''}</div></div></div></div></form>`;
+    const subsHtml = `<section class="section" id="podsubs"><div class="section-head"><h3>Subscribed shows${subs.length ? `<span class="count">${esc(fmtCount(subs.length))}</span>` : ''}</h3></div>${subs.length ? `<div class="list">${subs.map((f) => { const n = f.episodes ?? f.episode_count ?? 0; const u = f.unplayed ?? f.unplayed_count ?? 0; return `<div class="list-row clickable" data-pod-feed="${esc(f.id)}" tabindex="0" role="button" aria-label="${esc(f.title)}">${thumb(f.title, f.image)}<div class="grow"><div class="name">${esc(f.title)}</div><div class="sub">${esc([f.author, countOf(n, 'episodes'), u ? `${u} unplayed` : ''].filter(Boolean).join(' · '))}</div></div><button type="button" class="btn ghost sm" data-podunsub="${esc(f.id)}" aria-label="Unsubscribe ${esc(f.title)}">Unsubscribe</button>${icon('chevron', 'ic right')}</div>`; }).join('')}</div>` : emptyState('radio', 'No podcasts yet', 'Paste an RSS feed address above, or search Podcasts to subscribe.')}</section>`;
+    const newBody = newErr
+      ? failedHtml(newErr, 'podnewretry')
+      : eps.length
+        ? `<div class="list">${eps.map((ep, i) => {
+          const showName = ep.feed_title || ep.show_title || '';
+          const pub = typeof ep.published === 'number' ? new Date(ep.published * 1000).toLocaleDateString() : '';
+          const meta = [showName, pub, ep.duration_ms ? fmt(ep.duration_ms) : ''].filter(Boolean).join(' · ');
+          const badge = ep.played
+            ? ' <span class="pill ok">Played</span>'
+            : ep.position_ms > 5000
+              ? ` <button type="button" class="btn sm" data-pod-play="${i}" title="Resume from ${fmt(ep.position_ms)}" aria-label="Resume ${esc(ep.title)} at ${fmt(ep.position_ms)}">Resume ${fmt(ep.position_ms)}</button>`
+              : '';
+          return `<div class="list-row clickable" data-podeprow="${i}" tabindex="0" role="button">${thumb(showName || ep.title, ep.image)}<div class="grow"><div class="name pod-title"><span class="pod-epname">${esc(ep.title)}</span>${badge}</div><div class="sub">${esc(meta)}</div></div><button type="button" class="icon-btn" data-pod-play="${i}" title="${ep.position_ms > 5000 && !ep.played ? 'Resume' : 'Play'}" aria-label="${esc((ep.position_ms > 5000 && !ep.played ? 'Resume ' : 'Play ') + ep.title)}">${icon('play')}</button><button type="button" class="icon-btn ${ep.played ? 'on' : ''}" data-pod-mark="${i}" title="${ep.played ? 'Mark unplayed' : 'Mark played'}" aria-label="${esc((ep.played ? 'Mark unplayed: ' : 'Mark played: ') + ep.title)}">${icon('check')}</button><button type="button" class="icon-btn" aria-haspopup="menu" aria-expanded="false" data-podmore="${i}" title="More" aria-label="More options for ${esc(ep.title)}">${icon('more')}</button></div>`;
+        }).join('')}</div>`
+        : '<p class="muted small">No recent episodes across your subscriptions yet. Refresh checks your feeds for new episodes.</p>';
+    const newHtml = (subs.length || eps.length || newErr)
+      ? `<section class="section" id="podnew"><div class="section-head"><h3>New episodes${eps.length ? `<span class="count">${esc(fmtCount(eps.length))}</span>` : ''}</h3></div>${newBody}</section>`
+      : '';
+    box.innerHTML = formHtml + subsHtml + newHtml;
+    const addForm = $('#podaddform', box);
+    const urlInput = $('#podurl', box);
+    const addBtn = $('#podaddbtn', box);
+    if (addForm && urlInput) {
+      addForm.onsubmit = async (ev) => {
+        ev.preventDefault();
+        const feed = urlInput.value.trim();
+        if (!feed) { toast('Enter a podcast feed address', 'error'); urlInput.focus(); return; }
+        await busy(addBtn, async () => {
+          const sub = await callApi('POST', '/podcasts/subscriptions', { feed });
+          homeCache.clear();
+          toast('Subscribed' + (sub && sub.title ? ` to ${sub.title}` : ''));
+          await redraw();
+        }, ev);
+      };
+    }
+    const refBtn = $('#podrefbtn', box);
+    if (refBtn) {
+      refBtn.onclick = (ev) => busy(refBtn, async () => {
+        const r = await callApi('POST', '/podcasts/refresh');
+        homeCache.clear();
+        toast(r && typeof r.added === 'number' ? (r.added ? countOf(r.added, 'new episodes') : 'Feeds are up to date') : 'Podcasts refreshed');
+        await redraw();
+      }, ev);
+    }
+    const findBtn = $('#podfindbtn', box);
+    if (findBtn) {
+      findBtn.onclick = () => {
+        state.searchScope = 'podcasts';
+        search.placeholder = 'Search Podcasts…';
+        setView('search', { in: 'podcasts' });
+      };
+    }
+    const newRetry = $('#podnewretry', box);
+    if (newRetry) newRetry.onclick = (ev) => busy(newRetry, () => mountPodcastsHub(box, opts), ev);
+    $$('[data-pod-feed]', box).forEach((r) => {
+      const openShow = () => setView('podcast', { id: r.dataset.podFeed });
+      r.onclick = (ev) => { if (!ev.target.closest('button, a')) openShow(); };
+      r.onkeydown = (ev) => { if ((ev.key === 'Enter' || ev.key === ' ') && !ev.target.closest('button, a')) { ev.preventDefault(); openShow(); } };
+    });
+    $$('[data-podunsub]', box).forEach((b) => {
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        return busy(b, async () => {
+          await callApi('DELETE', `/podcasts/subscriptions/${encodeURIComponent(b.dataset.podunsub)}`);
+          homeCache.clear();
+          toast('Unsubscribed');
+          await redraw();
+        }, ev);
+      };
+    });
+    $$('[data-pod-play]', box).forEach((b) => {
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        const ep = eps[Number(b.dataset.podPlay)];
+        if (ep) playSourceItems([epItem(ep)], true, 'end', { shuffle: false });
+      };
+    });
+    $$('[data-podeprow]', box).forEach((r) => {
+      const playRow = () => {
+        const ep = eps[Number(r.dataset.podeprow)];
+        if (ep) playSourceItems([epItem(ep)], true, 'end', { shuffle: false });
+      };
+      r.onclick = (ev) => { if (!ev.target.closest('button, a')) playRow(); };
+      r.onkeydown = (ev) => { if ((ev.key === 'Enter' || ev.key === ' ') && !ev.target.closest('button, a')) { ev.preventDefault(); playRow(); } };
+    });
+    const togglePlayed = async (ep, btn, ev) => {
+      if (!ep || !ep.id) return;
+      const run = async () => {
+        await callApi('PUT', `/podcasts/progress/${encodeURIComponent(ep.id)}`, {
+          position_ms: ep.played ? 0 : (ep.duration_ms || ep.position_ms || 0),
+          played: !ep.played,
+          ...nextPodMeta(),
+        });
+        homeCache.clear();
+        if (box.isConnected) await redraw();
+      };
+      if (btn) return busy(btn, run, ev);
+      try { await run(); } catch (err) { toast(err.message, 'error'); }
+    };
+    $$('[data-pod-mark]', box).forEach((b) => {
+      b.onclick = (ev) => { ev.stopPropagation(); return togglePlayed(eps[Number(b.dataset.podMark)], b, ev); };
+    });
+    $$('[data-podmore]', box).forEach((b) => {
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        const ep = eps[Number(b.dataset.podMore ?? b.dataset.podmore)];
+        if (!ep) return;
+        const q = epItem(ep);
+        const dlRef = phone ? svcRefOf(q.uri) : null;
+        showMenu(b, [
+          { title: ep.title },
+          { label: ep.position_ms > 5000 && !ep.played ? 'Resume' : 'Play', icon: 'play', run: () => playSourceItems([q], true, 'end', { shuffle: false }) },
+          ...(ep.position_ms > 5000 && !ep.played ? [{ label: 'Play from start', icon: 'play', run: () => playSourceItems([{ ...q, resume_ms: 0 }], true, 'end', { shuffle: false }) }] : []),
+          { label: 'Play next', icon: 'playnext', run: () => playSourceItems([q], false, 'next') },
+          { label: 'Add to queue', icon: 'plus', run: () => playSourceItems([q], false, 'end') },
+          ...(ep.feed_id ? [{ label: 'Open show page', icon: 'radio', run: () => setView('podcast', { id: ep.feed_id }) }] : []),
+          { label: ep.played ? 'Mark unplayed' : 'Mark played', icon: 'check', run: () => togglePlayed(ep) },
+          ...(dlRef ? svcDlItems(dlRef, ep.title) : []),
+        ]);
+      };
+    });
+  };
+
   // Drawn again in place (a switch, a sign-in, a scan's end), the list on screen stays until the new one
   // is read, the open service with it, then the scroll and the focus are put back (keepPlace).
   // `onDrawn`: the list asked for by an address is on screen (until then a redraw still opens it)

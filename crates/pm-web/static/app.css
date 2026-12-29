@@ -401,6 +401,9 @@ html:not([data-shell="phone"]) .player-right > .zone-btn span { min-width: 4em; 
 .np2:not(.compact) .np-sheet-tabs[data-glide]::after { transition: transform var(--dur-base) var(--ease); }
 .np-big img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .np-progress { margin: 22px 0 var(--sp-1h); max-width: 520px; }
+.np-podcast-ctrls { display: flex; align-items: center; justify-content: center; gap: var(--sp-2); max-width: 520px; margin-bottom: var(--sp-1); }
+.np-podcast-ctrls .btn { font-variant-numeric: tabular-nums; min-width: 64px; }
+html[data-shell="phone"] .np-podcast-ctrls .btn, .np2.compact .np-podcast-ctrls .btn { min-height: 44px; min-width: 56px; }
 .path { margin-top: 26px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--glass); overflow: hidden; }
 .path-head { display: flex; align-items: center; gap: var(--sp-2h); padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--line); font-weight: var(--fw-semibold); }
 .path-row { display: grid; grid-template-columns: 14px 120px 1fr; gap: var(--sp-3); padding: 9px var(--sp-4); border-bottom: 1px solid var(--line); align-items: baseline; font-size: var(--fs-sm); }
@@ -4498,3 +4501,10 @@ html[data-shell="phone"] .ideas-missing-row .btn { min-height: 44px; }
 @media (max-width: 720px), (hover: none) and (pointer: coarse) {
   .ideas-item-actions .btn, .ideas-album-row .btn, .ideas-missing-row .btn { min-height: 44px; }
 }
+.section-head .count { color: var(--muted); font-weight: var(--fw-medium); font-size: var(--fs-sm); margin-left: var(--sp-2); }
+.track:has(> .main-col > .pod-title) { height: auto; min-height: 54px; min-height: max(54px, calc(1.86lh + 12px)); padding-block: var(--sp-2); align-items: center; }
+.pod-title { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-1h); min-width: 0; }
+.track .title.pod-title, .list-row .name.pod-title { white-space: normal; overflow: visible; text-overflow: clip; }
+.track .title.pod-title { padding: 0; margin: 0 0 var(--sp-1); }
+.track .pod-title + .by { padding: 0; margin: 0; }
+.pod-epname { min-width: 0; overflow-wrap: anywhere; }

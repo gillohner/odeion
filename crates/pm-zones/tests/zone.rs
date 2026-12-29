@@ -3856,3 +3856,33 @@ async fn a_next_during_a_slow_open_goes_to_the_song_after_it() {
     r.zone.stop();
     r.zone.wait_stopped().await;
 }
+
+#[tokio::test]
+async fn queued_items_resume_once_across_track_transitions() {
+    let mut r = rig(&[("a", RATE, 80_000), ("b", RATE, 80_000)]);
+    r.gate.allow(10_000);
+    let mut a = QueueItem::new("a");
+    a.resume_ms = Some(6_000);
+    let mut b = QueueItem::new("b");
+    b.resume_ms = Some(7_000);
+    r.zone.enqueue(vec![a, b], Insert::End);
+    r.zone.play();
+    let st = r.zone.wait_stopped().await;
+    assert_eq!(st.error, None);
+    let mut want = frames(60_000, 80_000);
+    want.extend(frames(70_000, 80_000));
+    assert_eq!(*r.rec.samples.lock().unwrap(), want);
+    assert_eq!(
+        kinds(&drain_events(&mut r.events)),
+        [
+            "start:a:false",
+            "seek:6000",
+            "end:a",
+            "start:b:true",
+            "seek:7000",
+            "end:b",
+            "stopped"
+        ]
+    );
+    assert!(st.queue.iter().all(|it| it.resume_ms.is_none()));
+}

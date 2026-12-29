@@ -1022,6 +1022,7 @@ pub fn router(phone: Arc<Phone>) -> Router {
             "/v1/podcasts/subscriptions/{id}",
             get(radio_podcasts::podcasts_subscription).delete(radio_podcasts::podcasts_unsubscribe),
         )
+        .route("/v1/podcasts/shows/{id}", get(item::podcast_show))
         .route("/v1/podcasts/new", get(radio_podcasts::podcasts_newest))
         .route("/v1/podcasts/refresh", post(radio_podcasts::podcasts_refresh))
         .route(

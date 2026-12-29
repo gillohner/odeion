@@ -1294,12 +1294,34 @@ impl Engine {
         };
         let start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         // Where the item is now: the queue may have changed order while it opened
-        let index = {
+        let mut source = source;
+        let (index, resume_ms) = {
             let mut q = self.queue.lock().expect("queue poisoned");
             let index = q.position_of(item.id).unwrap_or(index);
             q.set_current(Some(index));
-            index
+            (index, q.consume_resume(item.id))
         };
+        let mut base_ms = 0;
+        let mut seek_from = None;
+        let mut gave_audio = false;
+        if let Some(ms) = resume_ms.filter(|&m| m > 5_000) {
+            let known = |d: &u64| *d > 0;
+            let length = source.duration_ms().filter(known);
+            let ms = match length.or(item.duration_ms.filter(known)) {
+                Some(d) => ms.min(d),
+                None => ms,
+            };
+            if let Err(e) = source.seek_ms(ms) {
+                tracing::info!(zone = %self.id, "resume seek not possible: {e}");
+                self.emit(ZoneEvent::Error {
+                    message: format!("{CANNOT_SEEK} ({e})"),
+                });
+            } else {
+                base_ms = ms;
+                gave_audio = true;
+                seek_from = Some(0);
+            }
+        }
         self.emit(ZoneEvent::TrackStarted {
             item: item.clone(),
             index,
@@ -1308,20 +1330,23 @@ impl Engine {
             signal_path: proc.signal_path().clone(),
             gapless,
         });
+        if base_ms > 0 {
+            self.emit(ZoneEvent::Seeked { position_ms: base_ms });
+        }
         let format = stream_info_of(source.as_ref(), &item);
         self.current = Some(Current {
             index,
             item,
             source,
             proc,
-            base_ms: 0,
+            base_ms,
             start_frame,
             paused_at_ms: None,
             stream_title: None,
             fading: false,
             format,
-            seek_from: None,
-            gave_audio: false,
+            seek_from,
+            gave_audio,
             reopening: None,
         });
         self.drop_prefetch();

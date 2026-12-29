@@ -68,6 +68,8 @@ pub const VIEWS: &[&str] = &[
     "person",
     "playlist",
     "playlists",
+    "podcast",
+    "podcasts",
     "queue",
     "radio",
     "releases",

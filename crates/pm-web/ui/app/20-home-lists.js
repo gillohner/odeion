@@ -131,10 +131,46 @@
   const SIMILAR_KINDS = ['track', ...TILE_KINDS];
   // (no page of its own here: its site. One known only by its link, as every bookmark on a phone without a node, has a page when
   // the link is a song's; a link of a service that phone can't read, Spotify's or YouTube's, opens there)
+  const podcastShowId = (it) => {
+    if (!it || it.kind !== 'podcast' || podOff()) return null;
+    if (typeof it.id === 'string' && it.id.startsWith('feed:')) return it.id;
+    const raw = it.feed_url || (/^podcasts:show:(.+)$/.exec(it.uri || '') || [])[1] || null;
+    if (raw) return raw.startsWith('feed:') ? raw : 'feed:' + b64u(raw);
+    if (Array.isArray(it.also_on)) {
+      const feed = it.also_on.find((a) => a && a.url && /^https?:/.test(a.url) && !/podcasts\.apple\.com|open\.spotify\.com|podcastindex\.org|overcast\.fm|pca\.st|castro\.fm|pocketcasts\.com|music\.amazon|youtube\.com/.test(a.url));
+      if (feed) return 'feed:' + b64u(feed.url);
+    }
+    return null;
+  };
+  const playPodcastTile = async (it, anchor, o = {}) => {
+    const sid = podcastShowId(it);
+    if (!sid) return openDiscovered(it);
+    { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z, o.how === 'next' || o.how === 'end') }; }
+    if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => playPodcastTile(it, anchor, o2)); o = { ...o, turn: hereTurn() }; }
+    const rw = readWait(zoneOf(o), it.title || '', o.turn && o.turn.signal, 20, o.how === 'next' || o.how === 'end');
+    const late = () => o.how !== 'next' && o.how !== 'end' && (passedOver(o) || overtaken(o.ask));
+    try {
+      const show = await api('GET', `/podcasts/shows/${encodeURIComponent(sid)}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
+      if (late()) return false;
+      const playable = (show && show.tracks ? show.tracks : []).filter((t) => !!t.url).map((t) => ({ uri: t.url, title: t.title, artist: t.artist || show.creator || '', album: t.album || show.title || 'Podcasts', duration_ms: t.duration_ms || null, image: t.image || show.image || null, ep_id: t.ep_id || null, resume_ms: t.played ? 0 : (t.position_ms || 0) }));
+      if (!playable.length) {
+        if (navGen === (o.gen ?? navGen)) setView('podcast', { id: sid });
+        return false;
+      }
+      if (!passedOver(o)) rw.keep();
+      return await playSourceItems(playable, o.how !== 'next' && o.how !== 'end', o.how === 'next' ? 'next' : 'end', { ...o, shuffle: o.shuffle ?? false });
+    } catch (e) {
+      if ((!e || e.name !== 'AbortError') && !late()) toast(e.message || 'Could not load podcast', 'error');
+      return false;
+    } finally {
+      rw.drop();
+    }
+  };
   const webOnly = (it) => {
     const u = it.page || it.uri;
     const inLib = !!(it.in_library || (it.plays_from && it.plays_from.service === 'library'));
-    return ['podcast', 'playlist', 'Collection', 'concert'].includes(it.kind)
+    if (it.kind === 'podcast') return !podcastShowId(it);
+    return ['playlist', 'Collection', 'concert'].includes(it.kind)
       || (it.kind === 'other' && (discoverLinkKind(u) === 'other' || noPageHere(u)))
       || phoneWebOnly(u, { inLib, kind: it.kind });
   };
@@ -143,11 +179,11 @@
     const ref = sharedCollectionRef(it.page) || sharedCollectionRef(it.uri);
     return ref && !notPlaylist(`${ref.user}/${ref.id}`) ? ref : null;
   };
-  const openDiscovered = (it) => { const shared = sharedOf(it); if (shared) return setView('shared', shared); if (webOnly(it)) return openWebOrTell(it.page || it.uri); setView('item', { kind: linkSeg(it.kind, it.page || it.uri), id: idOf(it.page || it.uri) }); };
+  const openDiscovered = (it) => { const shared = sharedOf(it); if (shared) return setView('shared', shared); const sid = podcastShowId(it); if (sid) return setView('podcast', { id: sid, ...(it.feed_url ? { feed: it.feed_url } : {}) }); if (webOnly(it)) return openWebOrTell(it.page || it.uri); setView('item', { kind: linkSeg(it.kind, it.page || it.uri), id: idOf(it.page || it.uri) }); };
   const bindDiscoverTiles = (box, items) => {
     if (!box) return;
     $$('[data-tile]', box).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const it = items[Number(b.dataset.tile)]; if (it) openDiscovered(it); });
-    $$('[data-tileplay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = items[Number(b.dataset.tileplay)]; if (!it) return undefined; return phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b); });
+    $$('[data-tileplay]', box).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = items[Number(b.dataset.tileplay)]; if (!it) return undefined; if (podcastShowId(it)) return playPodcastTile(it, b, { gen: navGen }); return phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b); });
   };
   // (`held`: the card is being drawn again, so its box going is not the person leaving it)
   let cityDraft = null; // { nav, val, focused, s, e, dir, held }
@@ -167,7 +203,7 @@
     if (songs.length) bindSongRows(el, songs.map(asRow), {});
     // Only this section's own tiles (an item page has other tile grids with their own handlers)
     $$('[data-hgrid] [data-tile]', el).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const it = tileOf(b, Number(b.dataset.tile)); if (it) openDiscovered(it); });
-    $$('[data-hgrid] [data-tileplay]', el).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = tileOf(b, Number(b.dataset.tileplay)); if (!it) return undefined; return phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b); });
+    $$('[data-hgrid] [data-tileplay]', el).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = tileOf(b, Number(b.dataset.tileplay)); if (!it) return undefined; if (podcastShowId(it)) return playPodcastTile(it, b, { gen: navGen }); return phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b); });
     $$('[data-hcol]', el).forEach((b) => {
       const open = () => { const c = cols[Number(b.dataset.hcol)]; if (c) setView('shared', { user: c.user, id: c.id }); };
       b.onclick = open; keyAct(b, open);
@@ -804,7 +840,7 @@
     if (dp) dp.onchange = () => { try { if (dp.checked) localStorage.setItem('pm.dense', '1'); else localStorage.removeItem('pm.dense'); } catch { /* no storage */ } applyShell(); };
   };
   // The library's sections as a row of chips above the page title
-  const LIB_TOP = [['library', 'My music'], ['albums', 'Albums'], ['artists', 'Artists'], ['tracks', 'Songs'], ['favourites', 'Bookmarks'], ['genres', 'Genres'], ['radio', 'Radio'], ['downloads', 'Downloads']];
+  const LIB_TOP = [['library', 'My music'], ['albums', 'Albums'], ['artists', 'Artists'], ['tracks', 'Songs'], ['favourites', 'Bookmarks'], ['genres', 'Genres'], ['radio', 'Radio'], ['podcasts', 'Podcasts'], ['downloads', 'Downloads']];
   const libNav = () => {
     if (isOffline() || !LIB_TOP.some(([k]) => k === state.view)) return '';
     const off = new Set((state.sources || []).filter((x) => x.enabled === false).map((x) => x.id));
