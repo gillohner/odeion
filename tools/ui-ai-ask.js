@@ -1134,6 +1134,114 @@ const PICKS_CROSSOVER = [
       check(errors.length === 0, `${otag} no page errors (${errors.join('; ')})`);
       await run.context.close();
     }
+
+    // Section 7: Empty picks hide dead Play/Add/Save-collection controls, custom #aisavename & stale #aierr stay clean,
+    // and closing Ask from #qask after /queue redraws restores focus to the new #qask button.
+    {
+      let askVariant = 'empty-with-rules';
+      let askDelay = false;
+      const run = await fx.create(browser, 1280, {
+        role: 'owner',
+        tracks: [SEED_TRACK_A, SEED_TRACK_B],
+        collections: [{ id: 'c1', name: 'Existing', items: 1 }],
+        fixtures: {
+          '/info': { body: { name: 'Ask Empty Test', capabilities: ['search', 'items', 'collections', 'tags', 'ai'], library: { tracks: 2, albums: 2, artists: 2 } } },
+          '/me': { body: { role: 'owner', key: null, zones: null, can: ['library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'collections'] } },
+          '/pubky': { body: { user: 'pka'.repeat(17) + 'a', sync: { running: false } } },
+          '/ai/status': { body: { enabled: true, configured: true, provider: 'openai_compatible', model: 'llama3.2' } },
+          '/ai/stop': { body: { ok: true } },
+          '/zones': { body: [] },
+        },
+      });
+      const { page: p } = run;
+      const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+      await p.route(/\/v1\/library\/tracks\/(\d+)\/file/, (route) => route.fulfill({ status: 200, contentType: 'audio/wav', body: WAV_198 }));
+      await p.route('**/v1/art/**', (route) => route.fulfill({ status: 200, contentType: 'image/svg+xml', body: COVERS['1'] }));
+      await p.route('**/v1/ai/ask', async (route) => {
+        if (askDelay) await sleep(600);
+        if (askVariant === 'empty-with-rules') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              reply: 'No library songs matched right now, but a smart rule can watch for #ambient.',
+              title_suggestion: 'Ambient Watch',
+              picks: [],
+              dropped_count: 0,
+              suggested_rules: { tags: ['ambient'], reach: 'me', match: 'any', limit: 25 },
+            }),
+          });
+        }
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            reply: 'Two dub tracks.',
+            title_suggestion: 'Midnight Dub',
+            picks: PICKS_DUB.slice(0, 2),
+            dropped_count: 0,
+            suggested_rules: { tags: ['dub'], reach: 'me', match: 'any', limit: 25 },
+          }),
+        });
+      });
+
+      // Seed browser queue with 1 song by playing a track, then open /queue
+      await fx.go(p, '/tracks');
+      await p.waitForSelector('.track [data-act="play"]', { timeout: 4000 });
+      await p.click('.track [data-act="play"]');
+      await fx.go(p, '/queue');
+      await p.waitForSelector('#qask:not([hidden])', { timeout: 4000 });
+
+      // Open Ask from #qask via keyboard
+      await p.focus('#qask');
+      await p.keyboard.press('Enter');
+      await p.waitForSelector('#aiinput', { timeout: 4000 });
+      await p.fill('#aiinput', 'ambient watch');
+      await p.click('#aisubmit');
+      await p.waitForSelector('#aisavesmart', { timeout: 4000 });
+      const emptyUi = await p.evaluate(() => ({
+        playNow: !!document.querySelector('#aiplaynow'),
+        addEnd: !!document.querySelector('#aiaddend'),
+        saveCol: !!document.querySelector('#aisavecol'),
+        saveSmart: !!document.querySelector('#aisavesmart'),
+        saveName: document.querySelector('#aisavename')?.value || '',
+      }));
+      check(!emptyUi.playNow && !emptyUi.addEnd && !emptyUi.saveCol && emptyUi.saveSmart && emptyUi.saveName === 'Ambient Watch',
+        `empty picks hide dead Play/Add/Save-collection while keeping Keep it fresh (${JSON.stringify(emptyUi)})`);
+
+      // Ask again with real picks, type a custom collection name, trigger Stop on a follow-up to show #aierr,
+      // then click Play now: custom #aisavename is preserved and stale #aierr clears, and /queue redraws behind.
+      askVariant = 'with-picks';
+      await p.fill('#aiinput', 'midnight dub');
+      await p.click('#aisubmit');
+      await p.waitForSelector('#aisavecol', { timeout: 4000 });
+      await p.fill('#aisavename', 'Custom Late Set');
+      askDelay = true;
+      await p.fill('#aiinput', 'stop me');
+      await p.click('#aisubmit');
+      await p.waitForSelector('#aistop:not([hidden])', { timeout: 3000 });
+      await p.click('#aistop');
+      await p.waitForSelector('#aierr:not([hidden])', { timeout: 3000 });
+      askDelay = false;
+
+      await p.click('#aiplaynow');
+      await p.waitForSelector('#aiundo', { timeout: 4000 });
+      const afterApply = await p.evaluate(() => ({
+        draft: document.querySelector('#aisavename')?.value || '',
+        errHidden: !!document.querySelector('#aierr')?.hidden,
+      }));
+      check(afterApply.draft === 'Custom Late Set', `custom collection name preserved across Play now redraw (${afterApply.draft})`);
+      check(afterApply.errHidden, 'acting on results clears stale #aierr message');
+
+      // Press Escape to close Ask after /queue redrew #qask behind the dialog -> focus returns to live #qask
+      await p.keyboard.press('Escape');
+      await p.locator('dialog[open].ai-dialog').waitFor({ state: 'detached' });
+      const restoredId = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+      check(restoredId === 'qask', `closing Ask after /queue redraws restores focus to #qask (got ${restoredId})`);
+
+      check(errors.length === 0, `section 7 no page errors (${errors.join('; ')})`);
+      await run.context.close();
+    }
   } finally {
     await browser.close();
   }
