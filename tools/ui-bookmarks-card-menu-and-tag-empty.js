@@ -69,6 +69,7 @@ const closeMenuEsc = async (page) => {
       let favArtistIds = new Set([20, 21]);
       let failFavOnce = false;
       let tagsCan = true;
+      let phoneModeFlag = false;
       let suggBody = { tags: [], suggested: [] };
       let tagList = [];
       let delaySugg = null;
@@ -109,9 +110,11 @@ const closeMenuEsc = async (page) => {
         const u = new URL(req.url());
         const p = u.pathname.replace(/^\/v1/, '');
         if (p === '/info' && req.method() === 'GET') {
-          if (tagsCan) return route.fallback();
-          const caps = ['library', 'library-admin', 'sources', 'bookmarks', 'collections', 'pubky', 'discover'];
-          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ name: 'Fixture node', capabilities: caps, library: { tracks: 1, albums: 3, artists: 3, files: 1, missing_files: 0 } }) });
+          if (tagsCan && !phoneModeFlag) return route.fallback();
+          const caps = tagsCan
+            ? ['library', 'library-admin', 'sources', 'bookmarks', 'collections', 'pubky', 'discover', 'tags']
+            : ['library', 'library-admin', 'sources', 'bookmarks', 'collections', 'pubky', 'discover'];
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ name: phoneModeFlag ? 'Phone' : 'Fixture node', ...(phoneModeFlag ? { mode: 'phone' } : {}), capabilities: caps, library: { tracks: 1, albums: 3, artists: 3, files: 1, missing_files: 0 } }) });
         }
         if ((p === '/favourites' || p === '/bookmarks') && req.method() === 'GET') {
           if (failFavOnce) {
@@ -125,7 +128,9 @@ const closeMenuEsc = async (page) => {
           putReqs.push(body);
           if (body.album_id != null) favAlbumIds.add(Number(body.album_id));
           if (body.artist_id != null) favArtistIds.add(Number(body.artist_id));
-          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: body.album_id != null ? `album:${body.album_id}` : `artist:${body.artist_id}` }) });
+          if (body.uri != null && body.uri === `https://musicbrainz.org/release-group/${MB_RG_11}`) favRgUris.add(body.uri);
+          const outUri = body.uri || (body.album_id != null ? `album:${body.album_id}` : `artist:${body.artist_id}`);
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: outUri }) });
         }
         if ((p === '/favourites' || p === '/bookmarks') && req.method() === 'DELETE') {
           const aid = u.searchParams.get('album_id');
@@ -317,6 +322,117 @@ const closeMenuEsc = async (page) => {
         check(/Pick one below or type your own/.test(withSuggText), `${T} non-empty #tdsugg shows "Pick one below or type your own." (${JSON.stringify(withSuggText)})`);
         if (cfg.width === 1280) await page.screenshot({ path: path.join(SHOTS, 'after-tagdlg-sugg-1280.png') });
         await page.click('#tdclose');
+
+        // 6. Undo after removing compound (release + release-group) album & artist on Bookmarks, and filtered release-group album on Library › Albums
+        favAlbumIds = new Set([10, 11]);
+        favRgUris = new Set([`https://musicbrainz.org/release-group/${MB_RG_11}`]);
+        favArtistIds = new Set([20]);
+        deletedReqs.length = 0;
+        putReqs.length = 0;
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favalbums [data-album="11"]');
+        await page.waitForSelector('#favartists [data-artist="20"]');
+        if (!cfg.mobile) {
+          await page.locator('#favalbums [data-album="11"]').focus();
+          await page.keyboard.press('Shift+F10');
+          await pickMenuKey('Remove from Bookmarks');
+        } else {
+          await page.locator('#favalbums [data-album="11"]').dispatchEvent('contextmenu');
+          await openMenuLabels(page);
+          await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        }
+        await until(() => page.evaluate(() => !document.querySelector('#favalbums [data-album="11"]')), 5000, 'compound album 11 removed');
+        await until(() => page.evaluate(() => /Removed from Bookmarks/.test(document.querySelector('#toast')?.textContent || '') && !!document.querySelector('#toast .toast-act')), 5000, 'album 11 Undo toast shown');
+        check(
+          deletedReqs.some((d) => d.album_id === '11') && deletedReqs.some((d) => d.uri === `https://musicbrainz.org/release-group/${MB_RG_11}`),
+          `${T} removing compound album 11 deletes both album_id and release-group URI`
+        );
+        if (!cfg.mobile) {
+          await page.locator('#toast .toast-act').focus();
+          await page.keyboard.press('Enter');
+        } else {
+          await page.click('#toast .toast-act');
+        }
+        await until(() => page.evaluate(() => !!document.querySelector('#favalbums [data-album="11"]')), 5000, 'compound album 11 restored by Undo');
+        check(
+          putReqs.some((r) => r.album_id === 11) && putReqs.some((r) => r.uri === `https://musicbrainz.org/release-group/${MB_RG_11}`),
+          `${T} Undo restores both album_id=11 and release-group URI (${JSON.stringify(putReqs)})`
+        );
+        if (!cfg.mobile) {
+          const undoFocusAlb = await until(() => page.evaluate(() => document.activeElement?.dataset?.album || null), 5000, 'focus restored to album 11');
+          check(undoFocusAlb === '11', `${T} keyboard Undo returns focus to #favalbums [data-album="11"] (${undoFocusAlb})`);
+        }
+
+        // Artist Undo on Bookmarks
+        putReqs.length = 0;
+        if (!cfg.mobile) {
+          await page.locator('#favartists [data-artist="20"]').focus();
+          await page.keyboard.press('Shift+F10');
+          await pickMenuKey('Remove from Bookmarks');
+        } else {
+          await page.locator('#favartists [data-artist="20"]').dispatchEvent('contextmenu');
+          await openMenuLabels(page);
+          await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        }
+        await until(() => page.evaluate(() => !document.querySelector('#favartists [data-artist="20"]')), 5000, 'artist 20 removed');
+        await until(() => page.evaluate(() => !!document.querySelector('#toast .toast-act')), 5000, 'artist Undo toast shown');
+        if (!cfg.mobile) {
+          await page.locator('#toast .toast-act').focus();
+          await page.keyboard.press('Enter');
+        } else {
+          await page.click('#toast .toast-act');
+        }
+        await until(() => page.evaluate(() => !!document.querySelector('#favartists [data-artist="20"]')), 5000, 'artist 20 restored by Undo');
+        check(putReqs.some((r) => r.artist_id === 20), `${T} Undo restores artist_id=20 (${JSON.stringify(putReqs)})`);
+        if (!cfg.mobile) {
+          const undoFocusArt = await until(() => page.evaluate(() => ({ id: document.activeElement?.dataset?.artist || null, tab: document.activeElement?.getAttribute('tabindex') })), 5000, 'focus restored to artist 20');
+          check(undoFocusArt.id === '20' && undoFocusArt.tab === '0', `${T} keyboard Undo returns focus to focusable #favartists [data-artist="20"] (${JSON.stringify(undoFocusArt)})`);
+        }
+
+        // Library › Albums with Bookmarks chip on: removing release-group-only album 11 and pressing Undo brings it back into #albumgrid with focus (and metadata in phone mode)
+        favAlbumIds = new Set([10]);
+        favRgUris = new Set([`https://musicbrainz.org/release-group/${MB_RG_11}`]);
+        favArtistIds = new Set([]);
+        putReqs.length = 0;
+        if (cfg.mobile) {
+          phoneModeFlag = true;
+          await fx.go(page, '/albums');
+        } else {
+          await fx.go(page, '/albums');
+        }
+        await page.waitForSelector('#albumgrid [data-album="11"]');
+        await page.click('[data-lfav]');
+        await until(() => page.evaluate(() => document.querySelectorAll('#albumgrid [data-album]').length === 2), 5000, 'Bookmarks chip shows 2 albums');
+        if (!cfg.mobile) {
+          await page.locator('#albumgrid [data-album="11"]').focus();
+          await page.keyboard.press('Shift+F10');
+          await pickMenuKey('Remove from Bookmarks');
+        } else {
+          await page.locator('#albumgrid [data-album="11"]').dispatchEvent('contextmenu');
+          await openMenuLabels(page);
+          await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        }
+        await until(() => page.evaluate(() => !document.querySelector('#albumgrid [data-album="11"]')), 5000, 'filtered album 11 removed from #albumgrid');
+        await until(() => page.evaluate(() => !!document.querySelector('#toast .toast-act')), 5000, 'album 11 Undo toast shown on /albums');
+        if (!cfg.mobile) {
+          await page.locator('#toast .toast-act').focus();
+          await page.keyboard.press('Enter');
+        } else {
+          await page.click('#toast .toast-act');
+        }
+        await until(() => page.evaluate(() => !!document.querySelector('#albumgrid [data-album="11"]')), 5000, 'Undo brings release-group album 11 back into filtered #albumgrid');
+        if (cfg.mobile) {
+          const rgPut = putReqs.find((r) => r.uri === `https://musicbrainz.org/release-group/${MB_RG_11}`);
+          check(
+            !!(rgPut && rgPut.title === 'Second Album' && rgPut.artist === 'Dr. Peacock' && rgPut.kind === 'album' && rgPut.image === '/v1/library/albums/11/cover'),
+            `${T} phone mode Undo on /albums preserves release-group album metadata (${JSON.stringify(rgPut)})`
+          );
+          phoneModeFlag = false;
+        } else {
+          const albGridFocus = await until(() => page.evaluate(() => document.activeElement?.closest('#albumgrid')?.querySelector('[data-album="11"]') === document.activeElement), 5000, 'focus restored to #albumgrid [data-album="11"]');
+          check(albGridFocus, `${T} keyboard Undo on /albums returns focus to #albumgrid [data-album="11"]`);
+        }
+        await page.evaluate(() => localStorage.removeItem('pm.list.albums'));
 
         check(state.errors.length === 0, `${T} zero page errors (${state.errors.join('; ')})`);
       } finally {
