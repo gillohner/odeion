@@ -381,3 +381,159 @@ async fn listener_source_search_library_artist_item_and_owner_refusal_are_isolat
         "owner token must never be used for listener requests: {tok_log:?}"
     );
 }
+
+#[tokio::test]
+async fn listener_qobuz_playlist_never_uses_owner_token_under_node_policy() {
+    let _api_guard = pm_sources::qobuz::API_TEST_LOCK.lock().await;
+    let seen: Arc<Mutex<Vec<(String, String)>>> = Default::default();
+    let seen_c = seen.clone();
+    let ql = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let qobuz_base = format!("http://127.0.0.1:{}", ql.local_addr().unwrap().port());
+    let mock = Router::new()
+        .route(
+            "/playlist/get",
+            get({
+                let seen = seen_c.clone();
+                move |headers: HeaderMap| {
+                    let tok = headers
+                        .get("x-user-auth-token")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    seen.lock().unwrap().push(("playlist/get".into(), tok.clone()));
+                    let (name, desc, track) = if tok == "ann-qobuz-tok" {
+                        ("Ann Private Playlist", "Ann notes", "Ann Track")
+                    } else {
+                        ("Owner Private Qobuz Playlist", "Secret notes", "Secret Track")
+                    };
+                    async move {
+                        Json(serde_json::json!({
+                            "id": 123,
+                            "name": name,
+                            "description": desc,
+                            "tracks": {"items": [{
+                                "id": 999,
+                                "title": track,
+                                "duration": 180,
+                                "performer": {"name": "Playlist Artist"}
+                            }]}
+                        }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/album/get",
+            get({
+                let seen = seen_c.clone();
+                move |headers: HeaderMap| {
+                    let tok = headers
+                        .get("x-user-auth-token")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    seen.lock().unwrap().push(("album/get".into(), tok));
+                    async move {
+                        Json(serde_json::json!({
+                            "id": "0060253780968",
+                            "title": "Public Qobuz Album",
+                            "artist": {"name": "Daft Punk"},
+                            "tracks": {"items": []}
+                        }))
+                    }
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(ql, mock).await.unwrap() });
+    pm_sources::qobuz::set_api_base(&qobuz_base);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _fake, ann, bo) = node(dir.path());
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            "qobuz.app",
+            &serde_json::json!({"id": "100000000", "secret": "s3cret"}).to_string(),
+        )
+        .unwrap();
+        lib.set_setting(pm_api::accounts::SOURCE_POLICY_KEY, "node")
+            .unwrap();
+        Who::Owner
+            .put(
+                &lib,
+                "qobuz.unofficial",
+                Some(
+                    &serde_json::json!({
+                        "enabled": true,
+                        "session": {"token": "owner-qobuz-tok", "user_id": "1", "hires": true}
+                    })
+                    .to_string(),
+                ),
+            )
+            .unwrap();
+        Who::Listener(ANN.into())
+            .put(
+                &lib,
+                "qobuz.unofficial",
+                Some(
+                    &serde_json::json!({
+                        "enabled": true,
+                        "session": {"token": "ann-qobuz-tok", "user_id": "2", "hires": true}
+                    })
+                    .to_string(),
+                ),
+            )
+            .unwrap();
+    }
+    let app = router(s.clone());
+
+    // Bo has no Qobuz sign-in: under SourcePolicy::Node, playlist:123 must NOT use owner's token.
+    let (st, bo_pl) = call(&app, &bo, "GET", "/v1/sources/qobuz/items/playlist:123", None).await;
+    assert_eq!(
+        st,
+        StatusCode::PRECONDITION_FAILED,
+        "Bo must not read owner's private Qobuz playlist under SourcePolicy::Node: {bo_pl}"
+    );
+    let bo_str = bo_pl.to_string();
+    assert!(!bo_str.contains("Owner Private Qobuz Playlist"));
+    assert!(!bo_str.contains("Secret notes"));
+    assert!(!bo_str.contains("Secret Track"));
+
+    // Ann has her own Qobuz sign-in: playlist:123 uses Ann's own token, not owner's.
+    let (st, ann_pl) = call(&app, &ann, "GET", "/v1/sources/qobuz/items/playlist:123", None).await;
+    assert_eq!(st, StatusCode::OK, "Ann playlist: {ann_pl}");
+    assert_eq!(ann_pl["title"], "Ann Private Playlist");
+
+    // Equivalent provider lookup through /discover/describe must never leak owner's private playlist.
+    let (st, bo_desc) = call(
+        &app,
+        &bo,
+        "POST",
+        "/v1/discover/describe",
+        Some(serde_json::json!({"uris": ["https://open.qobuz.com/playlist/123"]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "bo describe: {bo_desc}");
+    assert!(bo_desc[0]["title"].is_null(), "bo describe leaked: {bo_desc}");
+    assert!(!bo_desc.to_string().contains("Owner Private Qobuz Playlist"));
+
+    let calls = seen.lock().unwrap().clone();
+    assert!(
+        !calls
+            .iter()
+            .any(|(ep, tok)| ep == "playlist/get" && tok == "owner-qobuz-tok"),
+        "owner token must never be sent to playlist/get for listener: {calls:?}"
+    );
+
+    // Public album catalogue read under SourcePolicy::Node still works for Bo.
+    let (st, bo_alb) = call(
+        &app,
+        &bo,
+        "GET",
+        "/v1/sources/qobuz/items/album:0060253780968",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "bo public album: {bo_alb}");
+    assert_eq!(bo_alb["title"], "Public Qobuz Album");
+}
