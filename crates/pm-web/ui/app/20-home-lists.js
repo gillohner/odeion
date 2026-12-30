@@ -735,12 +735,16 @@
             return false;
           }
           const missing = plan.track_ids.length - tracks.length;
-          const leftMsg = missing > 0 ? `${countOf(missing, 'songs')} no longer in the library left out` : '';
-          const callOpt = add && leftMsg ? { ...o, quiet: true } : o;
+          const missPart = missing > 0 ? `${countOf(missing, 'songs')} no longer in the library` : '';
+          const leftMsg = missPart ? `${missPart} left out` : '';
+          const callOpt = add && (leftMsg || o.quiet) ? { ...o, quiet: true } : o;
           if (rw && !stale()) rw.keep();
           const ok = await playTracks(tracks, replace, at, callOpt);
-          if (ok && leftMsg && tell()) {
-            toast(add ? `${tracks.length === 1 ? (o.how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(tracks.length, 'songs')} added`} (${leftMsg})` : leftMsg);
+          if (ok && missPart) {
+            if (o.discLeft) o.discLeft.push(missPart);
+            else if (!o.quiet && tell()) {
+              toast(add ? `${tracks.length === 1 ? (o.how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(tracks.length, 'songs')} added`} (${leftMsg})` : leftMsg);
+            }
           }
           return ok;
         } catch (e) {
@@ -763,7 +767,7 @@
       // zone in use changed while they went in, it names the one that plays them, as Start radio does
       // (before, "Playing from TIDAL" with the new speaker on show, though the old one played)
       if (pf && plan.items.length) {
-        const says = (replace || at === 'now') && !ytLeftOut(plan.items, o); const n = toast.said;
+        const says = (replace || at === 'now') && !o.quiet && !(o.discLeft && o.discLeft.length) && !o.left && !o.leftOut && !ytLeftOut(plan.items, o); const n = toast.said;
         const to = onBrowser(o) ? BROWSER : zoneOf(o); // (where playSourceItems sends them; This browser's start, at once, never sees a change)
         if (rw && !stale()) rw.keep();
         const ok = await playSourceItems(plan.items, replace, at, o);
