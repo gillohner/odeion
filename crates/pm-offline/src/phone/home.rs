@@ -210,10 +210,19 @@ fn service_link(
 
 fn kind_of(c: &Card) -> Option<&'static str> {
     match c.type_.as_deref()? {
-        "MusicRecording" => Some("track"),
+        "MusicRecording" | "MusicComposition" => Some("track"),
         "MusicAlbum" | "MusicRelease" => Some("album"),
-        "MusicGroup" => Some("artist"),
+        "MusicGroup" | "Person" => Some("artist"),
+        "MusicPlaylist" => Some("playlist"),
         _ => None,
+    }
+}
+
+fn short_key(id: &str) -> String {
+    if id.len() > 10 {
+        format!("{}…{}", &id[..4], &id[id.len() - 4..])
+    } else {
+        id.to_string()
     }
 }
 
@@ -353,14 +362,15 @@ fn card_sources(
 
 /// Merge tag page cards strictly by exact non-chaining identity (`mb:` / `isrc:` / exact URL),
 /// never by title and artist, and pick presentation fields from the winning source in `order`.
-fn merge_tag_cards(
+async fn merge_tag_cards(
     p: &Arc<Phone>,
     l: &data::Local,
     cards: &[Card],
     order: &[String],
     active: ActiveSources,
     limit: usize,
-) -> (Vec<Value>, bool) {
+    disc: Option<&pm_pubky::Discovery>,
+) -> (Vec<Value>, bool, bool) {
     #[derive(Clone)]
     struct GroupRow {
         kind: &'static str,
@@ -409,8 +419,12 @@ fn merge_tag_cards(
         if c.uri.starts_with("http") && !sched_uris.contains(&c.uri) {
             sched_uris.push(c.uri.clone());
         }
-        let (sources, local) = card_sources(p, c, kind, order, active);
-        if sources.iter().all(|s| !s.available) {
+        let (sources, local) = if kind == "playlist" {
+            (Vec::new(), None)
+        } else {
+            card_sources(p, c, kind, order, active)
+        };
+        if kind != "playlist" && sources.iter().all(|s| !s.available) {
             continue;
         }
         let keys = super::song_ids::keys_for_uri(p, Some(l), &c.uri, Some(c));
@@ -546,7 +560,48 @@ fn merge_tag_cards(
             break;
         }
     }
-    (out, identity_pending)
+    let mut author_ids: Vec<String> = out
+        .iter()
+        .filter(|it| it["kind"] == "playlist" && it["artist"].is_null())
+        .filter_map(|it| it["uri"].as_str().and_then(pm_pubky::schemas::post_key_and_id))
+        .map(|(author, _)| author)
+        .collect();
+    author_ids.sort();
+    author_ids.dedup();
+    let mut author_failed = false;
+    if !author_ids.is_empty() {
+        if let Some(d) = disc {
+            match tokio::time::timeout(Duration::from_secs(3), d.nexus().users_by_ids(&author_ids, None))
+                .await
+            {
+                Ok(Ok(users)) => {
+                    let by_id: HashMap<String, String> = users
+                        .into_iter()
+                        .map(|u| {
+                            let id = u.details.id;
+                            let name = u.details.name.trim().to_string();
+                            let shown = if name.is_empty() { short_key(&id) } else { name };
+                            (id, shown)
+                        })
+                        .collect();
+                    for it in &mut out {
+                        if it["kind"] == "playlist" && it["artist"].is_null() {
+                            if let Some((author, _)) =
+                                it["uri"].as_str().and_then(pm_pubky::schemas::post_key_and_id)
+                            {
+                                let shown = by_id.get(&author).cloned().unwrap_or_else(|| short_key(&author));
+                                it["artist"] = json!(shown);
+                            }
+                        }
+                    }
+                }
+                _ => author_failed = true,
+            }
+        } else {
+            author_failed = true;
+        }
+    }
+    (out, identity_pending, author_failed)
 }
 
 /// A card as a Home item (the node's `DiscoverItem` fields the page reads).
@@ -638,22 +693,83 @@ fn card_matches_phone_song(c: &Card, uris: &HashSet<String>) -> Option<Value> {
 }
 
 const COLLECTION_PAGES: u32 = 6;
+const COLLECTION_COVER_ITEM_CAP: usize = 12;
+const COLLECTION_LOOKUP_CAP: usize = 48;
+
+struct RawHomeCollection {
+    user: String,
+    id: String,
+    link: String,
+    name: String,
+    description: Option<String>,
+    items: usize,
+    item_uris: Vec<String>,
+    updated_at: i64,
+}
+
+fn ok_cover_url(u: &str) -> bool {
+    u.starts_with("https://") || u.starts_with("/v1/")
+}
+
+fn local_cover_for_uri(
+    p: &Phone,
+    song_by_uri: &HashMap<String, &super::songs::Song>,
+    raw_uri: &str,
+) -> Option<String> {
+    let norm = norm_uri(raw_uri);
+    if let Some(s) = song_by_uri.get(&norm) {
+        if s.cover.is_some() {
+            if let Some(aid) = s.album_id() {
+                return Some(format!("/v1/library/albums/{aid}/cover"));
+            }
+        }
+    }
+    if let Some(img) = p
+        .isrc_cache
+        .entry(raw_uri)
+        .and_then(|e| e.meta.image)
+        .filter(|u| ok_cover_url(u))
+    {
+        return Some(img);
+    }
+    if let Some(img) = p
+        .names
+        .get(&super::describe::cache_key(raw_uri))
+        .or_else(|| p.names.get(raw_uri))
+        .and_then(|n| n.image)
+        .filter(|u| ok_cover_url(u))
+    {
+        return Some(img);
+    }
+    if let Some((svc, "track", sid)) = super::item::service_item_for_phone_url(p, raw_uri) {
+        if let Some(img) = super::item::cached_service_track_now_for(p, svc, &sid)
+            .and_then(|m| m.image)
+            .filter(|u| ok_cover_url(u))
+        {
+            return Some(img);
+        }
+    }
+    None
+}
 
 async fn music_collections(
     d: &pm_pubky::Discovery,
+    follower: Option<&str>,
     skip_author: Option<&str>,
     want: usize,
-) -> Result<(Vec<Value>, Option<String>), String> {
+) -> Result<(Vec<RawHomeCollection>, Option<String>), String> {
     let mut collections = Vec::new();
     let mut seen = HashSet::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
     for page in 0..COLLECTION_PAGES {
-        let ask = d.nexus().collections(None, page * pm_pubky::nexus::STREAM_PAGE);
+        let ask = d
+            .nexus()
+            .collections(follower, page * pm_pubky::nexus::STREAM_PAGE);
         let posts = match tokio::time::timeout_at(deadline, ask).await {
             Ok(Ok(posts)) => posts,
             failed => {
                 let error = match failed {
-                    Ok(Err(e)) => pm_pubky::discovery::clean_nexus_error("phone new collections", &e),
+                    Ok(Err(e)) => pm_pubky::discovery::clean_nexus_error("phone collections", &e),
                     _ => "Pubky did not answer in time.".to_string(),
                 };
                 return if collections.is_empty() {
@@ -689,18 +805,28 @@ async fn music_collections(
             let description = content["description"]
                 .as_str()
                 .map(str::trim)
-                .filter(|d| !d.is_empty());
+                .filter(|d| !d.is_empty())
+                .map(str::to_string);
+            let items_arr = content["items"].as_array();
+            let items = items_arr.map_or(0, Vec::len);
+            let item_uris = items_arr
+                .into_iter()
+                .flatten()
+                .filter_map(|it| it["uri"].as_str().map(str::trim).filter(|u| !u.is_empty()))
+                .take(COLLECTION_COVER_ITEM_CAP)
+                .map(str::to_string)
+                .collect();
             let updated_at = pm_pubky::v1::micros_of(&id).unwrap_or(0);
-            collections.push(json!({
-                "user": user,
-                "id": id,
-                "link": details.uri,
-                "name": name,
-                "description": description,
-                "items": content["items"].as_array().map_or(0, Vec::len),
-                "covers": [],
-                "updated_at": updated_at,
-            }));
+            collections.push(RawHomeCollection {
+                user,
+                id,
+                link: details.uri,
+                name,
+                description,
+                items,
+                item_uris,
+                updated_at,
+            });
             if collections.len() >= want {
                 break;
             }
@@ -709,7 +835,214 @@ async fn music_collections(
             break;
         }
     }
+    collections.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.name.cmp(&b.name)));
+    collections.truncate(want);
     Ok((collections, None))
+}
+
+fn local_follow_map(p: &Phone) -> HashMap<String, bool> {
+    let now_secs = pm_pubky::ids::now_micros() / 1_000_000;
+    data::load(p)
+        .ok()
+        .map(|l| {
+            l.following
+                .iter()
+                .filter(|(k, f)| {
+                    now_secs.saturating_sub(f.at) <= 3600
+                        || l.follow_aside.contains_key(*k)
+                        || l.pending
+                            .iter()
+                            .any(|op| matches!(op, data::Pending::Follow { id: x, .. } if x == *k))
+                })
+                .map(|(k, f)| (k.clone(), f.on))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+async fn hydrate_collections(
+    p: &Phone,
+    d: &pm_pubky::Discovery,
+    pinakes: Option<&PinakesClient>,
+    raw: Vec<RawHomeCollection>,
+    viewer: Option<&str>,
+    local_follow: &HashMap<String, bool>,
+) -> (Vec<Value>, bool) {
+    if raw.is_empty() {
+        return (Vec::new(), false);
+    }
+    let all_songs = p.songs.list();
+    let song_by_uri: HashMap<String, &super::songs::Song> = all_songs
+        .iter()
+        .filter_map(|s| s.canonical.as_ref().map(|u| (norm_uri(u), s)))
+        .collect();
+
+    let mut per_col_covers: Vec<Vec<Option<String>>> = Vec::with_capacity(raw.len());
+    let mut have_distinct: Vec<HashSet<String>> = Vec::with_capacity(raw.len());
+    for c in &raw {
+        let mut slots = Vec::with_capacity(c.item_uris.len());
+        let mut distinct = HashSet::new();
+        for u in &c.item_uris {
+            let local = local_cover_for_uri(p, &song_by_uri, u);
+            if let Some(ref img) = local {
+                distinct.insert(img.clone());
+            }
+            slots.push(local);
+        }
+        per_col_covers.push(slots);
+        have_distinct.push(distinct);
+    }
+
+    // Fill missing URIs round-robin by item position across all collections so later collections
+    // still get cover lookups even when earlier ones have many uncached items.
+    let mut missing_uris: Vec<String> = Vec::new();
+    let mut missing_seen: HashSet<String> = HashSet::new();
+    for item_idx in 0..COLLECTION_COVER_ITEM_CAP {
+        if missing_uris.len() >= COLLECTION_LOOKUP_CAP {
+            break;
+        }
+        for ((c, slots), distinct) in raw.iter().zip(&per_col_covers).zip(&have_distinct) {
+            if missing_uris.len() >= COLLECTION_LOOKUP_CAP {
+                break;
+            }
+            if distinct.len() >= 4 {
+                continue;
+            }
+            let Some(u) = c.item_uris.get(item_idx) else {
+                continue;
+            };
+            if slots.get(item_idx).is_some_and(Option::is_some) {
+                continue;
+            }
+            let nu = norm_uri(u);
+            if missing_seen.insert(nu) {
+                missing_uris.push(u.clone());
+            }
+        }
+    }
+
+    let mut authors: Vec<String> = raw.iter().map(|c| c.user.clone()).collect();
+    authors.sort();
+    authors.dedup();
+
+    let lookup_pinakes = pinakes.unwrap_or_else(|| d.pinakes());
+    let lookup_fut = async {
+        if missing_uris.is_empty() {
+            Ok(Ok(Vec::new()))
+        } else {
+            tokio::time::timeout(Duration::from_secs(4), lookup_pinakes.lookup(&missing_uris)).await
+        }
+    };
+    let profiles_fut = tokio::time::timeout(Duration::from_secs(4), d.nexus().users_by_ids(&authors, viewer));
+    let (lookup_res, profiles_res) = tokio::join!(lookup_fut, profiles_fut);
+
+    let mut partial = false;
+    let mut pin_covers: HashMap<String, String> = HashMap::new();
+    match lookup_res {
+        Ok(Ok(cards)) => {
+            for card in cards {
+                if !card.is_ok() {
+                    continue;
+                }
+                let Some(img) = card.image.as_deref().filter(|u| u.starts_with("https://")) else {
+                    continue;
+                };
+                p.isrc_cache.save_card(
+                    &card.uri,
+                    &card,
+                    Some(&super::song_ids::CachedLinkMeta {
+                        title: card.name.clone(),
+                        artist: card.artist_hint(),
+                        album: card.album.clone(),
+                        album_id: None,
+                        image: Some(img.to_string()),
+                        duration_ms: pm_pubky::song_identity::card_duration_ms(&card),
+                    }),
+                );
+                pin_covers
+                    .entry(norm_uri(&card.uri))
+                    .or_insert_with(|| img.to_string());
+                for a in &card.also_on {
+                    pin_covers
+                        .entry(norm_uri(&a.uri))
+                        .or_insert_with(|| img.to_string());
+                }
+            }
+        }
+        _ => {
+            if !missing_uris.is_empty() {
+                partial = true;
+            }
+        }
+    }
+
+    let (views, nexus_ok) = match profiles_res {
+        Ok(Ok(list)) => (
+            list.into_iter().map(|u| (u.details.id.clone(), u)).collect(),
+            true,
+        ),
+        _ => {
+            partial = true;
+            (HashMap::new(), false)
+        }
+    };
+
+    let out = raw
+        .into_iter()
+        .zip(per_col_covers)
+        .map(|(c, slots)| {
+            let mut covers: Vec<String> = Vec::new();
+            for (u, local) in c.item_uris.iter().zip(slots) {
+                let found = local.or_else(|| pin_covers.get(&norm_uri(u)).cloned());
+                if let Some(img) = found {
+                    if !covers.contains(&img) {
+                        covers.push(img);
+                        if covers.len() == 4 {
+                            break;
+                        }
+                    }
+                }
+            }
+            let view = views.get(&c.user);
+            let by = view
+                .map(|u| u.details.name.trim().to_string())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| short_key(&c.user));
+            let local_fol = local_follow.get(&c.user).copied();
+            let follow_known = local_fol.is_some() || nexus_ok;
+            let following = local_fol
+                .or_else(|| {
+                    nexus_ok
+                        .then(|| view.and_then(|u| u.relationship.as_ref()).map(|r| r.following))
+                        .flatten()
+                })
+                .unwrap_or(false);
+            let owner = nexus_ok.then(|| {
+                json!({
+                    "id": c.user,
+                    "name": by,
+                    "avatar": Value::Null,
+                    "you": viewer == Some(c.user.as_str()),
+                    "following": following,
+                    "known": view.is_some(),
+                    "follow_known": follow_known,
+                })
+            });
+            json!({
+                "user": c.user,
+                "id": c.id,
+                "link": c.link,
+                "name": c.name,
+                "description": c.description,
+                "items": c.items,
+                "covers": covers,
+                "updated_at": c.updated_at,
+                "owner": owner,
+                "reason": format!("shared by {by}"),
+            })
+        })
+        .collect();
+    (out, partial)
 }
 
 pub(crate) async fn explore_section(
@@ -826,8 +1159,16 @@ pub(crate) async fn section(
                     .map(|f| f.tags.iter().map(|t| (t.label.clone(), t.count)).collect())
                     .unwrap_or_default();
                 let local_data = data::load(&p).unwrap_or_default();
-                let (items, identity_pending) =
-                    merge_tag_cards(&p, &local_data, &page.items, &order, active, limit);
+                let (items, identity_pending, author_failed) = merge_tag_cards(
+                    &p,
+                    &local_data,
+                    &page.items,
+                    &order,
+                    active,
+                    limit,
+                    disc.as_deref(),
+                )
+                .await;
                 let note = if items.is_empty() {
                     if page.items.is_empty() {
                         Some("Nothing carries all of these tags yet.")
@@ -837,20 +1178,24 @@ pub(crate) async fn section(
                 } else {
                     None
                 };
-                json!({
+                let mut v = json!({
                     "section": "tag",
                     "items": items,
                     "tags": tags,
                     "note": note,
                     "identity_pending": identity_pending,
-                })
+                });
+                if author_failed {
+                    v["partial"] = json!(true);
+                }
+                v
             }
             Err(e) => {
                 return Json(json!({ "section": "tag", "items": [], "tags": [], "error": e.to_string() }))
                     .into_response();
             }
         };
-        if !v["identity_pending"].as_bool().unwrap_or(false) {
+        if !v["identity_pending"].as_bool().unwrap_or(false) && !v["partial"].as_bool().unwrap_or(false) {
             kept()
                 .lock()
                 .expect("home kept")
@@ -861,7 +1206,14 @@ pub(crate) async fn section(
     let me = p
         .pubky
         .as_deref()
-        .map(|k| k.strip_prefix("pubky").unwrap_or(k).to_string());
+        .map(|k| {
+            let trimmed = k.trim();
+            trimmed
+                .strip_prefix("pubky")
+                .unwrap_or(trimmed)
+                .to_ascii_lowercase()
+        })
+        .filter(|k| !k.is_empty());
     if name == "yours" && me.is_none() {
         return Json(json!({"section": "yours", "items": [], "needs": "pubky"})).into_response();
     }
@@ -890,6 +1242,7 @@ pub(crate) async fn section(
             }
         }
     }
+    let pinakes = client(&p);
     if name == "new-collections" {
         let Some(d) = disc.as_ref() else {
             return Json(json!({
@@ -900,7 +1253,7 @@ pub(crate) async fn section(
             }))
             .into_response();
         };
-        let (collections, partial) = match music_collections(d, me.as_deref(), limit).await {
+        let (raw, stream_partial) = match music_collections(d, None, me.as_deref(), limit).await {
             Ok(found) => found,
             Err(e) => {
                 return Json(json!({
@@ -912,8 +1265,11 @@ pub(crate) async fn section(
                 .into_response();
             }
         };
+        let local_follow = local_follow_map(&p);
+        let (collections, hydrate_partial) =
+            hydrate_collections(&p, d, pinakes.as_ref(), raw, me.as_deref(), &local_follow).await;
         let empty = collections.is_empty();
-        let incomplete = partial.is_some();
+        let incomplete = stream_partial.is_some() || hydrate_partial;
         let mut v = json!({
             "section": name,
             "items": [],
@@ -993,7 +1349,7 @@ pub(crate) async fn section(
         }
         return Json(v).into_response();
     }
-    let Some(c) = client(&p) else {
+    let Some(c) = pinakes else {
         return Json(
             json!({"section": name, "items": [], "error": "Pinakes can't be reached from this phone"}),
         )
@@ -1044,6 +1400,75 @@ pub(crate) async fn section(
             Default::default()
         };
     let dedup = matches!(name.as_str(), "trending-songs" | "new" | "following");
+    if name == "following" {
+        let local_follow = local_follow_map(&p);
+        let cols_fut = async {
+            match disc.as_ref() {
+                Some(d) => match music_collections(d, me.as_deref(), me.as_deref(), limit).await {
+                    Ok((raw, stream_partial)) => {
+                        let (hydrated, hydrate_partial) =
+                            hydrate_collections(&p, d, Some(&c), raw, me.as_deref(), &local_follow).await;
+                        let cols: Vec<Value> = hydrated
+                            .into_iter()
+                            .filter(|col| {
+                                let user = col["user"].as_str().unwrap_or_default();
+                                if let Some(&on) = local_follow.get(user) {
+                                    return on;
+                                }
+                                let owner = &col["owner"];
+                                if owner["follow_known"].as_bool() == Some(true) {
+                                    return owner["following"].as_bool() == Some(true);
+                                }
+                                true
+                            })
+                            .collect();
+                        (cols, None, stream_partial.is_some() || hydrate_partial)
+                    }
+                    Err(e) => (Vec::new(), Some(e), true),
+                },
+                None => (Vec::new(), None, false),
+            }
+        };
+        let (items_res, (collections, cols_err, cols_partial)) = tokio::join!(c.search(&query), cols_fut);
+        let (items, items_err) = match items_res {
+            Ok(page) => {
+                let items: Vec<Value> = page
+                    .items
+                    .iter()
+                    .filter(|c| {
+                        c.is_ok()
+                            && kind_of(c) != Some("playlist")
+                            && pm_pubky::schemas::post_key_and_id(&c.uri).is_none()
+                    })
+                    .filter(|c| !(kind_of(c) == Some("track") && is_known_song(c, &owned_uris, &owned_pairs)))
+                    .filter_map(|c| item_of(c, &order, active))
+                    .take(limit)
+                    .collect();
+                (items, None)
+            }
+            Err(e) => (Vec::new(), Some(e.to_string())),
+        };
+        if items.is_empty() && collections.is_empty() {
+            if let Some(err) = items_err.as_ref().or(cols_err.as_ref()) {
+                return Json(json!({
+                    "section": "following",
+                    "items": [],
+                    "collections": [],
+                    "error": err,
+                }))
+                .into_response();
+            }
+        }
+        let mut v = json!({
+            "section": "following",
+            "items": items,
+            "collections": collections,
+        });
+        if items_err.is_some() || cols_partial {
+            v["partial"] = json!(true);
+        }
+        return Json(v).into_response();
+    }
     let v = match c.search(&query).await {
         Ok(page) => match name.as_str() {
             "tags" => {
@@ -1334,6 +1759,496 @@ mod tests {
             .await;
 
         pin_srv.abort();
+        p.close();
+    }
+
+    #[tokio::test]
+    async fn phone_discover_new_collections_and_following_include_covers_and_owner_names() {
+        use axum::{
+            routing::{get, post},
+            Json, Router,
+        };
+        const ALICE: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy";
+        const ME: &str = "zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o";
+        let col_new = pm_pubky::ids::timestamp_id(1_700_000_000_000_000);
+        let col_fol = pm_pubky::ids::timestamp_id(1_700_000_000_100_000);
+        let col_new_c = col_new.clone();
+        let col_fol_c = col_fol.clone();
+        const LOCAL_REC: &str = "https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222";
+        const PIN_TRACK: &str = "https://tidal.com/browse/track/777";
+        const PIN_ALBUM: &str = "https://open.qobuz.com/album/888";
+
+        let fail_lookup = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let fail_flag = fail_lookup.clone();
+
+        let srv = Router::new()
+            .route(
+                "/v0/stream/posts",
+                get(
+                    move |Query(q): Query<std::collections::HashMap<String, String>>| {
+                        let col_new = col_new_c.clone();
+                        let col_fol = col_fol_c.clone();
+                        async move {
+                            let src = q.get("source").map(String::as_str).unwrap_or("");
+                            let skip: u32 = q.get("skip").and_then(|s| s.parse().ok()).unwrap_or(0);
+                            if skip > 0 {
+                                return Json(json!([]));
+                            }
+                            let id = if src == "following" { col_fol } else { col_new };
+                            let name = if src == "following" {
+                                "Followed Dub"
+                            } else {
+                                "Fresh Ambient"
+                            };
+                            let content = json!({
+                                "name": name,
+                                "description": "Night tape",
+                                "items": [
+                                    { "uri": LOCAL_REC },
+                                    { "uri": PIN_TRACK },
+                                    { "uri": PIN_ALBUM }
+                                ]
+                            })
+                            .to_string();
+                            Json(json!([{
+                                "details": {
+                                    "id": id,
+                                    "author": ALICE,
+                                    "uri": format!("pubky://{ALICE}/pub/social/v1/posts/{id}"),
+                                    "content": content,
+                                    "indexed_at": 1_700_000_000_000i64
+                                }
+                            }]))
+                        }
+                    },
+                ),
+            )
+            .route(
+                "/v0/stream/users/by_ids",
+                post(|Json(body): Json<Value>| async move {
+                    let ids = body["user_ids"].as_array().cloned().unwrap_or_default();
+                    let out: Vec<Value> = ids
+                        .into_iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .filter(|id| id == ALICE)
+                        .map(|id| {
+                            json!({
+                                "details": { "id": id, "name": "Alice", "links": [] },
+                                "relationship": { "following": true, "followed_by": false },
+                                "counts": { "followers": 3, "following": 1 }
+                            })
+                        })
+                        .collect();
+                    Json(json!(out))
+                }),
+            )
+            .route(
+                "/v1/resources/lookup",
+                post(move |Json(body): Json<Value>| {
+                    let fail_flag = fail_flag.clone();
+                    async move {
+                        if fail_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                            return (StatusCode::BAD_GATEWAY, Json(json!({ "error": "down" })))
+                                .into_response();
+                        }
+                        let uris = body["uris"].as_array().cloned().unwrap_or_default();
+                        let mut cards = Vec::new();
+                        for u in uris.iter().filter_map(|x| x.as_str()) {
+                            if u == PIN_TRACK {
+                                cards.push(json!({
+                                    "id": "c-trk",
+                                    "uri": PIN_TRACK,
+                                    "status": "ok",
+                                    "type": "MusicRecording",
+                                    "name": "Track 777",
+                                    "image": "https://img.example/cover1.jpg"
+                                }));
+                            } else if u == PIN_ALBUM {
+                                cards.push(json!({
+                                    "id": "c-alb",
+                                    "uri": PIN_ALBUM,
+                                    "status": "ok",
+                                    "type": "MusicAlbum",
+                                    "name": "Album 888",
+                                    "image": "https://img.example/cover2.jpg"
+                                }));
+                            }
+                        }
+                        Json(json!(cards)).into_response()
+                    }
+                }),
+            )
+            .route(
+                "/v1/search",
+                get({
+                    let col_fol = col_fol.clone();
+                    move |Query(q): Query<std::collections::HashMap<String, String>>| {
+                        let col_fol = col_fol.clone();
+                        async move {
+                            if q.get("reach").map(String::as_str) == Some("following") {
+                                Json(json!({
+                                    "items": [
+                                        {
+                                            "id": "pl-dup",
+                                            "uri": format!("pubky://{ALICE}/pub/social/v1/posts/{col_fol}"),
+                                            "status": "ok",
+                                            "type": "MusicPlaylist",
+                                            "name": "Followed Dub"
+                                        },
+                                        {
+                                            "id": "r-fol",
+                                            "uri": "https://tidal.com/browse/track/55",
+                                            "status": "ok",
+                                            "type": "MusicRecording",
+                                            "name": "Followed Song"
+                                        }
+                                    ],
+                                    "total": 2
+                                }))
+                            } else {
+                                Json(json!({ "items": [], "total": 0 }))
+                            }
+                        }
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv_task = tokio::spawn(async move { axum::serve(listener, srv).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let local_song = super::super::songs::Song {
+            id: 7,
+            file: "local.flac".into(),
+            title: "Local Song".into(),
+            artists: vec!["Local Artist".into()],
+            album: Some("Local Album".into()),
+            album_artist: None,
+            year: None,
+            track_no: None,
+            disc_no: None,
+            duration_ms: Some(180_000),
+            container: "flac".into(),
+            format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+            bytes: 100,
+            cover: Some("covers/7.jpg".into()),
+            canonical: Some(LOCAL_REC.into()),
+        };
+        let local_cover = format!("/v1/library/albums/{}/cover", local_song.album_id().unwrap());
+        std::fs::create_dir_all(dir.path().join("music")).unwrap();
+        std::fs::write(
+            dir.path().join("music/songs.json"),
+            serde_json::to_vec(&vec![local_song]).unwrap(),
+        )
+        .unwrap();
+
+        let p = Phone::open(super::super::Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "test".into(),
+            pubky: Some(format!("pubky{ME}")),
+            tidal: Default::default(),
+        })
+        .unwrap();
+        pm_sources::tidal::full::update(p.store.as_ref(), |st| {
+            st.enabled = true;
+            st.session = Some(pm_sources::tidal::full::Session {
+                access_token: "tok".into(),
+                refresh_token: None,
+                expires_at: i64::MAX,
+                user_id: Some("1".into()),
+                country: "US".into(),
+                session_id: None,
+                from: None,
+                client: pm_sources::tidal::full::ClientKind::Device,
+                unconfirmed: false,
+                named_client: None,
+            });
+        });
+
+        let cfg = pm_pubky::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}"),
+            user_agent_contact: "test".into(),
+            ..Default::default()
+        };
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&cfg).unwrap(),
+            pm_pubky::NexusClient::new(&cfg).unwrap(),
+        ));
+
+        let body_json = |resp: Response| async move {
+            assert_eq!(resp.status(), StatusCode::OK);
+            let b = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+            serde_json::from_slice::<Value>(&b).unwrap()
+        };
+
+        super::super::data::TEST_DISCOVERY
+            .scope(disc, async {
+                clear_cache();
+                fail_lookup.store(true, std::sync::atomic::Ordering::SeqCst);
+                let nc_partial = body_json(
+                    explore_section(
+                        State(p.clone()),
+                        Path("new-collections".into()),
+                        Query(HomeQuery::default()),
+                    )
+                    .await,
+                )
+                .await;
+                assert_eq!(nc_partial["partial"], true, "{nc_partial}");
+                assert_eq!(
+                    nc_partial["collections"][0]["reason"], "shared by Alice",
+                    "{nc_partial}"
+                );
+                assert_eq!(
+                    nc_partial["collections"][0]["covers"],
+                    json!([local_cover]),
+                    "{nc_partial}"
+                );
+
+                // Partial result was not cached, so next read recovers all covers via Pinakes lookup.
+                fail_lookup.store(false, std::sync::atomic::Ordering::SeqCst);
+                let nc = body_json(
+                    explore_section(
+                        State(p.clone()),
+                        Path("new-collections".into()),
+                        Query(HomeQuery::default()),
+                    )
+                    .await,
+                )
+                .await;
+                assert!(nc["partial"].is_null(), "recovered read is not partial: {nc}");
+                let col = &nc["collections"][0];
+                assert_eq!(col["reason"], "shared by Alice", "{nc}");
+                assert_eq!(col["owner"]["name"], "Alice", "{nc}");
+                assert_eq!(col["owner"]["known"], true, "{nc}");
+                let covers = col["covers"].as_array().unwrap();
+                assert_eq!(
+                    covers,
+                    &vec![
+                        json!(local_cover),
+                        json!("https://img.example/cover1.jpg"),
+                        json!("https://img.example/cover2.jpg"),
+                    ],
+                    "{nc}"
+                );
+
+                let fol = body_json(
+                    explore_section(
+                        State(p.clone()),
+                        Path("following".into()),
+                        Query(HomeQuery::default()),
+                    )
+                    .await,
+                )
+                .await;
+                assert_eq!(
+                    fol["items"].as_array().unwrap().len(),
+                    1,
+                    "MusicPlaylist excluded from items: {fol}"
+                );
+                assert_eq!(fol["items"][0]["title"], "Followed Song", "{fol}");
+                assert_eq!(fol["collections"][0]["id"], col_fol, "{fol}");
+                assert_eq!(fol["collections"][0]["reason"], "shared by Alice", "{fol}");
+                assert_eq!(
+                    fol["collections"][0]["covers"].as_array().unwrap().len(),
+                    3,
+                    "{fol}"
+                );
+
+                // Unfollowing Alice locally hides her collection immediately even if Nexus still lists it.
+                super::super::data::change(&p, |l| {
+                    l.following.insert(
+                        ALICE.into(),
+                        super::super::data::FollowEntry {
+                            on: false,
+                            at: pm_pubky::ids::now_micros() / 1_000_000,
+                        },
+                    );
+                })
+                .unwrap();
+                let fol_after_unfollow = body_json(
+                    explore_section(
+                        State(p.clone()),
+                        Path("following".into()),
+                        Query(HomeQuery::default()),
+                    )
+                    .await,
+                )
+                .await;
+                assert!(
+                    fol_after_unfollow["collections"].as_array().unwrap().is_empty(),
+                    "locally unfollowed author's collections are excluded: {fol_after_unfollow}"
+                );
+            })
+            .await;
+
+        srv_task.abort();
+        p.close();
+    }
+
+    #[tokio::test]
+    async fn phone_tag_page_keeps_shared_collections_and_resolves_authors() {
+        use axum::{
+            routing::{get, post},
+            Json, Router,
+        };
+        const ALICE: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy";
+        let col_id = pm_pubky::ids::timestamp_id(1_700_000_000_200_000);
+        let col_id_c = col_id.clone();
+        let fail_nexus = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let fail_flag = fail_nexus.clone();
+
+        let srv = Router::new()
+            .route(
+                "/v1/search",
+                get(move || {
+                    let col_id = col_id_c.clone();
+                    async move {
+                        Json(json!({
+                            "items": [
+                                {
+                                    "id": "col-1",
+                                    "uri": format!("pubky://{ALICE}/pub/social/v1/posts/{col_id}"),
+                                    "status": "ok",
+                                    "type": "MusicPlaylist",
+                                    "name": "Ambient Mix"
+                                },
+                                {
+                                    "id": "trk-1",
+                                    "uri": "https://tidal.com/browse/track/99",
+                                    "status": "ok",
+                                    "type": "MusicRecording",
+                                    "name": "Drift",
+                                    "isrc": "USRC17607839"
+                                }
+                            ],
+                            "facets": { "tags": [{ "label": "ambient", "count": 2 }] },
+                            "total": 2
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/v0/stream/users/by_ids",
+                post(move |Json(_): Json<Value>| {
+                    let fail_flag = fail_flag.clone();
+                    async move {
+                        if fail_flag.load(std::sync::atomic::Ordering::SeqCst) {
+                            return (StatusCode::BAD_GATEWAY, Json(json!({ "error": "down" })))
+                                .into_response();
+                        }
+                        Json(json!([{
+                            "details": { "id": ALICE, "name": "Alice", "links": [] },
+                            "counts": { "followers": 1, "following": 0 }
+                        }]))
+                        .into_response()
+                    }
+                }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv_task = tokio::spawn(async move { axum::serve(listener, srv).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::open(super::super::Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "test".into(),
+            pubky: None,
+            tidal: Default::default(),
+        })
+        .unwrap();
+        pm_sources::tidal::full::update(p.store.as_ref(), |st| {
+            st.enabled = true;
+            st.session = Some(pm_sources::tidal::full::Session {
+                access_token: "tok".into(),
+                refresh_token: None,
+                expires_at: i64::MAX,
+                user_id: Some("1".into()),
+                country: "US".into(),
+                session_id: None,
+                from: None,
+                client: pm_sources::tidal::full::ClientKind::Device,
+                unconfirmed: false,
+                named_client: None,
+            });
+        });
+
+        let cfg = pm_pubky::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}"),
+            user_agent_contact: "test".into(),
+            ..Default::default()
+        };
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&cfg).unwrap(),
+            pm_pubky::NexusClient::new(&cfg).unwrap(),
+        ));
+
+        let body_json = |resp: Response| async move {
+            assert_eq!(resp.status(), StatusCode::OK);
+            let b = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+            serde_json::from_slice::<Value>(&b).unwrap()
+        };
+
+        super::super::data::TEST_DISCOVERY
+            .scope(disc, async {
+                clear_cache();
+                let v1 = body_json(
+                    explore_section(
+                        State(p.clone()),
+                        Path("tag".into()),
+                        Query(HomeQuery {
+                            labels: Some("ambient".into()),
+                            ..Default::default()
+                        }),
+                    )
+                    .await,
+                )
+                .await;
+                let items1 = v1["items"].as_array().unwrap();
+                assert_eq!(items1.len(), 2, "{v1}");
+                let pl1 = items1.iter().find(|x| x["kind"] == "playlist").unwrap();
+                assert_eq!(pl1["title"], "Ambient Mix", "{v1}");
+                assert!(
+                    pl1["artist"].is_null(),
+                    "failed Nexus lookup leaves artist null: {v1}"
+                );
+                assert_eq!(
+                    v1["partial"], true,
+                    "failed Nexus author lookup marks tag page partial: {v1}"
+                );
+                assert_eq!(
+                    v1["identity_pending"], false,
+                    "failed Nexus author lookup does not poll identity_pending: {v1}"
+                );
+
+                fail_nexus.store(false, std::sync::atomic::Ordering::SeqCst);
+                let v2 = body_json(
+                    explore_section(
+                        State(p.clone()),
+                        Path("tag".into()),
+                        Query(HomeQuery {
+                            labels: Some("ambient".into()),
+                            ..Default::default()
+                        }),
+                    )
+                    .await,
+                )
+                .await;
+                let items2 = v2["items"].as_array().unwrap();
+                let pl2 = items2.iter().find(|x| x["kind"] == "playlist").unwrap();
+                assert_eq!(pl2["artist"], "Alice", "{v2}");
+                assert!(v2["partial"].is_null(), "recovered tag page clears partial: {v2}");
+                assert_eq!(v2["identity_pending"], false, "{v2}");
+            })
+            .await;
+
+        srv_task.abort();
         p.close();
     }
 }
