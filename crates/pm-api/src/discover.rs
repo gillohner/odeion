@@ -782,6 +782,7 @@ pub(crate) async fn play_plan(
         crate::pinakes_reader::Card::Found(r) => Some(*r),
         _ => None,
     };
+    let mut used_local_id_fallback = false;
     // Pinakes knows it: every link of the group. Otherwise the provider's own page.
     let (it, album_id, album_name, duration) = match &r {
         Some(r) => {
@@ -796,19 +797,52 @@ pub(crate) async fn play_plan(
                 let alb = it.album.clone();
                 (it, None, alb, None)
             }
-            // A MusicBrainz recording Pinakes has not seen: MusicBrainz names it
+            // A MusicBrainz recording or ISRC Pinakes has not seen: try MusicBrainz and local cached service links
             None => match mb_recording(&s, &uri).await {
                 Some(m) => {
                     let mut it = bare_item(&uri);
                     it.title = Some(m.title);
                     it.artist = Some(m.artist).filter(|a| !a.is_empty());
                     it.kind = "track".into();
+                    {
+                        let lib = s.library.lock().expect("library poisoned");
+                        it.entry_uris = crate::song_identity::cached_service_urls_for(&lib, &uri);
+                    }
                     (it, None, None, m.length_ms.map(|l| l / 1000))
                 }
                 None if s.source_enabled(crate::youtube::SOURCE_ID) && youtube_video_id(&uri).is_some() => {
                     let mut it = bare_item(&uri);
                     it.kind = "track".into();
                     (it, None, None, None)
+                }
+                None if uri.starts_with("https://musicbrainz.org/isrc/")
+                    || uri.starts_with("https://musicbrainz.org/recording/") =>
+                {
+                    let (cached_urls, meta) = {
+                        let lib = s.library.lock().expect("library poisoned");
+                        (
+                            crate::song_identity::cached_service_urls_for(&lib, &uri),
+                            crate::song_identity::cached_link_identity(&lib, &uri).meta,
+                        )
+                    };
+                    if cached_urls.is_empty() && !uri.starts_with("https://musicbrainz.org/isrc/") {
+                        return Err(ApiError::not_found(
+                            "neither Pinakes nor a connected service knows this link",
+                        ));
+                    }
+                    used_local_id_fallback = true;
+                    let mut it = bare_item(&uri);
+                    it.kind = "track".into();
+                    it.entry_uris = cached_urls;
+                    if let Some(m) = meta {
+                        it.title = m.title;
+                        it.artist = m.artist;
+                        it.album = m.album;
+                        it.image = m.image;
+                        (it, None, None, m.duration_ms.map(|ms| ms / 1000))
+                    } else {
+                        (it, None, None, None)
+                    }
                 }
                 None => {
                     return Err(ApiError::not_found(
@@ -834,6 +868,11 @@ pub(crate) async fn play_plan(
                 .extend(isrc_versions_for(&s, &isrc, &[], &order, None).await);
             res = resolve(&service_access(&s), &it, album_id);
         }
+    }
+    if used_local_id_fallback && res.plays_from.is_none() && res.connect.is_empty() && res.preview.is_none() {
+        return Err(ApiError::not_found(
+            "neither Pinakes nor a connected service knows this link",
+        ));
     }
     let mut plan = PlayPlan {
         uri: it.uri.clone(),
@@ -1029,7 +1068,7 @@ fn is_shared_cacheable(u: &str, it: &DiscoverItem) -> bool {
     true
 }
 
-fn local_cached_describe_for(
+pub(crate) fn local_cached_describe_for(
     lib: &Library,
     who: &crate::accounts::Who,
     u: &str,
@@ -2984,7 +3023,7 @@ pub(crate) fn existing_track_ids_for_items(
 }
 
 /// A library song as a Discover row that plays from the library.
-fn library_song_item(tid: i64, t: pm_model::Track) -> DiscoverItem {
+pub(crate) fn library_song_item(tid: i64, t: pm_model::Track) -> DiscoverItem {
     let uri = t
         .publishable_uri()
         .map(|u| u.to_url())
@@ -3019,89 +3058,6 @@ fn library_song_item(tid: i64, t: pm_model::Track) -> DiscoverItem {
         }),
         ..Default::default()
     }
-}
-
-/// Library songs the owner tagged with every one of `labels`, the last tagged first: tags kept on
-/// the node and the ones that wait for a match. A tag page shows a song a moment after it is
-/// tagged, without Pubky search or a sync.
-pub(crate) fn own_tagged_discover_items(s: &NodeState, labels: &[String], limit: usize) -> Vec<DiscoverItem> {
-    if labels.is_empty() || limit == 0 {
-        return Vec::new();
-    }
-    let lib = s.library.lock().expect("library poisoned");
-    // {song: (its labels, when it was last tagged with one of `labels`)}
-    let mut songs: std::collections::HashMap<i64, (Vec<String>, i64)> = std::collections::HashMap::new();
-    let merge_song = |songs: &mut std::collections::HashMap<i64, (Vec<String>, i64)>,
-                      tid: i64,
-                      got: Vec<String>,
-                      at: i64| {
-        songs
-            .entry(tid)
-            .and_modify(|(tags, prev_at)| {
-                for l in &got {
-                    if !tags.contains(l) {
-                        tags.push(l.clone());
-                    }
-                }
-                *prev_at = (*prev_at).max(at);
-            })
-            .or_insert((got, at));
-    };
-    let mut by_uri: std::collections::HashMap<String, (Vec<String>, i64)> = std::collections::HashMap::new();
-    for row in lib.list_tags(None).unwrap_or_default() {
-        let lbl = row.label.trim().to_lowercase();
-        let e = by_uri.entry(row.uri).or_default();
-        e.0.push(lbl.clone());
-        if labels.contains(&lbl) {
-            e.1 = e.1.max(row.created_at);
-        }
-    }
-    for (uri, (got, at)) in by_uri {
-        if !labels.iter().all(|l| got.contains(l)) {
-            continue;
-        }
-        let Ok(m) = pm_model::MusicUri::parse(&uri) else {
-            continue;
-        };
-        let Some(tid) = lib
-            .tracks_by_canonical(&m)
-            .ok()
-            .and_then(|ts| ts.into_iter().next())
-            .and_then(|t| t.id)
-        else {
-            continue;
-        };
-        merge_song(&mut songs, tid.0, got, at);
-    }
-    for (tid, list) in crate::tags::all_pending(&lib) {
-        let got: Vec<String> = list.iter().map(|(l, _)| l.trim().to_lowercase()).collect();
-        if labels.iter().all(|l| got.contains(l)) {
-            let at = list
-                .iter()
-                .filter(|(l, _)| labels.contains(&l.trim().to_lowercase()))
-                .map(|(_, at)| *at)
-                .max()
-                .unwrap_or(0);
-            merge_song(&mut songs, tid, got, at);
-        }
-    }
-    let mut songs: Vec<(i64, Vec<String>, i64)> =
-        songs.into_iter().map(|(tid, (got, at))| (tid, got, at)).collect();
-    songs.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
-    let mut out = Vec::new();
-    for (tid, got, _) in songs {
-        let Ok(Some(t)) = lib.get_track(pm_model::TrackId(tid)) else {
-            continue;
-        };
-        out.push(DiscoverItem {
-            tags: got,
-            ..library_song_item(tid, t)
-        });
-        if out.len() >= limit {
-            break;
-        }
-    }
-    out
 }
 
 /// Local library songs carrying all `labels` as Pinakes suggested tags (excluding tracks already

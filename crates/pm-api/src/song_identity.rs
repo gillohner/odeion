@@ -81,6 +81,114 @@ fn isrc_setting_key(svc: &str, id: &str) -> String {
     format!("isrc.of.{svc}.{id}")
 }
 
+fn service_track_url(svc: &str, id: &str) -> Option<String> {
+    let url = match svc {
+        "tidal" => format!("https://tidal.com/track/{id}"),
+        "qobuz" => format!("https://open.qobuz.com/track/{id}"),
+        "deezer" => format!("https://www.deezer.com/track/{id}"),
+        "spotify" => format!("https://open.spotify.com/track/{id}"),
+        "jamendo" => format!("https://www.jamendo.com/track/{id}"),
+        _ => return None,
+    };
+    Some(url)
+}
+
+/// Locally cached streaming-service URLs known for `uri` via ISRC or unambiguous MBID mappings.
+pub(crate) fn cached_service_urls_for(lib: &Library, uri: &str) -> Vec<String> {
+    let trimmed = uri.trim();
+    let self_norm = norm_key(trimmed);
+    let cached = cached_link_identity(lib, trimmed);
+    let parsed = MusicUri::parse(trimmed).ok();
+    let mut want_mbid = trimmed
+        .strip_prefix("https://musicbrainz.org/recording/")
+        .and_then(|m| norm_mbid(m.trim_end_matches('/')))
+        .or_else(|| {
+            parsed
+                .as_ref()
+                .and_then(|m| m.mbid().map(|id| id.to_string().to_lowercase()))
+        })
+        .or_else(|| (!cached.ambiguous).then_some(cached.mbid.clone()).flatten());
+    let mut want_isrc = trimmed
+        .strip_prefix("https://musicbrainz.org/isrc/")
+        .and_then(|i| validated_isrc(i.trim_end_matches('/')))
+        .or_else(|| match &parsed {
+            Some(MusicUri::Isrc { isrc }) => Some(isrc.to_string()),
+            _ => None,
+        })
+        .or(cached.isrc.clone());
+    if want_mbid.is_some()
+        && !matches!(parsed, Some(MusicUri::Isrc { .. }))
+        && want_isrc
+            .as_deref()
+            .is_some_and(|i| is_multi_recording_isrc(lib, i))
+    {
+        want_isrc = None;
+    }
+    if want_isrc.is_none() {
+        if let Some(mbid) = &want_mbid {
+            want_isrc = cached_recording_isrcs(lib, mbid)
+                .into_iter()
+                .find(|isrc| !is_multi_recording_isrc(lib, isrc));
+        }
+    }
+    if want_mbid.is_none() {
+        if let Some(isrc) = &want_isrc {
+            let recs = cached_isrc_recordings(lib, isrc);
+            if recs.len() == 1 && !is_multi_recording(&recs) {
+                want_mbid = recs.into_iter().next();
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let mut push_if_service = |raw: &str| {
+        if pm_sources::pages::service_link(raw).is_some() {
+            let n = norm_key(raw);
+            if n != self_norm && !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    };
+    if let Some(isrc) = &want_isrc {
+        if let Ok(rows) = lib.settings_with_prefix("isrc.of.") {
+            for (k, v) in rows {
+                if validated_isrc(&v).as_deref() != Some(isrc.as_str()) {
+                    continue;
+                }
+                if let Some(raw_u) = k.strip_prefix(LINK_ISRC_PREFIX) {
+                    push_if_service(raw_u);
+                } else if let Some(rest) = k.strip_prefix("isrc.of.") {
+                    if let Some((svc, id)) = rest.split_once('.') {
+                        if let Some(url) = service_track_url(svc, id) {
+                            push_if_service(&url);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(mbid) = &want_mbid {
+        if let Ok(rows) = lib.settings_with_prefix(LINK_MBID_PREFIX) {
+            for (k, v) in rows {
+                if norm_mbid(&v).as_deref() != Some(mbid.as_str()) {
+                    continue;
+                }
+                if let Some(raw_u) = k.strip_prefix(LINK_MBID_PREFIX) {
+                    let ambig = lib
+                        .get_setting(&format!("{LINK_AMBIG_PREFIX}{raw_u}"))
+                        .ok()
+                        .flatten()
+                        .is_some_and(|flag| flag == "1");
+                    if !ambig {
+                        push_if_service(raw_u);
+                    }
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 /// Read all cached identity + presentation facts for `uri` synchronously from SQLite.
 pub(crate) fn cached_link_identity(lib: &Library, uri: &str) -> CachedLinkIdentity {
     let n = norm_key(uri);
@@ -90,6 +198,10 @@ pub(crate) fn cached_link_identity(lib: &Library, uri: &str) -> CachedLinkIdenti
             .flatten()
             .and_then(|v| validated_isrc(&v))
     });
+    let parsed_rec = match MusicUri::parse(&n) {
+        Ok(MusicUri::Recording { mbid }) => Some(mbid.to_string()),
+        _ => None,
+    };
     if isrc.is_none() {
         isrc = lib
             .get_setting(&format!("{LINK_ISRC_PREFIX}{n}"))
@@ -97,9 +209,14 @@ pub(crate) fn cached_link_identity(lib: &Library, uri: &str) -> CachedLinkIdenti
             .flatten()
             .and_then(|v| validated_isrc(&v));
     }
+    if parsed_rec.is_some() && isrc.as_deref().is_some_and(|i| is_multi_recording_isrc(lib, i)) {
+        isrc = None;
+    }
     if isrc.is_none() {
-        if let Ok(MusicUri::Recording { mbid }) = MusicUri::parse(&n) {
-            isrc = cached_recording_isrcs(lib, &mbid.to_string()).into_iter().next();
+        if let Some(mbid) = &parsed_rec {
+            isrc = cached_recording_isrcs(lib, mbid)
+                .into_iter()
+                .find(|i| !is_multi_recording_isrc(lib, i));
         }
     }
     let ambiguous = lib
@@ -166,7 +283,7 @@ pub(crate) fn save_recording_isrcs(lib: &Library, mbid: &str, isrcs: &[String]) 
         let _ = lib.set_setting(&format!("{MB_REC_ISRCS_PREFIX}{norm_m}"), &json);
     }
     let rec_url = format!("https://musicbrainz.org/recording/{norm_m}");
-    if let Some(first) = clean.first() {
+    if let Some(first) = clean.iter().find(|i| !is_multi_recording_isrc(lib, i)) {
         let _ = lib.set_setting(&format!("{LINK_ISRC_PREFIX}{rec_url}"), first);
         let _ = lib.set_setting(&format!("{LINK_MBID_PREFIX}{rec_url}"), &norm_m);
     }
@@ -355,8 +472,7 @@ pub(crate) async fn resolve_save_target_until(
                 cached_link_identity(&lib, &svc_url)
             };
 
-            if cached.isrc.is_none()
-                && !cached.no_isrc_checked
+            if ((cached.isrc.is_none() && !cached.no_isrc_checked) || cached.meta.is_none())
                 && !sid.is_empty()
                 && matches!(svc.as_str(), "tidal" | "qobuz" | "deezer" | "spotify")
             {
@@ -375,7 +491,10 @@ pub(crate) async fn resolve_save_target_until(
                                 image: first.and_then(|t| t.image.clone()).or(it.image),
                                 duration_ms: first.and_then(|t| t.duration_ms),
                             };
-                            let clean_i = isrc_opt.as_deref().and_then(validated_isrc);
+                            let clean_i = isrc_opt
+                                .as_deref()
+                                .and_then(validated_isrc)
+                                .or_else(|| cached.isrc.clone());
                             let lib = s.library.lock().expect("library poisoned");
                             save_link_identity_with(
                                 &lib,
@@ -396,6 +515,29 @@ pub(crate) async fn resolve_save_target_until(
                                     let lib = s.library.lock().expect("library poisoned");
                                     save_link_identity(&lib, &svc_url, Some(&i), None, None);
                                     cached = cached_link_identity(&lib, &svc_url);
+                                }
+                            }
+                            let rem3 = deadline.saturating_duration_since(Instant::now());
+                            if cached.meta.is_none() && !rem3.is_zero() {
+                                if let Ok(Some(desc)) = tokio::time::timeout(
+                                    rem3,
+                                    crate::discover::describe_from_provider(s, &svc_url),
+                                )
+                                .await
+                                {
+                                    if desc.title.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+                                        let meta = CachedLinkMeta {
+                                            title: desc.title,
+                                            artist: desc.artist,
+                                            album: desc.album,
+                                            album_id: desc.album_id,
+                                            image: desc.image,
+                                            duration_ms: None,
+                                        };
+                                        let lib = s.library.lock().expect("library poisoned");
+                                        save_link_identity(&lib, &svc_url, None, None, Some(&meta));
+                                        cached = cached_link_identity(&lib, &svc_url);
+                                    }
                                 }
                             }
                         }
