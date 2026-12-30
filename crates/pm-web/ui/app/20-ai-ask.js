@@ -423,8 +423,19 @@
     const zid = state.zone || BROWSER;
     const zObj = zid === BROWSER ? null : state.zones[zid];
     const zLabel = zid === BROWSER ? hereName() : ((zObj && zObj.name) || 'Zone');
-    const sess = aiSessionMap().get(zid) || { reach: 'me', history: [], last: null, lastPrompt: '', applied: false, appliedHow: null, queueNote: '', savedLink: null };
+    const sess = aiSessionMap().get(zid) || { reach: 'me', history: [], last: null, lastPrompt: '', applied: false, appliedHow: null, queueNote: '', savedLink: null, draftName: null };
     aiSessionMap().set(zid, sess);
+
+    const openerEl = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
+    const openerId = openerEl && openerEl.id ? openerEl.id : null;
+    const restoreOpener = () => {
+      const target = (openerEl && openerEl.isConnected ? openerEl : null)
+        || (openerId ? $(`#${CSS.escape(openerId)}`, main) || $(`#${CSS.escape(openerId)}`) : null)
+        || $('#askopen');
+      if (target && target.isConnected && !target.hidden && !target.disabled && shown(target) && !target.closest('[inert]')) {
+        target.focus({ preventScroll: true });
+      }
+    };
 
     const d = document.createElement('dialog');
     d.className = 'dialog wide ai-dialog';
@@ -442,7 +453,8 @@
     let running = false;
 
     const tr = { open: () => d.open, close: (fromBack) => done(fromBack) };
-    const done = (fromBack) => {
+    const done = (fromBack, { restore = true } = {}) => {
+      const hadFocus = d.contains(document.activeElement);
       if (running && askCtrl) {
         try { askCtrl.abort(); } catch { /* */ }
         api('POST', '/ai/stop').catch(() => {});
@@ -453,6 +465,7 @@
       d.remove();
       if (askDialogOpen === d) askDialogOpen = null;
       if (fromBack !== true) popTransient();
+      if (restore && (hadFocus || lostFocus())) restoreOpener();
     };
     transients.push(tr);
     pushTransient();
@@ -509,6 +522,7 @@
     const keepResultFocus = (btn, targets, fn, ev) => {
       const had = document.activeElement === btn || resEl.contains(document.activeElement);
       const act = watchAct(had, btn);
+      errEl.hidden = true;
       return busy(btn, async () => {
         try {
           await fn(() => {
@@ -532,9 +546,11 @@
         return;
       }
       const hasExisting = !queueEmpty(zid);
-      const canSaveCol = (can('collections') || can('owner_music')) && offers('collections');
-      const canSaveSmart = (can('collections') || can('owner_music')) && offers('collections') && !!r.suggested_rules;
-      const waitingChoice = !sess.applied && hasExisting;
+      const hasPicks = Array.isArray(r.picks) && r.picks.length > 0;
+      const canSaveAny = (can('collections') || can('owner_music')) && offers('collections');
+      const canSaveCol = hasPicks && canSaveAny;
+      const canSaveSmart = canSaveAny && !!r.suggested_rules;
+      const waitingChoice = hasPicks && !sess.applied && hasExisting;
       const isQueueNote = /^(Queued|Playing|Added)\b/.test(sess.queueNote || '');
       const undoLabel = isQueueNote ? 'Undo' : 'Undo last queue change';
       const sl = sess.savedLink && sess.savedLink.id ? sess.savedLink : null;
@@ -543,15 +559,20 @@
       const queueStatus = sess.queueNote || openBtnHtml || undoBtnHtml
         ? `<div class="ai-queue-status" role="status"><span class="muted small">${esc(sess.queueNote || '')}</span>${openBtnHtml || undoBtnHtml ? `<div class="ai-queue-acts">${openBtnHtml}${undoBtnHtml}</div>` : ''}</div>`
         : '';
+      const saveName = sess.draftName != null ? sess.draftName : (r.title_suggestion || '');
       resEl.innerHTML = (sess.lastPrompt ? `<p class="muted small ai-asked">You asked: “${esc(sess.lastPrompt)}”</p>` : '')
         + `<p class="ai-reply">${esc(r.reply)}</p>`
         + (waitingChoice ? `<div class="ai-actions" role="group" aria-label="How to queue these songs"><button class="btn primary" type="button" id="aiplaynow">${icon('play')} Play now</button><button class="btn" type="button" id="aiaddend">${icon('plus')} Add to end</button></div>` : '')
-        + `<div class="list ai-picks">${r.picks.map((p) => `<div class="list-row ai-pick-row">${aiCoverHtml(p.title, p.image)}<div class="grow"><div class="name">${esc(p.title)}</div><div class="sub">${esc(p.artist)}</div><div class="sub ai-pick-reason">${esc(p.reason)}</div></div><span class="muted small">${p.duration_ms ? fmt(p.duration_ms) : ''}</span></div>`).join('')}</div>`
+        + (hasPicks ? `<div class="list ai-picks">${r.picks.map((p) => `<div class="list-row ai-pick-row">${aiCoverHtml(p.title, p.image)}<div class="grow"><div class="name">${esc(p.title)}</div><div class="sub">${esc(p.artist)}</div><div class="sub ai-pick-reason">${esc(p.reason)}</div></div><span class="muted small">${p.duration_ms ? fmt(p.duration_ms) : ''}</span></div>`).join('')}</div>` : '')
         + queueStatus
-        + `<div class="ai-actions ai-save-row">`
-        + (canSaveCol ? `<input class="input sm" id="aisavename" value="${esc(r.title_suggestion || '')}" placeholder="Collection name" aria-label="Collection name"><button class="btn sm" type="button" id="aisavecol">${icon('playlist')} Save as collection</button>` : '')
-        + (canSaveSmart ? `<button class="btn sm" type="button" id="aisavesmart">${icon('tag')} Keep it fresh</button>` : '')
-        + `</div>`;
+        + (canSaveCol || canSaveSmart ? `<div class="ai-actions ai-save-row">`
+          + `<input class="input sm" id="aisavename" value="${esc(saveName)}" placeholder="Collection name" aria-label="Collection name">`
+          + (canSaveCol ? `<button class="btn sm" type="button" id="aisavecol">${icon('playlist')} Save as collection</button>` : '')
+          + (canSaveSmart ? `<button class="btn sm" type="button" id="aisavesmart">${icon('tag')} Keep it fresh</button>` : '')
+          + `</div>` : '');
+
+      const nameInp = $('#aisavename', resEl);
+      if (nameInp) nameInp.oninput = () => { sess.draftName = nameInp.value; };
 
       const pn = $('#aiplaynow', resEl);
       if (pn) pn.onclick = (ev) => keepResultFocus(pn, ['#aiundo', '#aisavecol', '#aisubmit'], async (redraw) => {
@@ -579,7 +600,7 @@
       if (oc) oc.onclick = () => {
         const view = sl.view;
         const targetId = sl.id;
-        done();
+        done(undefined, { restore: false });
         setView(view, targetId);
       };
       const un = $('#aiundo', resEl);
@@ -685,6 +706,7 @@
         sess.appliedHow = null;
         sess.queueNote = '';
         sess.savedLink = null;
+        sess.draftName = res.title_suggestion || '';
         inp.value = '';
         inp.placeholder = 'e.g. fewer vocals';
         if (queueEmpty(zid)) {

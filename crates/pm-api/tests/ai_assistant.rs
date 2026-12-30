@@ -41,6 +41,7 @@ enum AiMode {
     Oversized,
     RedirectTrap,
     WaitStop,
+    PendingTagSearch,
 }
 
 struct FakeAiState {
@@ -126,6 +127,36 @@ async fn handle_openai(State(st): State<Arc<FakeAiState>>, req: Request) -> Resp
                 "choices": [{ "message": { "content": r#"{"action":"pick","picks":[],"reply":"late"}"# } }]
             }))
             .into_response()
+        }
+        AiMode::PendingTagSearch => {
+            if is_tag_req {
+                let content = json!({
+                    "reply": "Reused your pending tag spelling.",
+                    "items": [
+                        { "id": "t1", "tags": ["late-night-tape"] }
+                    ]
+                })
+                .to_string();
+                return Json(json!({ "choices": [{ "message": { "content": content } }] })).into_response();
+            }
+            if step == 0 {
+                return Json(json!({
+                    "choices": [{
+                        "message": {
+                            "content": r#"{"action":"search","queries":[{"query":"","tags":["late-night-tape"],"source":"library"}]}"#
+                        }
+                    }]
+                }))
+                .into_response();
+            }
+            let content = json!({
+                "action": "pick",
+                "reply": "Matched your pending tagged song.",
+                "title_suggestion": "Late Night Tape",
+                "picks": [{ "id": "c1" }]
+            })
+            .to_string();
+            Json(json!({ "choices": [{ "message": { "content": content } }] })).into_response()
         }
         AiMode::HostileReachWiden => {
             if step == 0 {
@@ -1986,5 +2017,126 @@ async fn ai_library_review_empty_offer_and_listener_visible_count() {
     assert_eq!(
         l_reoffer["offer_review"], true,
         "25 visible tracks must re-offer for listener: {l_reoffer}"
+    );
+}
+
+#[tokio::test]
+async fn ai_ask_and_tag_proposals_include_pending_tags_on_unmatched_tracks() {
+    let (ai_state, ai_url, _ai_task) = spawn_fake_ai().await;
+    let (disc_url, _hits, _disc_task) = spawn_fake_discovery().await;
+    let (s, app, _dir) = setup_empty_node(&disc_url).await;
+
+    let (tid_unmatched, tid_other) = {
+        let lib = s.library.lock().unwrap();
+        let make_unmatched = |path: &str, title: &str| {
+            lib.upsert_track(&Track {
+                id: None,
+                title: title.into(),
+                artists: vec![Artist {
+                    id: None,
+                    name: "Tape Artist".into(),
+                    mbid: None,
+                }],
+                album: None,
+                track_no: None,
+                disc_no: None,
+                duration_ms: Some(180_000),
+                file: AudioFile {
+                    path: path.into(),
+                    size_bytes: 1234,
+                    mtime_unix: 10,
+                    container: "flac".into(),
+                    format: AudioFormat::pcm(44_100, 16, 2),
+                    duration_ms: Some(180_000),
+                },
+                recording_mbid: None,
+                isrc: None,
+                acoustid: None,
+                canonical: None,
+                replaygain_track_gain_db: None,
+                replaygain_album_gain_db: None,
+                genres: vec![],
+            })
+            .unwrap()
+            .0
+        };
+        let t1 = make_unmatched("/music/unmatched-tape.flac", "Midnight Tape Dub");
+        let t2 = make_unmatched("/music/unmatched-other.flac", "Morning Bell");
+        (t1, t2)
+    };
+
+    // Tag the unmatched track through /v1/tags/tracks so it lives in tags.pending.
+    let (st, _) = call(
+        &app,
+        Some(OWNER),
+        Method::POST,
+        "/v1/tags/tracks",
+        Some(json!({ "track_ids": [tid_unmatched], "label": "late-night-tape" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = call(
+        &app,
+        Some(OWNER),
+        Method::PUT,
+        "/v1/ai/settings",
+        Some(json!({
+            "enabled": true,
+            "provider": "openai_compatible",
+            "base_url": ai_url,
+            "model": "test-model",
+            "api_key": "sk-pending-tag"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    *ai_state.mode.lock().unwrap() = AiMode::PendingTagSearch;
+    ai_state.calls.store(0, Ordering::SeqCst);
+
+    let (st, ask) = call(
+        &app,
+        Some(OWNER),
+        Method::POST,
+        "/v1/ai/ask",
+        Some(json!({ "prompt": "my late-night-tape songs" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "ask pending tag: {ask}");
+    let prompt_seen = ai_state.last_user_prompt.lock().unwrap().clone();
+    assert!(
+        prompt_seen.contains("late-night-tape"),
+        "Ask summary & search candidates must include pending tag late-night-tape: {prompt_seen}"
+    );
+    let picks = ask["picks"].as_array().unwrap();
+    assert_eq!(picks.len(), 1, "must find unmatched track by pending tag: {ask}");
+    assert_eq!(picks[0]["track_id"], tid_unmatched);
+
+    // /v1/ai/tag-proposals user_vocab must also know the owner's pending tag spelling.
+    let (st, prop) = call(
+        &app,
+        Some(OWNER),
+        Method::POST,
+        "/v1/ai/tag-proposals",
+        Some(json!({ "items": [{ "track_id": tid_other }] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "tag proposals pending vocab: {prop}");
+    let prop_prompt = ai_state.last_user_prompt.lock().unwrap().clone();
+    assert!(
+        prop_prompt.contains("late-night-tape"),
+        "tag-proposals user_vocab must include pending tag: {prop_prompt}"
+    );
+    let proposed = prop["items"][0]["proposed"].as_array().unwrap();
+    assert_eq!(
+        prop["dropped_count"], 0,
+        "pending user_vocab tag must not be dropped: {prop}"
+    );
+    assert!(
+        proposed
+            .iter()
+            .any(|p| p["label"] == "late-night-tape" && p["reason"] == "you already use this tag"),
+        "pending tag must be accepted via user_vocab: {prop}"
     );
 }
