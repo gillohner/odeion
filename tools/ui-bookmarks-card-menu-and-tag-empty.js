@@ -92,10 +92,12 @@ const closeMenuEsc = async (page) => {
         touch: cfg.touch,
         role: 'owner',
         tracks: [fx.track],
+        collections: [fx.summary],
         fixtures: {
           '/me': { body: { role: 'owner', key: null, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] } },
           '/pubky': { body: { user: PK1 } },
           '/library/albums': { body: ALL_ALBUMS },
+          '/library/albums/10/tracks': { body: { album: ALL_ALBUMS[0], tracks: [fx.track] } },
           '/library/albums/formats': { body: [] },
           '/library/artists': { body: ALL_ARTISTS },
           '/library/stats': { body: { tracks: 1, albums: 3, artists: 3 } },
@@ -167,8 +169,8 @@ const closeMenuEsc = async (page) => {
         await page.locator('#favalbums [data-album="10"]').dispatchEvent('contextmenu');
         const albLabels = await openMenuLabels(page);
         check(
-          albLabels.includes('Go to album') && albLabels.includes('Remove from Bookmarks') && albLabels.includes('Tag…'),
-          `${T} #favalbums context menu shows Go to album, Remove from Bookmarks, Tag… (${JSON.stringify(albLabels)})`
+          albLabels.includes('Go to album') && albLabels.includes('Add to collection…') && albLabels.includes('Remove from Bookmarks') && albLabels.includes('Tag…'),
+          `${T} #favalbums context menu shows Go to album, Add to collection…, Remove from Bookmarks, Tag… (${JSON.stringify(albLabels)})`
         );
         if (cfg.width === 1280) await page.screenshot({ path: path.join(SHOTS, 'after-favalbums-menu-1280.png') });
         await closeMenuEsc(page);
@@ -262,6 +264,29 @@ const closeMenuEsc = async (page) => {
         await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Remove from Bookmarks' }).click();
         await until(() => page.evaluate(() => !document.querySelector('#albumgrid [data-album="11"]') && !!document.querySelector('#albumgrid [data-album="12"]')), 5000, 'filtered release-group album 11 removed');
         check(deletedReqs.some((d) => d.uri === `https://musicbrainz.org/release-group/${MB_RG_11}`), `${T} removing release-group-bookmarked album sends DELETE ?uri=release-group and updates #albumgrid`);
+
+        // 3b. Library › Albums: context menu Add to collection… adds the album's songs and returns keyboard focus to the tile
+        await page.click('[data-lfav]');
+        await page.waitForSelector('#albumgrid [data-album="10"]');
+        const addHitCount = state.hits.filter((h) => h.m === 'POST' && h.v === '/playlists/c1/items').length;
+        if (!cfg.mobile) {
+          await page.locator('#albumgrid [data-album="10"]').focus();
+          await page.keyboard.press('Shift+F10');
+          await pickMenuKey('Add to collection…');
+        } else {
+          await page.locator('#albumgrid [data-album="10"]').dispatchEvent('contextmenu');
+          await openMenuLabels(page);
+          await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection…' }).click();
+        }
+        await page.waitForSelector('dialog[open] [data-ppi="0"]');
+        await page.locator('dialog[open] [data-ppi="0"]').click();
+        await until(() => page.evaluate(() => !document.querySelector('dialog[open]')), 5000, 'collection picker closed');
+        const albAddHit = await until(() => state.hits.slice(addHitCount).find((h) => h.m === 'POST' && h.v === '/playlists/c1/items'), 5000, 'POST /playlists/c1/items');
+        check(albAddHit && JSON.parse(albAddHit.body).track_ids?.join(',') === '1', `${T} Library › Albums Add to collection… sends track_ids [1] (${albAddHit && albAddHit.body})`);
+        if (!cfg.mobile) {
+          const focusAfterCol = await until(() => page.evaluate(() => document.activeElement?.dataset?.album || null), 5000, 'focus returned to album 10');
+          check(focusAfterCol === '10', `${T} keyboard Add to collection… returns focus to #albumgrid [data-album="10"] (${focusAfterCol})`);
+        }
 
         // Reset albums list pref for subsequent viewport runs
         await page.evaluate(() => localStorage.removeItem('pm.list.albums'));

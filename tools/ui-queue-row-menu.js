@@ -83,8 +83,31 @@ async function run(browser, width) {
   check(add && JSON.parse(add.body).track_ids?.join(',') === '2', `${width}: Add to collection sends Song 2 (${add && add.body})`);
 
   const streamed = await openMenu(page, 3, phone);
-  check(streamed.includes('Go to song page') && streamed.includes('Add to collection…'), `${width}: a streamed song's ⋯ has Add to collection… and Go to song page (${streamed.join(' | ')})`);
+  check(streamed.includes('Go to song page') && streamed.includes('Add to collection…') && streamed.includes('Add to Bookmarks'), `${width}: a streamed song's ⋯ has Add to collection…, Add to Bookmarks, and Go to song page (${streamed.join(' | ')})`);
   await close(page);
+
+  if (!phone) {
+    // Keyboard focus returns to [data-qmore="3"] after closing Add to collection… and Tag… on a streamed song
+    await qmore(page, 3).focus();
+    await page.keyboard.press('Enter');
+    await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection…' }).click();
+    await page.locator('dialog[open]').waitFor();
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 5000 });
+    await page.waitForTimeout(100);
+    const focusAfterCol = await page.evaluate(() => document.activeElement?.dataset?.qmore || null);
+    check(focusAfterCol === '3', `${width}: streamed song Add to collection… cancel returns focus to [data-qmore="3"] (${focusAfterCol})`);
+
+    await qmore(page, 3).focus();
+    await page.keyboard.press('Enter');
+    await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Tag…' }).click();
+    await page.locator('dialog.tagdialog[open]').waitFor();
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 5000 });
+    await page.waitForTimeout(100);
+    const focusAfterTag = await page.evaluate(() => document.activeElement?.dataset?.qmore || null);
+    check(focusAfterTag === '3', `${width}: streamed song Tag… cancel returns focus to [data-qmore="3"] (${focusAfterTag})`);
+  }
 
   const unknown = await openMenu(page, 2, phone);
   check(unknown.includes('Go to song page') && unknown.includes('Add to collection…') && unknown.includes('Tag…'), `${width}: a library song the node didn't answer for still keeps Add to collection…, Tag… and Go to song page (${unknown.join(' | ')})`);
@@ -389,7 +412,30 @@ async function runZone(browser, width) {
 }
 
 async function runCanonicalUri(browser) {
+  const favUris = new Set();
   const { context, page, state } = await fx.create(browser, 1280, { tracks, collections: [fx.summary] });
+  await page.route('**/v1/**', async (route, req) => {
+    const u = new URL(req.url());
+    const p = u.pathname.replace(/^\/v1/, '');
+    if (p === '/favourites' || p === '/bookmarks') {
+      if (req.method() === 'GET') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uris: [...favUris], tracks: [], albums: [], artists: [], other: [] }) });
+      }
+      if (req.method() === 'PUT') {
+        const b = JSON.parse(req.postData() || '{}');
+        if (b.uri) favUris.add(b.uri);
+        state.hits.push({ v: p, m: 'PUT', q: u.search, body: req.postData(), at: Date.now() });
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: b.uri }) });
+      }
+      if (req.method() === 'DELETE') {
+        const uri = u.searchParams.get('uri');
+        if (uri) favUris.delete(uri);
+        state.hits.push({ v: p, m: 'DELETE', q: u.search, body: null, at: Date.now() });
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+      }
+    }
+    return route.fallback();
+  });
   const q = [{ id: 10, uri: 'https://listen.tidal.com/track/534050212?u=99', title: 'Link with query', artist: 'Someone', duration_ms: 60000, stream: 'https://example.com/s2.flac' }];
   await context.addInitScript(([jq, a]) => { localStorage.setItem('pm.browserQueue', jq); localStorage.setItem('pm.browserAt', a); }, [JSON.stringify(q), JSON.stringify({ index: 0, id: q[0].id, pos: 0 })]);
   await fx.go(page, '/queue');
@@ -403,10 +449,39 @@ async function runCanonicalUri(browser) {
   check(addLink && JSON.parse(addLink.body).uris?.join(',') === 'https://tidal.com/track/534050212', `1280: Queue ⋯ Add to collection uses canonical song URI (${addLink && addLink.body})`);
   await openMenu(page, 0, false);
   await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Tag…' }).click();
-  await page.locator('dialog.tagdialog #tdinput').fill('ambient');
-  await page.locator('dialog.tagdialog #tdform button[type="submit"]').click();
+  await page.locator('dialog.tagdialog[open] #tdinput').fill('ambient');
+  await page.locator('dialog.tagdialog[open] #tdform button[type="submit"]').click();
   const tagHit = await hit('PUT', '/tags');
   check(tagHit && JSON.parse(tagHit.body).uri === 'https://tidal.com/track/534050212', `1280: Queue ⋯ Tag uses canonical song URI (${tagHit && tagHit.body})`);
+  await page.locator('dialog.tagdialog[open] #tdclose').click();
+  await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 5000 });
+
+  const pickKey = async (label) => {
+    await page.locator('.popover.menu:not([hidden]) .pop-item').first().waitFor();
+    const items = await menuItems(page);
+    const idx = items.indexOf(label);
+    if (idx < 0) throw new Error(`Menu item not found: ${label} in ${items.join(' | ')}`);
+    for (let i = 0; i < idx; i++) await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+  };
+
+  await qmore(page, 0).focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.popover.menu:not([hidden]) .pop-item').first().waitFor();
+  const bmAddItems = await menuItems(page);
+  check(bmAddItems.includes('Add to Bookmarks'), `1280: Queue ⋯ streamed song offers Add to Bookmarks (${bmAddItems.join(' | ')})`);
+  await pickKey('Add to Bookmarks');
+  const bmPut = await hit('PUT', '/favourites');
+  check(bmPut && JSON.parse(bmPut.body).uri === 'https://tidal.com/track/534050212', `1280: Queue ⋯ Add to Bookmarks uses canonical song URI (${bmPut && bmPut.body})`);
+  await page.waitForTimeout(100);
+  check(await page.evaluate(() => document.activeElement?.dataset?.qmore === '0'), `1280: Queue ⋯ Add to Bookmarks keeps focus on [data-qmore="0"]`);
+
+  await page.keyboard.press('Enter');
+  await pickKey('Remove from Bookmarks');
+  const bmDel = await hit('DELETE', '/favourites');
+  check(bmDel && new URLSearchParams(bmDel.q).get('uri') === 'https://tidal.com/track/534050212', `1280: Queue ⋯ Remove from Bookmarks sends canonical song URI (${bmDel && bmDel.q})`);
+  await page.waitForTimeout(100);
+  check(await page.evaluate(() => document.activeElement?.dataset?.qmore === '0'), `1280: Queue ⋯ Remove from Bookmarks keeps focus on [data-qmore="0"]`);
   check(state.errors.length === 0, `1280 canonical uri: no page errors ${state.errors.join('; ')}`);
   await context.close();
 }
