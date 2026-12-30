@@ -244,6 +244,8 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
         .collect::<Vec<_>>()
         .join(" ");
     let sugg_on = include_suggested && super::suggested::enabled(&l);
+    let play_order = super::visible_play_order(p, super::stored_play_order(p.store.as_ref()));
+    let active = p.active_sources();
     let cap = limit as usize;
     let mut user_hits = Vec::new();
     let mut sugg_hits = Vec::new();
@@ -265,10 +267,11 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
         if !user_matched && !sugg_matched {
             continue;
         }
-        let name = if m.song.is_none() { m.kept_name(p) } else { None };
+        let resolved = (m.song.is_none())
+            .then(|| super::song_ids::resolve_song_cached(p, Some(&l), &m.identity(), &play_order, active));
         // Its address is no title: a song that only a suggested tag brings waits until its name is
         // known, one the person tagged stays and says so
-        if m.song.is_none() && name.is_none() && !user_matched {
+        if m.song.is_none() && resolved.as_ref().is_none_or(|r| r.meta.title.is_none()) && !user_matched {
             continue;
         }
         let keys: Vec<String> = m
@@ -293,7 +296,7 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
                 id: format!("lib-{}", s.id),
                 track_id: Some(s.id),
                 album: s.album.clone(),
-                duration_ms: s.duration_ms,
+                duration_ms: s.duration_ms.filter(|&d| d > 0),
                 year: s.year,
                 keys,
                 tagged,
@@ -301,21 +304,34 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
                 ..Default::default()
             }
         } else {
-            let (title, subtitle, image) = name.unwrap_or_else(|| {
-                let untitled = match pm_sources::pages::site_of(&m.primary_uri) {
+            let res = resolved.expect("checked m.song.is_none()");
+            let win = res.winner();
+            let uri = win.and_then(|w| w.stream_uri.clone());
+            let page_uri = win.and_then(|w| w.url.clone()).unwrap_or(m.primary_uri);
+            let site = win.map(|w| w.label.clone()).or(res.fallback_site);
+            let title = res
+                .meta
+                .title
+                .unwrap_or_else(|| match pm_sources::pages::site_of(&page_uri) {
                     Some(site) => format!("Untitled on {site}"),
                     None => "Untitled".into(),
-                };
-                (untitled, None, None)
-            });
+                });
+            let subtitle = res
+                .meta
+                .artist
+                .or_else(|| (!m.artist_names.is_empty()).then(|| m.artist_names.join(", ")));
             SearchHit {
                 kind: "song".into(),
                 title,
                 subtitle,
-                image,
-                id: pm_sources::pages::page_id(&m.primary_uri),
-                page: Some(m.primary_uri),
+                image: res.meta.image,
+                id: pm_sources::pages::page_id(&page_uri),
+                uri,
+                page: Some(page_uri),
+                album: res.meta.album,
+                duration_ms: res.meta.duration_ms,
                 keys,
+                site,
                 tagged,
                 suggested,
                 ..Default::default()
@@ -416,6 +432,7 @@ async fn answer(
                     }
                 }
             }
+            let local = (!hits.is_empty()).then(|| super::data::load(&p).ok()).flatten();
             (
                 "ok",
                 None,
@@ -423,21 +440,14 @@ async fn answer(
                     .filter_map(|h| {
                         let mut sh = hit_of(h, pm_sources::pages::page_id)?;
                         if let Some(page) = sh.page.as_deref() {
-                            if let Some(cached) = p.isrc_cache.entry(page) {
-                                if let Some(i) = cached.isrc {
-                                    let k = format!("isrc:{i}");
-                                    if !sh.keys.contains(&k) {
-                                        sh.keys.push(k);
-                                    }
-                                }
-                                if let Some(m) = cached.mbid {
-                                    let isrc_opt = sh.keys.iter().find_map(|k| k.strip_prefix("isrc:"));
-                                    if !isrc_opt.is_some_and(|i| p.isrc_cache.is_multi_recording(i)) {
-                                        let k = format!("mb:{m}");
-                                        if !sh.keys.contains(&k) {
-                                            sh.keys.push(k);
-                                        }
-                                    }
+                            let keys = super::song_ids::keys_for_uri(&p, local.as_ref(), page, None);
+                            for k in keys
+                                .to_strings()
+                                .into_iter()
+                                .filter(|k| k.starts_with("isrc:") || k.starts_with("mb:"))
+                            {
+                                if !sh.keys.contains(&k) {
+                                    sh.keys.push(k);
                                 }
                             }
                         }

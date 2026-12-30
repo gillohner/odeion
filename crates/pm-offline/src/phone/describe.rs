@@ -999,15 +999,36 @@ pub(crate) async fn describe(
             if !req.cached_only {
                 mb_isrc_jobs.push((idx, u.clone(), key.clone()));
             } else {
+                let local = super::data::load(&p).ok();
+                let stored = super::visible_play_order(&p, super::stored_play_order(p.store.as_ref()));
+                let resolved = super::song_ids::resolve_song_cached(
+                    &p,
+                    local.as_ref(),
+                    &super::song_ids::SongIdentity::from_uri(key),
+                    &stored,
+                    active,
+                );
+                let win = resolved.winner().cloned();
                 let mut item = base_item(u, active, yt_ok);
                 item.kind = "track".into();
-                if let Some(entry) = p.isrc_cache.entry(key) {
-                    item.title = entry.meta.title;
-                    item.artist = entry.meta.artist;
-                    item.album = entry.meta.album;
-                    item.album_id = entry.meta.album_id;
-                    item.image = entry.meta.image;
-                }
+                item.title = resolved.meta.title;
+                item.artist = resolved.meta.artist;
+                item.album = resolved.meta.album;
+                item.album_id = resolved.meta.album_id;
+                item.image = resolved.meta.image;
+                item.playable = win.as_ref().and_then(|w| w.stream_uri.clone());
+                item.plays_from = win.as_ref().map(|w| PlaysFrom {
+                    service: w.service.clone(),
+                    kind: "track".into(),
+                    id: w
+                        .stream_uri
+                        .clone()
+                        .unwrap_or_else(|| w.url.clone().unwrap_or_default()),
+                    label: w.label.clone(),
+                    url: w.url.clone(),
+                    mode: w.mode.clone(),
+                });
+                item.sources = resolved.sources;
                 out[idx] = Some(item);
             }
             continue;

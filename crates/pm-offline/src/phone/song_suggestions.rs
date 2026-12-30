@@ -79,34 +79,21 @@ fn cached_item_meta(p: &Phone, uri: &str) -> CachedItemMeta {
 }
 
 fn merge_cached_item_meta(out: &mut CachedItemMeta, p: &Phone, uri: &str) {
-    if let Some((svc, "track", sid)) = item::service_item_of_url(uri) {
-        if let Some(m) = item::cached_service_track_now_for(p, svc, &sid) {
-            fill_text(&mut out.title, Some(&m.title));
-            fill_text(&mut out.artist, m.artist.as_deref());
-            fill_text(&mut out.album, m.album.as_deref());
-            fill_text(&mut out.image, m.image.as_deref());
-            if out.duration_ms.is_none() {
-                out.duration_ms = m.duration_ms.filter(|&d| d > 0);
-            }
-        }
-    }
-    if let Some(c) = p.names.get(&super::describe::cache_key(uri)) {
-        fill_text(&mut out.title, Some(&c.title));
-        fill_text(&mut out.artist, c.artist.as_deref());
-        fill_text(&mut out.album, c.album.as_deref());
-        fill_text(&mut out.image, c.image.as_deref());
-        if out.duration_ms.is_none() {
-            out.duration_ms = c.duration_ms.filter(|&d| d > 0);
-        }
-    }
-    if let Some(e) = p.isrc_cache.entry(uri) {
-        fill_text(&mut out.title, e.meta.title.as_deref());
-        fill_text(&mut out.artist, e.meta.artist.as_deref());
-        fill_text(&mut out.album, e.meta.album.as_deref());
-        fill_text(&mut out.image, e.meta.image.as_deref());
-        if out.duration_ms.is_none() {
-            out.duration_ms = e.meta.duration_ms.filter(|&d| d > 0);
-        }
+    let local = super::data::load(p).ok();
+    let order = super::stored_play_order(p.store.as_ref());
+    let resolved = super::song_ids::resolve_song_cached(
+        p,
+        local.as_ref(),
+        &super::song_ids::SongIdentity::from_uri(uri),
+        &order,
+        p.active_sources(),
+    );
+    fill_text(&mut out.title, resolved.meta.title.as_deref());
+    fill_text(&mut out.artist, resolved.meta.artist.as_deref());
+    fill_text(&mut out.album, resolved.meta.album.as_deref());
+    fill_text(&mut out.image, resolved.meta.image.as_deref());
+    if out.duration_ms.is_none() {
+        out.duration_ms = resolved.meta.duration_ms.filter(|&d| d > 0);
     }
 }
 
@@ -537,13 +524,38 @@ async fn gather_and_rank_phone(
                 views.iter().map(|v| (v.resource.uri.as_str(), v)).collect();
 
             for (lbl, card) in per_tag_cards {
-                let local = by_url.get(&norm_url(&card.uri)).copied().or_else(|| {
+                let card_keys = super::song_ids::keys_for_uri(p, Some(l), &card.uri, Some(&card));
+                let card_multi = pm_pubky::song_identity::card_is_multi_recording(&card)
+                    || card_keys
+                        .isrcs
+                        .iter()
+                        .any(|i| p.isrc_cache.is_ambiguous_isrc_in(Some(l), i));
+                let compat_also_on: Vec<&str> = if card_multi {
+                    Vec::new()
+                } else {
                     card.also_on
                         .iter()
-                        .find_map(|a| by_url.get(&norm_url(&a.uri)).copied())
+                        .map(|a| a.uri.as_str())
+                        .filter(|u| {
+                            matches!(
+                                pm_model::MusicUri::parse(u.trim()),
+                                Ok(pm_model::MusicUri::Recording { .. })
+                            ) || super::song_ids::uri_compatible_with_recording(
+                                p,
+                                Some(l),
+                                u,
+                                card_keys.recording.as_deref(),
+                            )
+                        })
+                        .collect()
+                };
+                let local = by_url.get(&norm_url(&card.uri)).copied().or_else(|| {
+                    compat_also_on
+                        .iter()
+                        .find_map(|u| by_url.get(&norm_url(u)).copied())
                 });
                 let svc_match = std::iter::once(card.uri.as_str())
-                    .chain(card.also_on.iter().map(|a| a.uri.as_str()))
+                    .chain(compat_also_on.iter().copied())
                     .find_map(|u| {
                         item::service_item_of_url(u)
                             .filter(|(s, k, _)| {

@@ -88,12 +88,18 @@ pub(crate) fn is_track_uri(uri: &str, explicit_kind: Option<&str>) -> bool {
 /// link so status counts, `#tag` search, and `Suggested` collections deduplicate uniformly.
 /// An ISRC with several recordings joins only links with that same ISRC (`song_ids::names_several`).
 /// Non-track URIs and invalid IDs (`"NONE"`, `"N/A"`, malformed UUIDs/ISRCs) are rejected.
-pub(crate) fn song_keys(l: &data::Local, uri: &str) -> Vec<String> {
+pub(crate) fn song_keys(p: Option<&Phone>, l: &data::Local, uri: &str) -> Vec<String> {
     let mut keys = Vec::new();
     let canon = parse_pinakes_uri(uri).unwrap_or_else(|| uri.trim().trim_end_matches('/').to_string());
     if canon.is_empty() || !is_track_uri(&canon, None) {
         return keys;
     }
+    let is_ambig = |isrc: &str| {
+        p.map_or_else(
+            || song_ids::names_several(l, isrc),
+            |ph| ph.isrc_cache.is_ambiguous_isrc_in(Some(l), isrc),
+        )
+    };
     let mut push_key = |k: String| {
         if !keys.contains(&k) {
             keys.push(k);
@@ -107,14 +113,22 @@ pub(crate) fn song_keys(l: &data::Local, uri: &str) -> Vec<String> {
         }
     }
     let own_isrc = song_ids::isrc_of(l, &canon);
-    let one_recording = !own_isrc.as_deref().is_some_and(|i| song_ids::names_several(l, i));
+    let one_recording = !own_isrc.as_deref().is_some_and(is_ambig);
     if let Some(r) = l.suggested_cache.get(&canon).filter(|r| r.kind == "track") {
-        let mbid = r.mbid.as_deref().filter(|_| one_recording);
+        let has_ambig_suggested = r
+            .isrcs
+            .iter()
+            .filter_map(|raw| Isrc::parse(raw).ok())
+            .any(|i| is_ambig(&i.to_string()));
+        let mbid = r
+            .mbid
+            .as_deref()
+            .filter(|_| one_recording && !has_ambig_suggested);
         if let Some(m) = mbid.and_then(|s| Mbid::parse(s).ok()) {
             push_key(format!("mb:{m}"));
         }
         for isrc in r.isrcs.iter().filter_map(|raw| Isrc::parse(raw).ok()) {
-            if !song_ids::names_several(l, &isrc.to_string()) {
+            if !is_ambig(&isrc.to_string()) {
                 push_key(format!("isrc:{isrc}"));
             }
         }
@@ -149,21 +163,27 @@ pub(crate) struct MergedPhoneSong {
 }
 
 impl MergedPhoneSong {
-    /// Title, artist and cover this phone keeps for a song that isn't on it, under any of its
-    /// addresses: from Bookmarks, or from a page of its service opened since the app started. Asks
-    /// nobody. `None`: its name is not known here (its address is no title).
-    pub(crate) fn kept_name(&self, p: &Phone) -> Option<(String, Option<String>, Option<String>)> {
-        let mut addresses = self.keys.iter().filter_map(|k| k.strip_prefix("uri:"));
-        addresses.find_map(|u| {
-            if let Some(c) = p.names.get(&super::describe::cache_key(u)) {
-                return Some((c.title, c.artist, c.image));
+    /// Build the [`super::song_ids::SongIdentity`] for resolving this entry via [`super::song_ids::resolve_song_cached`].
+    pub(crate) fn identity(&self) -> super::song_ids::SongIdentity {
+        let mut uris = Vec::with_capacity(1 + self.entry_uris.len());
+        if !self.primary_uri.is_empty() {
+            uris.push(self.primary_uri.clone());
+        }
+        for u in &self.entry_uris {
+            if !u.is_empty() && !uris.contains(u) {
+                uris.push(u.clone());
             }
-            let (svc, kind, id) = item::service_item_of_url(u)?;
-            let m = (kind == "track")
-                .then(|| item::cached_service_track_now(svc, &id))
-                .flatten()?;
-            Some((m.title, m.artist, m.image))
-        })
+        }
+        super::song_ids::SongIdentity {
+            recording: self.recording.clone(),
+            isrcs: self
+                .keys
+                .iter()
+                .filter_map(|k| k.strip_prefix("isrc:").map(str::to_string))
+                .collect(),
+            uris,
+            pinned_track: None,
+        }
     }
 }
 
@@ -186,7 +206,7 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
         let rec = sk.recording.clone();
         let (primary_uri, mut keys, is_external) = match s.canonical.as_deref().and_then(parse_pinakes_uri) {
             Some(canon) if is_track_uri(&canon, Some("track")) => {
-                let mut k = song_keys(l, &canon);
+                let mut k = song_keys(Some(p), l, &canon);
                 for x in sk.to_strings() {
                     if !k.contains(&x) {
                         k.push(x);
@@ -302,11 +322,7 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
         .collect();
     sorted_uris.sort_by(|(ta, a, _), (tb, b, _)| ta.cmp(tb).then_with(|| a.cmp(b)));
 
-    let mut link_by_key: HashMap<String, usize> = HashMap::new();
-    let rec_compat = |a: &Option<String>, b: &Option<String>| match (a, b) {
-        (Some(x), Some(y)) => x == y,
-        _ => true,
-    };
+    let mut link_by_key: HashMap<String, Vec<usize>> = HashMap::new();
     let fold_into = |target: &mut MergedPhoneSong,
                      uris: &mut Vec<String>,
                      canon: &str,
@@ -340,15 +356,19 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
     for (_, canon, info) in sorted_uris {
         let sk = super::song_ids::keys_for_uri(p, Some(l), &canon, None);
         let rec = sk.recording.clone();
-        let mut keys = song_keys(l, &canon);
+        let mut keys = song_keys(Some(p), l, &canon);
         for x in sk.to_strings() {
             if !keys.contains(&x) {
                 keys.push(x);
             }
         }
         if sk.recording.is_none() {
+            let has_ambig = keys
+                .iter()
+                .filter_map(|k| k.strip_prefix("isrc:"))
+                .any(|i| p.isrc_cache.is_ambiguous_isrc_in(Some(l), i));
             let mbs: Vec<&str> = keys.iter().filter_map(|k| k.strip_prefix("mb:")).collect();
-            if mbs.len() > 1 {
+            if has_ambig || mbs.len() > 1 {
                 keys.retain(|k| !k.starts_with("mb:"));
             }
         }
@@ -359,7 +379,17 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
         for k in &keys {
             if let Some(idxs) = local_by_key.get(k) {
                 for &idx in idxs {
-                    if !local_hits.contains(&idx) && rec_compat(&out[idx].recording, &rec) {
+                    if !local_hits.contains(&idx)
+                        && super::song_ids::keys_can_join(
+                            p,
+                            Some(l),
+                            out[idx].recording.as_deref(),
+                            &out[idx].entry_uris,
+                            rec.as_deref(),
+                            std::slice::from_ref(&canon),
+                            k,
+                        )
+                    {
                         local_hits.push(idx);
                     }
                 }
@@ -372,19 +402,32 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
             continue;
         }
         if let Some(idx) = keys.iter().find_map(|k| {
-            link_by_key
-                .get(k)
-                .copied()
-                .filter(|&i| rec_compat(&out[i].recording, &rec))
+            link_by_key.get(k)?.iter().copied().find(|&i| {
+                super::song_ids::keys_can_join(
+                    p,
+                    Some(l),
+                    out[i].recording.as_deref(),
+                    &out[i].entry_uris,
+                    rec.as_deref(),
+                    std::slice::from_ref(&canon),
+                    k,
+                )
+            })
         }) {
             fold_into(&mut out[idx], &mut out_uris[idx], &canon, &keys, &rec, &info);
             for k in out[idx].keys.clone() {
-                link_by_key.entry(k).or_insert(idx);
+                let list = link_by_key.entry(k).or_default();
+                if !list.contains(&idx) {
+                    list.push(idx);
+                }
             }
         } else {
             let idx = out.len();
             for k in &keys {
-                link_by_key.insert(k.clone(), idx);
+                let list = link_by_key.entry(k.clone()).or_default();
+                if !list.contains(&idx) {
+                    list.push(idx);
+                }
             }
             out_uris.push(vec![canon.clone()]);
             out.push(MergedPhoneSong {
