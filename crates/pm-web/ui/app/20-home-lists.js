@@ -1235,7 +1235,7 @@
     const np = $('#nowplaying');
     if (np && !np.hidden && pick('#nowplaying #npfav')) return;
     if (state.view === 'item' && opts && opts.openerId === 'ifav' && pick('#main #ifav')) return;
-    if (state.view === 'source-item' && pick('#main #aheart')) return;
+    if (state.view === 'source-item' && opts && opts.openerId === 'aheart' && pick('#main #aheart')) return;
     if (opts && opts.opener && opts.opener.isConnected && !opts.opener.disabled && shown(opts.opener)) { opts.opener.focus({ preventScroll: true }); return; }
     for (const it of items) {
       const tid = it.tid ?? (it.refs || []).find((r) => r.track_id != null)?.track_id;
@@ -1245,6 +1245,7 @@
       }
     }
     if (state.view === 'item' && pick('#main #ifav')) return;
+    if (state.view === 'source-item' && pick('#main #aheart')) return;
     focusPage();
   };
   const isRetryableFavErr = (e) => !e || !e.status || e.status >= 500 || e.status === 429 || e.status === 408;
