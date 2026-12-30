@@ -191,7 +191,7 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         }, KEY);
         check(keptOnErr.open && keptOnErr.val === `https://pubky.app/profile/${KEY}` && keptOnErr.ro === false && keptOnErr.focused, `${at} /playlists: Open shared link keeps dialog, text, and focus on resolve failure (${JSON.stringify(keptOnErr)})`);
 
-        // Retry with same preserved link succeeds -> opens /shared/<key>
+        // Retry with same preserved link succeeds -> opens the person's page, as Search does
         resolveMode = 'ok';
         if (keptOnErr.open) {
           await openBtn.click();
@@ -201,20 +201,20 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
           await inp.fill(`https://pubky.app/profile/${KEY}`);
           await openBtn.click();
         }
-        await page.waitForFunction((k) => location.pathname === `/shared/${k}`, KEY, { timeout: 5000 });
-        await page.locator('[data-shpl]').first().waitFor({ timeout: 5000 });
-        check(await page.locator('[data-shpl]').first().isVisible(), `${at}: https://pubky.app/profile/<key> opens /shared/<key>`);
+        await page.waitForFunction((k) => location.pathname === `/person/${k}`, KEY, { timeout: 5000 });
+        await page.locator('[data-pshared]').first().waitFor({ timeout: 5000 });
+        check(await page.locator('[data-pshared]').first().isVisible(), `${at}: https://pubky.app/profile/<key> opens /person/<key>`);
 
-        // pk:<key> -> opens /shared/<key>
+        // pk:<key> -> opens /person/<key>
         await fx.go(page, '/playlists');
         await page.waitForSelector('#plnew');
         await page.locator('#plnew').tap();
         await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Open shared link' }).click();
         await inp.fill(`pk:${KEY}`);
         await openBtn.click();
-        await page.waitForFunction((k) => location.pathname === `/shared/${k}`, KEY, { timeout: 5000 });
-        await page.locator('[data-shpl]').first().waitFor({ timeout: 5000 });
-        check(await page.locator('[data-shpl]').first().isVisible(), `${at}: pk:<key> opens /shared/<key>`);
+        await page.waitForFunction((k) => location.pathname === `/person/${k}`, KEY, { timeout: 5000 });
+        await page.locator('[data-pshared]').first().waitFor({ timeout: 5000 });
+        check(await page.locator('[data-pshared]').first().isVisible(), `${at}: pk:<key> opens /person/<key>`);
 
         // PUBKY://<key>/pub/social/v1/posts/<id> -> opens /shared/<key>/<id>
         await fx.go(page, '/playlists');

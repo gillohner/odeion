@@ -685,7 +685,7 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
             plays_from: { service: 'tidal', label: 'TIDAL' },
           }));
           await fx.go(page, `/person/${PK2}`);
-          await page.waitForSelector('[data-ptagged="5"]');
+          await page.waitForSelector('[data-ptagged="3"]');
           await page.evaluate(() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; });
           const roles = await page.$$eval('#ptaggedSec [data-ptagged]', (els) => els.map((el) => ({ role: el.getAttribute('role'), ext: el.lastElementChild?.tagName?.toLowerCase() === 'svg' })));
           check(
@@ -693,10 +693,13 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
               && roles[1].role === 'link' && roles[1].ext
               && roles[2].role === 'link' && roles[2].ext
               && roles[3].role === 'link' && roles[3].ext
-              && roles[4].role === 'button' && !roles[4].ext
-              && roles[5].role === 'button' && !roles[5].ext,
+              && roles.length === 4,
             `${tag}: phone without node/songs marks external vs internal Recently tagged rows (${JSON.stringify(roles)})`,
           );
+          // (the songs that have a page here, TIDAL's and the library's, are song rows)
+          const inSongs = await page.$$eval('#ptaggedSec [data-srow]', (els) => els.map((r) => [r.querySelector('.name')?.textContent.trim(), r.querySelector('[data-ssong]')?.getAttribute('href') || '']));
+          check(inSongs.length === 2 && inSongs[0][0] === 'TIDAL Cut' && /^\/song\/tidal/.test(inSongs[0][1]) && inSongs[1][0] === 'Library Cut' && inSongs[1][1] === '/song/lib-1',
+            `${tag}: phone Recently tagged draws the TIDAL and library songs as song rows (${JSON.stringify(inSongs)})`);
           for (const k of [0, 1, 2, 3]) {
             await page.locator(`[data-ptagged="${k}"]`).click({ timeout: 2000 }).catch(() => {});
           }
@@ -710,7 +713,8 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
               && extCheck.opened[3] === spTrk,
             `${tag}: phone Recently tagged opens MB album/artist/song and Spotify externally without 404 navigation (${JSON.stringify(extCheck)})`,
           );
-          await page.click('[data-ptagged="4"]');
+          await page.locator('#ptaggedSec [data-srow="0"] [data-smore]').click();
+          await page.getByRole('menuitem', { name: 'Go to song page' }).click({ timeout: 5000 });
           const keptTidalInternal = await until(() => page.evaluate(() => /^\/song\/tidal/.test(location.pathname)));
           check(!!keptTidalInternal, `${tag}: phone Recently tagged keeps TIDAL song internal`);
           await page.unroute('**/v1/item/**');

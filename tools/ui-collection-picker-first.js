@@ -44,7 +44,9 @@ const says = async (page, words, press) => {
 const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' && h.v === '/playlists').map((h) => { try { return JSON.parse(h.body).name; } catch { return null; } });
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({
+    args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'],
+  });
   try {
     for (const width of [360, 412, 1280]) {
       const phone = width < 600; const at = `${width}px`;
@@ -555,6 +557,85 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         check(!state.errors.length, `1280px ${label} deleted Add to collection…: no page errors (${state.errors.join(' | ')})`);
       } catch (e) {
         check(false, `1280px ${label} deleted Add to collection…: ${e.message.split('\n')[0]}`);
+      } finally { await context.close(); }
+    }
+
+    // 16. Phone picker layout at narrow/short viewports and enlarged text sizes (320x568 & 360x740 at 200%, 568x320 landscape):
+    // uses phone dialog padding and full available dialog height instead of capping #pplist at 50dvh or clipping New collection.
+    for (const cfg of [
+      { label: '320x568-zoom200', width: 320, height: 568, zoom: 2 },
+      { label: '360x740-zoom200', width: 360, height: 740, zoom: 2 },
+      { label: '568x320-landscape', width: 568, height: 320, zoom: 1 },
+    ]) {
+      const longTrack = { ...fx.track, title: 'Journey Through Time (Extended Mix)' };
+      const cols = [
+        { ...fx.summary, id: 'c1', name: 'Music and notes', items: 2, updated_at: 400 },
+        { ...fx.summary, id: 'c2', name: 'Weekend Chillout Mix', items: 5, updated_at: 300 },
+        { ...fx.summary, id: 'c3', name: 'Late Night Drive', items: 12, updated_at: 200 },
+        { ...fx.summary, id: 'c4', name: 'Hardcore Classics', items: 8, updated_at: 100 },
+      ];
+      const { context, page, state } = await fx.create(browser, cfg.width, { mobile: true, tracks: [longTrack], collections: cols });
+      try {
+        await page.setViewportSize({ width: cfg.width, height: cfg.height });
+        await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
+        await fx.go(page, '/tracks');
+        if (cfg.zoom > 1) await page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(cfg.zoom * 100)}%; text-size-adjust: ${Math.round(cfg.zoom * 100)}%; }` });
+        await page.waitForSelector('#main .track [data-act="more"]');
+        await page.locator('#main .track [data-act="more"]').first().tap();
+        const item = page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection' }).first();
+        await item.waitFor();
+        await item.tap();
+        await page.waitForSelector('dialog[open] #pplist [data-ppi="0"]');
+        await page.waitForTimeout(150);
+        if (cfg.zoom > 1) {
+          const grown = await page.evaluate(() => { const h = document.querySelector('dialog[open] h2'); const high = () => { const r = document.createRange(); r.selectNodeContents(h.firstChild); return r.getClientRects()[0].height; }; const at200 = high(); const st = document.documentElement.style; st.setProperty('-webkit-text-size-adjust', '100%'); st.setProperty('text-size-adjust', '100%'); const at100 = high(); st.removeProperty('-webkit-text-size-adjust'); st.removeProperty('text-size-adjust'); return at200 / at100; });
+          check(grown > 1.5, `${cfg.label}: picker text zoom applies (${grown.toFixed(2)}x)`);
+        }
+        const m = await page.evaluate(() => {
+          const d = document.querySelector('dialog[open]');
+          const dr = d.getBoundingClientRect();
+          const dcs = getComputedStyle(d);
+          const p = d.querySelector('#pplist');
+          const pr = p.getBoundingClientRect();
+          const r0El = p.querySelector('[data-ppnew]');
+          const r0 = r0El.getBoundingClientRect();
+          const rcs = getComputedStyle(r0El);
+          const r1 = p.querySelector('[data-ppi="0"]').getBoundingClientRect();
+          const cancel = d.querySelector('[data-ppclose]').getBoundingClientRect();
+          return {
+            wide: Math.max(document.documentElement.scrollWidth - innerWidth, d.scrollWidth - d.clientWidth),
+            dlgH: Math.round(dr.height),
+            dlgScrolls: d.scrollHeight > d.clientHeight + 1,
+            cancelInView: cancel.bottom <= dr.bottom + 0.5 && cancel.bottom <= innerHeight + 0.5,
+            dlgPad: [parseFloat(dcs.paddingLeft), parseFloat(dcs.paddingRight)],
+            rowPad: [parseFloat(rcs.paddingTop), parseFloat(rcs.paddingBottom), parseFloat(rcs.paddingLeft), parseFloat(rcs.paddingRight)],
+            rowGap: parseFloat(rcs.columnGap),
+            pH: Math.round(pr.height),
+            pScrolls: p.scrollHeight > p.clientHeight + 1,
+            r0H: Math.round(r0.height),
+            r1H: Math.round(r1.height),
+            r0Fits: r0.top >= pr.top - 1 && r0.bottom <= pr.bottom + 1,
+            r1Visible: r1.top < pr.bottom - 1,
+            unused: Math.round((innerHeight - 24) - dr.height),
+          };
+        });
+        check(m.wide <= 0 && !m.dlgScrolls && m.cancelInView, `${cfg.label}: picker dialog fits without outer scroll or horizontal overflow (${JSON.stringify(m)})`);
+        check(m.dlgPad[0] === 16 && m.dlgPad[1] === 16, `${cfg.label}: picker dialog uses 16 px horizontal padding (${JSON.stringify(m.dlgPad)})`);
+        check(JSON.stringify(m.rowPad) === '[10,10,12,12]' && m.rowGap === 10, `${cfg.label}: picker row uses 10x12 px padding and 10 px gap (${JSON.stringify({ rowPad: m.rowPad, rowGap: m.rowGap })})`);
+        check(m.r0H >= 44 && m.r1H >= 44 && m.pH >= 52, `${cfg.label}: picker rows and list meet minimum sizes (${JSON.stringify(m)})`);
+        if (cfg.label === '320x568-zoom200') {
+          check(m.r0Fits && m.r1Visible, `${cfg.label}: New collection fits unclipped and first collection is visible (${JSON.stringify(m)})`);
+        } else if (cfg.label === '360x740-zoom200') {
+          check(!m.pScrolls || m.unused <= 8, `${cfg.label}: picker uses available dialog height instead of capping at 50dvh (${JSON.stringify(m)})`);
+        } else {
+          check(m.pScrolls && m.r0Fits, `${cfg.label}: landscape picker keeps New collection unclipped and scrolls list (${JSON.stringify(m)})`);
+        }
+        await page.screenshot({ path: path.join(SHOTS, `picker-zoom-${cfg.label}.png`) });
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        check(!state.errors.length, `${cfg.label}: no page errors (${state.errors.join(' | ')})`);
+      } catch (e) {
+        check(false, `${cfg.label}: ${e.message.split('\n')[0]}`);
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }

@@ -260,6 +260,7 @@ ui-search-top-art.js search-top-art-shots
 ui-item-about-empty.js item-about-empty-shots
 ui-song-album-row.js song-album-row-shots
 ui-bookmarks-shuffle.js bookmarks-shuffle-shots
+ui-bookmarks-artist-rows.js bookmarks-artist-rows-shots
 ui-playlist-description.js playlist-description-shots
 ui-search-tile-wait.js search-tile-wait-shots
 ui-collection-gone.js collection-gone-shots
@@ -268,6 +269,8 @@ ui-menu-word-wrap.js menu-word-wrap-shots
 ui-menu-place.js menu-place-shots
 ui-person-no-profile.js person-no-profile-shots
 ui-person-empty-sections.js person-empty-sections-shots
+ui-person-tagged-song-rows.js person-tagged-song-rows-shots
+ui-open-shared-link-person.js open-shared-link-person-shots
 ui-node-library-unread.js node-library-unread-shots
 ui-comments-unread.js comments-unread-shots
 ui-comments-public.js comments-public-shots
@@ -429,6 +432,7 @@ ui-smart-everywhere.js smart-everywhere-shots
 ui-wake-sync.js wake-sync-shots
 ui-phone-free-sources.js phone-free-sources-shots
 ui-collection-author-names.js collection-author-names-shots
+ui-shared-list-author-link.js shared-list-author-link-shots
 ui-collection-menu-queue.js collection-menu-queue-shots
 ui-phone-radio-sources.js phone-radio-sources-shots
 ui-phone-np-tags-redraw-wrap.js phone-np-tags-redraw-wrap-shots

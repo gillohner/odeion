@@ -880,7 +880,11 @@ function checkRowGaps(res, label) {
       await page.focus('#h-edit [data-hup="1"]');
       await page.keyboard.press('Enter');
       await page.waitForFunction(() => true);
-      while (!homePutSent) await sleep(20);
+      const putWaitStartHome = Date.now();
+      while (!homePutSent) {
+        if (Date.now() - putWaitStartHome > 5000) throw new Error(`${cfg.label} Edit Home: PUT /me/prefs not sent within 5s`);
+        await sleep(20);
+      }
       await page.locator(cfg.mobile ? '[data-bnav="playlists"]' : '.nav-item[data-view="playlists"]').click();
       await page.waitForSelector('#pllist', { timeout: 6000 });
       await page.locator(cfg.mobile ? '[data-bnav="home"]' : '.nav-item[data-view="home"]').click();
@@ -933,7 +937,11 @@ function checkRowGaps(res, label) {
       failPut = true;
       await page.focus('#ex-edit [data-dup="1"]');
       await page.keyboard.press('Enter');
-      while (!discPutSent) await sleep(20);
+      const putWaitStartDisc = Date.now();
+      while (!discPutSent) {
+        if (Date.now() - putWaitStartDisc > 5000) throw new Error(`${cfg.label} Edit Discover: PUT /me/prefs not sent within 5s`);
+        await sleep(20);
+      }
       await page.locator(cfg.mobile ? '[data-bnav="playlists"]' : '.nav-item[data-view="playlists"]').click();
       await page.waitForSelector('#pllist', { timeout: 6000 });
       await page.locator(cfg.mobile ? '[data-bnav="search"]' : '.nav-item[data-view="search"]').click();

@@ -471,6 +471,7 @@ html[data-shell="phone"] .dialog-actions .btn { min-height: 44px; min-width: 44p
 html[data-shell="phone"] .dialog:is(.tagdialog, :has(> .picker))[open] {
   display: flex;
   flex-direction: column;
+  padding-inline: var(--sp-4);
   max-height: calc(100vh - 24px);
   max-height: calc(100dvh - 24px);
   overflow-y: auto;
@@ -480,12 +481,11 @@ html[data-shell="phone"] .dialog.tagdialog[open] > :is(.tagdlg-head, .tagdlg-for
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdbody { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdbody:not(:empty) { min-height: 36px; }
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdbody:has(.chips, [data-tdconnect]) { min-height: 52px; }
-html[data-shell="phone"] .dialog.tagdialog[open]:has(> #tdsugg:not(:empty)) > #tdbody { flex: 0 1 auto; max-height: 22vh; max-height: 22dvh; }
-html[data-shell="phone"] .dialog.tagdialog[open] > #tdnotice { flex: 0 2 auto; min-height: 0; overflow-y: auto; }
+html[data-shell="phone"] .dialog.tagdialog[open]:has(> #tdsugg:not(:empty)) > #tdbody { flex: 0 0 auto; max-height: 22vh; max-height: 22dvh; }
+html[data-shell="phone"] .dialog.tagdialog[open] > #tdnotice { flex: 0 4 auto; min-height: 0; overflow-y: auto; }
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdnotice:not(:empty) { min-height: 2.1em; }
-html[data-shell="phone"] .dialog.tagdialog[open]:has(> #tdsugg:not(:empty)) > #tdnotice:not(:empty) { max-height: 16vh; max-height: 16dvh; }
-/* flex-basis 0 lets #tdsugg take only remaining scrollable space instead of shrinking #tdbody and #tdnotice */
-html[data-shell="phone"] .dialog.tagdialog[open] > #tdsugg { flex: 1 1 0; min-height: 0; overflow-y: auto; }
+/* flex-basis auto lets short #tdsugg fit unclipped alongside #tdnotice; high shrink yields first when suggestions overflow */
+html[data-shell="phone"] .dialog.tagdialog[open] > #tdsugg { flex: 1 99 auto; min-height: 0; overflow-y: auto; }
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdsugg:not(:empty) { min-height: 44px; }
 html[data-shell="phone"] .dialog.tagdialog[open] > :is(#tdbody, #tdsugg):not(:empty) { padding: var(--sp-1); margin-inline: calc(-1 * var(--sp-1)); scroll-padding-block: var(--sp-1); }
 html[data-shell="phone"] .dialog.tagdialog[open] > #tdbody .chips { margin-bottom: 0; }
@@ -501,7 +501,8 @@ html[data-shell="phone"] .dialog:has(> #dfbox)[open] > p.muted:not(#dfmsg) { fle
 html[data-shell="phone"] .dialog:has(> #dfbox)[open] > #dfpath { flex: 0 1 auto; min-height: 0; overflow-y: auto; }
 html[data-shell="phone"] .dialog:has(> #dfbox)[open] > #dfpath:not(:empty) { min-height: 1.5em; min-height: 1lh; }
 html[data-shell="phone"] .dialog:has(> #dfbox)[open] > p.muted:not(#dfmsg) { margin-bottom: var(--sp-2); }
-html[data-shell="phone"] .dialog:has(> .picker)[open] > .picker { flex: 1 99 auto; min-height: 52px; max-height: 50vh; max-height: 50dvh; margin-bottom: 0; }
+/* Let phone pickers use the dialog's available height instead of capping at 50dvh while rows still wrap/scroll. */
+html[data-shell="phone"] .dialog:has(> .picker)[open] > .picker { flex: 1 99 auto; min-height: 52px; max-height: none; margin-bottom: 0; }
 html[data-shell="phone"] .dialog:has(> #dfbox)[open] > #dfmsg { flex: none; margin: var(--sp-2) 0 0; }
 html[data-shell="phone"] .dialog:has(> #dfbox)[open] > #dfmsg:empty { margin-top: 0; }
 .field { display: block; }
@@ -734,7 +735,9 @@ html[data-shell="phone"] .empty .btn { min-height: 44px; }
 /* A list filter that matched nothing; empty (and no space) otherwise */
 .filter-none { margin: var(--sp-4) 0 0; overflow-wrap: anywhere; }
 .filter-none:empty { margin: 0; }
-.notice { padding: var(--sp-3) var(--sp-3h); border-radius: var(--r-md); background: var(--surface-2); border: 1px solid var(--line); color: var(--fg-2); }
+.notice { min-width: 0; max-width: 100%; overflow-wrap: anywhere; padding: var(--sp-3) var(--sp-3h); border-radius: var(--r-md); background: var(--surface-2); border: 1px solid var(--line); color: var(--fg-2); }
+.notice > :not(.btn) { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+html[data-shell="phone"] .notice .btn { max-width: 100%; white-space: normal; text-align: center; justify-content: center; overflow-wrap: anywhere; }
 .notice.warn { border-color: rgba(232, 178, 74, 0.4); }
 /* ---- a read that failed (failedHtml in app.js; .retry: one box of a page, a service's sign-in box in Settings or Sources, ListenBrainz, a service that switched itself off, or a list of the copy dialog / your files): its Try again is the only way on, a full target on a phone ---- */
 html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry) .btn.sm { min-height: 44px; }
@@ -769,7 +772,7 @@ html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry):not([hid
 .webview-note { margin: var(--sp-3) var(--sp-4) 0; font-size: var(--fs-sm); }
 .webview-note .btn { margin-left: var(--sp-3); vertical-align: middle; }
 .notice.resign { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; margin: var(--sp-2h) 0; }
-.notice.resign span { flex: 1 1 260px; }
+.notice.resign span { flex: 1 1 min(260px, 100%); min-width: 0; }
 .skeleton { background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2)); background-size: 200% 100%; animation: shimmer 1.2s infinite; border-radius: var(--r-sm); }
 @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 .sk-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 18px; }
@@ -1920,6 +1923,11 @@ a.btn { text-decoration: none; }
 /* (the underline is the name's own: it is a box of its own, which takes none from the link around it) */
 #shauthor:hover > span { color: var(--fg); text-decoration: underline; }
 html[data-shell="phone"] #shauthor > span { min-width: 0; text-decoration: underline; }
+/* "Shared by <name>": the name opens their page; underlined, as a link in running text (.credit a) */
+#shlistauthor { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.15em; }
+/* (a box of its own: a short name is still 44 px wide, a long one that wraps takes a press on every line) */
+html[data-shell="phone"] #shlistauthor { position: relative; display: inline-block; max-width: 100%; min-width: 44px; }
+html[data-shell="phone"] #shlistauthor::before { content: ''; position: absolute; inset-inline: 0; top: min(0px, calc(50% - 22px)); bottom: min(0px, calc(50% - 22px)); }
 html[data-shell="phone"] .hero .eyebrow:has(#shauthor) { margin-bottom: var(--sp-4); }
 html[data-shell="phone"] #shauthor { position: relative; display: inline-flex; align-items: center; min-width: 36px; max-width: 100%; }
 html[data-shell="phone"] #shauthor::before { content: ''; position: absolute; left: -4px; right: -4px; top: calc(50% - 22px); height: 44px; }
@@ -2638,6 +2646,8 @@ html[data-shell="phone"] .page-head { align-items: center; }
    row, Artists' Sort row, Your library's tabs, Trending's week/month chips, a tag page's chosen
    tags) had no space above it: 12 px on every layout (a desktop's sat right on the heading's row) */
 .main > .page-head + .chips, .main > .page-head + .listbar { margin-top: var(--sp-3); }
+/* A person's Recently tagged: the songs' rows, then the albums, collections and links under them */
+#ptaggedSec > .list + .list { margin-top: var(--sp-3); }
 /* Songs and Albums: the filter takes the row's free width, so Play all and Add music (its icon on a
    phone) sit beside it instead of Add music wrapping onto a row of its own. A filter on its own
    (Artists, Collections) keeps its 200 px size when there is room, and shrinks beside a filtered count
@@ -2785,7 +2795,8 @@ html[data-shell="phone"] .popover:not(.menu)::before, .popover.menu.sheet::befor
 /* A finger-sized row: each item of a menu sheet and each row of the collection picker is 44 px tall
    (they were 38 and 32). These rows sit flush, so they grow instead of taking the coarse-pointer
    reach below, which would take taps from the row beside them */
-html[data-shell="phone"] .popover.menu.sheet .pop-item, html[data-shell="phone"] .picker .list-row { min-height: 44px; }
+html[data-shell="phone"] .popover.menu.sheet .pop-item { min-height: 44px; }
+html[data-shell="phone"] .picker .list-row { min-height: 44px; gap: var(--sp-2h); padding: var(--sp-2h) var(--sp-3); }
 html[data-shell="phone"] #jobpop, html[data-shell="phone"] #volpop { width: auto; }
 .popover.sheet-drag { transition: none !important; }
 .picker { max-height: 50vh; overflow: auto; margin: var(--sp-2h) 0; }
@@ -2801,6 +2812,9 @@ html[data-shell="phone"] .dialog:has(> .picker)[open] > #ppfail [data-ppretry]:f
 .picker .list-row .name { white-space: normal; overflow-wrap: anywhere; }
 /* New collection's plus sits centred in the 44 px slot the collections' art takes, so its name lines up with theirs */
 .picker [data-ppnew] > svg { margin-inline: var(--sp-3); }
+@media (max-width: 359px) {
+  html[data-shell="phone"] .picker [data-ppnew] > svg { margin-inline: 0; }
+}
 /* A picker's line of text (reading, none inside, an error with Try again) sits in the rows' inset, not on the list's edge */
 .picker > p { margin: 0; padding: var(--sp-2) var(--sp-2h); }
 .picker .list-row + p { border-top: 1px solid var(--line); }
@@ -3609,9 +3623,9 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      touch reach so adjacent buttons and rows never overlap. */
   html[data-shell="phone"] .yourtag-acts .btn.sm::before { content: none; }
   html[data-shell="phone"] .qrbox .actions .btn.sm.lineact::before { content: none; }
-  /* Now playing Tags, Your tags notices, and already-44 px phone notice/retry/line-action buttons
-     need no -8px/-4px ::before expansion, so Connect / Add / Try again never overlap nearby chips. */
-  html[data-shell="phone"] :is(.np-pubky, #hsnote, .notice:is([data-failed], [data-gone], .retry)) .btn.sm::before,
+  /* Now playing Tags, Your tags notices, Ask dialog actions, and already-44 px phone retry buttons
+     need no -8px/-4px ::before expansion, so stacked buttons never overlap nearby rows or controls. */
+  html[data-shell="phone"] :is(.np-pubky, #hsnote, .notice:is([data-failed], [data-gone], .retry), .ai-actions, .ai-queue-status) .btn.sm::before,
   html[data-shell="phone"] .btn.sm:is(.again, .lineact)::before { content: none; }
   html[data-shell="phone"] :is(.ideas-chips .chip, .ideas-item-actions .btn.sm, .ideas-album-row .btn.sm, .ideas-missing-row .btn.sm, .ai-review-card .btn.sm)::before { content: none; }
   /* A zone card's Previous, Play and Next sit 6 px apart: 6 px round gave each gap to the later
@@ -4459,21 +4473,26 @@ dialog[open].ai-dialog { display: flex; flex-direction: column; max-height: calc
   .ai-picks { max-height: 26vh; }
 }
 .ai-pick-row { align-items: center; gap: var(--sp-2); }
+.ai-pick-row .sub { overflow-wrap: break-word; }
+.ai-pick-row > .muted.small { flex: none; }
 .ai-queue-status { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); flex-wrap: wrap; }
+.ai-queue-status > span { min-width: 0; overflow-wrap: anywhere; }
 .ai-pick-reason { color: var(--accent-strong); margin-top: var(--sp-0h); }
 .ai-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; margin-bottom: var(--sp-3); }
 .ai-save-row { margin-top: var(--sp-2); margin-bottom: 0; }
-.ai-save-row .input { flex: 1; min-width: 160px; }
+.ai-save-row .input { flex: 1 1 160px; min-width: 0; max-width: 100%; }
 .ok-text { color: var(--ok); }
 html[data-shell="phone"] .ai-form { flex-wrap: wrap; }
 html[data-shell="phone"] .ai-form .btn { min-height: 44px; min-width: 44px; }
 html[data-shell="phone"] .ai-reach .chip { min-height: 44px; }
-html[data-shell="phone"] .ai-actions .btn { min-height: 44px; min-width: 44px; }
+html[data-shell="phone"] :is(.ai-actions, .ai-queue-status) .btn { min-height: 44px; min-width: 44px; max-width: 100%; white-space: normal; }
 html[data-shell="phone"] .ai-head .icon-btn { min-width: 44px; min-height: 44px; }
 html[data-shell="phone"] .ai-loading .btn { min-height: 44px; min-width: 44px; }
-html[data-shell="phone"] dialog[open].aitag-dialog { overflow-y: auto; }
-html[data-shell="phone"] .aitag-dialog > :not(#aitagres) { flex: none; }
-html[data-shell="phone"] .aitag-dialog #aitagres { flex: 1 0 auto; }
+/* Phone zooms and short landscape sheets need the whole Ask dialog to scroll instead of clipping below the header. */
+html[data-shell="phone"] dialog[open].ai-dialog { overflow-y: auto; }
+html[data-shell="phone"] .ai-dialog > :not(#airesult, #aitagres) { flex: none; }
+html[data-shell="phone"] .ai-dialog :is(#airesult, #aitagres) { flex: 1 0 auto; }
+html[data-shell="phone"] .ai-dialog .ai-picks { flex: none; }
 html[data-shell="phone"] .aitag-dialog .ai-tag-groups { flex: none; max-height: none; min-height: 0; overflow-y: visible; }
 #aitagres { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1 1 auto; }
 .ai-tag-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); flex: none; }
