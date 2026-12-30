@@ -818,6 +818,10 @@
     const was = selNow; const had = !!selBar;
     if (selBar) { selBar.ro.disconnect(); if (selBar.raf) cancelAnimationFrame(selBar.raf); window.removeEventListener('resize', selBar.onResize); if (window.visualViewport) { window.visualViewport.removeEventListener('resize', selBar.onResize); window.visualViewport.removeEventListener('scroll', selBar.onResize); } selBar.remove(); selBar = null; document.documentElement.style.removeProperty('--selbar'); document.documentElement.style.removeProperty('--selbar-bottom'); }
     $$('.selecting').forEach((b) => b.classList.remove('selecting')); $$('.selbox').forEach((c) => c.remove()); $$('[data-selstart]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); });
+    if (!keepBusy && was && was.section && was.section.isConnected
+      && ($('.list-row.filtered[data-srow], .track.filtered[data-i]', was.section) || $('#filter', main)?.value.trim())) {
+      was.section.dispatchEvent(new Event('sel-filter'));
+    }
     if (had) placeConnbar();
     if (restore && !signedOut() && !accountForgotten && lostFocus()) {
       if (typeof restore === 'function') restore();
@@ -917,7 +921,8 @@
         if (what === 'tag' || what === 'tag-ai') {
           if (!toTag.length) { toast('Nothing to tag: links and posts can’t be tagged'); return; }
           const finishSelTag = async (job, onDone) => {
-            closeSame(job);
+            if (selBusy.get(job.what) === job) closeSame(job);
+            else if (selOn() && selNow.id === job.id && selNow.page === job.page && selNow.where === job.where) endSelect(false, !!(job.tf && job.tf.ok()));
             const p = onDone(true);
             if (!p) return;
             await p;
@@ -947,8 +952,15 @@
           }
           return runSel('tag', e, async (job) => {
             const onDone = redrawAfterTag();
-            const didTag = await openTagDialog(toTag, countOf(toTag.length, rowsNoun(toTag)));
-            if (didTag) await finishSelTag(job, onDone);
+            let pending = null;
+            let doneP = null;
+            const finishOnce = () => (doneP || (doneP = finishSelTag(job, onDone)));
+            const didTag = await openTagDialog(toTag, countOf(toTag.length, rowsNoun(toTag)), {
+              onPending: (p) => { pending = p; },
+              onDone: (ch) => { if (ch) finishOnce(); },
+            });
+            if (pending) await pending;
+            if (didTag || doneP) await finishOnce();
           }, false);
         }
         // (while the songs go, one by one, the bar waits and a redraw meanwhile ends Select rather

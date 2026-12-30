@@ -124,6 +124,18 @@ const backToAlbum = async (page, at, what) => {
           const b = await page.evaluate(() => { const e = document.querySelector('dialog.tagdialog [data-tdmatch]'); const r = e.getBoundingClientRect(); return { text: e.textContent.trim(), h: r.height, body: document.querySelector('dialog.tagdialog #tdbody').textContent }; });
           check(b.text === 'Match this album' && /needs a MusicBrainz match/.test(b.body), `${at}: the Tag dialog says it needs a match and has Match this album (${JSON.stringify(b)})`);
           check(w >= 600 || b.h >= 44, `${at}: Match this album is at least 44 px tall on a phone (${b.h})`);
+          if (w < 600) {
+            await page.setViewportSize({ width: w, height: 190 });
+            const shortGeo = await page.evaluate(() => {
+              const body = document.querySelector('dialog.tagdialog #tdbody');
+              const btn = document.querySelector('dialog.tagdialog [data-tdmatch]');
+              const br = body.getBoundingClientRect();
+              const btr = btn.getBoundingClientRect();
+              return { minH: getComputedStyle(body).minHeight, bodyH: Math.round(br.height), btnH: Math.round(btr.height), clipped: Math.round(btr.bottom - br.bottom) };
+            });
+            check(parseFloat(shortGeo.minH) >= 96 && shortGeo.bodyH >= 96 && shortGeo.clipped <= 0, `${at}: short phone keeps #tdbody >= 96 px around Match this album (${JSON.stringify(shortGeo)})`);
+            await page.setViewportSize({ width: w, height: 900 });
+          }
           await page.screenshot({ path: path.join(SHOTS, `${at}-4-tag-dialog.png`) });
           await page.click('dialog.tagdialog [data-tdmatch]');
           await onMatchSongs(page, at, 'the Tag dialog\'s Match this album');
