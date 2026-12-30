@@ -547,6 +547,10 @@
     Promise.resolve(out).then(place, place);
     return out;
   };
+  const TAG_REDRAW_VIEWS = new Set(['item', 'genres', 'tag', 'smart']);
+  const redrawAfterTag = (view0 = state.view, gen0 = navGen) => (changed) => {
+    if (changed && gen0 === navGen && state.view === view0 && TAG_REDRAW_VIEWS.has(state.view)) return render();
+  };
   const trackMenu = async (anchor, tracks, { head, live = () => true, guard = (f) => f, qkey, tracksNow } = {}) => {
     const gen = navGen;
     const pick = takeMenuPick(anchor);
@@ -589,7 +593,7 @@
         const defName = (tracks.length === 1 && tracks[0] ? tracks[0].title : (tracks[0] && tracks[0].album ? tracks[0].album.title : 'New collection')) || 'New collection';
         return playlistPicker((pl) => addCollectionItems(pl, col), defName, async (name) => { try { await createCollectionWith(name, col, true); } catch (e) { toast(e.message, 'error'); } });
       }) }] : []),
-      ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepRowFocus(() => openTagDialog(tracks.length === 1 ? trackTagTarget(tracks[0]) : tracks, single ? songTitle(single) : countOf(tracks.length, 'songs'), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres')) render(); } })) }] : []),
+      ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepRowFocus(() => openTagDialog(tracks.length === 1 ? trackTagTarget(tracks[0]) : tracks, single ? songTitle(single) : countOf(tracks.length, 'songs'), { onDone: redrawAfterTag() })) }] : []),
       ...(single && single.id != null ? dlItem('track', single.id, single.title, artists(single)) : []),
       ...(single ? svcDlItems(svcRefOf(single.uri), single.title) : []),
       ...favItem,
@@ -704,7 +708,7 @@
           } catch (er) { toast(er.message, 'error'); }
         }),
       }] : []),
-      ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepMenuRowFocus(el, focusOpts, () => openTagDialog(target, title)) }] : []),
+      ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepMenuRowFocus(el, focusOpts, () => openTagDialog(target, title, { onDone: redrawAfterTag() })) }] : []),
     ]);
   };
   const bindArtistRows = (box) => $$('[data-artist]', box).forEach((el) => {
