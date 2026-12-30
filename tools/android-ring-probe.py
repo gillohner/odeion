@@ -77,7 +77,7 @@ def settle(steady=45, limit=600):
     while time.time() < deadline:
         booted = sh("getprop", "sys.boot_completed").strip() == "1"
         now = sh("pidof", "system_server").strip() or None
-        pm_ok = "package:android" in sh("pm", "path", "android")
+        pm_ok = "package:/" in sh("pm", "path", "android")
         if now != pid:
             if now:
                 pids.append(now)
