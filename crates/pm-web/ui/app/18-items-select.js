@@ -473,8 +473,8 @@
     // before, those acted on that song under the album's name, beside the page's heart for the album
     const song = single && (!o.kind || o.kind === 'song') ? single : null;
     const singleFav = !!(song && songFav(song));
-    // A song page's own ⋯ leaves Bookmarks to the heart beside it, as an album or artist page does
-    // (and a collection's ⋯ leaves Delete to #pldel): one way to bookmark it. A song row's ⋯ keeps it.
+    // A song page's own ⋯ leaves Bookmarks to the heart beside it, as an album or artist page does:
+    // one way to bookmark it. A song row's ⋯ keeps it.
     const heartEl = anchorEl.id === 'imore' ? $('#ifav') : null;
     const pageHeart = !!(heartEl && !heartEl.disabled && heartEl.getClientRects().length);
     // The page you are on: no "Go to" it

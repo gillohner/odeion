@@ -1149,7 +1149,7 @@
           // (the eyebrow is the kind alone: who sees the playlist and where it is kept is the sharing
           // note's sentence under the buttons, said once, at every width)
           main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(d.summary.covers, d.summary.name)}<div><div class="eyebrow">Collection</div><h1>${esc(d.summary.name)}</h1><p class="sub">${countOf(songCount + localSongs.length, 'songs')}${albumCount ? ` · ${countOf(albumCount, 'albums')}` : ''}${linkCount ? ` · ${countOf(linkCount, 'links')}` : ''}${total ? ' · ' + mins(total) : ''}${libNote}</p>
-              <div class="actions" style="margin-top:12px"><button class="btn primary" id="plplay"${songsHere ? '' : ' disabled title="Nothing to play yet"'}>${icon('play')} Play</button>${oneSong ? '' : `<button class="btn" id="plshuffle">${icon('shuffle')} Shuffle</button>`}<button class="btn hero-zone" id="plzone" aria-label="Play on…" title="Play on…">${icon('zone')}<span class="lbl"> Play on…</span></button><button class="btn sm" id="pltagai" data-empty="${songsHere ? '0' : '1'}"${aiReady() && songsHere && canTag() ? '' : ' hidden'}>${icon('tag')} Tag these</button>${sharingActions}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="plmore" title="More">${icon('more')}</button><button class="btn danger pldel" id="pldel">${icon('trash')} Delete</button></div><p class="muted small" id="plsyncnote" role="status">${sharingNote}</p><div class="pl-tags" id="pltags"><span class="pill ${pub ? 'ok' : ''}" id="plvis">${pub ? 'Public' : 'Private'}</span>${canTag() ? `<button class="chip" id="pltag">${icon('plus')} Tag…</button>` : ''}</div></div></div>`
+              <div class="actions" style="margin-top:12px"><button class="btn primary" id="plplay"${songsHere ? '' : ' disabled title="Nothing to play yet"'}>${icon('play')} Play</button>${oneSong ? '' : `<button class="btn" id="plshuffle">${icon('shuffle')} Shuffle</button>`}<button class="btn hero-zone" id="plzone" aria-label="Play on…" title="Play on…">${icon('zone')}<span class="lbl"> Play on…</span></button><button class="btn sm" id="pltagai" data-empty="${songsHere ? '0' : '1'}"${aiReady() && songsHere && canTag() ? '' : ' hidden'}>${icon('tag')} Tag these</button>${sharingActions}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="plmore" title="More">${icon('more')}</button></div><p class="muted small" id="plsyncnote" role="status">${sharingNote}</p><div class="pl-tags" id="pltags"><span class="pill ${pub ? 'ok' : ''}" id="plvis">${pub ? 'Public' : 'Private'}</span>${canTag() ? `<button class="chip" id="pltag">${icon('plus')} Tag…</button>` : ''}</div></div></div>`
             // (a collection whose songs are all on this node only lists them below: no Songs card
             // saying "This collection is empty" over them; it stays in the page, hidden, for its bindings).
             // An empty one leads to the songs, as empty Bookmarks do (favWayOn: Open Songs, or Add music
@@ -1510,8 +1510,7 @@
           });
           const pm = $('#plmore');
           const pmOpts = () => ({ kind: 'playlist', title: d.summary.name, songs: [...songs, ...localSongs], noPlay: !songsHere, path: `/playlist/${encodeURIComponent(d.summary.id)}`, dl: { kind: 'playlist', id: d.summary.id, online: songs.filter((t) => t.track_id == null && !t.card).length }, extra: [...(pub && sharer ? [{ label: 'Copy Pubky link', icon: 'copy', run: () => copyLink() }] : []), { label: 'Rename…', icon: 'notes', own: true, run: () => editField('name', 'Name', d.summary.name) }, { label: d.playlist.description ? 'Edit description…' : 'Add a description…', icon: 'notes', own: true, run: () => editField('description', 'Description', d.playlist.description) },
-            // Delete is beside Play only in a wide desktop window (CSS, so it follows a resize); else here
-            ...($('#pldel') && $('#pldel').getClientRects().length ? [] : [{ label: 'Delete collection…', icon: 'trash', own: true, out: true, run: async () => {
+            { label: 'Delete collection…', icon: 'trash', own: true, out: true, run: async () => {
               if (plBusy.has('del:' + plId)) { toast('Still deleting this collection…', 'wait'); return; }
               let deleted = false; let closed = false;
               const ok = await choiceDialog({
@@ -1522,23 +1521,11 @@
               });
               closed = true;
               if (ok && deleted) finishDelete();
-            } }])],
+            } }],
             // (Play next / Add to queue: what Play plays, playAll)
             playNone: (how, b) => playAll(false, b, how) });
           pm._itemMenuOpts = pmOpts;
           pm.onclick = (e) => itemMenu(e.currentTarget, pmOpts());
-          // (a held Enter arms it once: its repeats don't say Really delete? yes)
-          const delBtn = $('#pldel');
-          if (delBtn) {
-            let delTimer = null;
-            const disarm = () => { clearTimeout(delTimer); delTimer = null; if (!delBtn.isConnected) return; delete delBtn.dataset.armed; delBtn.innerHTML = `${icon('trash')} Delete`; };
-            delBtn.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
-            delBtn.onclick = async () => {
-              if (!delBtn.dataset.armed) { delBtn.dataset.armed = '1'; delBtn.innerHTML = `${icon('trash')} Really delete?`; clearTimeout(delTimer); delTimer = setTimeout(disarm, 3000); return; }
-              clearTimeout(delTimer); delTimer = null;
-              if (await deleteCollection()) finishDelete(); else disarm();
-            };
-          }
           // (Remove chosen from the keyboard in the row's ⋯ menu, as phones offer it: the menu gave the
           // focus back to that ⋯, so it goes on to the next song's ⋯, a card's if that one is a card)
           const viaMenu = (b) => { const fa = document.activeElement; const row = b.closest('[data-srow]'); return keyedLast && fa && row && row.contains(fa) && fa.matches('button[data-smore], button[data-cmore]'); };

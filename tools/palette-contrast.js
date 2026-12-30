@@ -1,35 +1,59 @@
 // The palette's contrast (TASK-ui-motion-polish-1106 §4b): every text colour on every surface it is
 // drawn on, in the dark and the light theme, at WCAG AA (4.5:1 for text, 3:1 for large text, UI
-// borders and icons). Reads app.css's :root blocks; no browser, no dependencies. CI runs it.
+// borders and icons), and under prefers-contrast: more at AAA (7:1 for text, 4.5:1 for UI borders
+// and accent). Reads app.css's :root blocks; no browser, no dependencies. CI runs it.
 //   node tools/palette-contrast.js [app.css]
 const fs = require('fs');
 const path = require('path');
 const file = process.argv[2] || path.join(__dirname, '..', 'crates', 'pm-web', 'static', 'app.css');
 const css = fs.readFileSync(file, 'utf8');
 
-// The variables of a :root block, in order, with var() references kept for resolving
-const block = (sel) => {
-  const i = css.indexOf(sel);
-  if (i < 0) throw new Error(`no ${sel} in ${file}`);
-  const body = css.slice(css.indexOf('{', i) + 1, css.indexOf('}', i));
+// Extract the balanced `{ ... }` body starting at `openBraceIdx`
+const braceBody = (src, openBraceIdx) => {
+  let depth = 0;
+  for (let i = openBraceIdx; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}' && --depth === 0) return src.slice(openBraceIdx + 1, i);
+  }
+  return '';
+};
+const parseVars = (body) => {
   const vars = {};
   for (const m of body.matchAll(/--([\w-]+)\s*:\s*([^;]+);/g)) vars[m[1]] = m[2].trim();
   return vars;
+};
+// The variables of a :root block, in order, with var() references kept for resolving
+const block = (sel, src = css) => {
+  const i = src.indexOf(sel);
+  if (i < 0) throw new Error(`no ${sel} in ${file}`);
+  return parseVars(braceBody(src, src.indexOf('{', i)));
+};
+const mediaBlock = (query) => {
+  const i = css.indexOf(query);
+  if (i < 0) throw new Error(`no ${query} in ${file}`);
+  return braceBody(css, css.indexOf('{', i));
 };
 const dark = block(':root {');
 const lightPicked = block(':root[data-theme="light"]');
 const light = { ...dark, ...lightPicked };
 // The light theme is written twice (picked in Settings, and following the system): both must say the same
-const sysIdx = css.indexOf('@media (prefers-color-scheme: light)');
-let drift = 0;
-if (sysIdx >= 0) {
-  const body = css.slice(sysIdx, css.indexOf('}', css.indexOf('{', css.indexOf('{', sysIdx) + 1)) + 1);
-  const sys = {}; for (const m of body.matchAll(/--([\w-]+)\s*:\s*([^;]+);/g)) sys[m[1]] = m[2].trim();
-  for (const k of new Set([...Object.keys(sys), ...Object.keys(lightPicked)])) {
-    if (sys[k] == null || lightPicked[k] == null) { drift++; console.log(`FAIL light: --${k} is in ${sys[k] == null ? 'the picked theme only' : 'the system theme only'}`); }
-    else if (sys[k] !== lightPicked[k]) { drift++; console.log(`FAIL light: --${k} differs between the picked theme (${lightPicked[k]}) and the system one (${sys[k]})`); }
+const checkLightDrift = (label, sysVars, pickedVars) => {
+  let n = 0;
+  for (const k of new Set([...Object.keys(sysVars), ...Object.keys(pickedVars)])) {
+    if (sysVars[k] == null || pickedVars[k] == null) { n++; console.log(`FAIL ${label}: --${k} is in ${sysVars[k] == null ? 'the picked theme only' : 'the system theme only'}`); }
+    else if (sysVars[k] !== pickedVars[k]) { n++; console.log(`FAIL ${label}: --${k} differs between the picked theme (${pickedVars[k]}) and the system one (${sysVars[k]})`); }
   }
-}
+  return n;
+};
+let drift = checkLightDrift('light', block(':root:not([data-theme="dark"])', mediaBlock('@media (prefers-color-scheme: light)')), lightPicked);
+
+const moreCss = mediaBlock('@media (prefers-contrast: more) {');
+const darkMoreOverrides = block(':root {', moreCss);
+const lightMorePickedOverrides = block(':root[data-theme="light"]', moreCss);
+const lightMoreSysOverrides = block(':root:not([data-theme="dark"])', mediaBlock('@media (prefers-contrast: more) and (prefers-color-scheme: light)'));
+drift += checkLightDrift('light (more contrast)', lightMoreSysOverrides, lightMorePickedOverrides);
+const darkMore = { ...dark, ...darkMoreOverrides };
+const lightMore = { ...light, ...lightMorePickedOverrides };
 
 // sRGB from #rgb, #rrggbb, rgb()/rgba(), hsl() (what the palette uses)
 const parse = (v, vars) => {
@@ -66,18 +90,22 @@ const PAIRS = [
   ['warn', ['bg', 'surface'], 4.5],
   ['bad', ['bg', 'surface'], 4.5],
 ];
-let problems = drift; let checked = 0;
-for (const [name, vars] of [['dark', dark], ['light', light]]) {
-  for (const [text, bgs, min] of PAIRS) {
+let problems = drift; let checked = 0; let moreChecked = 0;
+const checkSet = (name, vars, more) => {
+  for (const [text, bgs, minBase] of PAIRS) {
+    const min = more ? (minBase >= 4.5 ? 7 : 4.5) : minBase;
     for (const bgName of bgs) {
       const t = parse(vars[text] || '', vars); const bg0 = parse(vars[bgName] || '', vars); const page = parse(vars.bg, vars);
       if (!t || !bg0) { problems++; console.log(`FAIL ${name}: ${text} on ${bgName}: a colour this script can't read (${vars[text]} / ${vars[bgName]}); use hex, rgb() or hsl()`); continue; }
-      const bg = over(bg0, page); const r = ratio(over(t, bg), bg); checked++;
+      const bg = over(bg0, page); const r = ratio(over(t, bg), bg);
+      if (more) moreChecked++; else checked++;
       const ok = r >= min;
       if (!ok) problems++;
       console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}: ${text} on ${bgName} ${r.toFixed(2)}:1 (needs ${min})`);
     }
   }
-}
-console.log(problems ? `\n${problems} of ${checked} pairs under AA` : `\npalette: ${checked} pairs at AA`);
+};
+for (const [name, vars] of [['dark', dark], ['light', light]]) checkSet(name, vars, false);
+for (const [name, vars] of [['dark (more)', darkMore], ['light (more)', lightMore]]) checkSet(name, vars, true);
+console.log(problems ? `\n${problems} of ${checked + moreChecked} pairs under ${moreChecked ? 'AA/AAA' : 'AA'}` : `\npalette: ${checked} pairs at AA, ${moreChecked} pairs at AAA`);
 process.exit(problems ? 1 : 0);
