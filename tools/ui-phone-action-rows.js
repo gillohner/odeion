@@ -350,12 +350,13 @@ async function playingBars(browser, width, mobile) {
       // one song (no Shuffle): no steps, up to 200 %
       for (const width of [320, 360, 412]) for (const k of [1.3, 1.6, 2]) for (const kind of ['private', 'public', 'copylink']) await oneSong(zoomed, width, true, k, true, kind);
     } finally { await zoomed.close(); }
-    // Desktop with a mouse: the same rows as before (no 44 px rule, Roon options stay one line of text)
+    // Desktop with a mouse: the same rows as before (no 44 px rule, Roon options stay one line of text;
+    // Delete collection… lives in ⋯ everywhere)
     const { page, context, state } = await fx.create(browser, 1280, {});
     state.collections = [fx.summary];
     await fx.go(page, '/playlist/c1'); await page.waitForSelector('#plsongs .srow'); await page.waitForTimeout(300);
     const d = await row(page, '#main > .hero');
-    check(d.buttons.length >= 5 && d.buttons.every((b) => b.h < 44) && d.rows === 1, `desktop 1280: a collection's row is unchanged (${fmt(d)})`);
+    check(d.buttons.length === 4 && !d.buttons.some((b) => b.id === 'pldel') && d.buttons.every((b) => b.h < 44) && d.rows === 1, `desktop 1280: a collection's row keeps its compact non-44 px buttons without Delete (${fmt(d)})`);
     const dart = await page.evaluate(() => { const a = document.querySelector('#main > .hero > .art').getBoundingClientRect(); const h = document.querySelector('#main > .hero h1').getBoundingClientRect(); return { w: a.width, beside: h.left > a.right }; });
     check(dart.w === 220 && dart.beside, `desktop 1280: a collection's header keeps its 220 px cover beside the words (${dart.w} px)`);
     const deb = await eyebrow(page);
