@@ -4,6 +4,11 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-30
+
+- **In *Library › My music*, each uploaded song’s ⋯ menu offers *Play next*, *Add to queue*, *Add to collection…*, *Tag…*, *Add/Remove from Bookmarks*, and *Go to song page* alongside *Download*, *Go to album*, *Edit song info…*, and *Delete from my homeserver*,** and keeps the menu opening across background save redraws and keyboard focus on `⋯` afterward. Test: `tools/ui-my-music-menu.js`.
+- **In *Library › Import › Move from Roon*, importing a playlist links straight to *Open collection* on its result row** with a 44 px phone touch target. Test: `tools/ui-roon-import.js`.
+
 ### 2026-12-29
 
 - **Opening or returning to a collection, album, or song page no longer lets the compact sticky Play bar cover *Back* at the top of the page.** Test: `tools/ui-sticky-focus.js` (and `tools/ui-collection-suggestions-none.js` gives the *Collections* round-trip its own wait).

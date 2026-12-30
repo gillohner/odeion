@@ -353,6 +353,8 @@ const ringOn = (page, id) => page.evaluate((x) => { const l = document.getElemen
         await page.click('#roongo');
         const plMade = await page.waitForFunction(() => { const s = document.querySelector('#roonout [data-roonstate]')?.textContent || ''; const say = document.querySelector('#roonsay')?.textContent || ''; return /Imported: 1 collection/.test(s) && /Imported: 1 collection/.test(say) && { s, say }; }, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => null);
         check(!!plMade && plMade.s === 'Imported: 1 collection.' && /Imported: 1 collection/.test(plMade.say), `${width}: playlist export with Collections ticked says 1 collection made (${JSON.stringify(plMade)})`);
+        const plLink = await page.evaluate(() => { const a = document.querySelector('#roonout [data-roon-pl="c2"]'); return a ? { text: a.textContent.trim(), href: a.getAttribute('href') } : null; });
+        check(!!plLink && plLink.text === 'Open collection' && plLink.href === '/playlist/c2', `${width}: playlist export result links directly to Open collection (${JSON.stringify(plLink)})`);
 
         // When GET /v1/playlists fails after importing a Roon playlist, Add to collection still keeps it first.
         state.collections = [{ ...fx.summary, updated_at: Date.now() * 1000 - 60000000 }];
@@ -422,6 +424,30 @@ const ringOn = (page, id) => page.evaluate((x) => { const l = document.getElemen
 
         const o = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
         check(o <= 0, `${width}: nothing wider than the screen (${o})`);
+
+        // Clicking Open collection on a Roon playlist export opens that collection directly.
+        await page.check('#roonpl');
+        await page.locator('#roonfiles').setInputFiles({ ...FILE, name: 'mix.xlsx' });
+        await page.waitForFunction(() => /Checked: nothing changed yet/.test(document.querySelector('#roonout').textContent) && !document.querySelector('#roongo').disabled, null, { timeout: 5000 });
+        await page.click('#roongo');
+        await page.waitForSelector('#roonout [data-roon-pl="c2"]', { timeout: 5000 });
+        await page.screenshot({ path: path.join(SHOTS, `roon-open-collection-${width}.png`), fullPage: true });
+        if (width < 600) {
+          const hit = await page.evaluate(() => {
+            const b = document.querySelector('#roonout [data-roon-pl="c2"]');
+            const r = b.getBoundingClientRect();
+            const bf = getComputedStyle(b, '::before');
+            const top = r.top + parseFloat(bf.top || '0');
+            const h = r.height - parseFloat(bf.top || '0') - parseFloat(bf.bottom || '0');
+            return { h: Math.round(h), topHit: document.elementFromPoint(r.left + r.width / 2, top + 2) === b, botHit: document.elementFromPoint(r.left + r.width / 2, top + h - 2) === b };
+          });
+          check(hit.h >= 44 && hit.topHit && hit.botHit, `${width}: phone Open collection link has >= 44 px hit area (${JSON.stringify(hit)})`);
+        }
+        await page.route('**/v1/playlists/c2', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ summary: { ...fx.summary, id: 'c2', name: 'Mix', items: 2 }, playlist: { ...fx.summary, id: 'c2', name: 'Mix', items: [{ uri: fx.SONG }] }, tracks: [fx.track], entries: [{ kind: 'track', uri: fx.SONG }], local_tracks: [] }) }));
+        await page.route('**/v1/playlists/c2/play-from', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fx.pf2 || { order: { order: ['library'], services: [] }, own_order: false, items: [] }) }));
+        await page.click('#roonout [data-roon-pl="c2"]');
+        const openedPl = await page.waitForFunction(() => location.pathname === '/playlist/c2' && /Mix/.test(document.querySelector('#main')?.textContent || ''), null, { timeout: 5000 }).then(() => true, () => false);
+        check(openedPl, `${width}: Open collection opens /playlist/c2 directly`);
 
         // Collections' New button (holding Import M3U, CSV or Roon) is in the Tab order too.
         await fx.go(page, '/playlists');
