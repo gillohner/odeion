@@ -47,6 +47,17 @@ pub fn load(lib: &pm_library::Library, who: &Who) -> ModeState {
         .unwrap_or_default()
 }
 
+/// Stable short tag identifying `who`'s active Qobuz session (for cache isolation).
+pub(crate) fn account_tag(lib: &pm_library::Library, who: &Who) -> Option<String> {
+    let st = load(lib, who);
+    let sess = st.session.filter(|_| st.enabled)?;
+    let mut h = blake3::Hasher::new();
+    h.update(sess.user_id.as_deref().unwrap_or_default().as_bytes());
+    h.update(b"|");
+    h.update(sess.token.as_bytes());
+    Some(h.finalize().to_hex()[..16].to_string())
+}
+
 fn save(lib: &pm_library::Library, who: &Who, st: &ModeState) {
     let _ = who.put(
         lib,

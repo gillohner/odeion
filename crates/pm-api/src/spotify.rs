@@ -337,6 +337,18 @@ pub(crate) fn load_user(s: &NodeState, who: &Who) -> Option<UserSession> {
         .and_then(|j| serde_json::from_str(&j).ok())
 }
 
+/// Stable short tag identifying `who`'s active Spotify session (for cache isolation).
+pub(crate) fn account_tag(lib: &pm_library::Library, who: &Who) -> Option<String> {
+    let u: UserSession = who
+        .get(lib, USER_KEY)
+        .and_then(|j| serde_json::from_str(&j).ok())?;
+    let mut h = blake3::Hasher::new();
+    h.update(u.user_id.as_deref().unwrap_or_default().as_bytes());
+    h.update(b"|");
+    h.update(u.access_token.as_bytes());
+    Some(h.finalize().to_hex()[..16].to_string())
+}
+
 fn store_user(s: &NodeState, who: &Who, u: Option<&UserSession>) -> Result<(), ApiError> {
     let raw = u.map(|u| serde_json::to_string(u).expect("serializes"));
     who.put(

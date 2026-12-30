@@ -3,11 +3,15 @@
 
 mod personal_fake;
 
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use personal_fake::*;
+use pm_api::accounts::Who;
 use pm_api::router;
 use pm_library::Library;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn add_track(lib: &Library, title: &str, artist: &str, album: &str, rec_mbid: &str, rel_mbid: &str) -> i64 {
@@ -495,5 +499,231 @@ async fn listener_home_handles_disconnected_older_grant_down_and_revoke() {
     assert!(
         lib.get_setting(&format!("me.prefs.{ANN}")).unwrap().is_none(),
         "me.prefs.{ANN} must not be resurrected after Remove"
+    );
+}
+
+#[tokio::test]
+async fn describe_personal_provider_cache_and_legacy_playlists_do_not_leak() {
+    let _api_guard = pm_sources::qobuz::API_TEST_LOCK.lock().await;
+    let pinakes_seen: Arc<Mutex<Vec<String>>> = Default::default();
+    let pinakes_c = pinakes_seen.clone();
+    let pl_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let pinakes_base = format!("http://127.0.0.1:{}", pl_listener.local_addr().unwrap().port());
+    let pinakes_mock = Router::new()
+        .route(
+            "/v1/lookup",
+            post({
+                let seen = pinakes_c.clone();
+                move |Json(body): Json<serde_json::Value>| {
+                    if let Some(uris) = body["uris"].as_array() {
+                        let mut g = seen.lock().unwrap();
+                        for u in uris {
+                            if let Some(s) = u.as_str() {
+                                g.push(format!("lookup:{s}"));
+                            }
+                        }
+                    }
+                    async move { Json(serde_json::json!({"cards": []})) }
+                }
+            }),
+        )
+        .route(
+            "/v1/resolve",
+            post({
+                let seen = pinakes_c.clone();
+                move |Json(body): Json<serde_json::Value>| {
+                    if let Some(u) = body["uri"].as_str() {
+                        seen.lock().unwrap().push(format!("resolve:{u}"));
+                    }
+                    async move { Json(serde_json::json!({"status": "not_found"})) }
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(pl_listener, pinakes_mock).await.unwrap() });
+
+    let ql = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let qobuz_base = format!("http://127.0.0.1:{}", ql.local_addr().unwrap().port());
+    let qobuz_mock = Router::new().route(
+        "/track/get",
+        get(|headers: HeaderMap| {
+            let tok = headers
+                .get("x-user-auth-token")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            async move {
+                if tok != "ann-qobuz-tok" {
+                    return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({})));
+                }
+                (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "id": 5966783,
+                        "title": "Ann Private Qobuz Title",
+                        "duration": 200,
+                        "performer": {"name": "Ann Qobuz Artist"},
+                        "album": {"id": "0060253780968", "title": "Ann Qobuz Album", "image": {"large": "https://img/ann.jpg"}}
+                    })),
+                )
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(ql, qobuz_mock).await.unwrap() });
+    pm_sources::qobuz::set_api_base(&qobuz_base);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _fake, ann, bo) = node_with_pubky(
+        dir.path(),
+        pm_pubky::PmPubkyConfig {
+            pinakes_base: pinakes_base.clone(),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        },
+    );
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            "qobuz.app",
+            &serde_json::json!({"id": "100000000", "secret": "s3cret"}).to_string(),
+        )
+        .unwrap();
+        Who::Listener(ANN.into())
+            .put(
+                &lib,
+                "qobuz.unofficial",
+                Some(
+                    &serde_json::json!({
+                        "enabled": true,
+                        "session": {"token": "ann-qobuz-tok", "user_id": "2", "hires": true}
+                    })
+                    .to_string(),
+                ),
+            )
+            .unwrap();
+        // Legacy cached playlist entry in shared describe2.* (no owner established)
+        let legacy_pl = "https://open.qobuz.com/playlist/999";
+        lib.set_setting(
+            &format!("describe2.{legacy_pl}"),
+            &serde_json::to_string(&(
+                pm_library::db::now_unix(),
+                serde_json::json!({
+                    "uri": legacy_pl,
+                    "kind": "playlist",
+                    "title": "Legacy Private Playlist",
+                    "artist": "Secret Owner",
+                    "image": "https://img/legacy.jpg",
+                    "page": legacy_pl,
+                    "also_on": []
+                }),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+    let app = router(s.clone());
+
+    // 1. Legacy cached playlist entry must fail closed for everyone (including cached_only)
+    for tok in [ann.as_str(), bo.as_str(), OWNER] {
+        let (st, d) = call(
+            &app,
+            tok,
+            "POST",
+            "/v1/discover/describe",
+            Some(serde_json::json!({"uris": ["https://open.qobuz.com/playlist/999"], "cached_only": true})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{d}");
+        assert!(d[0]["title"].is_null(), "legacy playlist leaked to {tok}: {d}");
+        assert!(d[0]["artist"].is_null(), "legacy playlist artist leaked: {d}");
+        assert!(d[0]["image"].is_null(), "legacy playlist image leaked: {d}");
+    }
+
+    // 2. Personal URLs (streaming playlists, /priv/ pubky) must NEVER be sent to Pinakes
+    let personal_pl = "https://open.qobuz.com/playlist/777";
+    let priv_post = format!("pubky://{ANN}/priv/social/v1/posts/001");
+    let (st, _) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/discover/describe",
+        Some(serde_json::json!({"uris": [personal_pl, priv_post]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 3. Ann describes a Qobuz track using her own sign-in; result must NOT go to shared describe2.*
+    let q_track = "https://open.qobuz.com/track/5966783";
+    let (st, ann_desc) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/discover/describe",
+        Some(serde_json::json!({"uris": [q_track]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{ann_desc}");
+    assert_eq!(ann_desc[0]["title"], "Ann Private Qobuz Title");
+    assert!(
+        s.library
+            .lock()
+            .unwrap()
+            .get_setting(&format!("describe2.{q_track}"))
+            .unwrap()
+            .is_none(),
+        "per-person provider response must not be stored in shared describe2.*"
+    );
+
+    // Bo and Owner calling describe (cached_only or full) must NEVER receive Ann's cached provider metadata
+    for other in [bo.as_str(), OWNER] {
+        let (st, d) = call(
+            &app,
+            other,
+            "POST",
+            "/v1/discover/describe",
+            Some(serde_json::json!({"uris": [q_track], "cached_only": true})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(
+            d[0]["title"].is_null(),
+            "Ann's cached Qobuz metadata leaked to {other}: {d}"
+        );
+    }
+
+    // Ann herself (with the same Qobuz sign-in) gets her cached entry, and loses it after sign-out
+    let (st, ann_cached) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/discover/describe",
+        Some(serde_json::json!({"uris": [q_track], "cached_only": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ann_cached[0]["title"], "Ann Private Qobuz Title");
+
+    let (st, _) = call(&app, &ann, "DELETE", "/v1/sources/qobuz/unofficial/login", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, ann_after_out) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/discover/describe",
+        Some(serde_json::json!({"uris": [q_track], "cached_only": true})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        ann_after_out[0]["title"].is_null(),
+        "signed-out listener should not keep old Qobuz account's private cache: {ann_after_out}"
+    );
+
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let sent = pinakes_seen.lock().unwrap().clone();
+    assert!(
+        !sent
+            .iter()
+            .any(|x| x.contains("playlist/777") || x.contains("/priv/")),
+        "personal URLs must never be sent to Pinakes: {sent:?}"
     );
 }
