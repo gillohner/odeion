@@ -3955,4 +3955,97 @@ mod tests {
             labels_there(&store)
         );
     }
+
+    /// A listener with a stale `read_at` whose homeserver fails to list syncs at most once per
+    /// `/v1/home/tag` request, rather than once when decorating Pinakes rows and again in `own_tagged`.
+    #[tokio::test]
+    async fn tag_page_stale_listener_homeserver_syncs_at_most_once() {
+        let _home_lock = crate::tests::HOME_TEST_LOCK.lock().await;
+        struct ClearHome;
+        impl Drop for ClearHome {
+            fn drop(&mut self) {
+                crate::home::invalidate_all();
+            }
+        }
+        let _clear_home = ClearHome;
+        crate::home::invalidate_all();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock = axum::Router::new().route(
+            "/v1/search",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "items": [],
+                    "facets": { "tags": [] }
+                }))
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let pubky = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), Some("owner-secret"), pubky).await;
+        s.set_contact("test@example.org").unwrap();
+        let listener_key = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        {
+            let lib = s.library.lock().unwrap();
+            lib.set_setting(
+                "people",
+                &serde_json::json!({
+                    "people": [
+                        {"key": listener_key, "access": "music", "music_enabled": true, "added_at": 1}
+                    ]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            lib.set_setting(
+                &format!("person.{listener_key}.tags"),
+                &serde_json::json!({
+                    "items": [
+                        {"id": "la1", "uri": "https://tidal.com/track/771122", "label": "chill", "created_at": 1, "pending": false}
+                    ],
+                    "pending_deletes": [],
+                    "not_music": [],
+                    "skipped_posts": {},
+                    "rechecked_collections": true,
+                    "rechecked_skipped": true,
+                    "read_at": 0,
+                    "unread": false
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let store = Arc::new(MockTagHomeserver::default());
+        store.no_listing.store(true, std::sync::atomic::Ordering::SeqCst);
+        s.set_personal_homeserver(store.clone());
+
+        let l_tok = crate::accounts::mint(&s, listener_key).unwrap();
+        let app = crate::router(s.clone());
+        let (st, pg) = tokio::time::timeout(
+            Duration::from_secs(5),
+            call_as(
+                &app,
+                "GET",
+                "/v1/home/tag?labels=chill&limit=60&suggested=false",
+                Some(&l_tok),
+                None,
+            ),
+        )
+        .await
+        .expect("call_as timed out in 5s");
+        assert_eq!(st, StatusCode::OK, "{pg}");
+        let listed = store.listed_dirs.lock().unwrap().clone();
+        assert_eq!(
+            listed.len(),
+            1,
+            "stale listener homeserver must be synchronized at most once per tag-page request: {listed:?}"
+        );
+    }
 }

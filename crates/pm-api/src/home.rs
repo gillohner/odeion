@@ -959,6 +959,17 @@ async fn own_tagged(
     limit: usize,
     items: Vec<DiscoverItem>,
 ) -> Vec<DiscoverItem> {
+    own_tagged_with(s, caller, labels, limit, items, None).await
+}
+
+async fn own_tagged_with(
+    s: &Arc<NodeState>,
+    caller: &crate::accounts::Caller,
+    labels: &[String],
+    limit: usize,
+    items: Vec<DiscoverItem>,
+    prefetched_listener: Option<Vec<crate::TagEntry>>,
+) -> Vec<DiscoverItem> {
     if labels.is_empty() || limit == 0 || caller.role == crate::accounts::Role::Guest {
         return items;
     }
@@ -969,11 +980,14 @@ async fn own_tagged(
         let Some(key) = caller.key.as_deref() else {
             return items;
         };
-        let entries = match crate::personal_tags::all_tags(s, key).await {
-            Ok(entries) => entries,
-            Err(_) => crate::personal_tags::cached_state(s, key)
-                .map(|(entries, _)| entries)
-                .unwrap_or_default(),
+        let entries = match prefetched_listener {
+            Some(entries) => entries,
+            None => match crate::personal_tags::all_tags(s, key).await {
+                Ok(entries) => entries,
+                Err(_) => crate::personal_tags::cached_state(s, key)
+                    .map(|(entries, _)| entries)
+                    .unwrap_or_default(),
+            },
         };
         if entries.is_empty() {
             return items;
@@ -985,12 +999,15 @@ async fn own_tagged(
     };
     let acc = service_access(s);
     let who = crate::accounts::asking();
+    let order = {
+        let lib = s.library.lock().expect("library poisoned");
+        crate::play_from::global_order(&lib)
+    };
     let now = pm_library::db::now_unix();
     let st = s.clone();
     let labels = labels.to_vec();
     tokio::task::spawn_blocking(move || {
         let lib = st.library.lock().expect("library poisoned");
-        let order = crate::play_from::global_order(&lib);
         let ctx = OwnTagCtx {
             lib: &lib,
             acc: &acc,
@@ -1436,42 +1453,55 @@ async fn build_for(
         let lib = s.library.lock().expect("library poisoned");
         merge_same_with(Some(&lib), Some(&acc), &order, &cards_by_uri, listed)
     };
-    name_placeholders(s, &mut items).await;
+    if name != "tag" {
+        name_placeholders(s, &mut items).await;
+    }
     if matches!(name, "trending-songs" | "new") {
         filter_owned_or_bookmarked_songs(s, caller, &mut items);
         items.truncate(limit);
     }
+    let mut listener_entries: Option<Vec<crate::TagEntry>> = None;
     if name == "tag" {
         items.truncate(limit);
         if caller.role == crate::accounts::Role::Listener {
             if let Some(key) = caller.key.as_deref() {
-                if let Ok(entries) = crate::personal_tags::all_tags(s, key).await {
-                    let mut by_uri: HashMap<String, Vec<String>> = HashMap::new();
-                    for e in entries {
-                        let nu = pm_pubky::smart_rules::norm_url(&e.uri);
-                        let lbl = e.label.trim().to_lowercase();
-                        if !lbl.is_empty() {
-                            by_uri.entry(nu).or_default().push(lbl);
+                match crate::personal_tags::all_tags(s, key).await {
+                    Ok(entries) => {
+                        let mut by_uri: HashMap<String, Vec<String>> = HashMap::new();
+                        for e in &entries {
+                            let nu = pm_pubky::smart_rules::norm_url(&e.uri);
+                            let lbl = e.label.trim().to_lowercase();
+                            if !lbl.is_empty() {
+                                by_uri.entry(nu).or_default().push(lbl);
+                            }
                         }
-                    }
-                    for it in &mut items {
-                        let mut tags_here = Vec::new();
-                        let mut seen_u = HashSet::new();
-                        for u in
-                            std::iter::once(it.uri.as_str()).chain(it.entry_uris.iter().map(String::as_str))
-                        {
-                            let nu = pm_pubky::smart_rules::norm_url(u);
-                            if seen_u.insert(nu.clone()) {
-                                if let Some(lbls) = by_uri.get(&nu) {
-                                    for lbl in lbls {
-                                        if !tags_here.contains(lbl) {
-                                            tags_here.push(lbl.clone());
+                        for it in &mut items {
+                            let mut tags_here = Vec::new();
+                            let mut seen_u = HashSet::new();
+                            for u in std::iter::once(it.uri.as_str())
+                                .chain(it.entry_uris.iter().map(String::as_str))
+                            {
+                                let nu = pm_pubky::smart_rules::norm_url(u);
+                                if seen_u.insert(nu.clone()) {
+                                    if let Some(lbls) = by_uri.get(&nu) {
+                                        for lbl in lbls {
+                                            if !tags_here.contains(lbl) {
+                                                tags_here.push(lbl.clone());
+                                            }
                                         }
                                     }
                                 }
                             }
+                            it.tags = tags_here;
                         }
-                        it.tags = tags_here;
+                        listener_entries = Some(entries);
+                    }
+                    Err(_) => {
+                        listener_entries = Some(
+                            crate::personal_tags::cached_state(s, key)
+                                .map(|(entries, _)| entries)
+                                .unwrap_or_default(),
+                        );
                     }
                 }
             }
@@ -1510,7 +1540,7 @@ async fn build_for(
                 && crate::discover::post_author_of(None, it).is_some()
         });
     if name == "tag" {
-        items = own_tagged(s, caller, &tag_labels, limit, items).await;
+        items = own_tagged_with(s, caller, &tag_labels, limit, items, listener_entries).await;
         name_placeholders(s, &mut items).await;
     }
     let identity_pending = if name == "tag" {

@@ -9809,6 +9809,13 @@ async fn own_tags_on_streaming_songs_and_listeners_show_on_tag_page() {
 #[tokio::test]
 async fn tag_page_isolates_owner_pending_and_listener_personal_tags_across_cache() {
     let _home_lock = HOME_TEST_LOCK.lock().await;
+    struct ClearHome;
+    impl Drop for ClearHome {
+        fn drop(&mut self) {
+            crate::home::invalidate_all();
+        }
+    }
+    let _clear_home = ClearHome;
     crate::home::invalidate_all();
 
     let dir = tempfile::tempdir().unwrap();
@@ -10051,4 +10058,202 @@ async fn tag_page_isolates_owner_pending_and_listener_personal_tags_across_cache
     .await;
     assert_eq!(st, StatusCode::OK, "{b2}");
     assert_caller_sees(&b2, &[listener_b_stream], None, "listener B cached");
+}
+
+/// Own-tagged ISRC rows resolved inside `own_tagged` must honour the caller's saved `play_order`
+/// (not `Who::Nobody` default order).
+#[tokio::test]
+async fn own_tagged_isrc_respects_caller_play_order() {
+    let _home_lock = HOME_TEST_LOCK.lock().await;
+    struct ClearHome;
+    impl Drop for ClearHome {
+        fn drop(&mut self) {
+            crate::home::invalidate_all();
+        }
+    }
+    let _clear_home = ClearHome;
+    crate::home::invalidate_all();
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), Some("s3cret")).await;
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.creds = tidal::TidalCredentials {
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            scopes: String::new(),
+        };
+    }
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            "tidal.user",
+            r#"{"access_token": "tt", "expires_at": 4000000000, "country": "DE", "user_id": "77"}"#,
+        )
+        .unwrap();
+        lib.set_setting(
+            qobuz::APP_KEY,
+            r#"{"id": "100000000", "secret": "s3cret", "from": "settings"}"#,
+        )
+        .unwrap();
+        lib.set_setting(
+            qobuz::STATE_KEY,
+            r#"{"enabled": true, "quality": "max", "session": {"token": "tq", "hires": true}}"#,
+        )
+        .unwrap();
+        lib.set_setting("me.prefs", r#"{"play_order": ["qobuz", "tidal"]}"#)
+            .unwrap();
+        let isrc = "USRC00008010";
+        crate::song_identity::save_link_identity(
+            &lib,
+            "https://tidal.com/track/801",
+            Some(isrc),
+            None,
+            Some(&crate::song_identity::CachedLinkMeta {
+                title: Some("Preferred Order Song".into()),
+                artist: Some("Order Artist".into()),
+                album: None,
+                album_id: None,
+                image: None,
+                duration_ms: Some(180_000),
+            }),
+        );
+        crate::song_identity::save_link_identity(
+            &lib,
+            "https://open.qobuz.com/track/802",
+            Some(isrc),
+            None,
+            Some(&crate::song_identity::CachedLinkMeta {
+                title: Some("Preferred Order Song".into()),
+                artist: Some("Order Artist".into()),
+                album: None,
+                album_id: None,
+                image: None,
+                duration_ms: Some(180_000),
+            }),
+        );
+        lib.add_tag("t1", &format!("https://musicbrainz.org/isrc/{isrc}"), "chill", 10)
+            .unwrap();
+    }
+
+    let app = router(s);
+    let (st, pg, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg}");
+    let items = pg["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{pg}");
+    assert_eq!(
+        items[0]["plays_from"]["service"], "qobuz",
+        "owner play_order (qobuz before tidal) must apply inside own_tagged: {pg}"
+    );
+}
+
+/// On `/v1/home/tag`, failed placeholder naming lookups must run only once per request (after
+/// `own_tagged`), not once before and once after.
+#[tokio::test]
+async fn tag_page_runs_name_placeholders_once_for_unresolved_rows() {
+    use axum::routing::get;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let _home_lock = HOME_TEST_LOCK.lock().await;
+    let _api_guard = crate::qobuz::API_TEST_LOCK.lock().await;
+    struct ClearHome;
+    impl Drop for ClearHome {
+        fn drop(&mut self) {
+            crate::home::invalidate_all();
+        }
+    }
+    let _clear_home = ClearHome;
+    crate::home::invalidate_all();
+
+    let tidal_hits = Arc::new(AtomicUsize::new(0));
+    let tidal_hits_srv = tidal_hits.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+    let mock = Router::new()
+        .route(
+            "/v1/search",
+            get(|| async {
+                Json(serde_json::json!({
+                    "items": [
+                        {
+                            "id": "p-ph-1",
+                            "uri": "https://tidal.com/track/90101",
+                            "status": "ok",
+                            "type": "MusicRecording"
+                        },
+                        {
+                            "id": "p-ph-2",
+                            "uri": "https://tidal.com/track/90102",
+                            "status": "ok",
+                            "type": "MusicRecording"
+                        }
+                    ],
+                    "facets": { "tags": [] }
+                }))
+            }),
+        )
+        .route(
+            "/tracks/{id}",
+            get(move || {
+                let tidal_hits_srv = tidal_hits_srv.clone();
+                async move {
+                    tidal_hits_srv.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        pinakes_base: base.clone(),
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), Some("s3cret"), pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.api_base = base.clone();
+        ep.auth_base = base;
+        ep.creds = tidal::TidalCredentials {
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            scopes: String::new(),
+        };
+    }
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            "tidal.user",
+            r#"{"access_token": "tt", "expires_at": 4000000000, "country": "DE", "user_id": "77"}"#,
+        )
+        .unwrap();
+    }
+
+    let app = router(s);
+    let (st, pg, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60&suggested=false",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg}");
+    assert_eq!(
+        tidal_hits.load(Ordering::SeqCst),
+        2,
+        "each of the 2 unresolved placeholders must be looked up once, not twice"
+    );
 }
