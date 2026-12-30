@@ -911,8 +911,10 @@
     const dp = $('#densepick', main);
     if (dp) dp.onchange = () => { try { if (dp.checked) localStorage.setItem('pm.dense', '1'); else localStorage.removeItem('pm.dense'); } catch { /* no storage */ } applyShell(); };
   };
-  // The library's sections as a row of chips above the page title
-  const LIB_TOP = [['library', 'My music'], ['albums', 'Albums'], ['artists', 'Artists'], ['tracks', 'Songs'], ['favourites', 'Bookmarks'], ['genres', 'Genres'], ['radio', 'Radio'], ['downloads', 'Downloads']];
+  // The library's sections as a row of chips above the page title. The first opens Your library
+  // (its own tabs: My music, Node library, Import), so it is named as that page: "My music" here too
+  // showed the same word chosen twice, one row above the other.
+  const LIB_TOP = [['library', 'Your library'], ['albums', 'Albums'], ['artists', 'Artists'], ['tracks', 'Songs'], ['favourites', 'Bookmarks'], ['genres', 'Genres'], ['radio', 'Radio'], ['downloads', 'Downloads']];
   const libNav = () => {
     if (isOffline() || !LIB_TOP.some(([k]) => k === state.view)) return '';
     const off = new Set((state.sources || []).filter((x) => x.enabled === false).map((x) => x.id));
