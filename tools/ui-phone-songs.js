@@ -26,7 +26,8 @@ const SONG = { id: 1, title: 'Pocket Song', artists: [{ id: 7, name: 'Phone Band
   file: { container: 'flac', format: { kind: 'pcm', bits: 16, rate_hz: 44100, channels: 2 } }, offline: { bytes: 1234, format: 'original' },
   canonical: { url: 'https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69' } };
 const SONG_NULL = { ...SONG, id: 2, title: 'Unknown Length Song', duration_ms: null, track_no: 2 };
-const SONG_ZERO = { ...SONG, id: 3, title: 'Zero Length Song', duration_ms: 0, track_no: 3 };
+// (two credited artists: its ⋯ searches each of them)
+const SONG_ZERO = { ...SONG, id: 3, title: 'Zero Length Song', duration_ms: 0, track_no: 3, artists: [{ id: 7, name: 'Phone Band' }, { id: 8, name: 'Pocket Duo' }] };
 const LIST = { offline: false, device_id: null, synced_at: null, bytes: 1234, queued: 0, tracks: [SONG, SONG_NULL, SONG_ZERO], albums: [{ id: 9, title: 'Phone Album', year: 2026, track_ids: [1, 2, 3], cover: false }], playlists: [], favourites: { track_ids: [] } };
 
 const run = async (browser, w) => {
@@ -175,6 +176,16 @@ const shown = (page, sel) => page.evaluate((s) => { const el = document.querySel
     const menu = await p.evaluate(() => [...document.querySelectorAll('[role="menu"] [role="menuitem"], .menu button, .sheet button')].map((b) => b.innerText.trim()).filter(Boolean));
     check(menu.length > 0 && !menu.some((t) => /^Go to artist/.test(t)) && menu.some((t) => /Search .Phone Band/.test(t)), `${at}: the ⋯ menu searches for the artist instead of an artist page (${menu.join(' | ')})`);
     await p.keyboard.press('Escape'); await sleep(300);
+    // A song with two artists: one search per artist, as a song row's ⋯ elsewhere (before: the first one only)
+    await p.locator('#main .track', { hasText: 'Zero Length Song' }).locator('[data-act="more"]').click({ timeout: 5000 }).catch(() => {});
+    await p.waitForSelector('.popover.menu:not([hidden]) .pop-item', { timeout: 5000 }).catch(() => {});
+    const duo = await p.evaluate(() => [...document.querySelectorAll('.popover.menu:not([hidden]) .pop-item')].map((b) => b.innerText.trim()).filter((t) => /^Search “|^Go to (?!song page|album)/.test(t)));
+    check(duo.join('|') === 'Search “Phone Band”|Search “Pocket Duo”', `${at}: two artists, the ⋯ searches each of them (${duo.join(' | ')})`);
+    await p.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Search “Pocket Duo”' }).click({ timeout: 5000 }).catch(() => {});
+    const searched = await p.waitForFunction(() => new URL(location.href).searchParams.get('q') === 'Pocket Duo', null, { timeout: 5000 }).then(() => true, () => false);
+    check(searched, `${at}: Search “Pocket Duo” searches for the second artist (${p.url()})`);
+    if (w < 600) await p.click('[data-bnav="library"]').catch(() => {}); else await p.click('.nav-item.nav-offline').catch(() => {});
+    await p.waitForSelector('#main .track', { timeout: 5000 }).catch(() => {});
     // Found by a search: its artist is a search there, not an artist page the phone doesn't have
     await p.fill('#search', 'pocket'); await p.press('#search', 'Enter');
     await p.waitForSelector('#sresults [data-skind="song"] .srow', { timeout: 5000 }).catch(() => {});
