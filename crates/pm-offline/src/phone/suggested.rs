@@ -97,7 +97,10 @@ pub(crate) fn song_keys(p: Option<&Phone>, l: &data::Local, uri: &str) -> Vec<St
     let is_ambig = |isrc: &str| {
         p.map_or_else(
             || song_ids::names_several(l, isrc),
-            |ph| ph.isrc_cache.is_ambiguous_isrc_in(Some(l), isrc),
+            |ph| {
+                ph.isrc_cache
+                    .is_ambiguous_isrc_in(super::song_ids::LocalSnapshot::Ready(l), isrc)
+            },
         )
     };
     let mut push_key = |k: String| {
@@ -183,6 +186,7 @@ impl MergedPhoneSong {
                 .collect(),
             uris,
             pinned_track: None,
+            fallback_artists: self.artist_names.clone(),
         }
     }
 }
@@ -354,7 +358,8 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
     };
 
     for (_, canon, info) in sorted_uris {
-        let sk = super::song_ids::keys_for_uri(p, Some(l), &canon, None);
+        let snap = super::song_ids::LocalSnapshot::Ready(l);
+        let sk = super::song_ids::keys_for_uri(p, snap, &canon, None);
         let rec = sk.recording.clone();
         let mut keys = song_keys(Some(p), l, &canon);
         for x in sk.to_strings() {
@@ -366,7 +371,7 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
             let has_ambig = keys
                 .iter()
                 .filter_map(|k| k.strip_prefix("isrc:"))
-                .any(|i| p.isrc_cache.is_ambiguous_isrc_in(Some(l), i));
+                .any(|i| p.isrc_cache.is_ambiguous_isrc_in(snap, i));
             let mbs: Vec<&str> = keys.iter().filter_map(|k| k.strip_prefix("mb:")).collect();
             if has_ambig || mbs.len() > 1 {
                 keys.retain(|k| !k.starts_with("mb:"));
@@ -382,7 +387,7 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
                     if !local_hits.contains(&idx)
                         && super::song_ids::keys_can_join(
                             p,
-                            Some(l),
+                            snap,
                             out[idx].recording.as_deref(),
                             &out[idx].entry_uris,
                             rec.as_deref(),
@@ -405,7 +410,7 @@ pub(crate) fn merged_songs(p: &Phone, l: &data::Local) -> Vec<MergedPhoneSong> {
             link_by_key.get(k)?.iter().copied().find(|&i| {
                 super::song_ids::keys_can_join(
                     p,
-                    Some(l),
+                    snap,
                     out[i].recording.as_deref(),
                     &out[i].entry_uris,
                     rec.as_deref(),

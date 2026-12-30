@@ -38,6 +38,9 @@ struct StandIn {
     stall_qobuz_search_once: AtomicBool,
     stall_qobuz_search_always: AtomicBool,
     stall_tidal_search_once: AtomicBool,
+    pause_tidal_search: AtomicBool,
+    tidal_search_started: tokio::sync::Notify,
+    tidal_search_release: tokio::sync::Notify,
     tidal_isrc_calls: AtomicUsize,
     tidal_103_calls: AtomicUsize,
     tidal_search_calls: AtomicUsize,
@@ -107,6 +110,10 @@ async fn tidal(
         if s.stall_tidal_search_once.load(Ordering::SeqCst) && nth == 0 {
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
+        if s.pause_tidal_search.load(Ordering::SeqCst) {
+            s.tidal_search_started.notify_one();
+            s.tidal_search_release.notified().await;
+        }
         let term = q.get("query").map(String::as_str).unwrap_or("");
         let items = if term == ISRC_SHARED || term.contains("Dawn") {
             vec![json!({
@@ -132,7 +139,14 @@ async fn tidal(
             })]
         } else if matches!(
             term,
-            "GBA000000001" | "GBAMB0000055" | "GBDTA0000077" | "GBEXM0000066" | "GBEXM0000067"
+            "GBA000000001"
+                | "GBAMB0000055"
+                | "GBDTA0000077"
+                | "GBEXM0000066"
+                | "GBEXM0000067"
+                | "GBSTL0000099"
+                | "GBUNR0000088"
+                | "GBUNR0000089"
         ) {
             vec![json!({
                 "id": 499,
@@ -239,7 +253,14 @@ async fn qobuz(
             })]
         } else if matches!(
             query,
-            "GBA000000001" | "GBAMB0000055" | "GBDTA0000077" | "GBEXM0000066" | "GBEXM0000067"
+            "GBA000000001"
+                | "GBAMB0000055"
+                | "GBDTA0000077"
+                | "GBEXM0000066"
+                | "GBEXM0000067"
+                | "GBSTL0000099"
+                | "GBUNR0000088"
+                | "GBUNR0000089"
         ) {
             vec![json!({
                 "id": 599,
@@ -283,7 +304,7 @@ async fn mb(Path(rest): Path<String>) -> Response {
     let recs: Vec<&str> = match rest.as_str() {
         "isrc/GBSIN0000001" => vec![REC_1],
         "isrc/GBREM0000002" => vec![REC_2],
-        "isrc/GBA000000001" => vec![REC_1, REC_2],
+        "isrc/GBA000000001" | "isrc/GBEXM0000066" => vec![REC_1, REC_2],
         "isrc/GBA000000002" => vec![REC_2, REC_3],
         "isrc/GBA000000003" => vec![REC_3, REC_4],
         _ => vec![],
@@ -2374,7 +2395,7 @@ async fn phone_ambiguous_isrc_never_leaks_across_search_suggested_and_play_from(
     });
     disk["suggested_cache"][&isrc_r4_url] = json!({
         "uri": isrc_r4_url, "kind": "track", "isrcs": [isrc_r4],
-        "artist_names": [], "labels": ["chill"], "genres": [], "credits": [],
+        "artist_names": ["Leaked Suggested Artist B"], "labels": ["chill"], "genres": [], "credits": [],
         "status": "ok", "fetched_at": now, "next_retry_at": now + 86400
     });
     disk["suggested_isrc_ids"][isrc_r4] = json!({
@@ -2479,6 +2500,10 @@ async fn phone_ambiguous_isrc_never_leaks_across_search_suggested_and_play_from(
         hr4["title"], "Untitled on MusicBrainz",
         "ambiguous data.json ISRC must not leak NameCache/isrc_cache title: {hr4}"
     );
+    assert!(
+        hr4["subtitle"].is_null(),
+        "ambiguous ISRC must not leak suggested_cache artist_names as subtitle: {hr4}"
+    );
     assert!(hr4["album"].is_null(), "{hr4}");
     assert!(hr4["image"].is_null(), "{hr4}");
     assert!(hr4["duration_ms"].is_null(), "{hr4}");
@@ -2522,6 +2547,10 @@ async fn phone_ambiguous_isrc_never_leaks_across_search_suggested_and_play_from(
         assert!(
             sr4["title"].is_null(),
             "{label}: ambiguous data.json ISRC must not leak title: {sr4}"
+        );
+        assert!(
+            sr4["artist"].is_null(),
+            "{label}: ambiguous data.json ISRC must not leak artist_names: {sr4}"
         );
         assert!(sr4["album"].is_null(), "{label}: {sr4}");
         assert!(sr4["image"].is_null(), "{label}: {sr4}");
@@ -2787,6 +2816,57 @@ async fn phone_exact_recording_stream_survives_conflicting_mbid_links_across_sea
     );
     assert!(p_c["plays_from"].is_null(), "{p_c}");
 
+    // 4. Item page & Describe for exact recording A vs mismatched C:
+    let (st, pg_a) = fx2.req("GET", &format!("/v1/item/song/mb-{rec_a}"), None).await;
+    assert_eq!(st, 200, "{pg_a}");
+    assert_eq!(pg_a["title"], "Song A", "{pg_a}");
+    assert_eq!(pg_a["plays_from"]["service"], "tidal", "{pg_a}");
+    assert_eq!(pg_a["plays_from"]["id"], "tidal:track:201", "{pg_a}");
+    assert_eq!(pg_a["songs"][0]["uri"], "tidal:track:201", "{pg_a}");
+    assert!(
+        pg_a["also_on"]
+            .as_array()
+            .is_some_and(|srcs| srcs.iter().any(|s| s["id"] == "tidal:track:201")),
+        "item page for A must select TIDAL 201: {pg_a}"
+    );
+    assert!(
+        !pg_a["also_on"]
+            .as_array()
+            .is_some_and(|srcs| srcs.iter().any(|s| s["id"] == "tidal:track:200")),
+        "item page for A must not include TIDAL B (200): {pg_a}"
+    );
+
+    let (st, pg_c) = fx2.req("GET", &format!("/v1/item/song/mb-{rec_c}"), None).await;
+    assert_eq!(st, 200, "{pg_c}");
+    assert!(
+        pg_c["plays_from"].is_null(),
+        "item page for C must not play mismatched track: {pg_c}"
+    );
+
+    for cached_only in [true, false] {
+        let (st, desc) = fx2
+            .req(
+                "POST",
+                "/v1/discover/describe",
+                Some(json!({ "uris": [rec_a_url, rec_c_url], "cached_only": cached_only })),
+            )
+            .await;
+        assert_eq!(st, 200, "cached_only={cached_only}: {desc}");
+        let items = desc.as_array().unwrap();
+        assert_eq!(
+            items[0]["title"], "Song A",
+            "cached_only={cached_only}: {items:?}"
+        );
+        assert_eq!(
+            items[0]["playable"], "tidal:track:201",
+            "describe A must play TIDAL 201 (cached_only={cached_only}): {items:?}"
+        );
+        assert!(
+            items[1]["playable"].is_null() && items[1]["plays_from"].is_null(),
+            "describe C must not play mismatched B (cached_only={cached_only}): {items:?}"
+        );
+    }
+
     assert_eq!(
         fx2.stand.tidal_search_calls.load(Ordering::SeqCst),
         0,
@@ -2798,5 +2878,535 @@ async fn phone_exact_recording_stream_survives_conflicting_mbid_links_across_sea
         "conflicting/mismatched MBID ISRC must not trigger unqualified network Qobuz search"
     );
 
+    // 5. Real online `[A, B]` MusicBrainz `isrc_recs` transition -> flush -> reopen offline:
+    // Query bare `isrc-GBEXM0000066` so `ensure_isrc_recs_until` / MB records
+    // `isrc_recs["GBEXM0000066"] = [REC_1, REC_2]`, then flush and reopen completely offline.
+    // Exact per-link MBID mappings (`tidal_a -> REC_1`, `tidal_b -> REC_2`) must survive!
+    let (st, pg_amb_exm) = fx2
+        .req("GET", &format!("/v1/item/song/isrc-{isrc_exm}"), None)
+        .await;
+    assert_eq!(st, 200, "{pg_amb_exm}");
+    assert!(
+        pg_amb_exm["plays_from"].is_null(),
+        "bare isrc-{isrc_exm} must be unplayable once MB returns [A, B]: {pg_amb_exm}"
+    );
     fx2.phone.close();
+    let dir3_path = fx2._dir.path().to_path_buf();
+    let dir3 = tempfile::tempdir().unwrap();
+    for ent in std::fs::read_dir(&dir3_path).unwrap().flatten() {
+        if ent.path().is_file() {
+            std::fs::copy(ent.path(), dir3.path().join(ent.file_name())).unwrap();
+        }
+    }
+    drop(fx2);
+
+    let fx3 = Fx::new(dir3).await;
+    fx3.stand.down.store(true, Ordering::SeqCst);
+    fx3.phone.set_musicbrainz_base("http://127.0.0.1:9");
+    fx3.phone.set_pinakes_base("http://127.0.0.1:9");
+
+    let hits3 = fx3.search_hits("#chill", "everywhere").await;
+    let ha3 = hits3
+        .iter()
+        .find(|h| {
+            h["keys"]
+                .as_array()
+                .is_some_and(|k| k.iter().any(|x| x == &format!("mb:{rec_a}")))
+        })
+        .unwrap_or_else(|| panic!("offline tag search lost A after [A,B] lookup: {hits3:#?}"));
+    assert_eq!(ha3["uri"], "tidal:track:201", "{ha3}");
+
+    let (st, tracks3) = fx3.req("GET", &format!("/v1/smart/{sc_id}/tracks"), None).await;
+    assert_eq!(st, 200, "{tracks3}");
+    let sa3 = tracks3["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|it| it["uri"] == tidal_a || it["uri"] == rec_a_url)
+        .unwrap_or_else(|| panic!("offline Suggested lost A after [A,B] lookup: {tracks3}"));
+    assert_eq!(sa3["stream_uri"], "tidal:track:201", "{sa3}");
+
+    let (st, pf3) = fx3
+        .req("GET", &format!("/v1/playlists/{pl_id}/play-from"), None)
+        .await;
+    assert_eq!(st, 200, "{pf3}");
+    assert_eq!(pf3["items"][0]["stream_uri"], "tidal:track:201", "{pf3}");
+
+    let (st, pg_a3) = fx3.req("GET", &format!("/v1/item/song/mb-{rec_a}"), None).await;
+    assert_eq!(st, 200, "{pg_a3}");
+    assert_eq!(pg_a3["plays_from"]["service"], "tidal", "{pg_a3}");
+
+    let (st, desc3) = fx3
+        .req(
+            "POST",
+            "/v1/discover/describe",
+            Some(json!({ "uris": [rec_a_url], "cached_only": true })),
+        )
+        .await;
+    assert_eq!(st, 200, "{desc3}");
+    assert_eq!(desc3[0]["playable"], "tidal:track:201", "{desc3}");
+
+    fx3.phone.close();
+}
+
+#[tokio::test]
+async fn phone_cached_isrc_and_stalled_search_invalidate_when_ambiguity_arrives() {
+    // Part A: Cached-before-MB: bare `isrc/ISRC_AMB_A` has cached `tidal/301` (`mbid: None`)
+    // and NO `isrc_recs` yet. Online MusicBrainz learns `[REC_1, REC_2]`; item, Describe, and
+    // Suggested must rebuild after the MB lookup and return NO stream or leaked metadata.
+    let amb_uri = format!("https://musicbrainz.org/isrc/{ISRC_AMB_A}");
+    let seed_cached_before_mb = |dir_path: &std::path::Path| {
+        let data_path = dir_path.join("data.json");
+        let mut disk: Value = if data_path.exists() {
+            serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap()
+        } else {
+            json!({})
+        };
+        let now = pm_sources::now_unix();
+        disk["suggested_enabled"] = json!(true);
+        disk["tags"][format!("{amb_uri}\0chill")] = json!({
+            "uri": amb_uri, "label": "chill", "created_at": 1, "synced": false
+        });
+        disk["suggested_cache"][&amb_uri] = json!({
+            "uri": amb_uri, "kind": "track", "isrcs": [ISRC_AMB_A],
+            "artist_names": ["Stale Cached Artist"], "labels": ["chill"],
+            "genres": [], "credits": [], "status": "ok",
+            "fetched_at": now, "next_retry_at": now + 86400
+        });
+        std::fs::write(&data_path, serde_json::to_vec_pretty(&disk).unwrap()).unwrap();
+
+        let cache_json = json!({
+            "links": {
+                "https://tidal.com/track/301": {
+                    "isrc": ISRC_AMB_A,
+                    "title": "Stale Chain A",
+                    "artist": "Stale Cached Artist",
+                    "album": "Stale Album",
+                    "image": "https://example.com/301.jpg",
+                    "duration_ms": 210000
+                },
+                amb_uri.clone(): {
+                    "isrc": ISRC_AMB_A,
+                    "title": "Stale Chain A",
+                    "artist": "Stale Cached Artist"
+                }
+            }
+        });
+        std::fs::write(
+            dir_path.join("isrc-cache.json"),
+            serde_json::to_vec_pretty(&cache_json).unwrap(),
+        )
+        .unwrap();
+    };
+
+    for check in ["item", "describe", "suggested"] {
+        let dir = tempfile::tempdir().unwrap();
+        let dir_path = dir.path().to_path_buf();
+        let fx = Fx::new(dir).await;
+        let sc_id = if check == "suggested" {
+            let (st, sc) = fx
+                .req(
+                    "POST",
+                    "/v1/smart",
+                    Some(json!({ "name": "CachedBeforeMB", "reach": "suggested", "tags": ["chill"] })),
+                )
+                .await;
+            assert!(st == 200 || st == 201, "{sc}");
+            Some(sc["id"].as_str().unwrap().to_string())
+        } else {
+            None
+        };
+        fx.phone.close();
+        let dir2 = tempfile::tempdir().unwrap();
+        for ent in std::fs::read_dir(&dir_path).unwrap().flatten() {
+            if ent.path().is_file() {
+                std::fs::copy(ent.path(), dir2.path().join(ent.file_name())).unwrap();
+            }
+        }
+        drop(fx);
+        seed_cached_before_mb(dir2.path());
+
+        let fx2 = Fx::new(dir2).await;
+        fx2.stand.tidal_search_calls.store(0, Ordering::SeqCst);
+        fx2.stand.qobuz_search_calls.store(0, Ordering::SeqCst);
+
+        match check {
+            "item" => {
+                let (st, pg) = fx2
+                    .req("GET", &format!("/v1/item/song/isrc-{ISRC_AMB_A}"), None)
+                    .await;
+                assert_eq!(st, 200, "{pg}");
+                assert!(
+                    pg["plays_from"].is_null(),
+                    "cached-before-MB item must clear stream: {pg}"
+                );
+                assert!(
+                    pg["songs"][0]["uri"].is_null(),
+                    "cached-before-MB item must clear song stream uri: {pg}"
+                );
+                assert!(
+                    pg["also_on"].as_array().is_some_and(|s| s.is_empty()),
+                    "cached-before-MB item must clear also_on sources: {pg}"
+                );
+            }
+            "describe" => {
+                let (st, desc) = fx2
+                    .req(
+                        "POST",
+                        "/v1/discover/describe",
+                        Some(json!({ "uris": [&amb_uri], "cached_only": false })),
+                    )
+                    .await;
+                assert_eq!(st, 200, "{desc}");
+                let it = &desc[0];
+                assert_eq!(it["uri"], amb_uri, "{desc}");
+                assert!(
+                    it["playable"].is_null(),
+                    "cached-before-MB describe must clear playable: {it}"
+                );
+                assert!(
+                    it["plays_from"].is_null(),
+                    "cached-before-MB describe must clear plays_from: {it}"
+                );
+                assert!(
+                    it["title"].is_null(),
+                    "cached-before-MB describe must clear title: {it}"
+                );
+            }
+            "suggested" => {
+                let sid = sc_id.unwrap();
+                let (st, tracks) = fx2.req("GET", &format!("/v1/smart/{sid}/tracks"), None).await;
+                assert_eq!(st, 200, "{tracks}");
+                let it = tracks["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|x| x["uri"] == amb_uri)
+                    .unwrap_or_else(|| panic!("missing amb_uri in Suggested: {tracks}"));
+                assert!(
+                    it["stream_uri"].is_null() && it["plays_from"].is_null(),
+                    "cached-before-MB Suggested must clear stream: {it}"
+                );
+                assert!(
+                    it["title"].is_null() && it["artist"].is_null(),
+                    "cached-before-MB Suggested must clear stale meta: {it}"
+                );
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(fx2.stand.tidal_search_calls.load(Ordering::SeqCst), 0, "{check}");
+        assert_eq!(fx2.stand.qobuz_search_calls.load(Ordering::SeqCst), 0, "{check}");
+        fx2.phone.close();
+    }
+
+    // Part B: Ambiguity learned while TIDAL ISRC search is stalled:
+    // `GBSTALL00099` starts uncached and passes initial qualification, stalls inside TIDAL
+    // search while `data.json:suggested_isrc_ids[GBSTALL00099]` records `[REC_1, REC_2]`, then
+    // TIDAL returns `Found` (track 499). Item, Describe, and Suggested must all discard the
+    // late hit.
+    let stall_isrc = "GBSTL0000099";
+    let stall_uri = format!("https://musicbrainz.org/isrc/{stall_isrc}");
+    for check in ["item", "describe", "suggested"] {
+        let dir = tempfile::tempdir().unwrap();
+        let fx = Fx::new(dir).await;
+        let data_path = fx._dir.path().join("data.json");
+        if check == "suggested" {
+            let (st, sc) = fx
+                .req(
+                    "POST",
+                    "/v1/smart",
+                    Some(json!({ "name": "StalledSearch", "reach": "suggested", "tags": ["chill"] })),
+                )
+                .await;
+            assert!(st == 200 || st == 201, "{sc}");
+            fx.phone.close();
+            let dir_path = fx._dir.path().to_path_buf();
+            let dir2 = tempfile::tempdir().unwrap();
+            for ent in std::fs::read_dir(&dir_path).unwrap().flatten() {
+                if ent.path().is_file() {
+                    std::fs::copy(ent.path(), dir2.path().join(ent.file_name())).unwrap();
+                }
+            }
+            drop(fx);
+            let dp = dir2.path().join("data.json");
+            let now = pm_sources::now_unix();
+            let mut disk: Value = serde_json::from_slice(&std::fs::read(&dp).unwrap()).unwrap();
+            disk["suggested_enabled"] = json!(true);
+            disk["tags"][format!("{stall_uri}\0chill")] = json!({
+                "uri": stall_uri, "label": "chill", "created_at": 1, "synced": false
+            });
+            disk["suggested_cache"][&stall_uri] = json!({
+                "uri": stall_uri, "kind": "track", "isrcs": [stall_isrc],
+                "artist_names": [], "labels": ["chill"],
+                "genres": [], "credits": [], "status": "ok",
+                "fetched_at": now, "next_retry_at": now + 86400
+            });
+            std::fs::write(&dp, serde_json::to_vec_pretty(&disk).unwrap()).unwrap();
+            let fx2 = Fx::new(dir2).await;
+            fx2.stand.pause_tidal_search.store(true, Ordering::SeqCst);
+            let sid = sc["id"].as_str().unwrap().to_string();
+            let dp2 = fx2._dir.path().join("data.json");
+            let smart_path = format!("/v1/smart/{sid}/tracks");
+            let req_fut = fx2.req("GET", &smart_path, None);
+            let inj_fut = async {
+                tokio::time::timeout(Duration::from_secs(10), fx2.stand.tidal_search_started.notified())
+                    .await
+                    .expect("TIDAL search should start for Suggested stall test");
+                let now = pm_sources::now_unix();
+                let mut disk: Value = serde_json::from_slice(&std::fs::read(&dp2).unwrap()).unwrap();
+                disk["suggested_isrc_ids"][stall_isrc] = json!({
+                    "recordings": [REC_1, REC_2],
+                    "artists": [],
+                    "artist_names": [],
+                    "next_retry_at": now + 86400
+                });
+                let tmp = dp2.with_extension("json.tmp");
+                std::fs::write(&tmp, serde_json::to_vec_pretty(&disk).unwrap()).unwrap();
+                std::fs::rename(&tmp, &dp2).unwrap();
+                fx2.stand.pause_tidal_search.store(false, Ordering::SeqCst);
+                fx2.stand.tidal_search_release.notify_one();
+            };
+            let ((st, body), ()) = tokio::join!(req_fut, inj_fut);
+            assert_eq!(st, 200, "{body}");
+            assert!(
+                fx2.stand.tidal_search_calls.load(Ordering::SeqCst) >= 1,
+                "expected TIDAL search to have run before invalidation"
+            );
+            let it = body["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["uri"] == stall_uri)
+                .unwrap_or_else(|| panic!("missing stall_uri in Suggested: {body}"));
+            assert!(
+                it["stream_uri"].is_null() && it["plays_from"].is_null(),
+                "stalled TIDAL search must be discarded in Suggested: {it}"
+            );
+            fx2.phone.close();
+            continue;
+        }
+
+        // Ensure `data.json` exists on disk before concurrent update during stalled search.
+        let (st, _) = fx.req("GET", "/v1/me", None).await;
+        assert_eq!(st, 200);
+        if !data_path.exists() {
+            let _ = fx
+                .req(
+                    "PUT",
+                    "/v1/tags",
+                    Some(json!({ "uri": "https://tidal.com/track/101", "label": "warm" })),
+                )
+                .await;
+        }
+
+        fx.stand.pause_tidal_search.store(true, Ordering::SeqCst);
+        let inj_fut = async {
+            tokio::time::timeout(Duration::from_secs(10), fx.stand.tidal_search_started.notified())
+                .await
+                .expect("TIDAL search should start for stall test");
+            let now = pm_sources::now_unix();
+            let mut disk: Value = serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+            disk["suggested_isrc_ids"][stall_isrc] = json!({
+                "recordings": [REC_1, REC_2],
+                "artists": [],
+                "artist_names": [],
+                "next_retry_at": now + 86400
+            });
+            let tmp = data_path.with_extension("json.tmp");
+            std::fs::write(&tmp, serde_json::to_vec_pretty(&disk).unwrap()).unwrap();
+            std::fs::rename(&tmp, &data_path).unwrap();
+            fx.stand.pause_tidal_search.store(false, Ordering::SeqCst);
+            fx.stand.tidal_search_release.notify_one();
+        };
+
+        if check == "item" {
+            let item_path = format!("/v1/item/song/isrc-{stall_isrc}");
+            let req_fut = fx.req("GET", &item_path, None);
+            let ((st, pg), ()) = tokio::join!(req_fut, inj_fut);
+            assert_eq!(st, 200, "{pg}");
+            assert!(
+                fx.stand.tidal_search_calls.load(Ordering::SeqCst) >= 1,
+                "expected TIDAL search to have run before invalidation"
+            );
+            assert!(
+                pg["plays_from"].is_null(),
+                "stalled TIDAL hit must be discarded in item page: {pg}"
+            );
+        } else {
+            let req_fut = fx.req(
+                "POST",
+                "/v1/discover/describe",
+                Some(json!({ "uris": [&stall_uri], "cached_only": false })),
+            );
+            let ((st, desc), ()) = tokio::join!(req_fut, inj_fut);
+            assert_eq!(st, 200, "{desc}");
+            assert!(
+                fx.stand.tidal_search_calls.load(Ordering::SeqCst) >= 1,
+                "expected TIDAL search to have run before invalidation"
+            );
+            let it = &desc[0];
+            assert_eq!(it["uri"], stall_uri, "{desc}");
+            assert!(
+                it["playable"].is_null() && it["plays_from"].is_null(),
+                "stalled TIDAL hit must be discarded in describe: {it}"
+            );
+        }
+        fx.phone.close();
+    }
+}
+
+#[tokio::test]
+async fn phone_unreadable_data_or_isrc_cache_fails_closed_for_isrc_playback() {
+    let isrc_unr = "GBUNR0000088";
+    let isrc_uri = format!("https://musicbrainz.org/isrc/{isrc_unr}");
+    let rec_a = REC_1;
+    let rec_a_url = format!("https://musicbrainz.org/recording/{rec_a}");
+
+    // Case A: Unreadable `data.json`, intact `isrc-cache.json`.
+    let dir_a = tempfile::tempdir().unwrap();
+    let corrupt_data = b"{not valid json at all";
+    std::fs::write(dir_a.path().join("data.json"), corrupt_data).unwrap();
+    let cache_json = json!({
+        "links": {
+            isrc_uri.clone(): { "isrc": isrc_unr, "title": "Should Fail Closed" },
+            "https://tidal.com/track/401": { "isrc": isrc_unr, "title": "Arbitrary 401", "artist": "Artist 401" },
+            rec_a_url.clone(): { "isrc": "GBEXM0000066", "mbid": rec_a, "title": "Exact Song A" },
+            "https://tidal.com/track/201": { "isrc": "GBEXM0000066", "mbid": rec_a, "title": "Exact Song A", "album": "Album A" }
+        },
+        "mbid_isrcs": { rec_a: ["GBEXM0000066"] },
+        "mbid_full": [rec_a]
+    });
+    let orig_cache = serde_json::to_vec_pretty(&cache_json).unwrap();
+    std::fs::write(dir_a.path().join("isrc-cache.json"), &orig_cache).unwrap();
+
+    let fx_a = Fx::new(dir_a).await;
+    fx_a.stand.tidal_search_calls.store(0, Ordering::SeqCst);
+    fx_a.stand.qobuz_search_calls.store(0, Ordering::SeqCst);
+
+    let (st, pg_isrc) = fx_a
+        .req("GET", &format!("/v1/item/song/isrc-{isrc_unr}"), None)
+        .await;
+    assert_eq!(st, 200, "{pg_isrc}");
+    assert!(
+        pg_isrc["plays_from"].is_null(),
+        "unreadable data.json must fail closed for ISRC item page: {pg_isrc}"
+    );
+
+    for cached_only in [true, false] {
+        let (st, desc) = fx_a
+            .req(
+                "POST",
+                "/v1/discover/describe",
+                Some(json!({ "uris": [&isrc_uri], "cached_only": cached_only })),
+            )
+            .await;
+        assert_eq!(st, 200, "{desc}");
+        let it = &desc[0];
+        assert_eq!(it["uri"], isrc_uri, "{desc}");
+        assert!(
+            it["playable"].is_null() && it["plays_from"].is_null() && it["title"].is_null(),
+            "unreadable data.json must fail closed in describe (cached_only={cached_only}): {it}"
+        );
+    }
+
+    assert_eq!(fx_a.stand.tidal_search_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(fx_a.stand.qobuz_search_calls.load(Ordering::SeqCst), 0);
+
+    // Exact direct recording link still resolves TIDAL 201 without network ISRC search!
+    let (st, pg_rec) = fx_a.req("GET", &format!("/v1/item/song/mb-{rec_a}"), None).await;
+    assert_eq!(st, 200, "{pg_rec}");
+    assert_eq!(pg_rec["plays_from"]["service"], "tidal", "{pg_rec}");
+    assert_eq!(pg_rec["plays_from"]["id"], "tidal:track:201", "{pg_rec}");
+    assert_eq!(pg_rec["songs"][0]["uri"], "tidal:track:201", "{pg_rec}");
+    assert!(
+        pg_rec["also_on"]
+            .as_array()
+            .is_some_and(|srcs| srcs.iter().any(|s| s["id"] == "tidal:track:201")),
+        "{pg_rec}"
+    );
+    assert_eq!(fx_a.stand.tidal_search_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(fx_a.stand.qobuz_search_calls.load(Ordering::SeqCst), 0);
+
+    let data_after = std::fs::read(fx_a._dir.path().join("data.json")).unwrap();
+    assert_eq!(data_after, corrupt_data, "corrupt data.json must stay untouched");
+    fx_a.phone.close();
+    drop(fx_a);
+
+    // Case B: Unreadable `isrc-cache.json`, valid `data.json`.
+    let dir_b = tempfile::tempdir().unwrap();
+    let dir_b_path = dir_b.path().to_path_buf();
+    let fx_b0 = Fx::new(dir_b).await;
+    let isrc_b = "GBUNR0000089";
+    let isrc_b_uri = format!("https://musicbrainz.org/isrc/{isrc_b}");
+    let (st, pl) = fx_b0
+        .req(
+            "POST",
+            "/v1/playlists",
+            Some(json!({ "name": "Unreadable Cache PF", "uris": [&isrc_b_uri] })),
+        )
+        .await;
+    assert!(st == 200 || st == 201, "{pl}");
+    let pl_id = pl["summary"]["id"].as_str().unwrap().to_string();
+    let (st, sc) = fx_b0
+        .req(
+            "POST",
+            "/v1/smart",
+            Some(json!({ "name": "Unreadable Cache Smart", "reach": "me", "tags": ["chill"] })),
+        )
+        .await;
+    assert!(st == 200 || st == 201, "{sc}");
+    let sc_id = sc["id"].as_str().unwrap().to_string();
+    fx_b0.phone.close();
+
+    let dir_b2 = tempfile::tempdir().unwrap();
+    for ent in std::fs::read_dir(&dir_b_path).unwrap().flatten() {
+        if ent.path().is_file() {
+            std::fs::copy(ent.path(), dir_b2.path().join(ent.file_name())).unwrap();
+        }
+    }
+    drop(fx_b0);
+    let dp_b = dir_b2.path().join("data.json");
+    let mut disk_b: Value = serde_json::from_slice(&std::fs::read(&dp_b).unwrap()).unwrap();
+    disk_b["tags"][format!("{isrc_b_uri}\0chill")] = json!({
+        "uri": isrc_b_uri, "label": "chill", "created_at": 1, "synced": false
+    });
+    std::fs::write(&dp_b, serde_json::to_vec_pretty(&disk_b).unwrap()).unwrap();
+    let corrupt_cache = b"{corrupt isrc cache";
+    std::fs::write(dir_b2.path().join("isrc-cache.json"), corrupt_cache).unwrap();
+
+    let fx_b = Fx::new(dir_b2).await;
+    fx_b.stand.tidal_search_calls.store(0, Ordering::SeqCst);
+    fx_b.stand.qobuz_search_calls.store(0, Ordering::SeqCst);
+
+    let (st, pg_b) = fx_b
+        .req("GET", &format!("/v1/item/song/isrc-{isrc_b}"), None)
+        .await;
+    assert_eq!(st, 200, "{pg_b}");
+    assert!(pg_b["plays_from"].is_null(), "{pg_b}");
+
+    let (st, pf_b) = fx_b
+        .req("GET", &format!("/v1/playlists/{pl_id}/play-from"), None)
+        .await;
+    assert_eq!(st, 200, "{pf_b}");
+    assert!(pf_b["items"][0]["stream_uri"].is_null(), "{pf_b}");
+    assert!(pf_b["items"][0]["plays_from"].is_null(), "{pf_b}");
+
+    let (st, sm_b) = fx_b.req("GET", &format!("/v1/smart/{sc_id}/tracks"), None).await;
+    assert_eq!(st, 200, "{sm_b}");
+    assert!(
+        sm_b["items"].as_array().is_some_and(|arr| {
+            arr.iter()
+                .all(|it| it["stream_uri"].is_null() && it["plays_from"].is_null())
+        }),
+        "unreadable isrc-cache.json must fail closed in smart: {sm_b}"
+    );
+
+    assert_eq!(fx_b.stand.tidal_search_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(fx_b.stand.qobuz_search_calls.load(Ordering::SeqCst), 0);
+    let cache_after = std::fs::read(fx_b._dir.path().join("isrc-cache.json")).unwrap();
+    assert_eq!(
+        cache_after, corrupt_cache,
+        "corrupt isrc-cache.json must stay untouched"
+    );
+    fx_b.phone.close();
 }

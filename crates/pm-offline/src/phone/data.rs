@@ -856,7 +856,7 @@ pub(crate) async fn bookmarks(State(p): State<Arc<Phone>>, Query(q): Query<Bookm
         let mut grouper: pm_pubky::song_identity::IdentityGrouper<Vec<String>> =
             pm_pubky::song_identity::IdentityGrouper::new();
         for u in raw_other {
-            let keys = super::song_ids::keys_for_uri(&p, Some(&l), &u, None);
+            let keys = super::song_ids::keys_for_uri(&p, super::song_ids::LocalSnapshot::Ready(&l), &u, None);
             grouper.insert_with(&keys, vec![u], |kept, inc| {
                 for x in inc {
                     if !kept.contains(&x) {

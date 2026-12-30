@@ -999,11 +999,11 @@ pub(crate) async fn describe(
             if !req.cached_only {
                 mb_isrc_jobs.push((idx, u.clone(), key.clone()));
             } else {
-                let local = super::data::load(&p).ok();
+                let local_res = super::data::load(&p);
                 let stored = super::visible_play_order(&p, super::stored_play_order(p.store.as_ref()));
                 let resolved = super::song_ids::resolve_song_cached(
                     &p,
-                    local.as_ref(),
+                    super::song_ids::LocalSnapshot::from_result(&local_res),
                     &super::song_ids::SongIdentity::from_uri(key),
                     &stored,
                     active,

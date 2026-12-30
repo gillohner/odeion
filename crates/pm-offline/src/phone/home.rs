@@ -256,8 +256,14 @@ fn card_sources(
         .or_else(|| cached.as_ref().and_then(|e| e.meta.artist.clone()));
 
     let mut local_match: Option<super::songs::Song> = None;
-    let l = super::data::load(p).ok();
-    let card_keys = super::song_ids::keys_for_uri(p, l.as_ref(), &c.uri, Some(c)).to_strings();
+    let l_res = super::data::load(p);
+    let card_keys = super::song_ids::keys_for_uri(
+        p,
+        super::song_ids::LocalSnapshot::from_result(&l_res),
+        &c.uri,
+        Some(c),
+    )
+    .to_strings();
     for s in p.songs.list() {
         let sk = super::song_ids::keys_for_song(p, &s).to_strings();
         if sk.iter().any(|k| card_keys.contains(k)) {
@@ -430,7 +436,8 @@ async fn merge_tag_cards(
         if kind != "playlist" && sources.iter().all(|s| !s.available) {
             continue;
         }
-        let keys = super::song_ids::keys_for_uri(p, Some(l), &c.uri, Some(c));
+        let keys =
+            super::song_ids::keys_for_uri(p, super::song_ids::LocalSnapshot::Ready(l), &c.uri, Some(c));
         let also_on: Vec<Value> = c
             .also_on
             .iter()

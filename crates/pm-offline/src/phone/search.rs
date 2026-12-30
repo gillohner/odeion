@@ -267,8 +267,15 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
         if !user_matched && !sugg_matched {
             continue;
         }
-        let resolved = (m.song.is_none())
-            .then(|| super::song_ids::resolve_song_cached(p, Some(&l), &m.identity(), &play_order, active));
+        let resolved = (m.song.is_none()).then(|| {
+            super::song_ids::resolve_song_cached(
+                p,
+                super::song_ids::LocalSnapshot::Ready(&l),
+                &m.identity(),
+                &play_order,
+                active,
+            )
+        });
         // Its address is no title: a song that only a suggested tag brings waits until its name is
         // known, one the person tagged stays and says so
         if m.song.is_none() && resolved.as_ref().is_none_or(|r| r.meta.title.is_none()) && !user_matched {
@@ -316,10 +323,7 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
                     Some(site) => format!("Untitled on {site}"),
                     None => "Untitled".into(),
                 });
-            let subtitle = res
-                .meta
-                .artist
-                .or_else(|| (!m.artist_names.is_empty()).then(|| m.artist_names.join(", ")));
+            let subtitle = res.meta.artist;
             SearchHit {
                 kind: "song".into(),
                 title,
@@ -432,7 +436,11 @@ async fn answer(
                     }
                 }
             }
-            let local = (!hits.is_empty()).then(|| super::data::load(&p).ok()).flatten();
+            let local_res = (!hits.is_empty()).then(|| super::data::load(&p));
+            let local_snap = local_res
+                .as_ref()
+                .map(super::song_ids::LocalSnapshot::from_result)
+                .unwrap_or(super::song_ids::LocalSnapshot::Unreadable);
             (
                 "ok",
                 None,
@@ -440,7 +448,7 @@ async fn answer(
                     .filter_map(|h| {
                         let mut sh = hit_of(h, pm_sources::pages::page_id)?;
                         if let Some(page) = sh.page.as_deref() {
-                            let keys = super::song_ids::keys_for_uri(&p, local.as_ref(), page, None);
+                            let keys = super::song_ids::keys_for_uri(&p, local_snap, page, None);
                             for k in keys
                                 .to_strings()
                                 .into_iter()

@@ -433,6 +433,59 @@ pub(crate) struct CachedLinkEntry {
     pub meta: CachedLinkMeta,
 }
 
+/// Caller's view of `data.json` when resolving song identity.
+/// Distinguishes a legitimately missing file ([`data::load`] returns `Ok(Local::default())`) from
+/// an unreadable or malformed `data.json` (`Unreadable`), where `suggested_isrc_ids` ambiguity
+/// evidence may be missing so ISRC-derived resolution must fail closed.
+#[derive(Clone, Copy)]
+pub(crate) enum LocalSnapshot<'a> {
+    Ready(&'a data::Local),
+    Unreadable,
+}
+
+impl<'a> LocalSnapshot<'a> {
+    pub(crate) fn from_result<E>(res: &'a Result<data::Local, E>) -> Self {
+        match res {
+            Ok(l) => Self::Ready(l),
+            Err(_) => Self::Unreadable,
+        }
+    }
+
+    pub(crate) fn ready(self) -> Option<&'a data::Local> {
+        match self {
+            Self::Ready(l) => Some(l),
+            Self::Unreadable => None,
+        }
+    }
+
+    pub(crate) fn is_unreadable(self) -> bool {
+        matches!(self, Self::Unreadable)
+    }
+}
+
+/// Owned variant of [`LocalSnapshot`] for background tasks and async collection playback.
+#[derive(Clone)]
+pub(crate) enum OwnedLocalSnapshot {
+    Ready(Arc<data::Local>),
+    Unreadable,
+}
+
+impl OwnedLocalSnapshot {
+    pub(crate) fn from_result<E>(res: Result<data::Local, E>) -> Self {
+        match res {
+            Ok(l) => Self::Ready(Arc::new(l)),
+            Err(_) => Self::Unreadable,
+        }
+    }
+
+    pub(crate) fn as_ref(&self) -> LocalSnapshot<'_> {
+        match self {
+            Self::Ready(l) => LocalSnapshot::Ready(l),
+            Self::Unreadable => LocalSnapshot::Unreadable,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct StoredIsrcCache {
     #[serde(default)]
@@ -546,6 +599,10 @@ impl IsrcCache {
                 isrc_svc_cooldown: std::sync::Mutex::new(HashMap::new()),
             }),
         }
+    }
+
+    pub(crate) fn is_unreadable(&self) -> bool {
+        self.inner.unreadable
     }
 
     pub(crate) fn flush(&self) {
@@ -873,9 +930,10 @@ impl IsrcCache {
         let norm_m = mbid.and_then(pm_pubky::song_identity::norm_mbid);
         let now = pm_sources::now_unix();
         let is_rec_uri = matches!(MusicUri::parse(uri.trim()), Ok(MusicUri::Recording { .. }));
+        let is_isrc_uri = matches!(MusicUri::parse(uri.trim()), Ok(MusicUri::Isrc { .. }));
         let changed = {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            let multi = !is_rec_uri
+            let multi = is_isrc_uri
                 && norm_i
                     .as_deref()
                     .and_then(|i| st.isrc_recs.get(i))
@@ -893,7 +951,14 @@ impl IsrcCache {
                 cur.mbid = None;
             } else if !cur.ambiguous {
                 if let Some(m) = norm_m {
-                    cur.mbid = Some(m);
+                    if let Some(prev) = cur.mbid.as_deref().and_then(pm_pubky::song_identity::norm_mbid) {
+                        if prev != m && !is_rec_uri {
+                            cur.ambiguous = true;
+                            cur.mbid = None;
+                        }
+                    } else {
+                        cur.mbid = Some(m);
+                    }
                 }
             }
             if let Some(m) = meta {
@@ -949,9 +1014,12 @@ impl IsrcCache {
                 st.isrc_empty_at.remove(&norm_i);
             }
             if multi {
+                // Only clear MBID on bare `isrc/...` URIs; preserve proven per-link recording
+                // MBIDs on concrete service tracks (`tidal/track/...`, `qobuz/track/...`) so exact
+                // offline recording playback continues to work when one ISRC names `[A, B]`.
                 for (url, e) in st.links.iter_mut() {
-                    let is_rec_uri = matches!(MusicUri::parse(url.trim()), Ok(MusicUri::Recording { .. }));
-                    if !is_rec_uri
+                    let is_isrc_uri = matches!(MusicUri::parse(url.trim()), Ok(MusicUri::Isrc { .. }));
+                    if is_isrc_uri
                         && e.isrc.as_deref() == Some(norm_i.as_str())
                         && (e.mbid.is_some() || !e.ambiguous)
                     {
@@ -977,10 +1045,11 @@ impl IsrcCache {
 
     /// Return known MusicBrainz recording MBIDs for `isrc` from `IsrcCache`, falling back to
     /// `data.json` (`suggested_isrc_ids`) for already-persisted state.
-    pub(crate) fn recs_of_in(&self, local: Option<&data::Local>, isrc: &str) -> Vec<String> {
+    pub(crate) fn recs_of_in(&self, local: LocalSnapshot<'_>, isrc: &str) -> Vec<String> {
         let mut recs = self.recs_of(isrc);
         if recs.is_empty() {
-            if let (Some(loc), Some(norm_i)) = (local, pm_pubky::song_identity::validated_isrc(isrc)) {
+            if let (Some(loc), Some(norm_i)) = (local.ready(), pm_pubky::song_identity::validated_isrc(isrc))
+            {
                 if let Some(ids) = loc
                     .suggested_isrc_ids
                     .get(&norm_i)
@@ -993,12 +1062,16 @@ impl IsrcCache {
         recs
     }
 
-    /// Return whether `isrc` is known to name multiple recordings in `data.json` or `IsrcCache`.
-    pub(crate) fn is_ambiguous_isrc_in(&self, local: Option<&data::Local>, isrc: &str) -> bool {
+    /// Return whether `isrc` is known to name multiple recordings in `data.json` or `IsrcCache`,
+    /// failing closed (`true`) when either `data.json` or `isrc-cache.json` is unreadable.
+    pub(crate) fn is_ambiguous_isrc_in(&self, local: LocalSnapshot<'_>, isrc: &str) -> bool {
         let Some(norm_i) = pm_pubky::song_identity::validated_isrc(isrc) else {
             return false;
         };
-        if let Some(loc) = local {
+        if local.is_unreadable() || self.is_unreadable() {
+            return true;
+        }
+        if let Some(loc) = local.ready() {
             if loc
                 .suggested_isrc_ids
                 .get(&norm_i)
@@ -1040,7 +1113,7 @@ impl IsrcCache {
     /// belong exclusively to a different recording.
     pub(crate) fn can_search_isrc_on_network(
         &self,
-        local: Option<&data::Local>,
+        local: LocalSnapshot<'_>,
         isrc: &str,
         recording: Option<&str>,
     ) -> bool {
@@ -1084,17 +1157,20 @@ impl IsrcCache {
     /// `isrc` is proven to map exclusively to `recording`.
     pub(crate) fn cached_service_hit_for_song(
         &self,
-        local: Option<&data::Local>,
+        local: LocalSnapshot<'_>,
         isrc: &str,
         svc: &str,
         recording: Option<&str>,
     ) -> Option<(String, String, CachedLinkEntry)> {
+        if self.is_unreadable() {
+            return None;
+        }
         let norm_i = pm_pubky::song_identity::validated_isrc(isrc)?;
         let want_rec = recording.and_then(pm_pubky::song_identity::norm_mbid);
         if recording.is_some() && want_rec.is_none() {
             return None;
         }
-        if want_rec.is_none() && self.is_ambiguous_isrc_in(local, &norm_i) {
+        if want_rec.is_none() && (local.is_unreadable() || self.is_ambiguous_isrc_in(local, &norm_i)) {
             return None;
         }
         let recs = self.recs_of_in(local, &norm_i);
@@ -1107,11 +1183,12 @@ impl IsrcCache {
                 return None;
             }
         }
-        let isrc_exclusively_want = want_rec.as_ref().is_some_and(|want| {
-            recs.len() == 1
-                && pm_pubky::song_identity::norm_mbid(&recs[0]).as_deref() == Some(want.as_str())
-                && !self.is_ambiguous_isrc_in(local, &norm_i)
-        });
+        let isrc_exclusively_want = !local.is_unreadable()
+            && want_rec.as_ref().is_some_and(|want| {
+                recs.len() == 1
+                    && pm_pubky::song_identity::norm_mbid(&recs[0]).as_deref() == Some(want.as_str())
+                    && !self.is_ambiguous_isrc_in(local, &norm_i)
+            });
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         for (url, entry) in &st.links {
             if entry.isrc.as_deref() != Some(norm_i.as_str()) || entry.ambiguous {
@@ -1386,6 +1463,9 @@ pub(crate) struct SongIdentity {
     pub uris: Vec<String>,
     /// Explicit service track version pin `(service, track_id, service_url)`.
     pub pinned_track: Option<(&'static str, String, Option<String>)>,
+    /// Fallback artist names from `suggested_cache`, emitted only when the resolved identity
+    /// stays non-ambiguous.
+    pub fallback_artists: Vec<String>,
 }
 
 impl SongIdentity {
@@ -1509,7 +1589,7 @@ fn effective_recording(id: &SongIdentity) -> Option<String> {
 
 fn effective_isrcs(
     p: &Phone,
-    local: Option<&data::Local>,
+    local: LocalSnapshot<'_>,
     id: &SongIdentity,
     want_rec: Option<&str>,
 ) -> Vec<String> {
@@ -1539,7 +1619,7 @@ fn effective_isrcs(
             if let Some(i) = p.isrc_cache.isrc_of(u) {
                 push(&i);
             }
-            if let Some(loc) = local {
+            if let Some(loc) = local.ready() {
                 let norm_u = IsrcCache::norm_key(u);
                 if let Some(i) = isrc_of(loc, u)
                     .or_else(|| loc.suggested_song_isrc.get(&norm_u).and_then(|s| s.isrc.clone()))
@@ -1616,7 +1696,7 @@ fn source_meta_for_direct_track(
 /// Never crosses ambiguous ISRCs without an exact matching recording ID.
 pub(crate) fn resolve_song_cached(
     p: &Phone,
-    local: Option<&data::Local>,
+    local: LocalSnapshot<'_>,
     id: &SongIdentity,
     play_order: &[String],
     active: super::ActiveSources,
@@ -1766,6 +1846,16 @@ pub(crate) fn resolve_song_cached(
         }
     }
 
+    if meta.artist.is_none()
+        && !id.fallback_artists.is_empty()
+        && !local.is_unreadable()
+        && !p.isrc_cache.is_unreadable()
+        && !compat_uris.is_empty()
+        && !isrcs.iter().any(|i| p.isrc_cache.is_ambiguous_isrc_in(local, i))
+    {
+        meta.artist = Some(id.fallback_artists.join(", "));
+    }
+
     if fallback_site.is_none() {
         fallback_site = sources
             .iter()
@@ -1785,7 +1875,7 @@ pub(crate) fn resolve_song_cached(
 
 pub(crate) async fn ensure_isrc_recs_until(
     p: &Phone,
-    local: Option<&data::Local>,
+    local: LocalSnapshot<'_>,
     isrc: &str,
     deadline: tokio::time::Instant,
 ) {
@@ -1793,7 +1883,7 @@ pub(crate) async fn ensure_isrc_recs_until(
         return;
     };
     if p.isrc_cache.has_recs(&norm_i)
-        || local.is_some_and(|loc| {
+        || local.ready().is_some_and(|loc| {
             loc.suggested_isrc_ids
                 .get(&norm_i)
                 .or_else(|| loc.suggested_isrc_ids.get(isrc))
@@ -1816,7 +1906,7 @@ pub(crate) async fn ensure_isrc_recs_until(
 
 pub(crate) async fn resolve_song_until(
     p: &Arc<Phone>,
-    local: Option<&data::Local>,
+    local: LocalSnapshot<'_>,
     id: &SongIdentity,
     play_order: &[String],
     active: &super::ActiveSources,
@@ -1842,24 +1932,36 @@ pub(crate) async fn resolve_song_until(
         }
     }
 
-    let mut resolved = resolve_song_cached(p, local, &id_with_isrcs, play_order, *active);
-    if let Some(ref m) = extra_meta {
-        merge_cached_link_meta(&mut resolved.meta, m);
-    }
+    let rebuild_cached =
+        |snap: LocalSnapshot<'_>, id_now: &SongIdentity, searched_t: bool, searched_q: bool| {
+            let mut r = resolve_song_cached(p, snap, id_now, play_order, *active);
+            if let Some(ref m) = extra_meta {
+                merge_cached_link_meta(&mut r.meta, m);
+            }
+            r.searched_tidal = searched_t;
+            r.searched_qobuz = searched_q;
+            r
+        };
 
+    let mut resolved = rebuild_cached(local, &id_with_isrcs, false, false);
+
+    // Always look up missing MusicBrainz ISRC -> recordings mappings even when a cached stream
+    // already matched, then rebuild `resolved` from scratch so newly learned ambiguity invalidates
+    // any stale cached stream or metadata.
+    let mut looked_up_recs = false;
     for isrc in resolved.isrcs.clone().into_iter().take(3) {
-        if !p.isrc_cache.is_ambiguous_isrc_in(local, &isrc) {
+        if !p.isrc_cache.is_ambiguous_isrc_in(local, &isrc) && !p.isrc_cache.has_recs(&isrc) {
             ensure_isrc_recs_until(p, local, &isrc, deadline).await;
+            looked_up_recs = true;
         }
     }
-    if resolved.sources.iter().all(|s| !s.available) {
-        let refreshed = resolve_song_cached(p, local, &id_with_isrcs, play_order, *active);
-        for sm in refreshed.sources {
-            merge_source_meta(&mut resolved.sources, sm);
-        }
-        merge_cached_link_meta(&mut resolved.meta, &refreshed.meta);
+    if looked_up_recs {
+        resolved = rebuild_cached(local, &id_with_isrcs, false, false);
     }
 
+    let mut searched_tidal = false;
+    let mut searched_qobuz = false;
+    let mut local_now_res: Option<std::io::Result<data::Local>> = None;
     for svc in play_order {
         if !matches!(svc.as_str(), "tidal" | "qobuz")
             || !active.has(svc)
@@ -1868,23 +1970,42 @@ pub(crate) async fn resolve_song_until(
             continue;
         }
         for isrc in resolved.isrcs.clone().into_iter().take(3) {
+            let cur_snap = local_now_res
+                .as_ref()
+                .map(LocalSnapshot::from_result)
+                .unwrap_or(local);
             if !p
                 .isrc_cache
-                .can_search_isrc_on_network(local, &isrc, want_rec.as_deref())
+                .can_search_isrc_on_network(cur_snap, &isrc, want_rec.as_deref())
             {
                 continue;
             }
             let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
-            match search_service_by_isrc_net(p, &isrc, svc, rem).await {
+            let outcome = search_service_by_isrc_net(p, &isrc, svc, rem).await;
+            local_now_res = Some(data::load(p));
+            let after_snap = local_now_res
+                .as_ref()
+                .map(LocalSnapshot::from_result)
+                .unwrap_or(LocalSnapshot::Unreadable);
+            match outcome {
                 IsrcSearchOutcome::Found(_, sm) => {
+                    if !p
+                        .isrc_cache
+                        .can_search_isrc_on_network(after_snap, &isrc, want_rec.as_deref())
+                    {
+                        resolved = rebuild_cached(after_snap, &id_with_isrcs, searched_tidal, searched_qobuz);
+                        break;
+                    }
                     merge_cached_link_meta(&mut resolved.meta, &meta_from_source(&sm));
                     merge_source_meta(&mut resolved.sources, *sm);
                     break;
                 }
                 IsrcSearchOutcome::Empty => {
                     if svc == "tidal" {
+                        searched_tidal = true;
                         resolved.searched_tidal = true;
                     } else {
+                        searched_qobuz = true;
                         resolved.searched_qobuz = true;
                     }
                 }
@@ -1928,11 +2049,11 @@ pub(crate) async fn resolve_global_song_sources_until(
     if !matches!(parsed, MusicUri::Recording { .. } | MusicUri::Isrc { .. }) {
         return None;
     }
-    let local = data::load(p).ok();
+    let local_res = data::load(p);
     Some(
         resolve_song_until(
             p,
-            local.as_ref(),
+            LocalSnapshot::from_result(&local_res),
             &SongIdentity::from_uri(url.trim()),
             stored,
             active,
@@ -2458,7 +2579,7 @@ pub(crate) async fn resolve_save_target_until(
 /// optional Pinakes card, and local suggested-tags caches (respecting multi-recording ISRCs).
 pub(crate) fn keys_for_uri(
     p: &Phone,
-    l: Option<&data::Local>,
+    l: LocalSnapshot<'_>,
     uri: &str,
     card: Option<&pm_pubky::pinakes::Card>,
 ) -> pm_pubky::song_identity::SongKeys {
@@ -2469,7 +2590,7 @@ pub(crate) fn keys_for_uri(
             extra_isrcs.push(v);
         }
     }
-    if let Some(loc) = l {
+    if let Some(loc) = l.ready() {
         if let Some(i) = isrc_of(loc, uri).or_else(|| {
             loc.suggested_song_isrc
                 .get(&IsrcCache::norm_key(uri))
@@ -2484,14 +2605,15 @@ pub(crate) fn keys_for_uri(
     }
     let recs_of = |i: &str| p.isrc_cache.recs_of_in(l, i);
     let (mut keys, multi) = pm_pubky::song_identity::card_keys(uri, card, &extra_isrcs, recs_of);
+    let card_multi = card.is_some_and(pm_pubky::song_identity::card_is_multi_recording);
     let cache_ambig = cached.as_ref().is_some_and(|e| e.ambiguous);
-    if !multi && !cache_ambig && keys.recording.is_none() {
+    if !card_multi && !cache_ambig && !p.isrc_cache.is_unreadable() && keys.recording.is_none() {
         if let Some(m) = cached
             .and_then(|e| e.mbid)
             .and_then(|s| pm_pubky::song_identity::norm_mbid(&s))
         {
             keys.recording = Some(m);
-        } else {
+        } else if !multi && !l.is_unreadable() {
             let isrcs = keys.isrcs.clone();
             for i in &isrcs {
                 let recs = p.isrc_cache.recs_of_in(l, i);
@@ -2501,7 +2623,7 @@ pub(crate) fn keys_for_uri(
                 }
             }
             if keys.recording.is_none() {
-                if let Some(loc) = l {
+                if let Some(loc) = l.ready() {
                     let norm_u = IsrcCache::norm_key(uri);
                     if let Some(ids) = ids_of(loc, uri).or_else(|| ids_of(loc, &norm_u)) {
                         keys.set_unambiguous_recordings(&ids.recordings);
@@ -2517,7 +2639,7 @@ pub(crate) fn keys_for_uri(
 /// conflicting recordings or ambiguous ISRCs.
 pub(crate) fn local_song_matches_uri(
     p: &Phone,
-    local: Option<&data::Local>,
+    local: LocalSnapshot<'_>,
     s: &super::songs::Song,
     uri: &str,
 ) -> bool {
@@ -2543,7 +2665,7 @@ pub(crate) fn local_song_matches_uri(
 /// Return whether `uri` may supply metadata or direct playback for a song backed by `recording`.
 pub(crate) fn uri_compatible_with_recording(
     p: &Phone,
-    local: Option<&data::Local>,
+    local: LocalSnapshot<'_>,
     uri: &str,
     recording: Option<&str>,
 ) -> bool {
@@ -2553,7 +2675,10 @@ pub(crate) fn uri_compatible_with_recording(
     }
     match MusicUri::parse(uri.trim()) {
         Ok(MusicUri::Isrc { isrc }) => {
-            if p.isrc_cache.is_ambiguous_isrc_in(local, isrc.as_str()) {
+            if local.is_unreadable()
+                || p.isrc_cache.is_unreadable()
+                || p.isrc_cache.is_ambiguous_isrc_in(local, isrc.as_str())
+            {
                 return false;
             }
             if let Some(ref want) = want_rec {
@@ -2580,6 +2705,9 @@ pub(crate) fn uri_compatible_with_recording(
             let Some(ref want) = want_rec else {
                 return true;
             };
+            if p.isrc_cache.is_unreadable() {
+                return false;
+            }
             let entry = p.isrc_cache.entry(uri);
             if let Some(got) = entry
                 .as_ref()
@@ -2593,7 +2721,7 @@ pub(crate) fn uri_compatible_with_recording(
                     return true;
                 }
             }
-            if entry.as_ref().is_some_and(|e| e.ambiguous) {
+            if local.is_unreadable() || entry.as_ref().is_some_and(|e| e.ambiguous) {
                 return false;
             }
             let norm_u = IsrcCache::norm_key(uri);
@@ -2601,7 +2729,7 @@ pub(crate) fn uri_compatible_with_recording(
                 .as_ref()
                 .and_then(|e| e.isrc.clone())
                 .or_else(|| {
-                    local.and_then(|loc| {
+                    local.ready().and_then(|loc| {
                         isrc_of(loc, uri)
                             .or_else(|| loc.suggested_song_isrc.get(&norm_u).and_then(|s| s.isrc.clone()))
                     })
@@ -2630,7 +2758,7 @@ pub(crate) fn uri_compatible_with_recording(
 /// service track or bare `isrc/` address with a recording-backed or separate-kind entry.
 pub(crate) fn keys_can_join(
     p: &Phone,
-    local: Option<&data::Local>,
+    local: LocalSnapshot<'_>,
     existing_rec: Option<&str>,
     existing_uris: &[String],
     incoming_rec: Option<&str>,

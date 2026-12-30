@@ -79,11 +79,11 @@ fn cached_item_meta(p: &Phone, uri: &str) -> CachedItemMeta {
 }
 
 fn merge_cached_item_meta(out: &mut CachedItemMeta, p: &Phone, uri: &str) {
-    let local = super::data::load(p).ok();
+    let local_res = super::data::load(p);
     let order = super::stored_play_order(p.store.as_ref());
     let resolved = super::song_ids::resolve_song_cached(
         p,
-        local.as_ref(),
+        super::song_ids::LocalSnapshot::from_result(&local_res),
         &super::song_ids::SongIdentity::from_uri(uri),
         &order,
         p.active_sources(),
@@ -524,12 +524,13 @@ async fn gather_and_rank_phone(
                 views.iter().map(|v| (v.resource.uri.as_str(), v)).collect();
 
             for (lbl, card) in per_tag_cards {
-                let card_keys = super::song_ids::keys_for_uri(p, Some(l), &card.uri, Some(&card));
+                let snap = super::song_ids::LocalSnapshot::Ready(l);
+                let card_keys = super::song_ids::keys_for_uri(p, snap, &card.uri, Some(&card));
                 let card_multi = pm_pubky::song_identity::card_is_multi_recording(&card)
                     || card_keys
                         .isrcs
                         .iter()
-                        .any(|i| p.isrc_cache.is_ambiguous_isrc_in(Some(l), i));
+                        .any(|i| p.isrc_cache.is_ambiguous_isrc_in(snap, i));
                 let compat_also_on: Vec<&str> = if card_multi {
                     Vec::new()
                 } else {
@@ -542,7 +543,7 @@ async fn gather_and_rank_phone(
                                 Ok(pm_model::MusicUri::Recording { .. })
                             ) || super::song_ids::uri_compatible_with_recording(
                                 p,
-                                Some(l),
+                                snap,
                                 u,
                                 card_keys.recording.as_deref(),
                             )

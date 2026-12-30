@@ -520,7 +520,7 @@ impl<'a> PhonePool<'a> {
                         if !hits.contains(&i)
                             && super::song_ids::keys_can_join(
                                 self.p,
-                                Some(self.l),
+                                super::song_ids::LocalSnapshot::Ready(self.l),
                                 cur.recording.as_deref(),
                                 &cur.entry_uris,
                                 cand.recording.as_deref(),
@@ -633,7 +633,7 @@ impl<'a> PhonePool<'a> {
                     let first = self.slots[first_nl].as_ref().expect("nl");
                     if !super::song_ids::keys_can_join(
                         self.p,
-                        Some(self.l),
+                        super::song_ids::LocalSnapshot::Ready(self.l),
                         first.recording.as_deref(),
                         &first.entry_uris,
                         cur.recording.as_deref(),
@@ -1323,7 +1323,7 @@ async fn expand_phone_groups(
         let keys = if let Some(s) = &cand.song {
             super::song_ids::keys_for_song(p, s)
         } else {
-            super::song_ids::keys_for_uri(p, Some(l), &cand.uri, None)
+            super::song_ids::keys_for_uri(p, super::song_ids::LocalSnapshot::Ready(l), &cand.uri, None)
         };
         pool.insert(cand, keys, is_album);
     };
@@ -1575,8 +1575,15 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     record_private(u);
                 }
                 record_private(&m.primary_uri);
-                let resolved = (m.song.is_none())
-                    .then(|| super::song_ids::resolve_song_cached(p, Some(l), &m.identity(), &order, active));
+                let resolved = (m.song.is_none()).then(|| {
+                    super::song_ids::resolve_song_cached(
+                        p,
+                        super::song_ids::LocalSnapshot::Ready(l),
+                        &m.identity(),
+                        &order,
+                        active,
+                    )
+                });
                 let (title, artist, album, album_id, image, duration_ms, sm_vec) =
                     if let Some(ref res) = resolved {
                         (
@@ -1641,7 +1648,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     artist: if let Some(s) = &m.song {
                         (!s.artists.is_empty()).then(|| s.artists.join(", "))
                     } else {
-                        artist.or_else(|| (!m.artist_names.is_empty()).then(|| m.artist_names.join(", ")))
+                        artist
                     },
                     album: m.song.as_ref().and_then(|s| s.album.clone()).or(album),
                     album_id: m
@@ -1791,7 +1798,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     .map(|t| t.label)
                     .collect()
             };
-            let keys = super::song_ids::keys_for_uri(p, Some(l), &orig_uri, None);
+            let snap = super::song_ids::LocalSnapshot::Ready(l);
+            let keys = super::song_ids::keys_for_uri(p, snap, &orig_uri, None);
             if let Some((svc, kind, sid)) = item::service_item_of_url(&orig_uri) {
                 if kind != "track" {
                     continue;
@@ -1839,12 +1847,12 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 let direct_tag_match = is_direct_user_song(&tags);
                 let resolved = super::song_ids::resolve_song_cached(
                     p,
-                    Some(l),
+                    snap,
                     &super::song_ids::SongIdentity {
                         recording: keys.recording.clone(),
                         isrcs: keys.isrcs.clone(),
                         uris: vec![orig_uri.clone()],
-                        pinned_track: None,
+                        ..Default::default()
                     },
                     &order,
                     active,
@@ -2132,12 +2140,13 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                     duration_ms: pm_pubky::song_identity::card_duration_ms(&card),
                                 }),
                             );
-                            let keys = super::song_ids::keys_for_uri(p, Some(l), &card.uri, Some(&card));
+                            let snap = super::song_ids::LocalSnapshot::Ready(l);
+                            let keys = super::song_ids::keys_for_uri(p, snap, &card.uri, Some(&card));
                             let card_multi = pm_pubky::song_identity::card_is_multi_recording(&card)
                                 || keys
                                     .isrcs
                                     .iter()
-                                    .any(|i| p.isrc_cache.is_ambiguous_isrc_in(Some(l), i));
+                                    .any(|i| p.isrc_cache.is_ambiguous_isrc_in(snap, i));
                             let compat_also_on: Vec<&str> = if card_multi && keys.recording.is_none() {
                                 Vec::new()
                             } else {
@@ -2147,7 +2156,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                     .filter(|u| {
                                         super::song_ids::uri_compatible_with_recording(
                                             p,
-                                            Some(l),
+                                            snap,
                                             u,
                                             keys.recording.as_deref(),
                                         )
@@ -2196,7 +2205,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                 if is_card_u
                                     && !super::song_ids::uri_compatible_with_recording(
                                         p,
-                                        Some(l),
+                                        snap,
                                         u,
                                         keys.recording.as_deref(),
                                     )
@@ -2221,7 +2230,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                             }
                             let card_compat = super::song_ids::uri_compatible_with_recording(
                                 p,
-                                Some(l),
+                                snap,
                                 &card.uri,
                                 keys.recording.as_deref(),
                             );
@@ -2384,7 +2393,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 );
             } else if let Some((svc, "track", sid)) = item::service_item_of_url(u) {
                 let acc = track_access(p, active, svc, sid);
-                let keys = super::song_ids::keys_for_uri(p, Some(l), u, None);
+                let keys =
+                    super::song_ids::keys_for_uri(p, super::song_ids::LocalSnapshot::Ready(l), u, None);
                 let sm = cand_source_meta_for_url(p, u, None, None, None, None, None, None, active);
                 pool.insert(
                     Cand {
@@ -2418,15 +2428,16 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     false,
                 );
             } else if u.starts_with("http") {
-                let keys = super::song_ids::keys_for_uri(p, Some(l), u, None);
+                let snap = super::song_ids::LocalSnapshot::Ready(l);
+                let keys = super::song_ids::keys_for_uri(p, snap, u, None);
                 let resolved = super::song_ids::resolve_song_cached(
                     p,
-                    Some(l),
+                    snap,
                     &super::song_ids::SongIdentity {
                         recording: keys.recording.clone(),
                         isrcs: keys.isrcs.clone(),
                         uris: vec![u.to_string()],
-                        pinned_track: None,
+                        ..Default::default()
                     },
                     &order,
                     active,
@@ -2455,15 +2466,15 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                             tokio::time::timeout(std::time::Duration::from_secs(2), d.resource_for(u)).await
                         {
                             let card = res.card;
-                            let card_keys = super::song_ids::keys_for_uri(p, Some(l), u, Some(&card));
+                            let card_keys = super::song_ids::keys_for_uri(p, snap, u, Some(&card));
                             let card_multi = pm_pubky::song_identity::card_is_multi_recording(&card)
                                 || card_keys
                                     .isrcs
                                     .iter()
-                                    .any(|i| p.isrc_cache.is_ambiguous_isrc_in(Some(l), i));
+                                    .any(|i| p.isrc_cache.is_ambiguous_isrc_in(snap, i));
                             if super::song_ids::uri_compatible_with_recording(
                                 p,
-                                Some(l),
+                                snap,
                                 u,
                                 card_keys.recording.as_deref(),
                             ) {
@@ -2476,7 +2487,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                 if let Some((svc, "track", sid)) = card.also_on.iter().find_map(|a| {
                                     super::song_ids::uri_compatible_with_recording(
                                         p,
-                                        Some(l),
+                                        snap,
                                         &a.uri,
                                         card_keys.recording.as_deref(),
                                     )
@@ -2722,16 +2733,28 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         });
     }
 
+    let snap = super::song_ids::LocalSnapshot::Ready(l);
     let global_indices: Vec<(usize, super::song_ids::SongIdentity)> = kept
         .iter()
         .enumerate()
         .filter(|(_, c)| {
-            c.song.is_none()
-                && !c.sources.iter().any(|s| s.available)
-                && (matches!(
-                    pm_model::MusicUri::parse(c.uri.trim()),
-                    Ok(pm_model::MusicUri::Recording { .. } | pm_model::MusicUri::Isrc { .. })
-                ) || c.recording.is_some())
+            let is_global_uri = matches!(
+                pm_model::MusicUri::parse(c.uri.trim()),
+                Ok(pm_model::MusicUri::Recording { .. } | pm_model::MusicUri::Isrc { .. })
+            ) || c.recording.is_some();
+            if c.song.is_some() || !is_global_uri {
+                return false;
+            }
+            if !c.sources.iter().any(|s| s.available) {
+                return true;
+            }
+            matches!(
+                pm_model::MusicUri::parse(c.uri.trim()),
+                Ok(pm_model::MusicUri::Isrc { .. })
+            ) && super::song_ids::keys_for_uri(p, snap, &c.uri, None)
+                .isrcs
+                .iter()
+                .any(|i| !p.isrc_cache.has_recs(i) && !p.isrc_cache.is_ambiguous_isrc_in(snap, i))
         })
         .map(|(idx, c)| {
             let mut uris = Vec::with_capacity(1 + c.entry_uris.len());
@@ -2743,14 +2766,14 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     uris.push(u.clone());
                 }
             }
-            let isrcs = super::song_ids::keys_for_uri(p, Some(l), &c.uri, None).isrcs;
+            let isrcs = super::song_ids::keys_for_uri(p, snap, &c.uri, None).isrcs;
             (
                 idx,
                 super::song_ids::SongIdentity {
                     recording: c.recording.clone(),
                     isrcs,
                     uris,
-                    pinned_track: None,
+                    ..Default::default()
                 },
             )
         })
@@ -2775,7 +2798,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                             .min(batch_deadline);
                         let r = super::song_ids::resolve_song_until(
                             &p_ref,
-                            Some(l),
+                            super::song_ids::LocalSnapshot::Ready(l),
                             &id,
                             &order_ref,
                             &active,
@@ -2791,6 +2814,40 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 .await;
         for (idx, res) in resolved {
             let c = &mut kept[idx];
+            let lost_source =
+                c.sources.iter().any(|s| s.available) && res.sources.iter().all(|s| !s.available);
+            let became_ambig = res
+                .isrcs
+                .iter()
+                .any(|i| p.isrc_cache.is_ambiguous_isrc_in(snap, i))
+                && res.sources.is_empty();
+            if lost_source || became_ambig {
+                c.title = res.meta.title;
+                c.artist = res.meta.artist;
+                c.album = res.meta.album;
+                c.album_id = res.meta.album_id;
+                c.image = res.meta.image;
+                c.duration_ms = res.meta.duration_ms;
+                c.sources = res.sources;
+                c.sites = c.sources.iter().map(|s| s.label.clone()).collect();
+                c.stream_uri = c
+                    .sources
+                    .iter()
+                    .find(|s| s.available)
+                    .and_then(|s| s.stream_uri.clone());
+                c.plays_from = c
+                    .sources
+                    .iter()
+                    .find(|s| s.available)
+                    .map(|w| json!({ "service": w.service, "label": w.label }));
+                if c.sources.is_empty() && (res.searched_tidal || res.searched_qobuz) {
+                    c.reason = Some(super::song_ids::not_found_on_services_reason(
+                        res.searched_tidal,
+                        res.searched_qobuz,
+                    ));
+                }
+                continue;
+            }
             if c.title.is_none() {
                 c.title = res.meta.title;
             }
