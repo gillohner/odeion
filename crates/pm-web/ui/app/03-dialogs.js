@@ -290,7 +290,19 @@
       if (saving) return;
       saving = true;
       const focusField = () => { if (inp && d.isConnected) inp.focus({ preventScroll: true }); };
-      const ok = await holdDialog(d, b, inp ? [inp] : [], () => onPick({ value: v, text: inp ? inp.value.trim() : '', focusField }, b), () => { if (lostFocus()) (inp || b).focus({ preventScroll: true }); });
+      const setText = (msg) => {
+        if (!d.isConnected) return;
+        let p = $('p.muted', d);
+        if (!p) {
+          p = document.createElement('p');
+          p.className = 'muted';
+          const h = $('h2', d);
+          if (h) h.after(p); else d.prepend(p);
+        }
+        p.textContent = msg;
+        nameDialog(d, true);
+      };
+      const ok = await holdDialog(d, b, inp ? [inp] : [], () => onPick({ value: v, text: inp ? inp.value.trim() : '', focusField, setText }, b), () => { if (lostFocus()) (inp || b).focus({ preventScroll: true }); });
       saving = false;
       if (ok && d.isConnected) done(payload);
     });

@@ -840,9 +840,24 @@
             const change = async (p, body, done, to) => { try { await api('PATCH', `/people/${encodeURIComponent(p.key)}`, body); toast(done); } catch (e) { toast(e.message, 'error'); } await loadPeople({ focus: to }); };
             $$('[data-prename]', box).forEach((b) => b.onclick = async () => {
               const p = personOf(b.dataset.prename); if (!p) return;
-              const a = await choiceDialog({ title: p.name ? `Rename ${p.name}` : 'Give them a name', text: 'The name this screen shows for them.', field: { label: 'Name', value: p.name || '', select: true }, choices: [{ label: 'Save', value: true, primary: true }] });
-              if (!a || a.text === (p.name || '')) return;
-              await change(p, { name: a.text }, a.text ? `Renamed to ${a.text}` : 'Name removed');
+              let saved = false; let closed = false;
+              const refresh = () => loadPeople({ focus: [`rename:${p.key}`] });
+              await choiceDialog({
+                title: p.name ? `Rename ${p.name}` : 'Give them a name',
+                text: 'The name this screen shows for them.',
+                field: { label: 'Name', value: p.name || '', select: true },
+                choices: [{ label: 'Save', value: true, primary: true }],
+                onPick: async ({ text }) => {
+                  if (text === (p.name || '')) return true;
+                  await api('PATCH', `/people/${encodeURIComponent(p.key)}`, { name: text });
+                  toast(text ? `Renamed to ${text}` : 'Name removed');
+                  saved = true;
+                  if (closed) await refresh();
+                  return true;
+                },
+              });
+              closed = true;
+              if (saved) await refresh();
             });
             $$('[data-pmusic]', box).forEach((b) => b.onclick = async () => {
               const p = personOf(b.dataset.pmusic); if (!p) return;
@@ -862,18 +877,39 @@
             // so many words (an emptied field never means "no limit")
             $$('[data-pquota]', box).forEach((b) => b.onclick = async () => {
               const p = personOf(b.dataset.pquota); if (!p) return;
-              let typed = typeof p.storage_quota_mb === 'number' ? String(p.storage_quota_mb) : '';
-              // (what was wrong with the last answer is said in the dialog that asks again, where it is read)
-              let wrong = '';
-              for (;;) {
-                const a = await choiceDialog({ title: `Storage limit for ${who(p)}`, text: `${wrong}Now: ${limitWords(p.storage_quota_mb)}. How much they can keep on this node’s homeserver.`, field: { label: 'Limit in MB', value: typed, select: true }, choices: [{ label: 'Set this limit', value: 'set', primary: true }, { label: 'No limit', value: 'unlimited', note: 'They can fill this homeserver’s disk' }, { label: 'The homeserver’s usual limit', value: 'usual', note: 'What an account gets when nothing is set for it' }] });
-                if (!a) return;
-                if (a.value === 'unlimited') { await change(p, { storage_quota_mb: 'unlimited' }, `${p.name || 'This person'} has no storage limit now`); return; }
-                if (a.value === 'usual') { await change(p, { storage_quota_mb: null }, `${p.name || 'This person'} has the homeserver’s usual limit now`); return; }
-                const mb = /^\d+$/.test(a.text) ? Number(a.text) : 0;
-                if (mb > 0) { await change(p, { storage_quota_mb: mb }, `Storage limit for ${who(p)}: ${fmtBytes(mb * 1e6)}`); return; }
-                typed = a.text; wrong = `${a.text ? `“${a.text}” is not a limit` : 'No limit was typed'}: type a whole number of MB, like 500, or choose one of the other two. `;
-              }
+              const typed = typeof p.storage_quota_mb === 'number' ? String(p.storage_quota_mb) : '';
+              const baseText = `Now: ${limitWords(p.storage_quota_mb)}. How much they can keep on this node’s homeserver.`;
+              let saved = false; let closed = false;
+              const refresh = () => loadPeople({ focus: [`quota:${p.key}`] });
+              await choiceDialog({
+                title: `Storage limit for ${who(p)}`,
+                text: baseText,
+                field: { label: 'Limit in MB', value: typed, select: true },
+                choices: [{ label: 'Set this limit', value: 'set', primary: true }, { label: 'No limit', value: 'unlimited', note: 'They can fill this homeserver’s disk' }, { label: 'The homeserver’s usual limit', value: 'usual', note: 'What an account gets when nothing is set for it' }],
+                onPick: async ({ value, text, focusField, setText }) => {
+                  let body; let msg;
+                  if (value === 'unlimited') { body = { storage_quota_mb: 'unlimited' }; msg = `${p.name || 'This person'} has no storage limit now`; }
+                  else if (value === 'usual') { body = { storage_quota_mb: null }; msg = `${p.name || 'This person'} has the homeserver’s usual limit now`; }
+                  else {
+                    const mb = /^\d+$/.test(text) ? Number(text) : 0;
+                    if (!(mb > 0)) {
+                      const wrong = `${text ? `“${text}” is not a limit` : 'No limit was typed'}: type a whole number of MB, like 500, or choose one of the other two. `;
+                      setText(`${wrong}${baseText}`);
+                      focusField();
+                      return false;
+                    }
+                    body = { storage_quota_mb: mb }; msg = `Storage limit for ${who(p)}: ${fmtBytes(mb * 1e6)}`;
+                  }
+                  setText(baseText);
+                  await api('PATCH', `/people/${encodeURIComponent(p.key)}`, body);
+                  toast(msg);
+                  saved = true;
+                  if (closed) await refresh();
+                  return true;
+                },
+              });
+              closed = true;
+              if (saved) await refresh();
             });
             $$('[data-premove]', box).forEach((b) => b.onclick = async () => {
               const p = personOf(b.dataset.premove); if (!p) return;
