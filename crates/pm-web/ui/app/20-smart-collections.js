@@ -352,11 +352,11 @@
 
   const smartGoneOrFailed = (e) => (e && e.status === 404 ? '<div class="notice" role="status" data-gone>This smart collection isn’t here any more.</div>' : failedHtml(e));
   const smartInPage = () => main.contains(document.activeElement) && document.activeElement !== main;
-  const showSmartLoadError = (e, had, act, still) => {
+  const showSmartLoadError = (e, had, act, still, focusRetry = false) => {
     state.drawnPage = null;
     if (state.placeHold) state.placeHold();
     main.innerHTML = backBtn('playlists', 'Collections') + smartGoneOrFailed(e);
-    if ((still || (had && !act.acted())) && lostFocus()) {
+    if ((still || (had && !act.acted())) && (lostFocus() || (focusRetry && !smartInPage()))) {
       const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main);
       if (to) to.focus({ preventScroll: true });
     }
@@ -368,7 +368,9 @@
     const again = redrawing(pageKey);
     const navAt = navGen;
     const libGen = state.libGen || 0;
-    const had = smartInPage();
+    const focusRetry = state.undoFocusRetry === navAt;
+    if (focusRetry) state.undoFocusRetry = null;
+    const had = smartInPage() || focusRetry;
     const act = watchAct(had);
     if (!again) loading();
     let d;
@@ -376,7 +378,7 @@
     catch (e) {
       act.stop();
       if (state.view !== 'smart' || state.viewArg !== sid || navGen !== navAt) return;
-      showSmartLoadError(e, had, act, smartInPage());
+      showSmartLoadError(e, had, act, smartInPage(), focusRetry);
       return;
     }
     act.stop();

@@ -723,24 +723,23 @@ function installAiTagRoutes(page, opts = {}) {
         check(qToastOkFocus === 'qtag', `${tag} toast Undo on Queue restores focus to #qtag (got ${qToastOkFocus})`);
 
         // Library ideas (#ideas-tag-undo) keeps focus inside #main across redraw instead of body
+        let failIdeasReview = false;
+        let reviewBody = {
+          summary: { tracks: 2, albums: 1, artists: 1, tags: [] },
+          groups: [],
+          missing_albums: [],
+          untagged_groups: [{
+            key: 'untagged:1',
+            title: 'Untagged Dubs',
+            reason: '2 songs',
+            tracks: [REAL_TRACKS[0]],
+          }],
+          dismissed_items: [],
+        };
         await p.route('**/v1/ai/library-review', async (r) => {
           if (r.request().method() === 'GET') {
-            return r.fulfill({
-              status: 200,
-              contentType: 'application/json',
-              body: JSON.stringify({
-                summary: { tracks: 2, albums: 1, artists: 1, tags: [] },
-                groups: [],
-                missing_albums: [],
-                untagged_groups: [{
-                  key: 'untagged:1',
-                  title: 'Untagged Dubs',
-                  reason: '2 songs',
-                  tracks: [REAL_TRACKS[0]],
-                }],
-                dismissed_items: [],
-              }),
-            });
+            if (failIdeasReview) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'library review unavailable' }) });
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(reviewBody) });
           }
           return r.fallback();
         });
@@ -763,6 +762,44 @@ function installAiTagRoutes(page, opts = {}) {
           id: document.activeElement?.id || '',
         }));
         check(ideasUndoFocus.inMain && ideasUndoFocus.tag !== 'BODY', `${tag} #ideas-tag-undo keeps focus inside #main (${JSON.stringify(ideasUndoFocus)})`);
+
+        // Library ideas: #ideas-tag-undo (regression) and toast Undo (fails pre-fix when fallback
+        // lands outside #ideas-body) move focus to #ideas-retry when GET /ai/library-review fails.
+        await p.locator('[data-untaggedai="0"]').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        await p.locator('#ideas-tag-undo').waitFor({ state: 'visible' });
+        failIdeasReview = true;
+        await p.locator('#ideas-tag-undo').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('#ideas-retry').waitFor({ state: 'visible' });
+        await p.waitForFunction(() => document.activeElement?.id === 'ideas-retry', null, { timeout: 3000 }).catch(() => {});
+        const ideasUndoFailId = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
+        check(ideasUndoFailId === 'ideas-retry', `${tag} #ideas-tag-undo moves focus to #ideas-retry on GET /ai/library-review error (got ${ideasUndoFailId})`);
+
+        failIdeasReview = false;
+        await p.locator('#ideas-retry').click();
+        await p.locator('[data-untaggedai="0"]').waitFor({ state: 'visible' });
+        await p.locator('[data-untaggedai="0"]').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        await p.evaluate(() => { const sec = document.querySelector('#ideas-ai'); if (sec) sec.hidden = true; const card = document.querySelector('[data-untagged="0"]'); if (card) card.remove(); });
+        failIdeasReview = true;
+        const ideasToastUndo = p.locator('.toast .toast-act');
+        await ideasToastUndo.waitFor({ state: 'visible' });
+        await ideasToastUndo.focus();
+        await p.keyboard.press('Enter');
+        await p.locator('#ideas-retry').waitFor({ state: 'visible' });
+        await p.waitForFunction(() => document.activeElement?.id === 'ideas-retry', null, { timeout: 3000 }).catch(() => {});
+        const ideasToastFailId = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
+        check(ideasToastFailId === 'ideas-retry', `${tag} toast Undo on /ideas moves focus to #ideas-retry when fallback landed outside #ideas-body (got ${ideasToastFailId})`);
+        failIdeasReview = false;
 
         // Album page (/album/lib-1) Selection bar -> Tag these -> Publish -> toast Undo uses focusPage() (H1, not BODY)
         await p.route('**/v1/item/album/lib-1', (r) => r.fulfill({
@@ -822,10 +859,14 @@ function installAiTagRoutes(page, opts = {}) {
         // is slow (redraws in place without wiping #main to skeleton): focus must return to the redrawn #smtagai, not BODY.
         let releaseSlowSmart = null;
         let onSlowSmartHit = null;
+        let failSmartTracks = false;
         await p.route('**/v1/smart/sm1/tracks', async (r) => {
           if (releaseSlowSmart) {
             if (onSlowSmartHit) { const hit = onSlowSmartHit; onSlowSmartHit = null; hit(); }
             await new Promise((res) => { const old = releaseSlowSmart; releaseSlowSmart = () => { old(); res(); }; });
+          }
+          if (failSmartTracks) {
+            return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'smart tracks unavailable' }) });
           }
           return r.fulfill({
             status: 200,
@@ -872,6 +913,55 @@ function installAiTagRoutes(page, opts = {}) {
           stale: !!document.activeElement?.dataset?.beforeUndo,
         }));
         check(smUndoFocus.id === 'smtagai' && !smUndoFocus.stale, `${tag} toast Undo on Smart collection waits for redraw and restores focus to #smtagai (${JSON.stringify(smUndoFocus)})`);
+
+        // Smart collection toast Undo when GET /smart/sm1/tracks fails (including when an earlier
+        // redraw already failed and left #main without #smtagai/H1): focus lands on [data-failed] [data-retry],
+        // and when a subsequent Undo redraw succeeds from that error state, focus returns to #smtagai.
+        await p.locator('#smtagai').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        failSmartTracks = true;
+        await p.locator('.aitag-dialog #aitagpub').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        await p.locator('#main [data-failed] [data-retry]').waitFor({ state: 'visible' });
+        const smFailToastUndo = p.locator('.toast .toast-act');
+        await smFailToastUndo.waitFor({ state: 'visible' });
+        await smFailToastUndo.focus();
+        await p.keyboard.press('Enter');
+        await p.locator('#main [data-failed] [data-retry]').waitFor({ state: 'visible' });
+        await p.waitForFunction(() => !!document.activeElement?.matches?.('#main [data-failed] [data-retry]'), null, { timeout: 3000 }).catch(() => {});
+        const smFailFocus = await p.evaluate(() => ({
+          tag: document.activeElement?.tagName || '',
+          id: document.activeElement?.id || '',
+          isRetry: !!document.activeElement?.matches?.('#main [data-failed] [data-retry]'),
+        }));
+        check(smFailFocus.isRetry, `${tag} toast Undo on Smart collection moves focus to [data-failed] [data-retry] on GET /smart/sm1/tracks error (${JSON.stringify(smFailFocus)})`);
+        await p.locator('#main [data-failed] [data-retry]').focus();
+        failSmartTracks = false;
+        await p.keyboard.press('Enter');
+        await p.locator('#smtagai').waitFor({ state: 'visible' });
+
+        await p.locator('#smtagai').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        failSmartTracks = true;
+        await p.locator('.aitag-dialog #aitagpub').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        await p.locator('#main [data-failed] [data-retry]').waitFor({ state: 'visible' });
+        failSmartTracks = false;
+        const smRecoverToastUndo = p.locator('.toast .toast-act');
+        await smRecoverToastUndo.waitFor({ state: 'visible' });
+        await smRecoverToastUndo.focus();
+        await p.keyboard.press('Enter');
+        await p.locator('#smtagai').waitFor({ state: 'visible' });
+        await p.waitForFunction(() => document.activeElement?.id === 'smtagai', null, { timeout: 3000 }).catch(() => {});
+        const smRecoverFocus = await p.evaluate(() => ({
+          tag: document.activeElement?.tagName || '',
+          id: document.activeElement?.id || '',
+        }));
+        check(smRecoverFocus.id === 'smtagai', `${tag} toast Undo on Smart collection from error state returns focus to #smtagai on recovery (${JSON.stringify(smRecoverFocus)})`);
       }
 
       check(errors.length === 0, `${tag} zero page errors (${errors.join('; ')})`);

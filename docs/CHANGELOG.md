@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-30
 
+- **Keyboard *Undo* after *Tag these* on *Library ideas* or a smart collection now puts focus on *Try again* if reloading the page fails (and back on *Tag these* when a smart collection recovers from an earlier error),** even when the original button is gone or a previous error left the page without its heading, instead of dropping focus back onto the heading or page frame. Test: `tools/ui-ai-tags.js`.
+
 - **Duplicate or mixed-case tag chips on *Discover › Tags to explore* and a person's *Tags they use* now merge into one lowercase chip per tag, retrying a missing shared collection keeps keyboard focus on *‹ Collections*, and changing a collection's sharing refreshes cached *Home* and collection summaries immediately.** Test: `tools/ui-person-tags-shared-gone-and-vis.js`.
 - **Restoring removed songs on a collection page keeps the *Select* toolbar usable if restoring fails, shared collections keep your keyboard focus when background source resolution redraws the song list, and the *Tag…* dialog keeps an unmatched album’s notice steady while tag suggestions load.** Tests: `tools/ui-collection-undo-selbar-and-shared-focus.js`.
 - **After you add songs to a collection or make a new one with them (a song’s ⋯ › *Add to collection…*, or *Select* › *Add to collection…*), the message has an *Open collection* button that takes you to that collection.** Before, seeing it took *Collections* › the collection. There is no button when you are already on that collection’s page. Test: `tools/ui-add-toast-open-collection.js`.
