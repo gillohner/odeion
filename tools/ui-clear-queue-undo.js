@@ -968,6 +968,73 @@ async function setupZone(browser, width, opts = {}) {
         } finally { await context.close(); }
       });
     }
+
+    await check('1280: AI queue Undo restoring empty queue advances browserQueueMark so overlapping Clear Undo cannot restore stale songs', async () => {
+      const rate = 8000;
+      const wav = Buffer.alloc(44 + rate, 128);
+      wav.write('RIFF'); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+      wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+      wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate, 28); wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34);
+      wav.write('data', 36); wav.writeUInt32LE(rate, 40);
+      const fixtures = {
+        '/info': { body: { name: 'Fixture node', offline: false, capabilities: ['search', 'items', 'bookmarks', 'collections', 'tags', 'songs', 'home', 'ai'], library: { tracks: baseTracks.length, albums: 1, artists: 2, files: 1, missing_files: 0 }, queue_undo: true } },
+        '/zones': { body: [] },
+        '/outputs': { body: [] },
+        '/ai/status': { body: { enabled: true, configured: true, provider: 'openai_compatible', model: 'llama3.2' } },
+        '/ai/ask': {
+          body: {
+            reply: 'Two songs.',
+            title_suggestion: 'Late Dub',
+            picks: [
+              { track_id: baseTracks[0].id, title: baseTracks[0].title, artist: 'Sefa', album: 'Journey', duration_ms: 180000, reason: 'matches' },
+              { track_id: baseTracks[1].id, title: baseTracks[1].title, artist: 'Sefa', album: 'Journey', duration_ms: 195000, reason: 'matches' },
+            ],
+            dropped_count: 0,
+            suggested_rules: null,
+          },
+        },
+      };
+      const run = await fx.create(browser, 1280, { zone: 'browser', tracks: baseTracks, fixtures });
+      await run.page.route(/\/v1\/library\/tracks\/\d+\/file/, (route) => route.fulfill({ status: 200, contentType: 'audio/wav', body: wav }));
+      await run.context.addInitScript(() => {
+        localStorage.setItem('pm.browserQueue', '[]');
+        localStorage.removeItem('pm.browserAt');
+      });
+      try {
+        const { page } = run;
+        await fx.go(page, '/queue');
+        await page.waitForSelector('#qask:not([hidden])');
+        await page.click('#qask');
+        await page.waitForSelector('#aiinput');
+        await page.fill('#aiinput', 'dub');
+        await page.click('#aisubmit');
+        await page.waitForSelector('#aiundo');
+        await until(async () => (await rows(page)).length === 2, 'AI queued 2 songs');
+
+        // Close Ask, clear the browser queue (shows Clear Undo toast), reopen Ask, undo AI back to empty,
+        // close Ask, and click Clear's overlapping Undo toast -> must refuse instead of restoring stale songs.
+        await page.keyboard.press('Escape');
+        await page.locator('dialog[open].ai-dialog').waitFor({ state: 'detached' });
+        await page.click('#qclear');
+        await until(async () => (await rows(page)).length === 0, 'browser queue cleared');
+        const clearToast = await until(async () => { const x = await toastInfo(page); return x.shown && x.btn === 'Undo' ? x : false; }, 'Clear Undo toast up');
+        assert.equal(clearToast.words, 'Cleared 2 songs from queue');
+
+        await page.click('#qask');
+        await page.waitForSelector('#aiundo');
+        await page.click('#aiundo');
+        await page.waitForFunction(() => /Restored the previous queue/.test(document.querySelector('.ai-queue-status')?.textContent || ''));
+        await page.keyboard.press('Escape');
+        await page.locator('dialog[open].ai-dialog').waitFor({ state: 'detached' });
+
+        await until(async () => { const x = await toastInfo(page); return x.shown && x.btn === 'Undo' ? x : false; }, 'Clear Undo toast still up');
+        await page.click('#toast .toast-act');
+        const et = await until(async () => { const x = await toastInfo(page); return x.shown && x.role === 'alert' && /changed meanwhile/.test(x.words) ? x : false; }, 'Clear Undo refuses after AI Undo');
+        assert.equal(et.words, 'Couldn’t put 2 songs back: the queue changed meanwhile');
+        assert.deepEqual(await rows(page), [], 'browser queue stays empty after refused Clear Undo');
+        assert.deepEqual(run.state.errors, [], 'no page errors');
+      } finally { await run.context.close(); }
+    });
   } finally {
     await browser.close();
   }

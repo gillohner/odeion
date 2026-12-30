@@ -276,6 +276,7 @@
         }
         renderModes();
       }
+      if (typeof markBrowserQueue === 'function') markBrowserQueue();
       if (state.view === 'queue') render();
       return true;
     }
