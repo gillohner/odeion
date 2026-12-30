@@ -873,7 +873,7 @@
       const r = await api('POST', `/sources/${service}/playlists/${encodeURIComponent(id)}/import${how === 'keep' ? '?keep_source=true' : ''}`);
       const summary = r.playlist && r.playlist.summary;
       collectionMade(summary).catch(() => {});
-      toast(`Imported “${(summary && summary.name) || called || 'collection'}”: ${countOf(r.imported, 'songs')}${r.kept ? `, ${countOf(r.kept, 'kept as links')}` : ''}${r.skipped ? `, ${r.skipped} skipped` : ''}${how === 'keep' ? `, pinned to ${name}` : ''}`);
+      toast(`Imported “${(summary && summary.name) || called || 'collection'}”: ${countOf(r.imported, 'songs')}${r.kept ? `, ${countOf(r.kept, 'kept as links')}` : ''}${r.skipped ? `, ${r.skipped} skipped` : ''}${how === 'keep' ? `, pinned to ${name}` : ''}`, '', summary && summary.id ? { label: 'Open collection', run: () => setView('playlist', summary.id) } : null);
     }
     catch (e) { toast(e.message, 'error'); }
     finally {

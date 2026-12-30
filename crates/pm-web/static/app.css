@@ -2485,6 +2485,7 @@ html[data-shell="phone"] .srow .q-actions { gap: var(--sp-2); }
 html[data-shell="phone"] .chips.win .chip { min-width: 40px; justify-content: center; }
 html[data-shell="phone"] .srow > .icon-btn { width: 40px; height: 40px; }
 html[data-shell="phone"] .btn.sm { min-height: 40px; }
+html[data-shell="phone"] .toast .toast-act { min-height: 44px; min-width: 44px; }
 html[data-shell="phone"] #upbox .btn.sm { min-height: 44px; }
 html[data-shell="phone"] :is(.comment, .comment-form) .btn.sm { min-height: 44px; min-width: 44px; }
 /* Phones: a page's other buttons (Settings › Library's Add folder and Scan now, Import's Check, a

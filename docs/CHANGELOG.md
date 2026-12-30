@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-30
+
+- **Importing a playlist from TIDAL, Spotify, SoundCloud, Jellyfin, OpenSubsonic, or ListenBrainz now offers *Open collection* right in the toast (with a full 44 px tap target on phones) so you can jump straight to the new collection in one tap,** and ListenBrainz's *Made for you* imports show progress without dropping keyboard focus, guard duplicate taps across redraws, and display singular `"1 song"`. Test: `tools/ui-service-import-open.js`.
+
 ### 2026-12-29
 
 - **On narrow or text-zoomed phones, failed-read notices and homeserver connection prompts wrap long addresses, keys, and action buttons cleanly inside the page instead of running off the side.** Long unbroken error details (such as homeserver URLs or keys) and wide notice buttons (*Connect your homeserver* on *Bookmarks* and *Your tags*) stay within the screen at 320–360 px and 200% text size. Test: `tools/ui-failed-reads.js` (and `tools/ui-phone-webview-layers.js` made deterministic on the `.view-in` transition check).
