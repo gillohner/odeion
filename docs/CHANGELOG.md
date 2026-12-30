@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-30
 
+- **In the Android app, tapping *Install* in Settings while signing in with Pubky Ring stops the spinner right away (including on repeat updates before downloading), tells you to finish signing in with Pubky Ring first if you tap again, resumes the progress spinner once Ring finishes, and keeps a paused update prompt armed if your install tries were already used up.** Tests: `crates/pm-desktop` (`update_flow`, `update`), `tools/ui-app-version.js`.
+
 - **In the desktop and Android apps, signing in again at the same node, logging out or changing the node’s app password in Settings, or switching to another node at the same address no longer traps the page in a reload loop or hands the previous node’s token to the new one.** Tests: `crates/pm-desktop/src/lib.rs` (`token_sync_tracks_changes_without_reverting_to_startup_token`).
 - **In phone mode, playing an artist from TIDAL or Qobuz skips duplicate album editions and repeat tracks and still plays their top songs when the artist's full details fail to load.** Test: `crates/pm-offline/tests/phone_artist.rs`.
 - **In phone mode, playing an artist when they have no top songs still falls back to releases they appear on if their own credited release has no playable songs, without mixing in appearances when a credited release plays.** Tests: `crates/pm-sources/src/releases.rs` (`play_takes_the_artists_own_releases_before_others`), `crates/pm-offline/tests/phone_artist.rs` (`appearances_play_only_when_credited_releases_have_no_playable_songs`).
