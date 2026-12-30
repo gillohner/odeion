@@ -16,10 +16,12 @@ const LINK_MBID_PREFIX: &str = "mbid.of.link.";
 const LINK_AMBIG_PREFIX: &str = "id.ambig.link.";
 const LINK_NO_ISRC_AT_PREFIX: &str = "id.no_isrc_at.";
 const MB_ISRC_RECS_PREFIX: &str = "mb.isrc.recs.";
+const MB_REC_ISRCS_PREFIX: &str = "mb.rec.isrcs.";
 const MB_ISRC_EMPTY_AT_PREFIX: &str = "id.mb_empty_at.";
 const EMPTY_RESULT_TTL_SECS: i64 = 7 * 86_400;
 const NEGATIVE_COOLDOWN: Duration = Duration::from_secs(30);
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(4);
+const SAVE_WAIT: Duration = Duration::from_millis(1500);
 const WAVE_LIMIT: usize = 12;
 const CONCURRENCY: usize = 4;
 
@@ -95,6 +97,11 @@ pub(crate) fn cached_link_identity(lib: &Library, uri: &str) -> CachedLinkIdenti
             .flatten()
             .and_then(|v| validated_isrc(&v));
     }
+    if isrc.is_none() {
+        if let Ok(MusicUri::Recording { mbid }) = MusicUri::parse(&n) {
+            isrc = cached_recording_isrcs(lib, &mbid.to_string()).into_iter().next();
+        }
+    }
     let ambiguous = lib
         .get_setting(&format!("{LINK_AMBIG_PREFIX}{n}"))
         .ok()
@@ -126,6 +133,309 @@ pub(crate) fn cached_link_identity(lib: &Library, uri: &str) -> CachedLinkIdenti
         ambiguous,
         no_isrc_checked,
         meta,
+    }
+}
+
+pub(crate) fn cached_recording_isrcs(lib: &Library, mbid: &str) -> Vec<String> {
+    let Some(norm_m) = norm_mbid(mbid) else {
+        return Vec::new();
+    };
+    lib.get_setting(&format!("{MB_REC_ISRCS_PREFIX}{norm_m}"))
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn save_recording_isrcs(lib: &Library, mbid: &str, isrcs: &[String]) {
+    let Some(norm_m) = norm_mbid(mbid) else {
+        return;
+    };
+    let mut clean = Vec::new();
+    for raw in isrcs {
+        if let Some(i) = validated_isrc(raw) {
+            if !clean.contains(&i) {
+                clean.push(i);
+            }
+        }
+    }
+    if clean.is_empty() {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(&clean) {
+        let _ = lib.set_setting(&format!("{MB_REC_ISRCS_PREFIX}{norm_m}"), &json);
+    }
+    let rec_url = format!("https://musicbrainz.org/recording/{norm_m}");
+    if let Some(first) = clean.first() {
+        let _ = lib.set_setting(&format!("{LINK_ISRC_PREFIX}{rec_url}"), first);
+        let _ = lib.set_setting(&format!("{LINK_MBID_PREFIX}{rec_url}"), &norm_m);
+    }
+}
+
+/// Outcome of resolving a song reference for saving under ADR 0001.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedSaveTarget {
+    pub url: String,
+    pub pin: Option<pm_pubky::ItemSource>,
+}
+
+/// Resolve a link to its ADR 0001 song address (`recording/<mbid>`, else `isrc/<ISRC>`, else
+/// normalized link) within a short wait (`SAVE_WAIT`), keeping ISRC beside any saved MBID and
+/// returning the picked service track as a collection pin when promoted.
+pub(crate) async fn resolve_save_target(s: &Arc<NodeState>, raw: &str) -> ResolvedSaveTarget {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || pm_pubky::schemas::post_uri(trimmed).is_some() {
+        return ResolvedSaveTarget {
+            url: trimmed.to_string(),
+            pin: None,
+        };
+    }
+    let normalized = pm_sources::pages::page_of_queue_uri(trimmed).unwrap_or_else(|| trimmed.to_string());
+    let Ok(mu) = MusicUri::parse(&normalized) else {
+        return ResolvedSaveTarget {
+            url: normalized,
+            pin: None,
+        };
+    };
+
+    let deadline = Instant::now() + SAVE_WAIT;
+    match mu {
+        MusicUri::Recording { mbid } => {
+            let rec_url = format!(
+                "https://musicbrainz.org/recording/{}",
+                mbid.to_string().to_lowercase()
+            );
+            let cached = {
+                let lib = s.library.lock().expect("library poisoned");
+                cached_link_identity(&lib, &rec_url)
+            };
+            if cached.isrc.is_none() && !cached.no_isrc_checked {
+                if let Some(mb) = mb_client_if_active(s) {
+                    let rem = deadline.saturating_duration_since(Instant::now());
+                    if !rem.is_zero() {
+                        if let Ok(Ok(Some(rec))) = tokio::time::timeout(rem, mb.recording_by_mbid(mbid)).await
+                        {
+                            let isrcs: Vec<String> =
+                                rec.isrcs.iter().map(|i| i.as_str().to_string()).collect();
+                            let meta = CachedLinkMeta {
+                                title: (!rec.title.is_empty()).then_some(rec.title),
+                                artist: (!rec.artists.is_empty()).then(|| {
+                                    rec.artists
+                                        .iter()
+                                        .map(|(_, n)| n.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                }),
+                                album: rec.releases.first().map(|(_, t)| t.clone()),
+                                album_id: None,
+                                image: None,
+                                duration_ms: rec.length_ms.filter(|&d| d > 0),
+                            };
+                            let lib = s.library.lock().expect("library poisoned");
+                            save_recording_isrcs(&lib, &mbid.to_string(), &isrcs);
+                            save_link_identity_with(
+                                &lib,
+                                &rec_url,
+                                isrcs.first().map(String::as_str),
+                                Some(&mbid.to_string()),
+                                Some(&meta),
+                                false,
+                                isrcs.is_empty(),
+                            );
+                        }
+                    }
+                }
+            }
+            ResolvedSaveTarget {
+                url: rec_url,
+                pin: None,
+            }
+        }
+        MusicUri::Isrc { isrc } => {
+            let code_str = isrc.to_string();
+            let (mut recs, multi) = {
+                let lib = s.library.lock().expect("library poisoned");
+                if has_cached_isrc_recordings(&lib, &code_str) {
+                    (
+                        cached_isrc_recordings(&lib, &code_str),
+                        is_multi_recording_isrc(&lib, &code_str),
+                    )
+                } else {
+                    (Vec::new(), false)
+                }
+            };
+            if recs.is_empty() && !multi {
+                let cached = {
+                    let lib = s.library.lock().expect("library poisoned");
+                    has_cached_isrc_recordings(&lib, &code_str)
+                };
+                if !cached {
+                    if let Some(mb) = mb_client_if_active(s) {
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        if !rem.is_zero() {
+                            if let Ok(Ok(found)) =
+                                tokio::time::timeout(rem, mb.recordings_by_isrc(&isrc)).await
+                            {
+                                let strs: Vec<String> =
+                                    found.into_iter().map(|m| m.to_string().to_lowercase()).collect();
+                                let lib = s.library.lock().expect("library poisoned");
+                                save_isrc_recordings(&lib, &code_str, &strs);
+                                recs = strs;
+                            }
+                        }
+                    }
+                }
+            }
+            if recs.len() == 1 && !is_multi_recording(&recs) {
+                let mbid = recs[0].clone();
+                let rec_url = format!("https://musicbrainz.org/recording/{mbid}");
+                let lib = s.library.lock().expect("library poisoned");
+                save_recording_isrcs(&lib, &mbid, std::slice::from_ref(&code_str));
+                ResolvedSaveTarget {
+                    url: rec_url,
+                    pin: None,
+                }
+            } else {
+                ResolvedSaveTarget {
+                    url: format!("https://musicbrainz.org/isrc/{code_str}"),
+                    pin: None,
+                }
+            }
+        }
+        MusicUri::Service(ref link) if link.kind == ServiceLinkKind::Track => {
+            let svc_url = mu.to_url();
+            let svc = link.service.label().to_string();
+            let sid = link.id.clone().unwrap_or_default();
+
+            let mut cached = {
+                let lib = s.library.lock().expect("library poisoned");
+                cached_link_identity(&lib, &svc_url)
+            };
+
+            if cached.isrc.is_none()
+                && !cached.no_isrc_checked
+                && !sid.is_empty()
+                && matches!(svc.as_str(), "tidal" | "qobuz" | "deezer" | "spotify")
+            {
+                let rem = deadline.saturating_duration_since(Instant::now());
+                if !rem.is_zero() {
+                    if let Ok(detail_opt) =
+                        tokio::time::timeout(rem, crate::item::service_track_detail(s, &svc, &sid)).await
+                    {
+                        if let Some((it, isrc_opt)) = detail_opt {
+                            let first = it.tracks.first();
+                            let meta = CachedLinkMeta {
+                                title: (!it.title.is_empty()).then_some(it.title),
+                                artist: first.and_then(|t| t.artist.clone()).or(it.creator),
+                                album: first.and_then(|t| t.album.clone()),
+                                album_id: None,
+                                image: first.and_then(|t| t.image.clone()).or(it.image),
+                                duration_ms: first.and_then(|t| t.duration_ms),
+                            };
+                            let clean_i = isrc_opt.as_deref().and_then(validated_isrc);
+                            let lib = s.library.lock().expect("library poisoned");
+                            save_link_identity_with(
+                                &lib,
+                                &svc_url,
+                                clean_i.as_deref(),
+                                None,
+                                Some(&meta),
+                                false,
+                                clean_i.is_none(),
+                            );
+                            cached = cached_link_identity(&lib, &svc_url);
+                        } else {
+                            let rem2 = deadline.saturating_duration_since(Instant::now());
+                            if !rem2.is_zero() && matches!(svc.as_str(), "deezer" | "spotify") {
+                                if let Ok(Some(i)) =
+                                    tokio::time::timeout(rem2, crate::item::service_isrc(s, &svc, &sid)).await
+                                {
+                                    let lib = s.library.lock().expect("library poisoned");
+                                    save_link_identity(&lib, &svc_url, Some(&i), None, None);
+                                    cached = cached_link_identity(&lib, &svc_url);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some(mbid) = cached.mbid.clone().filter(|_| !cached.ambiguous) {
+                let rec_url = format!("https://musicbrainz.org/recording/{mbid}");
+                if let Some(i) = &cached.isrc {
+                    let lib = s.library.lock().expect("library poisoned");
+                    save_recording_isrcs(&lib, &mbid, std::slice::from_ref(i));
+                    if let Some(meta) = &cached.meta {
+                        save_link_identity(&lib, &rec_url, Some(i), Some(&mbid), Some(meta));
+                    }
+                }
+                return ResolvedSaveTarget {
+                    url: rec_url,
+                    pin: Some(pm_pubky::ItemSource {
+                        service: svc,
+                        uri: Some(svc_url),
+                    }),
+                };
+            }
+
+            if let Some(isrc) = cached.isrc.clone() {
+                let (mut recs, cached_recs) = {
+                    let lib = s.library.lock().expect("library poisoned");
+                    (
+                        cached_isrc_recordings(&lib, &isrc),
+                        has_cached_isrc_recordings(&lib, &isrc),
+                    )
+                };
+                if !cached_recs && recs.is_empty() && !cached.ambiguous {
+                    if let (Some(mb), Ok(code)) = (mb_client_if_active(s), pm_model::Isrc::parse(&isrc)) {
+                        let rem = deadline.saturating_duration_since(Instant::now());
+                        if !rem.is_zero() {
+                            if let Ok(Ok(found)) =
+                                tokio::time::timeout(rem, mb.recordings_by_isrc(&code)).await
+                            {
+                                let strs: Vec<String> =
+                                    found.into_iter().map(|m| m.to_string().to_lowercase()).collect();
+                                let lib = s.library.lock().expect("library poisoned");
+                                save_isrc_recordings(&lib, &isrc, &strs);
+                                recs = strs;
+                            }
+                        }
+                    }
+                }
+                let canonical = if recs.len() == 1 && !is_multi_recording(&recs) && !cached.ambiguous {
+                    let mbid = recs[0].clone();
+                    let rec_url = format!("https://musicbrainz.org/recording/{mbid}");
+                    let lib = s.library.lock().expect("library poisoned");
+                    save_recording_isrcs(&lib, &mbid, std::slice::from_ref(&isrc));
+                    save_link_identity(&lib, &rec_url, Some(&isrc), Some(&mbid), cached.meta.as_ref());
+                    save_link_identity(&lib, &svc_url, Some(&isrc), Some(&mbid), None);
+                    rec_url
+                } else {
+                    let isrc_url = format!("https://musicbrainz.org/isrc/{isrc}");
+                    if let Some(meta) = cached.meta.as_ref() {
+                        let lib = s.library.lock().expect("library poisoned");
+                        save_link_identity(&lib, &isrc_url, Some(&isrc), None, Some(meta));
+                    }
+                    isrc_url
+                };
+                return ResolvedSaveTarget {
+                    url: canonical,
+                    pin: Some(pm_pubky::ItemSource {
+                        service: svc,
+                        uri: Some(svc_url),
+                    }),
+                };
+            }
+
+            ResolvedSaveTarget {
+                url: svc_url,
+                pin: None,
+            }
+        }
+        other => ResolvedSaveTarget {
+            url: other.to_url(),
+            pin: None,
+        },
     }
 }
 

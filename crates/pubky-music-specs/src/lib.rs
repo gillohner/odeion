@@ -60,6 +60,56 @@ pub use pubky_social_specs::{MintedVersion, PostEnvelope, PubkyId, Root, Validat
 /// The namespace music kinds live under: `/{root}/music/v1/…`.
 pub const MUSIC_NAMESPACE: &str = "music";
 
+fn norm_recording_mbid(raw: &str) -> Option<String> {
+    let t = raw.trim().to_ascii_lowercase();
+    let bytes = t.as_bytes();
+    if bytes.len() != 36 || bytes[8] != b'-' || bytes[13] != b'-' || bytes[18] != b'-' || bytes[23] != b'-' {
+        return None;
+    }
+    bytes
+        .iter()
+        .enumerate()
+        .all(|(i, b)| matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit())
+        .then_some(t)
+}
+
+fn norm_isrc(raw: &str) -> Option<String> {
+    let t: String = raw
+        .trim()
+        .chars()
+        .filter(|c| *c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    let b = t.as_bytes();
+    (b.len() == 12
+        && b[0..2].iter().all(u8::is_ascii_alphabetic)
+        && b[2..5].iter().all(u8::is_ascii_alphanumeric)
+        && b[5..12].iter().all(u8::is_ascii_digit))
+    .then_some(t)
+}
+
+/// Canonical song URL (`ADR 0001` rule) for public tags, bookmarks, collections, and `embed`s:
+///
+/// 1. When `recordings` names a single unambiguous MusicBrainz recording MBID (not multiple
+///    recordings), `https://musicbrainz.org/recording/<mbid>`.
+/// 2. Otherwise when `isrc` is valid, `https://musicbrainz.org/isrc/<ISRC>` (including when an
+///    ISRC maps to multiple MusicBrainz recordings — never pick one arbitrarily).
+/// 3. Otherwise `fallback_uri` (the normalized service link; music without any identifier such as
+///    SoundCloud uploads, YouTube videos, DJ sets, or podcasts keeps its own link).
+pub fn canonical_song_uri<S: AsRef<str>>(recordings: &[S], isrc: Option<&str>, fallback_uri: &str) -> String {
+    let clean_recs: Vec<String> = recordings
+        .iter()
+        .filter_map(|r| norm_recording_mbid(r.as_ref()))
+        .collect();
+    if clean_recs.len() == 1 {
+        return format!("https://musicbrainz.org/recording/{}", clean_recs[0]);
+    }
+    if let Some(code) = isrc.and_then(norm_isrc) {
+        return format!("https://musicbrainz.org/isrc/{code}");
+    }
+    fallback_uri.trim().to_string()
+}
+
 /// A music post: the shared v1 envelope with the music kind set.
 pub type MusicPost = PostEnvelope<MusicPostKind>;
 

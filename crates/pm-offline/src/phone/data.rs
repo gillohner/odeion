@@ -906,9 +906,14 @@ pub(crate) async fn bookmarks(State(p): State<Arc<Phone>>, Query(q): Query<Bookm
 }
 
 async fn bookmark(p: &Arc<Phone>, it: &Item, on: bool) -> Response {
-    let url = match bookmark_url(p, it) {
+    let raw_url = match bookmark_url(p, it) {
         Ok(u) => u,
         Err(e) => return super::source_err(e),
+    };
+    let url = if on && it.track_id.is_none() && pm_pubky::schemas::post_uri(&raw_url).is_none() {
+        super::song_ids::resolve_save_target(p, &raw_url).await.url
+    } else {
+        raw_url
     };
     let at = pm_pubky::ids::now_micros();
     let mut need_suggested = false;

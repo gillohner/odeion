@@ -2591,7 +2591,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             }
         }
     }
-    let has_bg_remaining = !bg_remaining.is_empty();
+    let mut has_bg_remaining = !bg_remaining.is_empty();
     if has_bg_remaining {
         let p_bg = p.clone();
         tokio::spawn(async move {
@@ -2606,6 +2606,86 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         });
     }
 
+    let order = super::stored_play_order(p.store.as_ref());
+    let global_indices: Vec<(usize, String)> = kept
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| {
+            c.song.is_none()
+                && c.sources.is_empty()
+                && matches!(
+                    pm_model::MusicUri::parse(c.uri.trim()),
+                    Ok(pm_model::MusicUri::Recording { .. } | pm_model::MusicUri::Isrc { .. })
+                )
+        })
+        .map(|(idx, c)| (idx, c.uri.clone()))
+        .collect();
+    if !global_indices.is_empty() {
+        let (head, tail) = if global_indices.len() > 16 {
+            global_indices.split_at(16)
+        } else {
+            (global_indices.as_slice(), &[][..])
+        };
+        if !tail.is_empty() {
+            has_bg_remaining = true;
+        }
+        let resolved: Vec<(usize, Option<super::song_ids::ResolvedGlobalSong>)> =
+            futures_util::stream::iter(head.iter().cloned())
+                .map(|(idx, uri)| {
+                    let p_ref = p.clone();
+                    let order_ref = order.clone();
+                    async move {
+                        let r = super::song_ids::resolve_global_song_sources(
+                            &p_ref,
+                            &uri,
+                            &order_ref,
+                            &active,
+                            false,
+                            std::time::Duration::from_secs(2),
+                        )
+                        .await;
+                        (idx, r)
+                    }
+                })
+                .buffer_unordered(6)
+                .collect()
+                .await;
+        for (idx, res_opt) in resolved {
+            let Some(res) = res_opt else { continue };
+            let c = &mut kept[idx];
+            if c.title.is_none() {
+                c.title = res.meta.title;
+            }
+            if c.artist.is_none() {
+                c.artist = res.meta.artist;
+            }
+            if c.album.is_none() {
+                c.album = res.meta.album;
+            }
+            if c.album_id.is_none() {
+                c.album_id = res.meta.album_id;
+            }
+            if c.image.is_none() {
+                c.image = res.meta.image;
+            }
+            if c.duration_ms.is_none() {
+                c.duration_ms = res.meta.duration_ms;
+            }
+            for sm in res.sources {
+                if !c.sites.iter().any(|s| s == &sm.label) {
+                    c.sites.push(sm.label.clone());
+                }
+                push_cand_source(&mut c.sources, sm);
+            }
+            if c.sources.is_empty() && (res.searched_tidal || res.searched_qobuz) {
+                c.reason = Some(super::song_ids::not_found_on_services_reason(
+                    res.searched_tidal,
+                    res.searched_qobuz,
+                ));
+            }
+        }
+    }
+
     let public_norms: HashSet<String> = sched_public.iter().map(|u| norm_url(u)).collect();
     sched_private.retain(|u| !public_norms.contains(&norm_url(u)));
     let bg_public_pending =
@@ -2615,7 +2695,6 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
     let bg_links_pending = bg_public_pending || bg_private_pending;
     let bg_probes_pending = super::song_ids::schedule_song_probes(p, local_songs);
     let identity_pending = bg_links_pending || bg_probes_pending || has_bg_remaining;
-    let order = super::stored_play_order(p.store.as_ref());
     let mut full_order = vec!["library".to_string()];
     for o in &order {
         if !full_order.contains(o) {

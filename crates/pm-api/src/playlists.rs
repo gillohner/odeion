@@ -590,15 +590,44 @@ fn summaries_where(
     Ok(out)
 }
 
+pub(crate) async fn resolve_uris_for_save(
+    s: &Arc<NodeState>,
+    uris: &[String],
+    sources: &[Option<pm_pubky::ItemSource>],
+) -> Result<Vec<PlaylistItem>, ApiError> {
+    use futures_util::StreamExt;
+    let _ = parse_uris(uris)?;
+    let resolved: Vec<crate::song_identity::ResolvedSaveTarget> =
+        futures_util::stream::iter(uris.iter().cloned())
+            .map(|u| {
+                let s = s.clone();
+                async move { crate::song_identity::resolve_save_target(&s, &u).await }
+            })
+            .buffered(6)
+            .collect()
+            .await;
+    let mut items = Vec::with_capacity(resolved.len());
+    for (idx, res) in resolved.into_iter().enumerate() {
+        let mut parsed = pm_pubky::collections_util::parse_item_uris(std::slice::from_ref(&res.url))
+            .map_err(ApiError::bad_request)?;
+        if let Some(mut it) = parsed.pop() {
+            it.source = match sources.get(idx).and_then(Clone::clone) {
+                Some(s) if s.service == "auto" => None,
+                Some(s) => Some(s),
+                None => res.pin,
+            };
+            items.push(it);
+        }
+    }
+    Ok(items)
+}
+
 pub(crate) async fn create(
     State(s): State<Arc<NodeState>>,
     Json(body): Json<CreatePlaylist>,
 ) -> ApiResult<PlaylistDetail> {
+    let mut items = resolve_uris_for_save(&s, &body.uris, &body.sources).await?;
     let lib = s.library.lock().expect("library poisoned");
-    let mut items = parse_uris(&body.uris)?;
-    for (it, src) in items.iter_mut().zip(&body.sources) {
-        it.source = src.clone();
-    }
     let (more, local) = split_tracks(&lib, &body.track_ids)?;
     items.extend(more);
     let mut playlist = Playlist::new(body.name, body.description, body.image, items);
@@ -707,32 +736,68 @@ pub(crate) async fn from_queue(
             "Queue".to_string(),
         ),
     };
-    let (items, local, skipped) = {
+    let (pending_remote, sync_items, local, mut skipped) = {
         let lib = s.library.lock().expect("library poisoned");
-        let mut items = Vec::with_capacity(entries.len());
+        let mut sync_items: Vec<(usize, PlaylistItem)> = Vec::new();
+        let mut pending_remote: Vec<(usize, String)> = Vec::new();
         let mut skipped = Vec::new();
         let mut local = Vec::new();
-        for (uri, label) in &entries {
-            match canonical_for_queue_uri(&lib, uri) {
-                Some(m) => items.push(PlaylistItem::new(&m)),
-                // A library song not identified yet stays in the playlist on this node (owner only).
-                None => {
-                    if listener_key.is_none() {
-                        if let Some(n) = uri
-                            .strip_prefix(crate::sources::TRACK_SCHEME)
-                            .and_then(|r| r.parse::<i64>().ok())
-                            .filter(|n| lib.get_track(TrackId(*n)).ok().flatten().is_some())
-                        {
-                            local.push(n);
-                            continue;
+        for (idx, (uri, label)) in entries.iter().enumerate() {
+            let is_local =
+                uri.starts_with(crate::sources::TRACK_SCHEME) || std::path::Path::new(uri).is_absolute();
+            if is_local {
+                match canonical_for_queue_uri(&lib, uri) {
+                    Some(m) => sync_items.push((idx, PlaylistItem::new(&m))),
+                    // A library song not identified yet stays in the playlist on this node (owner only).
+                    None => {
+                        if listener_key.is_none() {
+                            if let Some(n) = uri
+                                .strip_prefix(crate::sources::TRACK_SCHEME)
+                                .and_then(|r| r.parse::<i64>().ok())
+                                .filter(|n| lib.get_track(TrackId(*n)).ok().flatten().is_some())
+                            {
+                                local.push(n);
+                                continue;
+                            }
                         }
+                        skipped.push(label.clone());
                     }
-                    skipped.push(label.clone());
                 }
+            } else {
+                pending_remote.push((idx, uri.clone()));
             }
         }
-        (items, local, skipped)
+        (pending_remote, sync_items, local, skipped)
     };
+    let mut all_indexed: Vec<(usize, PlaylistItem)> = sync_items;
+    if !pending_remote.is_empty() {
+        use futures_util::StreamExt;
+        let resolved: Vec<(usize, Option<PlaylistItem>)> = futures_util::stream::iter(pending_remote)
+            .map(|(idx, u)| {
+                let s = s.clone();
+                async move {
+                    let res = crate::song_identity::resolve_save_target(&s, &u).await;
+                    let item = MusicUri::parse(&res.url).ok().map(|m| {
+                        let mut it = PlaylistItem::new(&m);
+                        it.source = res.pin;
+                        it
+                    });
+                    (idx, item)
+                }
+            })
+            .buffered(6)
+            .collect()
+            .await;
+        for (idx, it_opt) in resolved {
+            if let Some(it) = it_opt {
+                all_indexed.push((idx, it));
+            } else if let Some((_, label)) = entries.get(idx) {
+                skipped.push(label.clone());
+            }
+        }
+    }
+    all_indexed.sort_by_key(|(idx, _)| *idx);
+    let items: Vec<PlaylistItem> = all_indexed.into_iter().map(|(_, it)| it).collect();
     if items.is_empty() && local.is_empty() {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -827,9 +892,9 @@ pub(crate) async fn add_items(
     Path(id): Path<String>,
     Json(body): Json<AddPlaylistItems>,
 ) -> ApiResult<PlaylistDetail> {
+    let mut items = resolve_uris_for_save(&s, &body.uris, &body.sources).await?;
     let lib = s.library.lock().expect("library poisoned");
     let (row, mut p) = load(&lib, &id)?;
-    let mut items = parse_uris(&body.uris)?;
     let (more, local) = split_tracks(&lib, &body.track_ids)?;
     items.extend(more);
     if items.is_empty() && local.is_empty() {

@@ -103,7 +103,10 @@
           if (localRef && (songOwn.needsMatch || songUnmatched)) unmatched();
           else if (!songRef && linkRef) ht.note = `Tags here go on this ${linkName} link only: no MusicBrainz ${kind} is known for it here.`;
           state.heroTagsOpen = { page: `${kind}:${id}`, set: ht.open };
-          const favKey = pg.uri; const isFav = () => !!(state.favUris && ((favKey && state.favUris.has(favKey)) || (target.track_id != null && state.favUris.has(`track:${target.track_id}`)) || (target.album_id != null && state.favUris.has(`album:${target.album_id}`)) || (target.artist_id != null && state.favUris.has(`artist:${target.artist_id}`)))); const fav = isFav();
+          const favKey = pg.uri;
+          const altFavKey = pg.song_uri || (favKey && state.savedCanonOf && state.savedCanonOf.get(favKey));
+          const isFav = () => !!(state.favUris && ((favKey && state.favUris.has(favKey)) || (altFavKey && state.favUris.has(altFavKey)) || (target.track_id != null && state.favUris.has(`track:${target.track_id}`)) || (target.album_id != null && state.favUris.has(`album:${target.album_id}`)) || (target.artist_id != null && state.favUris.has(`artist:${target.artist_id}`))));
+          const fav = isFav();
           const sectionName = { albums: 'Albums', artists: 'Artists', tracks: 'Songs', home: 'Home', playlists: 'Collections' }[pg.section] || 'Home';
           const pf = pg.plays_from;
           const where = pf ? (pf.service === 'library' ? 'your library' : (SERVICE_NAMES[pf.service] || pf.service) + (pf.mode === 'preview' ? ' (previews)' : '')) : null;
@@ -450,7 +453,11 @@
             // A file not matched yet: "Which song is this?" first, then the heart
             // As it is now (the page stays on screen while it is drawn again): a second press undoes the first
             try {
-              if (!(await setFavourite(target, !isFav(), true, false, favMeta({ title: pg.title, artist: pg.artist && pg.artist.name, image: pg.image, kind, site: pg.source || pg.source_id })))) return;
+              const cur = isFav();
+              const favRef = cur && target.track_id == null && target.album_id == null && target.artist_id == null
+                ? ((favKey && state.favUris && state.favUris.has(favKey) ? { uri: favKey } : altFavKey && state.favUris && state.favUris.has(altFavKey) ? { uri: altFavKey } : target))
+                : target;
+              if (!(await setFavourite(favRef, !cur, true, false, favMeta({ title: pg.title, artist: pg.artist && pg.artist.name, image: pg.image, kind, site: pg.source || pg.source_id })))) return;
               // (saved for this item; another page opened meanwhile keeps its own heart)
               if (state.view !== 'item' || state.viewArg.kind !== kind || state.viewArg.id !== id) return;
               const b = $('#ifav', main); if (b) setHeart(b, isFav(), state.itemTitle);

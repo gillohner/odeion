@@ -27,6 +27,8 @@ const REC_1: &str = "11111111-1111-4111-8111-111111111101";
 const REC_2: &str = "11111111-1111-4111-8111-111111111102";
 const REC_3: &str = "11111111-1111-4111-8111-111111111103";
 const REC_4: &str = "11111111-1111-4111-8111-111111111104";
+const REC_MISS: &str = "11111111-1111-4111-8111-111111111199";
+const ISRC_MISS: &str = "GBNON9999999";
 
 #[derive(Default)]
 struct StandIn {
@@ -72,6 +74,7 @@ async fn tidal(
             "101" => ("Dawn Song", "Dawn Single", "1111-1111", Some(ISRC_SHARED)),
             "102" => ("Dawn Song", "Club Remixes", "1111-2222", Some(ISRC_REMIX)),
             "103" => ("Dawn Song", "No ISRC Release", "1111-3333", None),
+            "105" => ("Slow Song", "Slow Single", "1111-5555", Some(ISRC_SHARED)),
             "301" => ("Chain A", "Album A", "3333-1111", Some(ISRC_AMB_A)),
             "302" => ("Chain B", "Album B", "3333-2222", Some(ISRC_AMB_B)),
             "303" => ("Chain C", "Album C", "3333-3333", Some(ISRC_AMB_C)),
@@ -214,6 +217,23 @@ async fn qobuz(
 }
 
 async fn mb(Path(rest): Path<String>) -> Response {
+    if let Some(mbid) = rest.strip_prefix("recording/") {
+        let (title, isrcs): (&str, Vec<&str>) = match mbid {
+            REC_1 => ("Dawn Song", vec![ISRC_SHARED]),
+            REC_2 => ("Dawn Song (Remix)", vec![ISRC_REMIX]),
+            REC_MISS => ("Missing Track", vec![ISRC_MISS]),
+            _ => return (StatusCode::NOT_FOUND, Json(json!({}))).into_response(),
+        };
+        return Json(json!({
+            "id": mbid,
+            "title": title,
+            "length": 200_000,
+            "isrcs": isrcs,
+            "artist-credit": [{ "artist": { "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Same Artist" } }],
+            "releases": [{ "id": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "title": "Complete Album" }]
+        }))
+        .into_response();
+    }
     let recs: Vec<&str> = match rest.as_str() {
         "isrc/GBSIN0000001" => vec![REC_1],
         "isrc/GBREM0000002" => vec![REC_2],
@@ -269,6 +289,7 @@ struct Fx {
     _qobuz: tokio::sync::MutexGuard<'static, ()>,
     phone: Arc<Phone>,
     base: String,
+    mock_base: String,
     stand: Arc<StandIn>,
 }
 
@@ -308,7 +329,7 @@ impl Fx {
         })
         .unwrap();
         phone.set_pinakes_base(&there);
-        phone.set_musicbrainz_base(&there);
+        phone.set_musicbrainz_base(&format!("{there}/ws/2"));
 
         let keep = |key: &str, v: Value| phone.store().put(key, Some(&v.to_string())).unwrap();
         keep(
@@ -340,6 +361,7 @@ impl Fx {
             _qobuz: lock,
             phone,
             base: format!("http://127.0.0.1:{}", addr.port()),
+            mock_base: there,
             stand,
         }
     }
@@ -537,14 +559,53 @@ async fn phone_smart_tag_page_bookmarks_search_and_collections_follow_song_ident
     );
     fx.stand.down.store(false, Ordering::SeqCst);
 
-    // Bookmarks (/v1/favourites): unmerged by default, coalesced with ?merge=1, and NEVER queries Pinakes!
+    // Bookmarks (/v1/favourites): newly saved single & album join to one ADR 0001 bookmark on save,
+    // and legacy raw bookmarks still stay unmerged by default, coalesce with ?merge=1, and NEVER query Pinakes!
     fx.stand.pinakes_calls.store(0, Ordering::SeqCst);
+    let (st, favs_saved) = fx.req("GET", "/v1/favourites", None).await;
+    assert_eq!(st, 200, "{favs_saved}");
+    assert_eq!(
+        favs_saved["uris"],
+        json!([format!("https://musicbrainz.org/recording/{REC_1}")]),
+        "ADR 0001 joined both new bookmarks on save: {favs_saved}"
+    );
+    let (st, _) = fx
+        .req(
+            "DELETE",
+            &format!("/v1/favourites?uri=https%3A%2F%2Fmusicbrainz.org%2Frecording%2F{REC_1}"),
+            None,
+        )
+        .await;
+    assert_eq!(st, 200);
+    // Simulate legacy unmerged bookmarks stored while streaming lookups were down:
+    fx.stand.down.store(true, Ordering::SeqCst);
+    let legacy_t = "https://tidal.com/track/11";
+    let (st, _) = fx
+        .req("PUT", "/v1/favourites", Some(json!({ "uri": legacy_t })))
+        .await;
+    assert_eq!(st, 200);
+    fx.stand.down.store(false, Ordering::SeqCst);
+    let legacy_q = "https://open.qobuz.com/track/551";
+    fx.stand.down.store(true, Ordering::SeqCst);
+    let (st, _) = fx
+        .req("PUT", "/v1/favourites", Some(json!({ "uri": legacy_q })))
+        .await;
+    assert_eq!(st, 200);
+    fx.stand.down.store(false, Ordering::SeqCst);
+    let (st, _) = fx
+        .req(
+            "POST",
+            "/v1/discover/describe",
+            Some(json!({ "uris": [legacy_t, legacy_q] })),
+        )
+        .await;
+    assert_eq!(st, 200);
     let (st, favs_legacy) = fx.req("GET", "/v1/favourites", None).await;
     assert_eq!(st, 200, "{favs_legacy}");
     assert_eq!(
         favs_legacy["other"].as_array().unwrap().len(),
         2,
-        "unmerged default keeps both entries: {favs_legacy}"
+        "unmerged default keeps both legacy entries: {favs_legacy}"
     );
     assert!(favs_legacy["groups"].is_null(), "{favs_legacy}");
     let (st, favs) = fx.req("GET", "/v1/favourites?merge=1", None).await;
@@ -632,7 +693,11 @@ async fn phone_smart_tag_page_bookmarks_search_and_collections_follow_song_ident
         .req(
             "POST",
             "/v1/playlists",
-            Some(json!({ "name": "Hand", "uris": [tidal_single] })),
+            Some(json!({
+                "name": "Hand",
+                "uris": [tidal_single],
+                "sources": [{ "service": "auto" }]
+            })),
         )
         .await;
     assert_eq!(st, 200, "{pl}");
@@ -858,7 +923,8 @@ async fn phone_multi_recording_isrc_and_chaining_stay_separate_and_slow_isrc_doe
         .collect();
     assert_eq!(with_onlya.len(), 1, "only A carries #onlya: {res}");
 
-    // Bounded play-from timeout test: hanging streaming items must return within <6s with `identity_pending`.
+    // Bounded play-from timeout test: hanging streaming items must fall back on save and report `identity_pending`.
+    fx.stand.stall_isrc.store(true, Ordering::SeqCst);
     let (st, slow_pl) = fx
         .req(
             "POST",
@@ -875,7 +941,6 @@ async fn phone_multi_recording_isrc_and_chaining_stay_separate_and_slow_isrc_doe
         .await;
     assert_eq!(st, 200, "{slow_pl}");
     let slow_pid = slow_pl["summary"]["id"].as_str().unwrap().to_string();
-    fx.stand.stall_isrc.store(true, Ordering::SeqCst);
     let pf_t0 = Instant::now();
     let (st, slow_pf) = fx
         .req("GET", &format!("/v1/playlists/{slow_pid}/play-from"), None)
@@ -1029,7 +1094,11 @@ async fn phone_smart_reach_privacy_cached_isrc_stall_ambig_cache_and_probe_retry
         .req(
             "POST",
             "/v1/playlists",
-            Some(json!({ "name": "CachedIsrcStall", "uris": [tidal_u] })),
+            Some(json!({
+                "name": "CachedIsrcStall",
+                "uris": [tidal_u],
+                "sources": [{ "service": "auto" }]
+            })),
         )
         .await;
     assert_eq!(st, 200, "{pl_cached}");
@@ -1360,6 +1429,7 @@ async fn phone_smart_tracks_reports_identity_pending_until_lookup_finishes() {
     let dir = tempfile::tempdir().unwrap();
     let fx = Fx::new(dir).await;
     let tidal_u = "https://tidal.com/track/105";
+    fx.stand.stall_105_ms.store(2200, Ordering::SeqCst);
     let (st, _) = fx
         .req(
             "PUT",
@@ -1397,4 +1467,474 @@ async fn phone_smart_tracks_reports_identity_pending_until_lookup_finishes() {
     }
     assert!(settled, "smart tracks lookup must settle cleanly");
     fx.phone.close();
+}
+
+#[tokio::test]
+async fn phone_finds_song_by_mbid_and_isrc_on_tidal_and_qobuz() {
+    let mbid_url = format!("https://musicbrainz.org/recording/{REC_1}");
+    let isrc_url = format!("https://musicbrainz.org/isrc/{ISRC_SHARED}");
+    let miss_mbid_url = format!("https://musicbrainz.org/recording/{REC_MISS}");
+    let miss_isrc_url = format!("https://musicbrainz.org/isrc/{ISRC_MISS}");
+
+    let set_sources = |phone: &Phone, tidal_on: bool, qobuz_on: bool| {
+        if tidal_on {
+            phone
+                .store()
+                .put(
+                    pm_sources::tidal::full::STATE_KEY,
+                    Some(
+                        &serde_json::to_string(&pm_sources::tidal::full::ModeState {
+                            enabled: true,
+                            session: Some(pm_sources::tidal::full::Session {
+                                access_token: SECRET.into(),
+                                expires_at: pm_sources::now_unix() + 3600,
+                                country: "CH".into(),
+                                user_id: Some("42".into()),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        })
+                        .unwrap(),
+                    ),
+                )
+                .unwrap();
+        } else {
+            phone
+                .store()
+                .put(pm_sources::tidal::full::STATE_KEY, None)
+                .unwrap();
+        }
+        if qobuz_on {
+            phone
+                .store()
+                .put(
+                    pm_sources::qobuz::STATE_KEY,
+                    Some(&json!({"enabled": true, "quality": "cd", "session": {"token": SECRET, "user_id": "99"}}).to_string()),
+                )
+                .unwrap();
+        } else {
+            phone.store().put(pm_sources::qobuz::STATE_KEY, None).unwrap();
+        }
+    };
+
+    // 1. TIDAL only: MBID -> ISRC -> TIDAL, direct ISRC -> TIDAL, missing -> honest "Not on TIDAL"
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let fx = Fx::new(dir).await;
+        set_sources(&fx.phone, true, false);
+
+        let (st, created) = fx
+            .req(
+                "POST",
+                "/v1/playlists",
+                Some(json!({
+                    "name": "TIDAL Lookup",
+                    "uris": [mbid_url, isrc_url, miss_mbid_url, miss_isrc_url]
+                })),
+            )
+            .await;
+        assert!(st == 200 || st == 201, "{created}");
+        let pid = created["summary"]["id"].as_str().unwrap();
+
+        let (st, pf) = fx
+            .req("GET", &format!("/v1/playlists/{pid}/play-from"), None)
+            .await;
+        assert_eq!(st, 200, "{pf}");
+        let items = pf["items"].as_array().unwrap();
+        assert_eq!(
+            items[0]["plays_from"]["service"], "tidal",
+            "MBID plays on TIDAL: {pf}"
+        );
+        assert_eq!(
+            items[1]["plays_from"]["service"], "tidal",
+            "ISRC plays on TIDAL: {pf}"
+        );
+        assert!(items[2]["plays_from"].is_null(), "missing MBID unplayable: {pf}");
+        let r2 = items[2]["reason"].as_str().unwrap_or("");
+        assert!(
+            r2.contains("Not on TIDAL"),
+            "missing MBID reason must say Not on TIDAL cleanly: {r2} ({pf})"
+        );
+        let r3 = items[3]["reason"].as_str().unwrap_or("");
+        assert!(
+            r3.contains("Not on TIDAL"),
+            "missing ISRC reason must say Not on TIDAL cleanly: {r3} ({pf})"
+        );
+
+        let (st, pg_mb) = fx.req("GET", &format!("/v1/item/song/mb-{REC_1}"), None).await;
+        assert_eq!(st, 200, "/v1/item/song/mb-... on phone: {pg_mb}");
+        assert_eq!(pg_mb["plays_from"]["service"], "tidal", "{pg_mb}");
+        assert_eq!(pg_mb["title"], "Dawn Song", "{pg_mb}");
+
+        let (st, pg_isrc) = fx
+            .req("GET", &format!("/v1/item/song/isrc-{ISRC_SHARED}"), None)
+            .await;
+        assert_eq!(st, 200, "/v1/item/song/isrc-... on phone: {pg_isrc}");
+        assert_eq!(pg_isrc["plays_from"]["service"], "tidal", "{pg_isrc}");
+
+        let (st, pg_miss) = fx.req("GET", &format!("/v1/item/song/mb-{REC_MISS}"), None).await;
+        assert_eq!(
+            st, 200,
+            "missing MBID item page returns 200 with honest unavailable note: {pg_miss}"
+        );
+        assert!(pg_miss["plays_from"].is_null(), "{pg_miss}");
+        assert!(
+            pg_miss["unavailable"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Not on TIDAL"),
+            "{pg_miss}"
+        );
+
+        let (st, desc) = fx
+            .req(
+                "POST",
+                "/v1/discover/describe",
+                Some(json!({ "uris": [mbid_url, isrc_url, miss_isrc_url] })),
+            )
+            .await;
+        assert_eq!(st, 200, "{desc}");
+        assert_eq!(desc[0]["plays_from"]["service"], "tidal", "{desc}");
+        assert_eq!(desc[1]["plays_from"]["service"], "tidal", "{desc}");
+        assert!(desc[2]["plays_from"].is_null(), "{desc}");
+        assert!(
+            desc[2]["reason"].as_str().unwrap_or("").contains("Not on TIDAL"),
+            "{desc}"
+        );
+        fx.phone.close();
+    }
+
+    // 2. Qobuz only: MBID -> ISRC -> Qobuz, direct ISRC -> Qobuz, missing -> honest "Not on Qobuz",
+    //    AND TIDAL-pinned MBID item falls back cleanly to Qobuz!
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let fx = Fx::new(dir).await;
+        set_sources(&fx.phone, false, true);
+
+        let (st, created) = fx
+            .req(
+                "POST",
+                "/v1/playlists",
+                Some(json!({
+                    "name": "Qobuz Lookup",
+                    "uris": [mbid_url, isrc_url, miss_mbid_url],
+                    "sources": [
+                        { "service": "tidal", "uri": "https://tidal.com/browse/track/101" },
+                        null,
+                        null
+                    ]
+                })),
+            )
+            .await;
+        assert!(st == 200 || st == 201, "{created}");
+        let pid = created["summary"]["id"].as_str().unwrap();
+
+        let (st, pf) = fx
+            .req("GET", &format!("/v1/playlists/{pid}/play-from"), None)
+            .await;
+        assert_eq!(st, 200, "{pf}");
+        let items = pf["items"].as_array().unwrap();
+        assert_eq!(
+            items[0]["plays_from"]["service"], "qobuz",
+            "pinned TIDAL MBID falls back to Qobuz: {pf}"
+        );
+        assert_eq!(items[0]["pin_unavailable"], true, "{pf}");
+        assert_eq!(
+            items[1]["plays_from"]["service"], "qobuz",
+            "ISRC plays on Qobuz: {pf}"
+        );
+        assert!(items[2]["plays_from"].is_null(), "{pf}");
+        let r2 = items[2]["reason"].as_str().unwrap_or("");
+        assert!(
+            r2.contains("Not on Qobuz"),
+            "missing MBID reason must say Not on Qobuz cleanly: {r2} ({pf})"
+        );
+
+        let (st, pg_mb) = fx.req("GET", &format!("/v1/item/song/mb-{REC_1}"), None).await;
+        assert_eq!(st, 200, "{pg_mb}");
+        assert_eq!(pg_mb["plays_from"]["service"], "qobuz", "{pg_mb}");
+
+        let (st, pg_isrc) = fx
+            .req("GET", &format!("/v1/item/song/isrc-{ISRC_SHARED}"), None)
+            .await;
+        assert_eq!(st, 200, "{pg_isrc}");
+        assert_eq!(pg_isrc["plays_from"]["service"], "qobuz", "{pg_isrc}");
+
+        let (st, pg_miss) = fx
+            .req("GET", &format!("/v1/item/song/isrc-{ISRC_MISS}"), None)
+            .await;
+        assert_eq!(st, 200, "{pg_miss}");
+        assert!(
+            pg_miss["unavailable"]
+                .as_str()
+                .unwrap_or("")
+                .contains("Not on Qobuz"),
+            "{pg_miss}"
+        );
+        fx.phone.close();
+    }
+
+    // 3. Both TIDAL & Qobuz connected: missing ISRC says "Not on TIDAL or Qobuz"
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let fx = Fx::new(dir).await;
+        set_sources(&fx.phone, true, true);
+
+        let (st, pf_col) = fx
+            .req(
+                "POST",
+                "/v1/playlists",
+                Some(json!({ "name": "Both Miss", "uris": [miss_mbid_url] })),
+            )
+            .await;
+        assert!(st == 200 || st == 201, "{pf_col}");
+        let pid = pf_col["summary"]["id"].as_str().unwrap();
+        let (st, pf) = fx
+            .req("GET", &format!("/v1/playlists/{pid}/play-from"), None)
+            .await;
+        assert_eq!(st, 200, "{pf}");
+        let reason = pf["items"][0]["reason"].as_str().unwrap_or("");
+        assert!(
+            reason.contains("Not on TIDAL or Qobuz"),
+            "missing on both services must say Not on TIDAL or Qobuz: {reason} ({pf})"
+        );
+        fx.phone.close();
+    }
+}
+
+#[tokio::test]
+async fn phone_saves_under_adr_0001_with_pin_short_wait_and_preserves_old_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir_path = dir.path().to_path_buf();
+    let fx = Fx::new(dir).await;
+
+    let tidal_single = "https://tidal.com/track/101";
+    let qobuz_album = "https://open.qobuz.com/track/201";
+    let tidal_remix = "https://tidal.com/track/102";
+    let tidal_no_isrc = "https://tidal.com/track/103";
+    let tidal_slow = "https://tidal.com/track/105";
+    let tidal_amb = "https://tidal.com/track/301";
+    let soundcloud_set = "https://soundcloud.com/dj/late-night-set";
+    let youtube_vid = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
+    let expected_rec1 = format!("https://musicbrainz.org/recording/{REC_1}");
+    let expected_rec2 = format!("https://musicbrainz.org/recording/{REC_2}");
+    let expected_amb_isrc = format!("https://musicbrainz.org/isrc/{ISRC_AMB_A}");
+
+    // 1. Single (TIDAL 101) & album (Qobuz 201) sharing one ISRC both save tags, bookmarks,
+    //    and collections under ADR 0001 `recording/{REC_1}`, while keeping the picked version pin
+    //    in collection `source`. Remix (TIDAL 102) saves separately under `recording/{REC_2}`.
+    //    Ambiguous (>1 recording) saves under `isrc/{ISRC_AMB_A}` without promoting.
+    let (st, tag_t) = fx
+        .req(
+            "PUT",
+            "/v1/tags",
+            Some(json!({ "uri": tidal_single, "label": "savecheck" })),
+        )
+        .await;
+    assert_eq!(st, 200, "{tag_t}");
+    assert_eq!(
+        tag_t["uri"], expected_rec1,
+        "TIDAL single tag must save under ADR 0001 recording URL: {tag_t}"
+    );
+
+    let (st, fav_q) = fx
+        .req("PUT", "/v1/favourites", Some(json!({ "uri": qobuz_album })))
+        .await;
+    assert_eq!(st, 200, "{fav_q}");
+    assert_eq!(
+        fav_q["uri"], expected_rec1,
+        "Qobuz album bookmark must join single under ADR 0001 recording URL: {fav_q}"
+    );
+
+    let (st, fav_remix) = fx
+        .req("PUT", "/v1/favourites", Some(json!({ "uri": tidal_remix })))
+        .await;
+    assert_eq!(st, 200, "{fav_remix}");
+    assert_eq!(
+        fav_remix["uri"], expected_rec2,
+        "Remix must keep its own recording URL: {fav_remix}"
+    );
+
+    let (st, fav_amb) = fx
+        .req("PUT", "/v1/favourites", Some(json!({ "uri": tidal_amb })))
+        .await;
+    assert_eq!(st, 200, "{fav_amb}");
+    assert_eq!(
+        fav_amb["uri"], expected_amb_isrc,
+        "Multi-recording ISRC must stay on isrc URL, never promoted to one recording: {fav_amb}"
+    );
+
+    // Collection created from Qobuz album track 201 + TIDAL single 101 + remix 102 + no-ISRC 103
+    // + SoundCloud + YouTube.
+    let (st, col) = fx
+        .req(
+            "POST",
+            "/v1/playlists",
+            Some(json!({
+                "name": "ADR0001 Collection",
+                "uris": [qobuz_album, tidal_single, tidal_remix, tidal_no_isrc, soundcloud_set, youtube_vid]
+            })),
+        )
+        .await;
+    assert!(st == 200 || st == 201, "{col}");
+    let pl_items = col["playlist"]["items"].as_array().unwrap();
+    assert_eq!(pl_items[0]["uri"], expected_rec1, "{col}");
+    assert_eq!(
+        pl_items[0]["source"]["service"], "qobuz",
+        "Qobuz version pin kept: {col}"
+    );
+    assert_eq!(pl_items[0]["source"]["uri"], qobuz_album, "{col}");
+    assert_eq!(pl_items[1]["uri"], expected_rec1, "{col}");
+    assert_eq!(
+        pl_items[1]["source"]["service"], "tidal",
+        "TIDAL version pin kept: {col}"
+    );
+    assert_eq!(pl_items[1]["source"]["uri"], tidal_single, "{col}");
+    assert_eq!(pl_items[2]["uri"], expected_rec2, "remix stays separate: {col}");
+    assert_eq!(
+        pl_items[3]["uri"], tidal_no_isrc,
+        "no-ISRC keeps service link: {col}"
+    );
+    assert_eq!(pl_items[4]["uri"], soundcloud_set, "SoundCloud keeps link: {col}");
+    assert_eq!(pl_items[5]["uri"], youtube_vid, "YouTube keeps link: {col}");
+
+    // 2. Slow (> short wait) & service-down fall back cleanly to the service link quickly.
+    fx.stand.stall_105_ms.store(3500, Ordering::SeqCst);
+    let t0 = Instant::now();
+    let (st, slow_tag) = fx
+        .req(
+            "PUT",
+            "/v1/tags",
+            Some(json!({ "uri": tidal_slow, "label": "slowlink" })),
+        )
+        .await;
+    let elapsed = t0.elapsed();
+    assert_eq!(st, 200, "{slow_tag}");
+    assert_eq!(
+        slow_tag["uri"], tidal_slow,
+        "timeout beyond short wait must fall back cleanly to service link: {slow_tag}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "short wait took too long: {elapsed:?}"
+    );
+    fx.stand.stall_105_ms.store(0, Ordering::SeqCst);
+
+    fx.stand.down.store(true, Ordering::SeqCst);
+    let fresh_down_link = "https://tidal.com/track/888";
+    let (st, down_fav) = fx
+        .req("PUT", "/v1/favourites", Some(json!({ "uri": fresh_down_link })))
+        .await;
+    assert_eq!(st, 200, "{down_fav}");
+    assert_eq!(
+        down_fav["uri"], fresh_down_link,
+        "service down must fall back cleanly to service link: {down_fav}"
+    );
+    fx.stand.down.store(false, Ordering::SeqCst);
+
+    // 3. Old pre-existing data under raw service URLs stays intact, readable, playable, and deletable.
+    //    Write a legacy bookmark and collection entry directly into data.json (simulating older Odeion),
+    //    reopen Phone offline-capable, and verify it is never rewritten, still plays, and un-bookmarks cleanly.
+    let raw_old = "https://tidal.com/track/102";
+    let cache_dir = dir_path.join("streams");
+    let v1_base = format!("{}/tidal", fx.mock_base);
+    let auth_base = fx.mock_base.clone();
+    fx.phone.close();
+
+    let data_path = dir_path.join("data.json");
+    let mut disk: Value = serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+    disk["bookmarks"][raw_old] = json!(12345);
+    disk["playlists"]["legacy1"] = json!({
+        "id": "legacy1",
+        "playlist": {
+            "name": "Legacy Col",
+            "items": [{ "uri": raw_old, "added_at": 100 }],
+            "created_at": 100,
+            "updated_at": 100
+        },
+        "visibility": "private",
+        "synced": true
+    });
+    std::fs::write(&data_path, serde_json::to_vec(&disk).unwrap()).unwrap();
+
+    let reopened = Phone::open(Config {
+        dir: dir_path.clone(),
+        cache: cache_dir,
+        version: "0.0.0-test".into(),
+        pubky: Some(OWNER.into()),
+        tidal: TidalConf {
+            auth_base,
+            login_base: v1_base.clone(),
+            v1_base,
+            browser: None,
+            device: None,
+        },
+    })
+    .unwrap();
+    let (addr2, _t2) = phone::serve(reopened.clone()).await.unwrap();
+    let base2 = format!("http://127.0.0.1:{}", addr2.port());
+    let hc2 = reqwest::Client::new();
+
+    let legacy_pf: Value = hc2
+        .get(format!("{base2}/v1/playlists/legacy1/play-from"))
+        .bearer_auth(reopened.key())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        legacy_pf["items"][0]["uri"], raw_old,
+        "legacy item never rewritten: {legacy_pf}"
+    );
+    assert_eq!(
+        legacy_pf["items"][0]["plays_from"]["service"], "tidal",
+        "legacy item still plays: {legacy_pf}"
+    );
+
+    // Un-bookmarking the legacy raw URL deletes the legacy key (not ONLY the promoted one).
+    let del_resp = hc2
+        .delete(format!("{base2}/v1/favourites"))
+        .bearer_auth(reopened.key())
+        .query(&[("uri", raw_old)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), 200);
+    let favs_after: Value = hc2
+        .get(format!("{base2}/v1/favourites"))
+        .bearer_auth(reopened.key())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let uris_after: Vec<&str> = favs_after["uris"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        !uris_after.contains(&raw_old),
+        "legacy raw bookmark deleted: {uris_after:?}"
+    );
+    assert!(
+        uris_after.contains(&expected_rec2.as_str()),
+        "promoted bookmark kept separately: {uris_after:?}"
+    );
+
+    // 4. Verify ISRC stays saved alongside MBID in isrc-cache.json!
+    reopened.close();
+    let cache_json: Value =
+        serde_json::from_slice(&std::fs::read(dir_path.join("isrc-cache.json")).unwrap()).unwrap();
+    let mbid_isrcs = cache_json["mbid_isrcs"][REC_1]
+        .as_array()
+        .expect("ISRC saved next to MBID");
+    assert!(
+        mbid_isrcs.iter().any(|v| v == ISRC_SHARED),
+        "ISRC must stay persisted next to MBID: {cache_json}"
+    );
 }

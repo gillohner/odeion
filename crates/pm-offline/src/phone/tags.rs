@@ -136,9 +136,17 @@ pub(crate) async fn list(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery>)
 
 /// `PUT /v1/tags { uri?, track_id?, label }`.
 pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -> Response {
-    let url = match data::item_url(&p, body.uri.as_deref(), body.track_id) {
+    let raw_url = match data::item_url(&p, body.uri.as_deref(), body.track_id) {
         Ok(u) => u,
         Err(e) => return source_err(e),
+    };
+    let url = if body.track_id.is_none()
+        && pm_pubky::schemas::post_uri(&raw_url).is_none()
+        && data::own_post_id(&p, &raw_url).is_none()
+    {
+        super::song_ids::resolve_save_target(&p, &raw_url).await.url
+    } else {
+        raw_url
     };
     if let Some(post_id) = data::own_post_id(&p, &url) {
         let l = match data::load(&p) {
@@ -495,10 +503,28 @@ pub(crate) async fn bulk(State(p): State<Arc<Phone>>, Json(body): Json<BulkTag>)
             Err(_) => skipped_no_identity += 1,
         }
     }
-    for raw in body.uris {
-        if let Ok(u) = data::item_url(&p, Some(&raw), None) {
-            urls.push(u);
-        }
+    let raw_urls: Vec<String> = body
+        .uris
+        .iter()
+        .filter_map(|raw| data::item_url(&p, Some(raw), None).ok())
+        .collect();
+    if !raw_urls.is_empty() {
+        use futures_util::StreamExt;
+        let resolved: Vec<String> = futures_util::stream::iter(raw_urls)
+            .map(|u| {
+                let p = p.clone();
+                async move {
+                    if pm_pubky::schemas::post_uri(&u).is_some() {
+                        u
+                    } else {
+                        super::song_ids::resolve_save_target(&p, &u).await.url
+                    }
+                }
+            })
+            .buffered(6)
+            .collect()
+            .await;
+        urls.extend(resolved);
     }
     let mut tagged = 0usize;
     let mut already = 0usize;

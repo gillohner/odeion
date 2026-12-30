@@ -953,6 +953,7 @@ pub(crate) async fn describe(
     let mut jamendo_jobs = Vec::new();
     let mut audius_jobs = Vec::new();
     let mut archive_jobs = Vec::new();
+    let mut mb_isrc_jobs: Vec<(usize, String, String)> = Vec::new();
 
     for (idx, (u, key)) in uris.iter().zip(&keys).enumerate() {
         if u.is_empty() {
@@ -961,6 +962,25 @@ pub(crate) async fn describe(
         }
         if let Some(s) = local_songs.get(key) {
             out[idx] = Some(local_song_item(&p, u, key, s));
+            continue;
+        }
+        if key.starts_with("https://musicbrainz.org/recording/")
+            || key.starts_with("https://musicbrainz.org/isrc/")
+        {
+            if !req.cached_only {
+                mb_isrc_jobs.push((idx, u.clone(), key.clone()));
+            } else {
+                let mut item = base_item(u, active);
+                item.kind = "track".into();
+                if let Some(entry) = p.isrc_cache.entry(key) {
+                    item.title = entry.meta.title;
+                    item.artist = entry.meta.artist;
+                    item.album = entry.meta.album;
+                    item.album_id = entry.meta.album_id;
+                    item.image = entry.meta.image;
+                }
+                out[idx] = Some(item);
+            }
             continue;
         }
         if let Some(c) = p.names.get(key) {
@@ -1059,10 +1079,74 @@ pub(crate) async fn describe(
         p.names.put_many(combined_cache).await;
     }
 
+    if !mb_isrc_jobs.is_empty() {
+        use futures_util::StreamExt;
+        let stored = super::visible_play_order(&p, super::stored_play_order(p.store.as_ref()));
+        let results: Vec<(usize, DiscoverItem)> = futures_util::stream::iter(mb_isrc_jobs)
+            .map(|(idx, u, key)| {
+                let p_ref = p.clone();
+                let stored_ref = stored.clone();
+                async move {
+                    let item = describe_mb_or_isrc(&p_ref, &u, &key, &stored_ref, active).await;
+                    (idx, item)
+                }
+            })
+            .buffer_unordered(CONCURRENCY)
+            .collect()
+            .await;
+        for (idx, item) in results {
+            out[idx] = Some(item);
+        }
+    }
+
     let items = out
         .into_iter()
         .enumerate()
         .map(|(i, it)| it.unwrap_or_else(|| base_item(&uris[i], active)))
         .collect();
     Json(items)
+}
+
+async fn describe_mb_or_isrc(
+    p: &Arc<Phone>,
+    uri: &str,
+    key: &str,
+    stored: &[String],
+    active: ActiveSources,
+) -> DiscoverItem {
+    let Some(resolved) =
+        super::song_ids::resolve_global_song_sources(p, key, stored, &active, false, Duration::from_secs(3))
+            .await
+    else {
+        return base_item(uri, active);
+    };
+    let win = resolved.winner().cloned();
+    let plays_from = win.as_ref().map(|w| PlaysFrom {
+        service: w.service.clone(),
+        kind: "track".into(),
+        id: w
+            .stream_uri
+            .clone()
+            .unwrap_or_else(|| w.url.clone().unwrap_or_default()),
+        label: w.label.clone(),
+        url: w.url.clone(),
+        mode: w.mode.clone(),
+    });
+    let reason = resolved.unavailable_reason(&active);
+    DiscoverItem {
+        uri: uri.to_string(),
+        title: resolved.meta.title,
+        artist: resolved.meta.artist,
+        album: resolved.meta.album,
+        album_id: resolved.meta.album_id,
+        image: resolved.meta.image,
+        kind: "track".into(),
+        site: site_of(key).or_else(|| site_of(uri)),
+        playable: win.as_ref().and_then(|w| w.stream_uri.clone()),
+        page: Some(key.to_string()),
+        plays_from,
+        sources: resolved.sources,
+        reason,
+        ..Default::default()
+    }
 }

@@ -1730,9 +1730,11 @@ pub(crate) async fn create(
         }
         return Ok(playlists::create(State(s), Json(body)).await?.into_response());
     };
+    // Where a song plays from (pins) is the owner's to set: explicit `body.sources` are left out,
+    // while saving a service track under its ADR 0001 address keeps its picked service pin.
+    let resolved_items = playlists::resolve_uris_for_save(&s, &body.uris, &[]).await?;
     change(&s, &key, None, |lib, _| {
-        // Where a song plays from (pins) is the owner's to set: a listener's `sources` are left out
-        let mut items = playlists::parse_uris(&body.uris)?;
+        let mut items = resolved_items.clone();
         items.extend(identified_tracks(lib, &body.track_ids)?);
         let mut p = Playlist::new(body.name, body.description, body.image, items);
         p.layout = match &body.layout {
@@ -1820,9 +1822,10 @@ pub(crate) async fn add_items(
             .await?
             .into_response());
     };
+    let resolved_items = playlists::resolve_uris_for_save(&s, &body.uris, &[]).await?;
     let dupes = std::sync::atomic::AtomicUsize::new(0);
     let edit = edited(&id, |lib, p| {
-        let mut items = playlists::parse_uris(&body.uris)?;
+        let mut items = resolved_items.clone();
         items.extend(identified_tracks(lib, &body.track_ids)?);
         if items.is_empty() {
             return Err(ApiError::bad_request("nothing to add"));

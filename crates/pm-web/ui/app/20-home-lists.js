@@ -1132,6 +1132,10 @@
       if (on) {
         const body = phoneMode() && meta && meta.title ? { ...ref, ...meta } : ref;
         const r = await api('PUT', '/favourites', body); const k = ((r && r.uri) || '').split(':')[0];
+        if (ref && ref.uri && r && r.uri && r.uri !== ref.uri) {
+          if (!state.savedCanonOf) state.savedCanonOf = new Map();
+          state.savedCanonOf.set(ref.uri, r.uri);
+        }
         if (isOffline()) note = ' (sent to your node when it is back)';
         else if (r && r.pending) note = ' (on this node until your homeserver answers)';
         else if (k === 'track') note = ' (kept on this node until you pick which song it is: ⋯ › Which song is this?…)';

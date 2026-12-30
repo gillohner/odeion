@@ -377,7 +377,19 @@ pub(crate) async fn put(
     Extension(c): Extension<Caller>,
     Json(r): Json<TagRef>,
 ) -> Result<Response, ApiError> {
+    let mut r = r;
     let label = r.label.clone().unwrap_or_default();
+    if r.track_id.is_none() && r.album_id.is_none() && r.artist_id.is_none() {
+        if let Some(u) = r
+            .uri
+            .as_deref()
+            .filter(|u| !u.trim().is_empty())
+            .map(str::to_string)
+        {
+            let res = crate::song_identity::resolve_save_target(&s, &u).await;
+            r.uri = Some(res.url);
+        }
+    }
     if let Some(key) = listener(&c) {
         let url = {
             let lib = s.library.lock().expect("library poisoned");
@@ -722,9 +734,14 @@ pub(crate) async fn batch_apply(
 
     let mut normalized = Vec::with_capacity(pairs.len());
     for pair in pairs {
-        let (uri, track_id) = pm_pubky::ai::parse_synthetic_track_uri(pair.uri.as_deref(), pair.track_id);
+        let (mut uri, track_id) = pm_pubky::ai::parse_synthetic_track_uri(pair.uri.as_deref(), pair.track_id);
         if uri.is_none() && track_id.is_none() {
             return Err(ApiError::bad_request("each pair needs uri or track_id"));
+        }
+        if track_id.is_none() {
+            if let Some(u) = uri.as_deref() {
+                uri = Some(crate::song_identity::resolve_save_target(s, u).await.url);
+            }
         }
         let label = normal_label(&pair.label)?;
         normalized.push((uri, track_id, label));

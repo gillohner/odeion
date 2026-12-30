@@ -763,6 +763,11 @@ pub(crate) async fn item(
     if let Some(page) = own_page(&p, &kind, &id) {
         return Json(attach_suggested(&p, page, &kind)).into_response();
     }
+    if kind == "song" && (id.starts_with("mb-") || id.starts_with("isrc-")) {
+        if let Some(page) = global_song_page(&p, &id).await {
+            return Json(attach_suggested(&p, page, &kind)).into_response();
+        }
+    }
     let Some((svc, skind, sid)) = service_item_for_phone(&p, &kind, &id) else {
         return err(
             StatusCode::NOT_FOUND,
@@ -935,6 +940,111 @@ fn own_page(p: &Phone, kind: &str, id: &str) -> Option<Value> {
         "also_on": [],
         "open_on": [],
         "about": [],
+        "section": "home",
+        "suggested_tags": [],
+    }))
+}
+
+async fn global_song_page(p: &Arc<Phone>, id: &str) -> Option<Value> {
+    let url = url_of_page("song", id)?;
+    let active = p.active_sources();
+    let stored = super::visible_play_order(p, super::stored_play_order(p.store.as_ref()));
+    let resolved = super::song_ids::resolve_global_song_sources(
+        p,
+        &url,
+        &stored,
+        &active,
+        true,
+        std::time::Duration::from_secs(3),
+    )
+    .await?;
+
+    let win = resolved.winner().cloned();
+    let also_on: Vec<Value> = resolved
+        .sources
+        .iter()
+        .map(|s| {
+            json!({
+                "source": s.service,
+                "id": s.stream_uri,
+                "label": s.label,
+                "url": s.url,
+                "album": s.album,
+                "album_id": s.album_id,
+                "image": s.image,
+                "duration_ms": s.duration_ms,
+                "available": s.available,
+            })
+        })
+        .collect();
+    let open_on: Vec<Value> = resolved
+        .sources
+        .iter()
+        .filter_map(|s| {
+            let u = s.url.as_ref()?;
+            Some(json!({
+                "source": s.service,
+                "id": s.stream_uri,
+                "label": s.label,
+                "url": u,
+            }))
+        })
+        .collect();
+
+    let title = resolved
+        .meta
+        .title
+        .clone()
+        .unwrap_or_else(|| resolved.isrcs.first().cloned().unwrap_or_else(|| id.to_string()));
+    let plays_from = win.as_ref().map(|w| {
+        json!({
+            "service": w.service,
+            "id": w.stream_uri,
+            "label": w.label,
+            "url": w.url,
+            "mode": w.mode,
+        })
+    });
+    let songs: Vec<Value> = if let Some(w) = &win {
+        vec![json!({
+            "no": 1,
+            "title": w.title.clone().unwrap_or_else(|| title.clone()),
+            "artist": w.artist.clone().or_else(|| resolved.meta.artist.clone()),
+            "duration_ms": w.duration_ms.or(resolved.meta.duration_ms),
+            "uri": w.stream_uri.clone().or_else(|| w.url.clone()),
+            "page": url,
+            "image": w.image.clone().or_else(|| resolved.meta.image.clone()),
+            "id": id,
+            "album": w.album.clone().or_else(|| resolved.meta.album.clone()),
+            "album_id": w.album_id.clone(),
+        })]
+    } else {
+        Vec::new()
+    };
+    let unavailable = resolved.unavailable_reason(&active);
+
+    Some(json!({
+        "kind": "song",
+        "id": id,
+        "uri": url,
+        "song_uri": url,
+        "target": { "uri": url },
+        "title": title,
+        "artist": resolved.meta.artist.as_ref().map(|name| json!({ "name": name })),
+        "album": resolved.meta.album,
+        "image": resolved.meta.image,
+        "source": "All sources",
+        "source_id": "global",
+        "plays_from": plays_from,
+        "songs": songs,
+        "total_ms": resolved.meta.duration_ms.unwrap_or(0),
+        "albums": [],
+        "versions": [],
+        "also_on": also_on,
+        "open_on": open_on,
+        "link": Value::Null,
+        "about": [],
+        "unavailable": unavailable,
         "section": "home",
         "suggested_tags": [],
     }))
