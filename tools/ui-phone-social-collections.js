@@ -468,6 +468,8 @@ async function checkSharedAndItem(browser, width, zoom, label, mobile = true) {
     const whole = (k) => k.rects === 1 && !k.cut && !k.overflow && k.right <= k.heroRight + 0.5;
     const eb = await authorKey(page);
     check(whole(eb) && eb.lines <= (zoom > 1 ? 2 : 1), `${label} Shared: author key whole on ${zoom > 1 ? 'at most two lines' : 'one line'} inside the header (${JSON.stringify(eb)})`);
+    const underlined = await page.evaluate(() => getComputedStyle(document.querySelector('#shauthor > span')).textDecorationLine.includes('underline'));
+    check(underlined, `${label} Shared: author link (#shauthor > span) is underlined at rest`);
     await page.screenshot({ path: path.join(SHOTS, `shared-${label}.png`) });
     if (width <= 360) {
       const longKey = await authorKey(page, 'unshortenedkeyexample12345678901234567890');
@@ -533,6 +535,7 @@ async function checkSharedAndItem(browser, width, zoom, label, mobile = true) {
     await checkSharedAndItem(browser, 320, 1, '320-z100', true);
     await checkSharedAndItem(browser, 360, 2, '360-z200', true);
     await checkSharedAndItem(browser, 412, 1, '412-z100', true);
+    await checkSharedAndItem(browser, 768, 1, '768-tablet', false);
     await checkSharedAndItem(browser, 1280, 1, '1280-desktop', false);
   } finally { await browser.close(); }
   console.log(`\n${passed} ok, ${failed} failed`);

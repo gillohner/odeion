@@ -117,6 +117,27 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       check(!state.errors.length, `${w}: no page errors with four tags${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
       await context.close();
     }
+    // ---- empty-after-cleanTag route (/tag/%23): nothing is asked, shows Tags + No tag chosen + Open Your tags ----
+    {
+      const { page, context, state, asked } = await open(browser, w, '/tag/%23', () => ({ body: { items: [], tags: [] } }));
+      await sleep(300);
+      const r = await read(page);
+      const title = await page.title();
+      const emptyBtn = await page.locator('#tagbody .empty > .btn').textContent().catch(() => null);
+      check(asked.length === 0 && r.head === 'Tags' && title === 'Tags · Odeion' && /No tag chosen/.test(r.body) && emptyBtn === 'Open Your tags', `${w}: /tag/%23 asks nothing and shows Tags + No tag chosen (${asked.length} asked, head=${JSON.stringify(r.head)}, title=${JSON.stringify(title)}, btn=${JSON.stringify(emptyBtn)})`);
+      check(fits(r), `${w}: /tag/%23 fits on screen (${r.wide})`);
+      await page.screenshot({ path: path.join(SHOTS, `tag-empty-${w}.png`) });
+      if (emptyBtn) {
+        await page.click('#tagbody .empty > .btn');
+        const wentTags = await until(page, () => location.pathname === '/tags', null, 4000);
+        const backText = wentTags ? (await page.locator('[data-back]').first().textContent().catch(() => '')).trim() : '';
+        check(!!wentTags && backText === 'Tags', `${w}: Open Your tags navigates to /tags with back label "Tags" (${JSON.stringify(backText)})`);
+      } else {
+        check(false, `${w}: Open Your tags button missing`);
+      }
+      check(!state.errors.length, `${w}: /tag/%23 no page errors`);
+      await context.close();
+    }
     // ---- a label written twice counts once ----
     {
       const { page, context, asked } = await open(browser, w, '/tag/music,music,live,track', (l) => ({ body: { items: [item('On ' + l.join(' and '))], tags: [] } }));
