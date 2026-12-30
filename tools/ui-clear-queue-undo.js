@@ -82,6 +82,7 @@ async function setupZone(browser, width, opts = {}) {
   const stateRef = {
     offline: false,
     dropDeleteAnswer: false,
+    failQueueGetOnce: false,
     dropUndoAnswer: false,
     undo429Left: 0,
     retryAfterSec: null,
@@ -133,6 +134,10 @@ async function setupZone(browser, width, opts = {}) {
     }
     if (pathname === '/v1/zones/z1/queue' && m === 'GET') {
       if (stateRef.deletes === 0) stateRef.queueGetsBeforeDelete++;
+      if (stateRef.failQueueGetOnce) {
+        stateRef.failQueueGetOnce = false;
+        return r.abort('failed');
+      }
       return r.fallback();
     }
     if (pathname === '/v1/zones/z1/queue' && m === 'DELETE') {
@@ -363,6 +368,28 @@ async function setupZone(browser, width, opts = {}) {
         await page.click('#toast .toast-act');
         await until(async () => ref.undos === 1 && (await rows(page)).length === 4, 'restored after lost DELETE answer');
         assert.deepEqual(await rows(page), ['Song 1', 'Song 2', 'Song 3', 'Song 4']);
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+
+    // 6b. Lost DELETE + failed reconciliation GET + concurrent add by another controller: Try again must NOT re-delete
+    await check('1280: Try again after lost DELETE and failed GET does not delete newer items or overwrite Undo snapshot', async () => {
+      const { page, context, state, ref } = await setupZone(browser, 1280);
+      try {
+        ref.dropDeleteAnswer = true;
+        ref.failQueueGetOnce = true;
+        await page.click('#qclear');
+        const et = await until(async () => { const x = await toastInfo(page); return x.shown && x.role === 'alert' && x.btn === 'Try again' ? x : false; }, 'lost DELETE + failed GET shows Try again');
+        assert.match(et.words, /^Couldn’t clear the queue:/);
+        assert.equal(ref.deletes, 1, 'initial DELETE ran once');
+
+        // Another controller adds Song 5 to the zone before Alice presses Try again
+        ref.setItems([{ id: 301, uri: 'track:5', track_id: 5, title: 'Song 5', artist: 'Sefa', album: 'New', duration_ms: 150000 }]);
+        await page.click('#toast .toast-act');
+        const nt = await until(async () => { const x = await toastInfo(page); return x.shown && /isn’t empty/.test(x.words) ? x : false; }, 'non-empty notice without re-delete');
+        assert.equal(nt.btn, null, 'non-empty reconciliation does not offer another retry-delete');
+        assert.equal(ref.deletes, 1, 'Try again must NOT send a second DELETE');
+        await until(async () => (await rows(page)).join(',') === 'Song 5', 'queue redraws with newly added Song 5 intact');
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });

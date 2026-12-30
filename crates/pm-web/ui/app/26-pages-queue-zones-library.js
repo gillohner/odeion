@@ -391,17 +391,24 @@
                   return;
                 }
                 if (Array.isArray(curQ) && curQ.length > 0) {
-                  await clearQueue(zid);
+                  if (state.zone === zid) {
+                    state.queue = curQ;
+                    state.queueZone = zid;
+                    state.queueError = null;
+                  }
+                  await (state.view === 'queue' && state.zone === zid ? render() : refreshQueue());
+                  renderBar();
+                  toast('The queue isn’t empty; check it before clearing again');
                   return;
                 }
               } catch (reErr) {
                 toast(`Couldn’t clear the queue: ${reErr.message}`, 'error', {
                   label: 'Try again',
-                  run: () => checkOrRetryClear(reErr),
+                  run: () => checkOrRetryClear(origErr || reErr),
                 });
                 return;
               }
-              toast(origErr.message, 'error');
+              toast((origErr && origErr.message) || 'Couldn’t clear the queue', 'error');
             };
             try {
               let clearedCount = null;
@@ -422,19 +429,8 @@
             } catch (e) {
               const lostAnswer = offerUndo && (!e || !e.status || e.status === 0 || e.status === 408 || e.status >= 500);
               if (lostAnswer) {
-                try {
-                  const curQ = await api('GET', `/zones/${encodeURIComponent(zid)}/queue`);
-                  if (Array.isArray(curQ) && curQ.length === 0) {
-                    await showCleared(hadCount);
-                    return;
-                  }
-                } catch {
-                  toast(`Couldn’t clear the queue: ${e.message}`, 'error', {
-                    label: 'Try again',
-                    run: () => checkOrRetryClear(e),
-                  });
-                  return;
-                }
+                await checkOrRetryClear(e);
+                return;
               }
               toast(e.message, 'error');
             }
