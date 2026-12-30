@@ -115,7 +115,7 @@ async function setupBookmarks(browser, width, opts = {}) {
     role: opts.role || 'owner',
     tracks,
     fixtures: {
-      '/me': { body: { role: opts.role || 'owner', key: opts.role === 'listener' ? 'pk_listener' : null, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] } },
+      '/me': { body: { role: opts.role || 'owner', key: opts.role === 'listener' ? 'pk_listener' : null, zones: opts.zones ?? null, can: opts.role === 'listener' ? ['artwork', 'session', 'library', 'zone_list', 'zone_use', 'own', 'own_play', 'own_sign_in_state', 'own_sign_in', 'tags', 'bookmarks', 'collections', 'listens'] : ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] } },
       '/library/albums': { body: [ALBUM] },
       '/library/albums/7': { body: { ...ALBUM, tracks, artists: fx.artists } },
       '/sources': { body: [{ id: 'soundcloud', name: 'SoundCloud', enabled: true, status: 'signed in' }] },
@@ -541,6 +541,50 @@ async function setupBookmarks(browser, width, opts = {}) {
         await until(async () => !(await page.locator('#isongs [data-tid="1"] [data-sfav]').evaluate((el) => el.classList.contains('on'))), 'heart updated to off despite 503 refresh');
         await page.click('#toast .toast-act');
         await until(async () => page.locator('#isongs [data-tid="1"] [data-sfav]').evaluate((el) => el.classList.contains('on')), 'Undo restores song 1 after failed refresh');
+        assert.deepEqual(state.errors, []);
+      } finally { await context.close(); }
+    });
+
+    await check('1280: listener on node removes bookmark on Home + Undo, never sees owner My music or closed zone', async () => {
+      const z1 = { id: 'z1', name: 'Open Room', output: 'upnp:o', transport: 'stopped', now_playing: null, queue: [], queue_index: null, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 0, volume: { percent: 40 } };
+      const z2 = { id: 'z2', name: 'Owner Study', output: 'upnp:s', transport: 'stopped', now_playing: null, queue: [], queue_index: null, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 0, volume: { percent: 40 } };
+      const { page, context, state, ref } = await setupBookmarks(browser, 1280, {
+        role: 'listener',
+        zones: ['z1'],
+        fixtures: {
+          '/me': { body: { role: 'listener', key: 'pk_listener', zones: ['z1'], can: ['artwork', 'session', 'library', 'zone_list', 'zone_use', 'own', 'own_play', 'own_sign_in_state', 'own_sign_in', 'tags', 'bookmarks', 'collections', 'listens'] } },
+          '/me/homeserver': { body: { connected: true, lost: false, older_grant: false, pending: 0, stale: false } },
+          '/me/prefs': { body: { saved_on: 'node', home_layout: { value: { order: [], hidden: [] }, applies: 'node default' }, discover_layout: { value: { order: [], hidden: [] }, applies: 'node default' }, play_order: { value: ['library'], applies: 'yours' }, quality: {}, appearance: { colour_from: { value: 'source', applies: 'node default' } } } },
+          '/me/first-steps': { body: { show: false, hidden: true, steps: [] } },
+          '/library/home': { body: { bookmarked_albums: [], favourite_albums: [], recently_added: [], recently_played: [], most_played_albums: [], most_played: [], history: [], forgotten: [track1], stats: { tracks: 3, albums: 1, artists: 2 } } },
+          '/zones': { body: [z1, z2] },
+        },
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [z1, z2] }));
+      });
+      try {
+        await fx.go(page, '/');
+        await page.waitForSelector('#h-forgotten [data-tid="1"] [data-sfav].on');
+        await page.click('#h-forgotten [data-tid="1"] [data-sfav]');
+        await until(async () => !(await page.locator('#h-forgotten [data-tid="1"] [data-sfav]').evaluate((el) => el.classList.contains('on'))), 'Home forgotten heart off');
+        await until(async () => (await toastInfo(page)).btn === 'Undo', 'Home Undo toast shown');
+        await page.click('#toast .toast-act');
+        await until(async () => page.locator('#h-forgotten [data-tid="1"] [data-sfav]').evaluate((el) => el.classList.contains('on')), 'Home forgotten heart restored by Undo');
+        assert.deepEqual(ref.puts[0], { track_id: 1 });
+
+        await page.click('#zonebtn');
+        await page.waitForSelector('#zonepop:not([hidden])');
+        const zoneNames = await page.locator('#zonepop [data-zone]').allInnerTexts();
+        assert.ok(zoneNames.some((n) => /Open Room/.test(n)), `listener sees open zone (${JSON.stringify(zoneNames)})`);
+        assert.ok(!zoneNames.some((n) => /Owner Study/.test(n)), `listener never sees owner-only zone (${JSON.stringify(zoneNames)})`);
+        await page.keyboard.press('Escape');
+
+        await fx.go(page, '/library');
+        await page.waitForSelector('#libpanel');
+        assert.equal(await page.locator('#mmlist, [data-mmore]').count(), 0, 'listener never sees owner My music actions');
+        assert.ok(!state.hits.some((h) => h.v === '/me/music'), 'listener never requests /me/music');
         assert.deepEqual(state.errors, []);
       } finally { await context.close(); }
     });

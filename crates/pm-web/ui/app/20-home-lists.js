@@ -1163,6 +1163,7 @@
   // the latest, so it can't put them back
   const clearFavourites = () => {
     const p = favLoad = Promise.resolve({ uris: [], albums: [], tracks: [], artists: [], other: [] }); p.done = true;
+    favMetaCache.clear();
     favEntryUrisCache.clear();
     state.favUris = new Set(); paintHearts();
   };
@@ -1383,13 +1384,13 @@
       } else {
         const k = favRefKey(ref); if (k) state.favUris.delete(k);
         paintHearts();
+        await loadFavourites().catch(() => {});
         const useMeta = meta || favMetaCache.get(favRefKey(ref)) || null;
         bookmarkUndoToast(
           [{ refs: [ref], meta: useMeta, name: (useMeta && useMeta.title) || '', tid: ref.track_id ?? null }],
           'Removed from Bookmarks',
           { opener, openerId: opener && opener.id ? opener.id : null, fromView: state.view },
         );
-        await loadFavourites().catch(() => {});
       }
     }
     return true;
@@ -1430,6 +1431,7 @@
         const k = favRefKey(r); if (k) state.favUris.delete(k);
       }
       paintHearts();
+      await loadFavourites().catch(() => {});
       const useMeta = meta || targets.map((r) => favMetaCache.get(favRefKey(r))).find(Boolean) || null;
       const undoItems = [{
         refs: removed,
@@ -1450,7 +1452,6 @@
           { opener, openerId: opener && opener.id ? opener.id : null, fromView: state.view },
         );
       }
-      await loadFavourites().catch(() => {});
     }
     return ok > 0;
   };
