@@ -4,6 +4,11 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-30
+
+- **On a collection’s page, *Delete collection…* is in the `⋯` menu everywhere instead of standing as a red *Delete* button beside *Play* in wide windows,** and still asks for confirmation before deleting. Tests: `tools/ui-collection-delete-and-contrast.js`, `tools/ui-tablet.js`, `tools/ui-menu-remove-last.js`, `tools/ui-danger-buttons.js`, `tools/ui-collections-main.js`, `tools/ui-playlist-held-enter.js`, `tools/ui-phase5-phone.js`, `tools/ui-sweep-followups.js`.
+- **When your system asks for higher contrast (`prefers-contrast: more`), muted text reaches at least 7:1 and borders and outlines strengthen in both the dark and light themes.** Tests: `tools/palette-contrast.js`, `tools/ui-collection-delete-and-contrast.js`.
+
 ### 2026-12-29
 
 - **On narrow or text-zoomed phones, failed-read notices and homeserver connection prompts wrap long addresses, keys, and action buttons cleanly inside the page instead of running off the side.** Long unbroken error details (such as homeserver URLs or keys) and wide notice buttons (*Connect your homeserver* on *Bookmarks* and *Your tags*) stay within the screen at 320–360 px and 200% text size. Test: `tools/ui-failed-reads.js` (and `tools/ui-phone-webview-layers.js` made deterministic on the `.view-in` transition check).

@@ -648,14 +648,10 @@ const ZONES = [{
       });
       check(visKeptOk, `${at}: Make private while the public copy is still there says so, not as an error`);
       // Delete collection returns x-public-kept: 1 -> toast without error class
-      if (!mobile) {
-        await page.locator('#pldel').click();
-        await page.locator('#pldel').click();
-      } else {
-        await page.locator('#plmore').click();
-        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Delete collection' }).click();
-        await page.locator('dialog.dialog button', { hasText: 'Delete' }).click();
-      }
+      check(!(await page.locator('#pldel').count()), `${at}: no Delete button beside Play`);
+      await page.locator('#plmore').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Delete collection' }).click();
+      await page.locator('dialog.dialog button', { hasText: 'Delete' }).click();
       await page.locator('#toast', { hasText: /Collection deleted; its public copy goes/ }).waitFor();
       const delKeptOk = await page.evaluate(() => {
         const t = document.getElementById('toast');
@@ -972,10 +968,10 @@ const ZONES = [{
       while (!staleGetHit && Date.now() < endGate) await page.waitForTimeout(20);
       check(staleGetHit, 'race setup: stale GET /playlists after New collection is in flight');
       await page.locator('#pllist .tile[data-pl="c-del"]').click();
-      await page.locator('#pldel').waitFor();
-      await page.locator('#pldel').click();
-      await page.locator('#pldel', { hasText: 'Really delete?' }).waitFor();
-      await page.locator('#pldel').click();
+      await page.locator('#plmore').waitFor();
+      await page.locator('#plmore').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Delete collection' }).click();
+      await page.locator('dialog.dialog button', { hasText: 'Delete' }).click();
       await page.waitForFunction(() => location.pathname === '/playlists');
       await page.locator('#pllist .tile[data-pl="c-keep"]').waitFor();
       await page.waitForTimeout(100);
