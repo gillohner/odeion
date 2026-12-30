@@ -591,7 +591,7 @@
     if (onBrowser(o)) {
       const items = tracks.map((t) => ({ id: t.id, uri: 'track:' + t.id, track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album ? t.album.title : '', album_id: libAlbumPage(t), duration_ms: t.duration_ms }));
       if (replace) browserLoad(items, o.shuffle);
-      else if (at === 'next') { state.browserQueue.splice(state.browserIndex + 1, 0, ...items); clearPreload(); maybePreloadNext(); }
+      else if (at === 'next') { state.browserQueue.splice(state.browserIndex + 1, 0, ...items); markBrowserQueue(); clearPreload(); maybePreloadNext(); }
       else browserAppend(items);
       if (!replace && !o.quiet) toast(items.length === 1 ? (at === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(items.length, 'songs')} added`);
       if (state.view === 'queue') render();
@@ -1124,7 +1124,9 @@
     orig.forEach((it, k) => { it.ord = k; });
     return orig;
   };
-  const browserAppend = (items) => { const top = state.browserQueue.reduce((m, it) => (typeof it.ord === 'number' ? Math.max(m, it.ord) : m), -1); items.forEach((it, k) => { it.ord = top + 1 + k; }); state.browserQueue.push(...items); if (state.browserIndex === state.browserQueue.length - items.length - 1) clearPreload(); };
+  let browserQueueMark = 0;
+  const markBrowserQueue = () => { browserQueueMark++; };
+  const browserAppend = (items) => { const top = state.browserQueue.reduce((m, it) => (typeof it.ord === 'number' ? Math.max(m, it.ord) : m), -1); items.forEach((it, k) => { it.ord = top + 1 + k; }); state.browserQueue.push(...items); markBrowserQueue(); if (state.browserIndex === state.browserQueue.length - items.length - 1) clearPreload(); };
   // A new queue here: in its order, shuffled after the first song when shuffle is on (`shuffle`, from a
   // page's Play or Shuffle, sets the mode first; Shuffle starts on a random song)
   const browserLoad = (items, shuffle, startAt) => {
@@ -1139,8 +1141,79 @@
     items.forEach((it, k) => { it.ord = k; });
     if (browserShuffle()) shuffleFrom(items, shuffle ? 0 : 1);
     state.browserQueue = items;
+    markBrowserQueue();
     const s0 = startAt !== undefined ? startAt : (items[0] && items[0].resume_ms > 5000 ? items[0].resume_ms / 1000 : 0);
     browserPlay(0, s0, true); renderModes();
+  };
+  const snapshotBrowserQueue = () => {
+    const q = state.browserQueue;
+    let idx = state.browserIndex;
+    let pos = idx >= 0 && q[idx] ? Math.max(0, browserTime() || 0) : 0;
+    if (idx < 0) {
+      const saved = savedBrowserAt();
+      if (saved) { idx = saved.index; pos = saved.pos; }
+    }
+    return {
+      queue: q.map((it) => ({ ...it })),
+      index: idx,
+      pos,
+      shuffle: browserShuffle(),
+      repeat: browserRepeat(),
+      count: q.length,
+      mark: browserQueueMark,
+    };
+  };
+  const clearBrowserQueue = () => {
+    const snap = snapshotBrowserQueue();
+    const cur = snap.index >= 0 ? state.browserQueue[snap.index] : null;
+    if (cur && cur.ep_id && podReady()) reportPodcastProgress(cur, browserTime() * 1000, true, false);
+    podSeekPending = null;
+    if (state.starting && state.starting.zone === BROWSER) startDone();
+    state.startError = null;
+    browserPause();
+    state.midRetry = null;
+    state.restoredAt = null;
+    if (state.ytOn) { yt.stop(); state.ytOn = false; ytPanel(null); }
+    useNative(false);
+    if (audioEl.getAttribute('src')) { audioEl.removeAttribute('src'); audioEl.load(); }
+    releaseActiveBlob();
+    state.browserQueue = [];
+    state.browserIndex = -1;
+    markBrowserQueue();
+    snap.mark = browserQueueMark;
+    try { localStorage.removeItem('pm.browserAt'); } catch { /* storage unavailable */ }
+    saveBrowserQueue();
+    return snap;
+  };
+  const restoreBrowserQueueSnapshot = (snap) => {
+    if (!snap) return { ok: false, reason: 'gone' };
+    if (state.browserQueue.length > 0 || browserQueueMark !== snap.mark) return { ok: false, reason: 'changed' };
+    clearPreload();
+    setBrowserShuffle(!!snap.shuffle);
+    try { localStorage.setItem('pm.repeat', snap.repeat || 'off'); } catch { /* no storage */ }
+    state.browserQueue = snap.queue.map((it) => ({ ...it }));
+    const idx = snap.index >= 0 && snap.index < state.browserQueue.length ? snap.index : -1;
+    if (idx >= 0) {
+      const it = state.browserQueue[idx];
+      state.browserIndex = idx;
+      if (isBrowser()) {
+        holdPlace(it, snap.pos);
+        if (!(!ytStreamHere() && ytOf(it.uri)) && !(ytStreamHere() && ytOf(it.uri) && !ytEnabledHere())) {
+          audio.preload = 'metadata';
+          browserSrc(it);
+        }
+        mediaSessionUpdate(it);
+      } else {
+        // Switched to a node zone before Undo: hold position for return without touching active audio/MediaSession.
+        state.restoredAt = { it, pos: snap.pos };
+      }
+    } else {
+      state.browserIndex = -1;
+    }
+    markBrowserQueue();
+    saveBrowserQueue();
+    renderModes();
+    return { ok: true, count: snap.count };
   };
   // (`ifChanged`: asked by the bar's draw, several times a second: nothing to do while both modes are
   // as they were; whoever draws mode buttons anew (Now playing, the Queue page) asks without it)
@@ -1190,6 +1263,7 @@
       const on = !browserShuffle();
       const q = state.browserQueue; const cur = q[state.browserIndex];
       if (on) { q.forEach((it, k) => { it.ord = k; }); shuffleFrom(q, state.browserIndex + 1); } else { state.browserQueue = browserOrder(); if (cur) state.browserIndex = state.browserQueue.indexOf(cur); }
+      if (q.length) markBrowserQueue();
       // (Up next in Now playing and the Queue page show the new order: their rows play by position)
       setBrowserShuffle(on); clearPreload(); maybePreloadNext(); renderModes(); if (state.view === 'queue') render(); if (!$('#nowplaying').hidden) renderNowPlaying(); return;
     }

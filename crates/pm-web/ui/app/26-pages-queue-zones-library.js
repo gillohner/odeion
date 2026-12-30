@@ -48,7 +48,7 @@
             return true;
           };
           const forDrawn = (f) => (...a) => (zoneMoved() ? undefined : f(...a));
-          main.innerHTML = pageHead('Queue', z ? z.name : (state.zonesSeen && !isBrowser() && (state.zone || state.zoneChoice.gone) ? (state.zoneChoice.gone ? 'No zone selected' : 'Zone unavailable') : ''), `<button class="btn sm" id="qask" ${aiReady() ? '' : 'hidden'}>${icon('ai')} Ask</button><button class="btn ghost sm" id="qundo" ${aiUndoAvailable(drawnZone) ? '' : 'hidden'}>Undo</button><button class="btn sm" id="qtag" ${aiReady() && q.length && canTag() ? '' : 'hidden'}>${icon('tag')} Tag these</button><button class="btn ghost sm" id="qtagundo" ${aiTagUndoAvailable() ? '' : 'hidden'}>Undo tags</button>` + (isBrowser() || !z ? '' : `<button class="btn ${z && z.radio ? 'primary' : ''}" id="qradio" title="When the queue ends, keep playing similar music from the library">${icon('radio')} Radio ${z && z.radio ? 'on' : 'off'}</button>`) + (q.length > 1 ? `<button class="btn" id="qshuffle" data-repeat aria-pressed="false">${icon('shuffle')} Shuffle</button>` : '') + (q.length && zoneList().filter((o) => o.id !== state.zone).length ? `<button class="btn" id="qtransfer" title="Move this queue, the song where it is, repeat and radio to another device">${icon('zone')} Move to…</button>` : '') + (q.length && (can('collections') || can('owner_music')) && offers('collections') ? `<button class="btn" id="qsave" title="A new private collection from this queue">${icon('playlist')} Save as collection</button>` : '') + (q.length && !isBrowser() ? `<button class="btn" id="qclear">${icon('trash')} Clear</button>` : '') + (q.length && (zoneList().some((o) => o.id !== state.zone) || ((can('collections') || can('owner_music')) && offers('collections')) || !isBrowser()) ? `<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="qmenu" title="More" aria-label="More for this queue">${icon('more')}</button>` : ''))
+          main.innerHTML = pageHead('Queue', z ? z.name : (state.zonesSeen && !isBrowser() && (state.zone || state.zoneChoice.gone) ? (state.zoneChoice.gone ? 'No zone selected' : 'Zone unavailable') : ''), `<button class="btn sm" id="qask" ${aiReady() ? '' : 'hidden'}>${icon('ai')} Ask</button><button class="btn ghost sm" id="qundo" ${aiUndoAvailable(drawnZone) ? '' : 'hidden'}>Undo</button><button class="btn sm" id="qtag" ${aiReady() && q.length && canTag() ? '' : 'hidden'}>${icon('tag')} Tag these</button><button class="btn ghost sm" id="qtagundo" ${aiTagUndoAvailable() ? '' : 'hidden'}>Undo tags</button>` + (isBrowser() || !z ? '' : `<button class="btn ${z && z.radio ? 'primary' : ''}" id="qradio" title="When the queue ends, keep playing similar music from the library">${icon('radio')} Radio ${z && z.radio ? 'on' : 'off'}</button>`) + (q.length > 1 ? `<button class="btn" id="qshuffle" data-repeat aria-pressed="false">${icon('shuffle')} Shuffle</button>` : '') + (q.length && zoneList().filter((o) => o.id !== state.zone).length ? `<button class="btn" id="qtransfer" title="Move this queue, the song where it is, repeat and radio to another device">${icon('zone')} Move to…</button>` : '') + (q.length && (can('collections') || can('owner_music')) && offers('collections') ? `<button class="btn" id="qsave" title="A new private collection from this queue">${icon('playlist')} Save as collection</button>` : '') + (q.length ? `<button class="btn" id="qclear">${icon('trash')} Clear</button>` : '') + (q.length ? `<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="qmenu" title="More" aria-label="More for this queue">${icon('more')}</button>` : ''))
             + (q.length ? `<div class="list queue">${q.map((it, i) => { const alb = !it.reason && it.album ? albumPageIdOf(it) : null; const sub = [it.artist ? esc(it.artist) : '', it.reason ? esc(it.reason) : (it.album ? (alb ? `<a class="lnk" data-qalbum="${i}"${hrefAttr(pathFor('item', { kind: 'album', id: alb }))}${rowLinkTab()}>${esc(it.album)}</a>` : esc(it.album)) : '')].filter(Boolean).join(' · '); return `<div class="list-row ${z && z.queue_index === i ? 'cur' : ''}" data-qrow="${i}"${z && z.queue_index === i ? ' aria-current="true"' : ''}><span class="qgrip" data-qgrip="${i}" role="button" tabindex="0" aria-label="${esc(rowWords.drag(itemName(it)))}" title="Drag to reorder">⋮⋮</span><button class="icon-btn" data-qi="${i}" ${it.id != null ? `data-qid="${esc(it.id)}" ` : ''}title="Play from here" aria-label="${esc(rowWords.play(itemName(it)))}">${z && z.queue_index === i ? icon('play') : `<span class="num">${i + 1}</span>`}</button><div class="grow"><div class="name">${esc(itemName(it))}</div><div class="sub">${sub}</div></div><span class="muted small">${it.duration_ms ? fmt(it.duration_ms) : ''}</span><span class="row-actions q-actions"><button class="icon-btn" data-qup="${i}" title="Move up" aria-label="${esc(rowWords.up(itemName(it)))}" ${i === 0 ? 'disabled' : ''}>${icon('chevron', 'ic up')}</button><button class="icon-btn" data-qdown="${i}" title="Move down" aria-label="${esc(rowWords.down(itemName(it)))}" ${i === q.length - 1 ? 'disabled' : ''}>${icon('chevron')}</button><button class="icon-btn" data-qrm="${i}" title="Remove" aria-label="${esc(rowWords.unqueue(itemName(it)))}">${icon('close')}</button></span><button aria-haspopup="menu" aria-expanded="false" class="icon-btn qmore" data-qmore="${i}" title="More" aria-label="More for ${esc(itemName(it))}">${icon('more')}</button></div>`; }).join('')}</div>` : !isBrowser() && state.zonesSeen && !z && (state.zone || state.zoneChoice.gone) ? failedHtml({ message: state.zoneChoice.gone && !state.zone ? `${state.zoneChoice.gone} ended. Pick a zone to see its queue.` : `${state.zoneChoice.name || 'That zone'} isn’t available right now.` }) : !isBrowser() && state.queueError && state.queueZone !== state.zone ? failedHtml({ message: `Couldn’t read the queue: ${state.queueError.message}` }) /* (not known to be empty) */ : emptyState('queue', 'The queue is empty', 'Play an album, or add a song from its ⋯\u00a0menu.', canShuffleMine() && queueEmpty(state.zone) ? { id: 'qmine', label: 'Shuffle my music' } : null, true));
           $$('[data-qalbum]', main).forEach((a) => a.onclick = (e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); const it = q[Number(a.dataset.qalbum)]; const alb = it && albumPageIdOf(it); if (alb) setView('item', { kind: 'album', id: alb }); });
           $$('[data-qi]', main).forEach((b) => b.onclick = forDrawn(() => {
@@ -95,6 +95,7 @@
                 if (c === i) state.browserIndex = j; else if (i < c && c <= j) state.browserIndex = c - 1; else if (j <= c && c < i) state.browserIndex = c + 1;
               }
               state.qOptimistic = true;
+              markBrowserQueue();
               clearPreload(); maybePreloadNext();
               render(); return;
             }
@@ -314,6 +315,40 @@
           // first, as from Collections; the page stays, and the message opens the new collection.)
           const saveQueue = (zid) => saveQueueNamed(zid, { open: true });
           const canUndoClear = () => !!(state.info && (state.info.queue_undo || (Array.isArray(state.info.capabilities) && state.info.capabilities.includes('queue-undo'))));
+          const focusAfterQueueRestore = (hadToastFocus, zid) => {
+            if (!hadToastFocus || !focusLeft() || state.view !== 'queue' || state.zone !== zid) return;
+            const vis = (el) => el && el.getClientRects().length > 0;
+            const qcNow = $('#qclear', main); const qmNow = $('#qmenu', main); const h2Now = $('.page-head h2', main);
+            const to = vis(qcNow) ? qcNow : vis(qmNow) ? qmNow : h2Now;
+            if (to) { if (to === h2Now) to.tabIndex = -1; to.focus(); }
+          };
+          const restoreBrowserClearedQueue = async (snap) => {
+            const hadToastFocus = focusLeft();
+            const res = restoreBrowserQueueSnapshot(snap);
+            if (!res.ok) {
+              if (state.view === 'queue' && isBrowser()) {
+                state.qOptimistic = true;
+                await render();
+              }
+              renderBar();
+              if (hadToastFocus && focusLeft() && state.view === 'queue' && isBrowser()) {
+                const fall = $('#qmine', main) || $('.page-head h2', main);
+                if (fall) { if (fall.matches('h2')) fall.tabIndex = -1; fall.focus(); }
+              }
+              toast(`Couldn’t put ${snap.count ? countOf(snap.count, 'songs') : 'the cleared songs'} back: the queue changed meanwhile`, 'error');
+              return;
+            }
+            if (state.view === 'queue' && isBrowser()) {
+              state.qOptimistic = true;
+              await render();
+            } else {
+              refreshQueue();
+            }
+            renderBar();
+            if (!$('#nowplaying').hidden) renderNowPlaying();
+            focusAfterQueueRestore(hadToastFocus, BROWSER);
+            toast(snap.count ? `Restored ${countOf(snap.count, 'songs')} to queue` : 'Restored queue');
+          };
           const restoreClearedQueue = async (zid, expectedCount = 0, retryAt = 0) => {
             const hadToastFocus = focusLeft();
             if (!needZone(zid)) return;
@@ -322,26 +357,23 @@
             try {
               const waitMs = retryAt > Date.now() ? Math.min(60000, retryAt - Date.now()) : 0;
               if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+              let ev0 = 0;
               const st = await zoneOp(zid, async (t) => {
-                const ev0 = evOf(zid);
+                ev0 = evOf(zid);
                 const res = await api('POST', `/zones/${encodeURIComponent(zid)}/queue/undo`, undefined, { signal: t.signal });
                 applyAnswer(res, ev0);
                 return res;
               });
               if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; } else toastDone(waitMsg);
-              if (st && Array.isArray(st.queue) && state.zone === zid) {
+              if (st && Array.isArray(st.queue) && state.zone === zid && evOf(zid) === ev0) {
                 state.queue = st.queue;
                 state.queueZone = zid;
                 state.queueError = null;
+                if (state.view === 'queue') state.qOptimistic = true;
               }
               await (state.view === 'queue' && state.zone === zid ? render() : refreshQueue());
               renderBar();
-              if (hadToastFocus && focusLeft() && state.view === 'queue' && state.zone === zid) {
-                const vis = (el) => el && el.getClientRects().length > 0;
-                const qcNow = $('#qclear', main); const qmNow = $('#qmenu', main); const h2Now = $('.page-head h2', main);
-                const to = vis(qcNow) ? qcNow : vis(qmNow) ? qmNow : h2Now;
-                if (to) { if (to === h2Now) to.tabIndex = -1; to.focus(); }
-              }
+              focusAfterQueueRestore(hadToastFocus, zid);
               const n = (st && Array.isArray(st.queue) && st.queue.length) || expectedCount;
               toast(n ? `Restored ${countOf(n, 'songs')} to queue` : 'Restored queue');
             } catch (e) {
@@ -369,6 +401,23 @@
             }
           };
           const clearQueue = async (zid) => {
+            if (zid === BROWSER) {
+              const snap = clearBrowserQueue();
+              if (state.view === 'queue' && state.zone === BROWSER) {
+                state.qOptimistic = true;
+                await render();
+              } else {
+                refreshQueue();
+              }
+              renderBar();
+              if (!$('#nowplaying').hidden) renderNowPlaying();
+              const ub = toast(snap.count > 0 ? `Cleared ${countOf(snap.count, 'songs')} from queue` : 'Cleared queue', '', {
+                label: 'Undo',
+                run: () => restoreBrowserClearedQueue(snap),
+              });
+              focusUndo(ub);
+              return;
+            }
             const zNow = state.zones[zid];
             const hadCount = (state.queueZone === zid && state.queue.length) || (zNow && Array.isArray(zNow.queue) && zNow.queue.length) || 0;
             const offerUndo = canUndoClear();

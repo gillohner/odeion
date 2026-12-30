@@ -125,7 +125,7 @@ const toastButton = (page) => page.evaluate(() => { const b = document.querySele
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });
-    await check('360: this browser\'s queue: Shuffle and ⋯ (Save as collection, Move to)', async () => {
+    await check('360: this browser\'s queue: Shuffle and ⋯ (Save as collection, Clear queue, Move to)', async () => {
       const { page, context, state } = await zoneQueue(browser, 360, { browser: true });
       try {
         const h = await head(page);
@@ -133,8 +133,7 @@ const toastButton = (page) => page.evaluate(() => { const b = document.querySele
         await page.click('#qmenu');
         await until(async () => (await menu(page)).includes('Save as collection'), `the ⋯ menu opens (${await menu(page)})`);
         const m = await menu(page);
-        assert.ok(!m.includes('Clear queue'), `no Clear in this browser (${m})`);
-        assert.match(m, /^# Queue \| Save as collection \| # Move to \| .*Kitchen/, 'the ⋯ menu');
+        assert.match(m, /^# Queue \| Save as collection \| Clear queue \| # Move to \| .*Kitchen/, 'the ⋯ menu');
         await page.screenshot({ path: path.join(shots, 'after-queue-browser-menu-360.png') });
         await page.locator('[data-mi]', { hasText: 'Save as collection' }).click();
         await createIn(page, 'Queue · this browser');
@@ -175,23 +174,23 @@ const toastButton = (page) => page.evaluate(() => { const b = document.querySele
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });
-    await check('360: a listener on this browser\'s queue: ⋯ has Save as collection and Move to', async () => {
+    await check('360: a listener on this browser\'s queue: ⋯ has Save as collection, Clear queue and Move to', async () => {
       const { page, context, state } = await zoneQueue(browser, 360, { browser: true, role: 'listener' });
       try {
         assert.equal((await head(page)).ids, 'qshuffle,qmenu', 'visible head buttons');
         await page.click('#qmenu');
         await until(async () => (await menu(page)).includes('Save as collection'), `the ⋯ menu opens (${await menu(page)})`);
-        assert.match(await menu(page), /^# Queue \| Save as collection \| # Move to \| .*Kitchen/, 'the ⋯ menu');
+        assert.match(await menu(page), /^# Queue \| Save as collection \| Clear queue \| # Move to \| .*Kitchen/, 'the ⋯ menu');
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });
-    await check('360: without collections capability on this browser\'s queue: ⋯ is Move to only, with no empty Queue heading', async () => {
+    await check('360: without collections capability on this browser\'s queue: ⋯ has Clear queue and Move to', async () => {
       const { page, context, state } = await zoneQueue(browser, 360, { browser: true, role: 'listener', fixtures: { '/me': { body: { role: 'listener', key: null, zones: null, can: ['artwork', 'session', 'library', 'zone_list', 'zone_use'] } } } });
       try {
         assert.equal((await head(page)).ids, 'qshuffle,qmenu', 'visible head buttons');
         await page.click('#qmenu');
         await until(async () => (await menu(page)).includes('Kitchen'), `the ⋯ menu opens (${await menu(page)})`);
-        assert.match(await menu(page), /^# Move to \| [^#]*Kitchen[^#]*$/, 'the ⋯ menu');
+        assert.match(await menu(page), /^# Queue \| Clear queue \| # Move to \| [^#]*Kitchen[^#]*$/, 'the ⋯ menu');
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
     });

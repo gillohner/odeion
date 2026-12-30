@@ -1050,8 +1050,8 @@
     if (onBrowser(o)) {
       const bitems = qitems.map((q, k) => ({ id: Date.now() + k, uri: q.uri, track_id: q.track_id ?? trackIdOf(q), artists: q.artists, page: q.page || null, ep_id: q.ep_id || null, resume_ms: q.resume_ms || 0, stream: streamUrlFor(q.uri) || q.uri, title: q.title, artist: q.artist, album: q.album, album_id: q.album_id || null, duration_ms: q.duration_ms, image: q.image || null }));
       const start0 = bitems[0] && bitems[0].resume_ms > 5000 ? bitems[0].resume_ms / 1000 : 0;
-      if (at === 'now' && state.browserQueue.length) { state.browserQueue.splice(state.browserIndex + 1, 0, ...bitems); browserPlay(state.browserIndex + 1, start0, true); return true; }
-      if (replace || at === 'now') browserLoad(bitems, o.shuffle); else if (at === 'next') { state.browserQueue.splice(state.browserIndex + 1, 0, ...bitems); if (typeof clearPreload === 'function') clearPreload(); } else browserAppend(bitems);
+      if (at === 'now' && state.browserQueue.length) { state.browserQueue.splice(state.browserIndex + 1, 0, ...bitems); if (typeof markBrowserQueue === 'function') markBrowserQueue(); browserPlay(state.browserIndex + 1, start0, true); return true; }
+      if (replace || at === 'now') browserLoad(bitems, o.shuffle); else if (at === 'next') { state.browserQueue.splice(state.browserIndex + 1, 0, ...bitems); if (typeof markBrowserQueue === 'function') markBrowserQueue(); if (typeof clearPreload === 'function') clearPreload(); } else browserAppend(bitems);
       // (as on a zone and for library songs: one song played next says so; one played now says nothing, it plays)
       if (!replace && at !== 'now' && !o.quiet) toast(bitems.length === 1 ? (at === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(bitems.length, 'songs')} added`);
       return true;
