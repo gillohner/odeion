@@ -808,10 +808,10 @@
         .find(Boolean);
       if (to) { to.focus({ preventScroll: true }); return; }
       const h = $('.section-head h3', live);
-      if (can(h)) { h.tabIndex = -1; h.focus({ preventScroll: true }); return; }
+      if (can(h)) { focusPage(h); return; }
     }
     const ph = pageHeading();
-    if (can(ph)) { ph.tabIndex = -1; ph.focus({ preventScroll: true }); }
+    if (can(ph)) focusPage(ph);
   };
   const endSelect = (keepBusy = false, restore = false) => {
     if (!keepBusy) { selBusy.clear(); selSession += 1; }
