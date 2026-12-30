@@ -2841,7 +2841,6 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             }
         }
         let id = super::song_ids::SongIdentity {
-            recording: c.recording.clone(),
             uris,
             ..Default::default()
         };
