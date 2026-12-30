@@ -179,7 +179,13 @@ fn client(p: &Phone) -> Option<PinakesClient> {
         .map(|d| d.pinakes().clone())
         .or_else(|| super::suggested::pinakes_client_for_base(&base))
 }
-type Kept = Mutex<HashMap<String, (Instant, Value)>>;
+#[derive(Default)]
+struct KeptCache {
+    gen_no: u64,
+    entries: HashMap<String, (Instant, Value)>,
+}
+
+type Kept = Mutex<KeptCache>;
 
 fn kept() -> &'static Kept {
     static K: OnceLock<Kept> = OnceLock::new();
@@ -187,7 +193,25 @@ fn kept() -> &'static Kept {
 }
 
 pub(crate) fn clear_cache() {
-    kept().lock().expect("home kept").clear();
+    let mut cache = kept().lock().expect("home kept");
+    cache.gen_no = cache.gen_no.wrapping_add(1);
+    cache.entries.clear();
+}
+
+fn cache_get(key: &str) -> (u64, Option<Value>) {
+    let cache = kept().lock().expect("home kept");
+    let hit = cache
+        .entries
+        .get(key)
+        .and_then(|(at, v)| (at.elapsed() < TTL).then(|| v.clone()));
+    (cache.gen_no, hit)
+}
+
+fn cache_put_if_gen(key: String, gen_no: u64, value: Value) {
+    let mut cache = kept().lock().expect("home kept");
+    if cache.gen_no == gen_no {
+        cache.entries.insert(key, (Instant::now(), value));
+    }
 }
 
 /// The link of a card, of the card's own kind (an album card never plays one song), on a service
@@ -1768,10 +1792,9 @@ pub(crate) async fn section(
             order.join(","),
             me.as_deref().unwrap_or("")
         );
-        if let Some((at, v)) = kept().lock().expect("home kept").get(&key) {
-            if at.elapsed() < TTL {
-                return Json(v.clone()).into_response();
-            }
+        let (cache_gen, cached) = cache_get(&key);
+        if let Some(v) = cached {
+            return Json(v).into_response();
         }
         let local_res = data::load(&p);
         let local_failed = local_res.is_err();
@@ -1874,10 +1897,7 @@ pub(crate) async fn section(
             v["partial"] = json!(true);
         }
         if !identity_pending && !v["partial"].as_bool().unwrap_or(false) {
-            kept()
-                .lock()
-                .expect("home kept")
-                .insert(key, (Instant::now(), v.clone()));
+            cache_put_if_gen(key, cache_gen, v.clone());
         }
         return Json(v).into_response();
     }
@@ -1902,12 +1922,9 @@ pub(crate) async fn section(
         order.join(","),
         me.as_deref().unwrap_or("")
     );
-    if cache_ok {
-        if let Some((at, v)) = kept().lock().expect("home kept").get(&key) {
-            if at.elapsed() < TTL {
-                return Json(v.clone()).into_response();
-            }
-        }
+    let (cache_gen, cached) = if cache_ok { cache_get(&key) } else { (0, None) };
+    if let Some(v) = cached {
+        return Json(v).into_response();
     }
     let pinakes = client(&p);
     if name == "new-collections" {
@@ -1952,10 +1969,7 @@ pub(crate) async fn section(
             v["partial"] = json!(true);
         }
         if cache_ok && !incomplete {
-            kept()
-                .lock()
-                .expect("home kept")
-                .insert(key, (Instant::now(), v.clone()));
+            cache_put_if_gen(key, cache_gen, v.clone());
         }
         return Json(v).into_response();
     }
@@ -2010,11 +2024,8 @@ pub(crate) async fn section(
                 "note": "Subscribe to podcasts in Search or Settings › Music services to see new episodes here."
             }),
         };
-        if v["items"].as_array().is_some_and(|a| !a.is_empty()) {
-            kept()
-                .lock()
-                .expect("home kept")
-                .insert(key, (Instant::now(), v.clone()));
+        if cache_ok && v["items"].as_array().is_some_and(|a| !a.is_empty()) {
+            cache_put_if_gen(key, cache_gen, v.clone());
         }
         return Json(v).into_response();
     }
@@ -2174,10 +2185,7 @@ pub(crate) async fn section(
         Err(e) => return Json(json!({"section": name, "items": [], "error": e.to_string()})).into_response(),
     };
     if cache_ok {
-        kept()
-            .lock()
-            .expect("home kept")
-            .insert(key, (Instant::now(), v.clone()));
+        cache_put_if_gen(key, cache_gen, v.clone());
     }
     Json(v).into_response()
 }
@@ -3594,6 +3602,225 @@ mod tests {
                 assert!(
                     v["partial"].is_null(),
                     "Bob's unfollowed collection must not trigger spurious partial: {v}"
+                );
+            })
+            .await;
+
+        srv_task.abort();
+        p.close();
+    }
+
+    #[tokio::test]
+    async fn inflight_tag_read_never_repopulates_cache_after_invalidation() {
+        use axum::{
+            routing::{get, post},
+            Json, Router,
+        };
+        use tokio::sync::Notify;
+
+        let search_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hold_first = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let entered_first = Arc::new(Notify::new());
+        let release_first = Arc::new(Notify::new());
+
+        let search_calls_c = search_calls.clone();
+        let hold_first_c = hold_first.clone();
+        let entered_first_c = entered_first.clone();
+        let release_first_c = release_first.clone();
+
+        let srv = Router::new()
+            .route(
+                "/v1/search",
+                get(move || {
+                    let search_calls = search_calls_c.clone();
+                    let hold_first = hold_first_c.clone();
+                    let entered_first = entered_first_c.clone();
+                    let release_first = release_first_c.clone();
+                    async move {
+                        let n = search_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        if n == 0 && hold_first.load(std::sync::atomic::Ordering::SeqCst) {
+                            entered_first.notify_one();
+                            release_first.notified().await;
+                        }
+                        Json(json!({ "items": [], "facets": { "tags": [] }, "total": 0 }))
+                    }
+                }),
+            )
+            .route(
+                "/v0/stream/users/by_ids",
+                post(|Json(body): Json<Value>| async move {
+                    let ids = body["user_ids"].as_array().cloned().unwrap_or_default();
+                    let out: Vec<Value> = ids
+                        .into_iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .map(|id| {
+                            json!({
+                                "details": { "id": id, "name": "Owner Name", "links": [] },
+                                "counts": { "followers": 0, "following": 0 }
+                            })
+                        })
+                        .collect();
+                    Json(json!(out))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv_task = tokio::spawn(async move { axum::serve(listener, srv).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("music")).unwrap();
+        std::fs::write(
+            dir.path().join("music/songs.json"),
+            serde_json::to_vec(&vec![super::super::songs::Song {
+                id: 21,
+                file: "inflight.flac".into(),
+                title: "Inflight Song".into(),
+                artists: vec!["Inflight Artist".into()],
+                album: Some("Inflight Album".into()),
+                album_artist: None,
+                year: Some(2024),
+                track_no: None,
+                disc_no: None,
+                duration_ms: Some(180_000),
+                container: "flac".into(),
+                format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                bytes: 100,
+                cover: None,
+                canonical: Some("https://musicbrainz.org/isrc/USRC17609991".into()),
+            }])
+            .unwrap(),
+        )
+        .unwrap();
+
+        let me_key = "zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o";
+        let p = Phone::open(super::super::Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "test".into(),
+            pubky: Some(format!("pubky{me_key}")),
+            tidal: Default::default(),
+        })
+        .unwrap();
+        p.isrc_cache
+            .save_isrc_recs("USRC17609991", &["55555555-5555-4555-8555-555555555555".into()]);
+
+        let col_id = pm_pubky::ids::timestamp_id(1_700_000_001_111_000);
+        let col_uri = format!("pubky://{me_key}/pub/social/v1/posts/{col_id}");
+        super::super::data::change(&p, |l| {
+            l.playlists.insert(
+                col_id.clone(),
+                super::super::data::StoredCollection {
+                    id: col_id.clone(),
+                    playlist: pm_pubky::schemas::Playlist::new("Inflight Mix", None, None, vec![]),
+                    visibility: "public".into(),
+                    synced: true,
+                    priv_head: None,
+                    pub_head: Some("h1".into()),
+                    base: None,
+                    pub_retry: false,
+                    local_sources: Default::default(),
+                },
+            );
+            l.tags.insert(
+                "t-col-inflight".into(),
+                super::super::data::StoredTag {
+                    uri: col_uri.clone(),
+                    label: "inflightmix".into(),
+                    created_at: 9_999_999_999_998,
+                    synced: true,
+                    path: None,
+                },
+            );
+        })
+        .unwrap();
+        let put_song = super::super::tags::put(
+            State(p.clone()),
+            Json(serde_json::from_value(json!({ "track_id": 21, "label": "inflightmix" })).unwrap()),
+        )
+        .await;
+        assert_eq!(put_song.status(), StatusCode::OK);
+
+        let cfg = pm_pubky::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}"),
+            user_agent_contact: "test".into(),
+            ..Default::default()
+        };
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&cfg).unwrap(),
+            pm_pubky::NexusClient::new(&cfg).unwrap(),
+        ));
+
+        super::super::data::TEST_DISCOVERY
+            .scope(disc.clone(), async {
+                clear_cache();
+                let p_req = p.clone();
+                let disc_req = disc.clone();
+                let req1 = tokio::spawn(super::super::data::TEST_DISCOVERY.scope(disc_req, async move {
+                    explore_section(
+                        State(p_req),
+                        Path("tag".into()),
+                        Query(HomeQuery {
+                            labels: Some("inflightmix".into()),
+                            ..Default::default()
+                        }),
+                    )
+                    .await
+                }));
+
+                tokio::time::timeout(Duration::from_secs(5), entered_first.notified())
+                    .await
+                    .expect("first request reached Pinakes");
+
+                // While request 1 is in flight at Pinakes, untag the song and make the collection private.
+                let del_song = super::super::tags::delete(
+                    State(p.clone()),
+                    Query(
+                        serde_json::from_value(json!({ "track_id": 21, "label": "inflightmix" })).unwrap(),
+                    ),
+                )
+                .await;
+                assert_eq!(del_song.status(), StatusCode::OK);
+                let vis_resp = super::super::collections::visibility(
+                    State(p.clone()),
+                    Path(col_id.clone()),
+                    Json(serde_json::from_value(json!({ "public": false })).unwrap()),
+                )
+                .await;
+                assert_eq!(vis_resp.status(), StatusCode::OK);
+
+                hold_first.store(false, std::sync::atomic::Ordering::SeqCst);
+                release_first.notify_one();
+
+                let r1 = req1.await.unwrap();
+                assert_eq!(r1.status(), StatusCode::OK);
+                let b1 = axum::body::to_bytes(r1.into_body(), 1024 * 64).await.unwrap();
+                let v1: Value = serde_json::from_slice(&b1).unwrap();
+                assert_eq!(v1["identity_pending"], false, "test requires cacheable response: {v1}");
+                assert!(v1["partial"].is_null(), "test requires non-partial response: {v1}");
+                assert_eq!(v1["items"].as_array().unwrap().len(), 2, "stale snapshot had both: {v1}");
+
+                // Next request must not read the stale response back out of the cache.
+                let r2 = explore_section(
+                    State(p.clone()),
+                    Path("tag".into()),
+                    Query(HomeQuery {
+                        labels: Some("inflightmix".into()),
+                        ..Default::default()
+                    }),
+                )
+                .await;
+                assert_eq!(r2.status(), StatusCode::OK);
+                let b2 = axum::body::to_bytes(r2.into_body(), 1024 * 64).await.unwrap();
+                let v2: Value = serde_json::from_slice(&b2).unwrap();
+                assert!(
+                    v2["items"].as_array().unwrap().is_empty(),
+                    "in-flight read must not repopulate cleared cache with removed tag or private collection: {v2}"
+                );
+                assert_eq!(
+                    search_calls.load(std::sync::atomic::Ordering::SeqCst),
+                    2,
+                    "second request must bypass stale cache and query Pinakes fresh"
                 );
             })
             .await;
