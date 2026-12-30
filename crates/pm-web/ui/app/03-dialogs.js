@@ -290,7 +290,7 @@
       if (saving) return;
       saving = true;
       const focusField = () => { if (inp && d.isConnected) inp.focus({ preventScroll: true }); };
-      const setText = (msg) => {
+      const setText = (msg, alert = false) => {
         if (!d.isConnected) return;
         let p = $('p.muted', d);
         if (!p) {
@@ -300,6 +300,8 @@
           if (h) h.after(p); else d.prepend(p);
         }
         p.textContent = msg;
+        if (alert) { p.removeAttribute('role'); void p.offsetWidth; p.setAttribute('role', 'alert'); }
+        else p.removeAttribute('role');
         nameDialog(d, true);
       };
       const ok = await holdDialog(d, b, inp ? [inp] : [], () => onPick({ value: v, text: inp ? inp.value.trim() : '', focusField, setText }, b), () => { if (lostFocus()) (inp || b).focus({ preventScroll: true }); });
