@@ -447,7 +447,7 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
         await fx.go(page, `/shared/${BEN}/${SHARED_ID}`);
         await page.locator('#shfollow').waitFor();
         check((await page.locator('a#shauthor').count()) === 1, `${at}: Shared author links to Person page (c7)`);
-        check((await page.locator('#shsongs').innerText()).includes('this phone'), `${at}: Shared collection says this phone instead of your node`);
+        check(!/where each plays from/i.test(await page.locator('#shsongs').innerText()), `${at}: Shared collection omits redundant explanation note in #shsongs`);
         await fx.cleanCopy(page);
         await page.locator('#shfollow').click();
         await page.locator('#shfollow[aria-pressed="true"]').waitFor();
