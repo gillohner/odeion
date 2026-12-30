@@ -64,6 +64,8 @@ async function setupBookmarks(browser, width, opts = {}) {
     failPutStatus: null,
     failNextGet: null,
     holdNextGet: null,
+    holdGets: [],
+    abortedGets: 0,
     missingTrackIds: new Set(opts.missingTrackIds || []),
     puts: [],
     deletes: [],
@@ -148,6 +150,8 @@ async function setupBookmarks(browser, width, opts = {}) {
         const h = stateRef.holdNextGet;
         stateRef.holdNextGet = null;
         await h;
+      } else if (stateRef.holdGets.length) {
+        await stateRef.holdGets.shift();
       }
       const st = stateRef.failGetStatus || (stateRef.failNextGet && (() => { const x = stateRef.failNextGet; stateRef.failNextGet = null; return x; })());
       if (st) return r.fulfill({ status: st, contentType: 'application/json', body: JSON.stringify({ error: `HTTP ${st}` }) });
@@ -192,6 +196,10 @@ async function setupBookmarks(browser, width, opts = {}) {
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'hs1', url: 'pubkyring://ok' }) });
     });
   }
+
+  run.page.on('requestfailed', (req) => {
+    if (/\/v1\/(?:favourites|bookmarks)(?:\?.*)?$/.test(req.url()) && req.method() === 'GET') stateRef.abortedGets++;
+  });
 
   return { ...run, ref: stateRef };
 }
@@ -595,25 +603,74 @@ async function setupBookmarks(browser, width, opts = {}) {
       } finally { await context.close(); }
     });
 
-    await check('1280: stalled refresh after menu Remove still shows Undo toast and allows immediate navigation', async () => {
+    await check('1280: stalled refresh after menu Remove shows Undo toast around 1.5s, aborts GET, cleans menu, and allows in-app navigation', async () => {
       const heldGet = fx.held();
       const { page, context, state, ref } = await setupBookmarks(browser, 1280);
       try {
         await fx.go(page, '/favourites');
         await page.waitForSelector('#favsongs .track[data-tid="2"] [data-act="more"]');
         ref.holdNextGet = heldGet.wait;
+        const t0 = Date.now();
         await page.click('#favsongs .track[data-tid="2"] [data-act="more"]');
         await page.locator('.popover.menu .pop-item', { hasText: 'Remove from Bookmarks' }).click();
         await until(async () => {
           const t = await toastInfo(page);
           return t.shown && /Removed from Bookmarks/.test(t.words) && t.btn === 'Undo';
-        }, 'Undo toast shown despite stalled GET /favourites', 4500);
-        await fx.go(page, '/albums');
-        await page.waitForSelector('#main h2');
-        assert.equal(new URL(page.url()).pathname, '/albums');
+        }, 'Undo toast shown despite stalled GET /favourites', 2500);
+        const elapsed = Date.now() - t0;
+        assert.ok(elapsed >= 1300 && elapsed <= 2500, `expected Undo toast around 1.5s (got ${elapsed}ms)`);
+        await until(async () => ref.abortedGets >= 1, 'stalled GET /favourites aborted', 1500);
+        await until(async () => page.evaluate(() => {
+          const btn = document.querySelector('#favsongs .track[data-tid="2"] [data-act="more"]');
+          const menu = document.querySelector('.popover.menu');
+          return (!menu || menu.hidden) && (!btn || (!btn.disabled && btn.getAttribute('aria-busy') !== 'true')) && !document.querySelector('[aria-busy="true"]');
+        }), 'menu hidden and opener busy state cleared', 1500);
+        await page.click('.nav-item[data-view="playlists"]');
+        await until(async () => page.evaluate(() => location.pathname === '/playlists' && !!document.querySelector('#main h2')), 'in-app navigation to /playlists stayed put', 3000);
         assert.deepEqual(state.errors, []);
       } finally {
         heldGet.go();
+        await context.close();
+      }
+    });
+
+    await check('1280: superseded refresh followed by hung load still shows Undo toast within 1.5s and allows in-app navigation', async () => {
+      const heldA = fx.held();
+      const heldB = fx.held();
+      const { page, context, state, ref } = await setupBookmarks(browser, 1280, {
+        initial: [{ key: 'track:2', track: track2, at: 20 }],
+      });
+      try {
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('#isongs [data-tid="2"] [data-smore]');
+        const getsBefore = ref.gets;
+        ref.holdGets.push(heldA.wait, heldB.wait);
+        await page.click('#isongs [data-tid="2"] [data-smore]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        await until(async () => ref.gets === getsBefore + 1, 'bounded refresh A started', 2000);
+        const t0 = Date.now();
+        // Start an unbounded refresh B before A finishes (liking Track 1 awaits loadFavourites()).
+        await page.click('#isongs [data-tid="1"] [data-sfav]');
+        await until(async () => ref.gets === getsBefore + 2, 'unbounded refresh B started', 2000);
+        // Settle A immediately while B remains hung indefinitely.
+        heldA.go();
+        await until(async () => {
+          const t = await toastInfo(page);
+          return t.shown && /Removed from Bookmarks/.test(t.words) && t.btn === 'Undo';
+        }, 'Undo toast shown despite superseded hung refresh B', 2500);
+        const elapsed = Date.now() - t0;
+        assert.ok(elapsed >= 1300 && elapsed <= 2500, `expected Undo toast around 1.5s (got ${elapsed}ms)`);
+        await until(async () => page.evaluate(() => {
+          const btn = document.querySelector('#isongs [data-tid="2"] [data-smore]');
+          const menu = document.querySelector('.popover.menu');
+          return (!menu || menu.hidden) && (!btn || (!btn.disabled && btn.getAttribute('aria-busy') !== 'true'));
+        }), 'menu hidden and opener busy state cleared after superseded load', 1500);
+        await page.click('.nav-item[data-view="playlists"]');
+        await until(async () => page.evaluate(() => location.pathname === '/playlists' && !!document.querySelector('#main h2')), 'in-app navigation to /playlists stayed put', 3000);
+        assert.deepEqual(state.errors, []);
+      } finally {
+        heldA.go();
+        heldB.go();
         await context.close();
       }
     });

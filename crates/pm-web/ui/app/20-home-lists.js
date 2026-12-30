@@ -1133,19 +1133,28 @@
     }
   };
   const loadFavourites = (opts = {}) => {
-    const ac = opts.timeoutMs ? new AbortController() : null;
-    const timer = ac ? setTimeout(() => ac.abort(), opts.timeoutMs) : null;
-    const sig = ac ? ac.signal : opts.signal;
+    const sig = opts && opts.signal;
     const p = favLoad = api('GET', '/favourites?merge=1', undefined, sig ? { signal: sig } : undefined).then((f) => {
       if (p !== favLoad) return favLoad;
       cacheFavouritesMeta(f);
       state.favUris = new Set(f.uris || []); paintHearts(); return f;
     }, (e) => { if (p !== favLoad && !(sig && sig.aborted)) return favLoad; throw e; });
     // (`error`: the latest answer was a failure, so a page can say so instead of "none")
-    p.then(() => { if (timer) clearTimeout(timer); p.done = true; }, (e) => { if (timer) clearTimeout(timer); p.done = true; p.error = e; });
+    p.then(() => { p.done = true; }, (e) => { p.done = true; p.error = e; });
     return p;
   };
-  const refreshFavouritesQuiet = () => loadFavourites({ timeoutMs: 1500 }).catch(() => {});
+  const refreshFavouritesQuiet = () => {
+    const ac = new AbortController();
+    let timer = 0;
+    const load = loadFavourites({ signal: ac.signal }).catch(() => {});
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(() => { ac.abort(); resolve(); }, 1500);
+    });
+    return Promise.race([load, deadline]).finally(() => {
+      if (timer) clearTimeout(timer);
+      timer = 0;
+    });
+  };
   const ensureFavourites = () => {
     if (favLoad && !favLoad.done) return favLoad.catch(() => {});
     if (!favLoad || favLoad.error) return loadFavourites().catch(() => {});
