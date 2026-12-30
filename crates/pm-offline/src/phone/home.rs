@@ -219,8 +219,11 @@ fn kind_of(c: &Card) -> Option<&'static str> {
 }
 
 fn short_key(id: &str) -> String {
-    if id.len() > 10 {
-        format!("{}…{}", &id[..4], &id[id.len() - 4..])
+    let total = id.chars().count();
+    if total > 10 {
+        let head: String = id.chars().take(4).collect();
+        let tail: String = id.chars().skip(total - 4).collect();
+        format!("{head}…{tail}")
     } else {
         id.to_string()
     }
@@ -2250,5 +2253,15 @@ mod tests {
 
         srv_task.abort();
         p.close();
+    }
+
+    #[test]
+    fn short_key_handles_non_ascii_without_panicking() {
+        assert_eq!(short_key("abc"), "abc");
+        assert_eq!(short_key("abcdefghij"), "abcdefghij");
+        assert_eq!(short_key("abcdefghijklmnop"), "abcd…mnop");
+        assert_eq!(short_key("éééééé"), "éééééé");
+        assert_eq!(short_key("ééééééééééé"), "éééé…éééé");
+        assert_eq!(short_key("aéébcdefghij"), "aééb…ghij");
     }
 }
