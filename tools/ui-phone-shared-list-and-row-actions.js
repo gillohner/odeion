@@ -78,9 +78,14 @@ const fixtures = {
           const mainOv = m ? m.scrollWidth - m.clientWidth : 0;
           let keyLines = 0;
           if (nw) {
-            const range = document.createRange();
-            range.selectNodeContents(nw);
-            const tops = new Set([...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0).map((r) => Math.round(r.top / 4)));
+            // (lines of its text only: the name is a link with a box of its own, whose rect is not a line)
+            const tops = new Set();
+            const walk = document.createTreeWalker(nw, NodeFilter.SHOW_TEXT);
+            for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+              const range = document.createRange();
+              range.selectNodeContents(t);
+              [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0).forEach((r) => tops.add(Math.round(r.top / 4)));
+            }
             keyLines = tops.size;
           }
           return {

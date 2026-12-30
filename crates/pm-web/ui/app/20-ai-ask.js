@@ -464,10 +464,22 @@
     const resEl = $('#airesult', d);
 
     const setBusy = (on) => {
+      const ae = document.activeElement;
+      const onSubmit = ae === submitBtn;
+      const onStop = ae === stopBtn;
       running = on;
-      submitBtn.hidden = on;
-      submitBtn.disabled = on;
-      stopBtn.hidden = !on;
+      if (on) {
+        stopBtn.hidden = false;
+        // Move focus before hiding #aisubmit so keyboard users stay on Stop rather than dropping to body.
+        if (onSubmit) stopBtn.focus({ preventScroll: true });
+        submitBtn.hidden = true;
+        submitBtn.disabled = true;
+      } else {
+        submitBtn.hidden = false;
+        submitBtn.disabled = false;
+        if (onStop) submitBtn.focus({ preventScroll: true });
+        stopBtn.hidden = true;
+      }
       loadEl.hidden = !on;
       inp.readOnly = on;
     };
@@ -482,6 +494,32 @@
       }));
     };
 
+    const focusFirst = (sels) => {
+      for (const sel of sels) {
+        const el = $(sel, resEl) || $(sel, d);
+        if (el && el.isConnected && !el.hidden && !el.disabled && shown(el)) {
+          el.focus({ preventScroll: true });
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const keepResultFocus = (btn, targets, fn, ev) => {
+      const had = document.activeElement === btn || resEl.contains(document.activeElement);
+      const act = watchAct(had, btn);
+      return busy(btn, async () => {
+        try {
+          await fn(() => {
+            paintResult();
+            if (had && !act.acted() && lostFocus()) focusFirst(targets);
+          });
+        } finally {
+          act.stop();
+        }
+      }, ev);
+    };
+
     const paintResult = () => {
       const r = sess.last;
       if (!r) {
@@ -489,7 +527,7 @@
           ? `<div class="ai-actions"><button class="btn ghost sm" type="button" id="aiundo">Undo last queue change</button></div>`
           : '';
         const u = $('#aiundo', resEl);
-        if (u) u.onclick = (ev) => busy(u, () => undoAiQueue(zid).then(() => paintResult()), ev);
+        if (u) u.onclick = (ev) => keepResultFocus(u, ['#aisubmit'], async (redraw) => { await undoAiQueue(zid); redraw(); }, ev);
         return;
       }
       const hasExisting = !queueEmpty(zid);
@@ -513,34 +551,34 @@
         + `</div>`;
 
       const pn = $('#aiplaynow', resEl);
-      if (pn) pn.onclick = (ev) => busy(pn, async () => {
+      if (pn) pn.onclick = (ev) => keepResultFocus(pn, ['#aiundo', '#aisavecol', '#aisubmit'], async (redraw) => {
         const note = await applyAiPicks(zid, r.picks, 'replace');
         if (note) {
           sess.applied = true;
           sess.appliedHow = 'replace';
           sess.queueNote = note;
-          paintResult();
+          redraw();
         }
       }, ev);
       const ae = $('#aiaddend', resEl);
-      if (ae) ae.onclick = (ev) => busy(ae, async () => {
+      if (ae) ae.onclick = (ev) => keepResultFocus(ae, ['#aiundo', '#aisavecol', '#aisubmit'], async (redraw) => {
         const note = await applyAiPicks(zid, r.picks, 'end');
         if (note) {
           sess.applied = true;
           sess.appliedHow = 'end';
           sess.queueNote = note;
-          paintResult();
+          redraw();
         }
       }, ev);
       const un = $('#aiundo', resEl);
-      if (un) un.onclick = (ev) => busy(un, async () => {
+      if (un) un.onclick = (ev) => keepResultFocus(un, ['#aiplaynow', '#aisavecol', '#aisavesmart', '#aisubmit'], async (redraw) => {
         if (await undoAiQueue(zid, true)) {
           sess.queueNote = 'Restored the previous queue.';
-          paintResult();
+          redraw();
         }
       }, ev);
       const sc = $('#aisavecol', resEl);
-      if (sc) sc.onclick = (ev) => busy(sc, async () => {
+      if (sc) sc.onclick = (ev) => keepResultFocus(sc, ['#aisavecol', '#aisubmit'], async (redraw) => {
         const nameInp = $('#aisavename', resEl);
         const name = (nameInp && nameInp.value.trim()) || r.title_suggestion || 'AI Queue';
         const items = picksToQueueItems(r.picks);
@@ -556,21 +594,21 @@
             : `Saved private collection “${res.playlist.summary.name}”`;
           if (askDialogVisible()) {
             sess.queueNote = msg;
-            paintResult();
+            redraw();
           } else {
             toast(msg);
           }
         }
       }, ev);
       const ss = $('#aisavesmart', resEl);
-      if (ss) ss.onclick = (ev) => busy(ss, async () => {
+      if (ss) ss.onclick = (ev) => keepResultFocus(ss, ['#aisavesmart', '#aisubmit'], async (redraw) => {
         const nameInp = $('#aisavename', resEl);
         const name = (nameInp && nameInp.value.trim()) || r.title_suggestion || 'AI Smart Collection';
         const created = await api('POST', '/smart', { ...r.suggested_rules, name });
         const msg = `Saved “${(created && created.name) || name}”. It stays up to date.`;
         if (askDialogVisible()) {
           sess.queueNote = msg;
-          paintResult();
+          redraw();
         } else {
           toast(msg);
         }
@@ -591,6 +629,7 @@
     });
 
     stopBtn.onclick = () => {
+      const hadStop = document.activeElement === stopBtn || lostFocus();
       if (askCtrl) {
         try { askCtrl.abort(); } catch { /* */ }
       }
@@ -598,7 +637,11 @@
       setBusy(false);
       errEl.hidden = false;
       errEl.textContent = 'Stopped.';
-      inp.focus();
+      if (hadStop) {
+        // Avoid opening the phone soft keyboard when Stop is tapped by touch.
+        const to = keyedLast || shellMode() !== 'phone' ? inp : submitBtn;
+        to.focus({ preventScroll: true });
+      }
     };
 
     $('#aiformask', d).onsubmit = async (e) => {

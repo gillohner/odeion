@@ -384,10 +384,11 @@
             + hsNote
             + (none && !(hs && !hs.connected) ? emptyState('bookmark', 'No bookmarks yet', favHowTo(hs), favWayOn(), true) : '')
             + (f.albums.length ? `<section class="section" id="favalbums"><div class="section-head"><h3>Albums</h3></div>${albumGrid(f.albums)}</section>` : '')
-            + (f.artists.length ? `<section class="section" id="favartists"><div class="section-head"><h3>Artists</h3></div><div class="chips">${f.artists.map((a) => `<button class="chip" data-artist="${a.id}">${esc(a.name)}</button>`).join('')}</div></section>` : '')
+            + (f.artists.length ? `<section class="section" id="favartists"><div class="section-head"><h3>Artists</h3></div><div class="list">${f.artists.map(artistRow).join('')}</div></section>` : '')
             + (favTracks.length ? `<section class="section" id="favsongs"><div class="section-head"><h3>Songs</h3></div>${trackRows(favTracks, { key: 'fav', libGen })}</section>` : '')
             + (f.other.length ? `<section class="section" id="favothersec"><div class="section-head"><h3>From other services</h3></div><div id="favother"><div class="skeleton" style="height:56px"></div></div></section>` : '');
           lists.fav = favTracks; bindTrackRows(main, lists); // (its rows work while the rest is still coming)
+          { const ar = $('#favartists', main); if (ar) bindArtistRows(ar); }
           if (oldOther) {
             const nb = $('#favother', main);
             if (nb) nb.replaceWith(oldOther);
@@ -441,7 +442,8 @@
             const pick = [...extra, '#favsongs [data-selstart]:not(.selone)', '#favsongs [data-act="more"]', '#favother [data-dmore]', '#favartists [data-artist]', '#favalbums [data-album]', '.empty > .btn', '[data-hsconnect]']
               .map((q) => $$(q, main).find((el) => el.getClientRects().length > 0 && !el.closest('[hidden]') && getComputedStyle(el).visibility !== 'hidden'))
               .find(Boolean);
-            if (pick) { pick.focus({ preventScroll: true }); return; }
+            // (a row drawn in this same step isn't in the Tab order yet: it is made so first, as keepPlace does)
+            if (pick) { if (pick.matches(UNTAGGED)) keyable(pick); pick.focus({ preventScroll: true }); return; }
             const h = $('.page-head h2', main); if (h) focusPage(h);
           };
           if (favTracks.length) {
@@ -951,23 +953,9 @@
           main.innerHTML = pageHead('Artists', state.artists.length, state.artists.length > 12 ? filterBox('Filter artists') : '') + (state.artists.length ? listControls('artists', alp, aletters) + '<div class="list" id="artistlist"></div>' : emptyState('artist', 'No artists yet', ...noMusicYet('Artists')));
           const alist = $('#artistlist');
           if (alist) {
-            const row = (a) => `<div class="list-row clickable" data-artist="${a.id}"><div class="avatar" style="background:hsl(${hue(a.name)} 35% 28%)">${esc(initials(a.name))}</div><div class="grow"><div class="name">${esc(a.name)}</div><div class="sub">${[a.albums ? countOf(a.albums, 'albums') : '', countOf(a.tracks, 'songs')].filter(Boolean).join(' · ')}</div></div>${icon('chevron', 'ic right')}</div>`;
-            const bindRows = () => $$('[data-artist]', alist).forEach((el) => {
-              el.onclick = () => setView('artist', Number(el.dataset.artist));
-              el.oncontextmenu = (e) => {
-                if (!canTag()) return;
-                e.preventDefault();
-                const id = Number(el.dataset.artist);
-                const title = $('.name', el)?.textContent || 'Artist';
-                showMenu(el, [
-                  { title },
-                  { label: 'Go to artist', icon: 'artist', run: () => setView('artist', id) },
-                  { label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog({ artist_id: id }, title) },
-                ]);
-              };
-            });
+            const bindRows = () => bindArtistRows(alist);
             let stop = () => {};
-            const draw = (list) => { stop(); alist.innerHTML = ''; stop = growItems(alist, list, (part) => part.map(row).join(''), bindRows, 150, Math.max(150, kept ? kept.n : 0)); };
+            const draw = (list) => { stop(); alist.innerHTML = ''; stop = growItems(alist, list, (part) => part.map(artistRow).join(''), bindRows, 150, Math.max(150, kept ? kept.n : 0)); };
             draw(artistsSorted);
             const none = filterNone(alist, 'artist', kept && kept.none);
             const f = $('#filter');
