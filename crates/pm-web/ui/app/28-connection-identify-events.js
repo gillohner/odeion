@@ -352,14 +352,14 @@
   const libraryRedraw = () => {
     // (the redraw below comes before the new song count, songsChanged)
     api('GET', '/info').then((i) => { state.info = i; watchScan(i); if (link.up) setConn('ok', nodeLabel()); songsChanged(); }).catch(() => {});
-    if (['albums', 'tracks', 'artists', 'home', 'favourites', 'album', 'artist', 'playlists', 'playlist', 'genre'].includes(state.view)) return render();
+    if (['albums', 'tracks', 'artists', 'home', 'favourites', 'album', 'artist', 'playlists', 'playlist', 'genres', 'genre'].includes(state.view)) return render();
   };
   const libraryChangedNow = () => { libraryForget(); libraryRedraw(); };
   // The node says so after every write to the library (an import: once per file). A hidden tab
   // draws nothing: once, when it is looked at again. On the library's long lists the first change
   // is drawn at once and those that follow within a second with one redraw at its end; a
   // playlist's or an album's own page answers each one (a playlist's rows wait for the read after it)
-  const LIBRARY_LISTS = ['albums', 'tracks', 'artists', 'home', 'favourites', 'genre', 'playlists'];
+  const LIBRARY_LISTS = ['albums', 'tracks', 'artists', 'home', 'favourites', 'genres', 'genre', 'playlists'];
   // (by the page's own clock, which never goes back: a wall clock set back would hold every redraw)
   let libActed = -1000; let libLater = null; let libMissed = false; let libLastNav = 0;
   const onLibraryChanged = () => {

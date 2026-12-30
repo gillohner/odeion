@@ -880,10 +880,11 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       const pollsAtLeave = polls;
       await page.click('[data-back]');
       await page.waitForFunction(() => location.pathname === '/genres', null, { timeout: 5000 });
-      await page.waitForFunction(() => /^Genres/.test(document.querySelector('#main .page-head h2')?.textContent || '') && !document.querySelector('#main .sk-grid, #main .navskel'), null, { timeout: 8000 });
+      await page.waitForFunction(() => /^Genres/.test(document.querySelector('#main .page-head h2')?.textContent || '') && !!document.querySelector('#main #mytags') && !document.querySelector('#main .sk-grid, #main .navskel'), null, { timeout: 8000 });
+      const pollsAfterGenres = polls;
       await page.evaluate(() => { document.querySelector('#main .page-head h2').dataset.same = '1'; });
       await sleep(3400);
-      check(polls === pollsAtLeave && await page.evaluate(() => document.querySelector('#main .page-head h2')?.dataset.same === '1'), `Your tags: after leaving, nothing is read and Genres is not drawn again (${pollsAtLeave}->${polls})`);
+      check(pollsAfterGenres === pollsAtLeave + 1 && polls === pollsAfterGenres && await page.evaluate(() => document.querySelector('#main .page-head h2')?.dataset.same === '1'), `Your tags: after leaving, Genres reads tags once and nothing reads or draws again (${pollsAtLeave}->${pollsAfterGenres}->${polls})`);
       check(!state.errors.length, `Your tags: no page errors (${state.errors.join('; ') || 'none'})`);
       await context.close();
     }

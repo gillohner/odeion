@@ -298,7 +298,110 @@
           // picked tags stay; an answer for a page since left or drawn again draws nothing)
           const el = $('#tagbody'); const cot = $('#tagcotags');
           const tagNav = navGen;
-          const paintTag = (sc) => {
+          const snapTagFocus = () => {
+            const a = document.activeElement;
+            if (!a || a === document.body || (!el.contains(a) && !cot.contains(a))) return null;
+            if (cot.contains(a) && a.dataset.tagAdd != null) return { inCot: true, tagAdd: a.dataset.tagAdd };
+            if (!el.contains(a)) return null;
+            if (a.matches('[data-hretry]')) return { sel: '[data-hretry]' };
+            if (a.matches('[data-home-signin]')) return { sel: '[data-home-signin]' };
+            if (a.matches('[data-selstart]')) return { sel: '#hsongs [data-selstart]:not(.selone)' };
+            if (a.matches('[data-hmore]')) return { sel: `[data-hmore="${CSS.escape(a.dataset.hmore)}"]` };
+            const evBox = a.closest('[data-hevents]');
+            const evRow = a.closest('[data-hopen]');
+            if (evBox && evRow) return { hevents: evBox.dataset.hevents, hopen: evRow.dataset.hopen };
+            const pRow = a.closest('.hperson-row[data-hperson]');
+            if (pRow) {
+              const pCtrl = a === pRow ? null : a.hasAttribute('data-hfollow') ? '[data-hfollow]' : a.dataset.tagOpen != null ? `[data-tag-open="${CSS.escape(a.dataset.tagOpen)}"]` : null;
+              return { hperson: pRow.dataset.hperson, pCtrl };
+            }
+            const gridBox = a.closest('[data-hgrid]');
+            const tile = a.closest('.tile[data-tile]');
+            if (tile) return { hgrid: gridBox ? gridBox.dataset.hgrid : null, tileIdx: tile.dataset.tile, tilePlay: a.hasAttribute('data-tileplay') };
+            const hcol = a.closest('[data-hcol]');
+            if (hcol) return { hcol: hcol.dataset.hcol };
+            const row = a.closest('.srow[data-srow]');
+            if (row) {
+              const ctrlAttr = ['data-splay', 'data-smore', 'data-sfav', 'data-ssong', 'data-salbum', 'data-sver', 'data-cmore', 'data-calbum'].find((k) => a.hasAttribute(k));
+              const ctrl = a.matches('.selbox input') ? '.selbox input'
+                : ctrlAttr ? `[${ctrlAttr}]`
+                  : a.dataset.artistCredit != null ? `[data-artist-credit="${CSS.escape(a.dataset.artistCredit)}"]`
+                    : a.dataset.hperson != null ? `[data-hperson="${CSS.escape(a.dataset.hperson)}"]`
+                      : null;
+              return {
+                tid: row.dataset.tid || null,
+                suri: row.dataset.suri || null,
+                rowIdx: row.dataset.srow ?? null,
+                ctrl,
+              };
+            }
+            return { sel: '[data-splay], [data-smore], [data-sfav], [data-tile], [data-hcol], [data-hperson], [data-hopen], [data-hretry]' };
+          };
+          const restoreTagFocus = (snap, sc) => {
+            if (!snap || !lostFocus() || state.view !== 'tag' || navGen !== tagNav) return;
+            const focusEl = (target) => {
+              if (!target || target.disabled || target.closest('[hidden]') || !target.getClientRects().length || getComputedStyle(target).visibility === 'hidden') return false;
+              if (target.matches(UNTAGGED)) keyable(target);
+              if (!target.matches('button, a, input, [tabindex]')) return false;
+              target.focus({ preventScroll: true });
+              return document.activeElement === target;
+            };
+            const firstFocusable = (sel, scope) => $$(sel, scope).find(focusEl);
+            const fallbackInBody = () => firstFocusable('.selbox input, [data-splay], [data-smore], [data-sfav], [data-tile], [data-hcol], [data-hperson], [data-hopen], [data-hretry]', el);
+            if (snap.inCot) {
+              if (focusEl($$('[data-tag-add]', cot).find((b) => b.dataset.tagAdd === snap.tagAdd)) || firstFocusable('[data-tag-add]', cot)) return;
+              if (fallbackInBody()) return;
+              const h = $('.page-head h2', main); if (h) focusPage(h);
+              return;
+            }
+            if (snap.sel && focusEl($(snap.sel, el))) return;
+            if (snap.hevents != null && snap.hopen != null && focusEl($(`[data-hevents="${CSS.escape(snap.hevents)}"] [data-hopen="${CSS.escape(snap.hopen)}"]`, el))) return;
+            if (snap.hperson != null) {
+              const pRow = $(`.hperson-row[data-hperson="${CSS.escape(snap.hperson)}"]`, el);
+              if (pRow && (focusEl(snap.pCtrl && $(snap.pCtrl, pRow)) || focusEl(pRow))) return;
+            }
+            if (snap.tileIdx != null) {
+              const scope = (snap.hgrid != null && $(`[data-hgrid="${CSS.escape(snap.hgrid)}"]`, el)) || el;
+              const tile = $(`.tile[data-tile="${CSS.escape(snap.tileIdx)}"]`, scope);
+              if (tile && (focusEl(snap.tilePlay && $('[data-tileplay]', tile)) || focusEl(tile))) return;
+            }
+            if (snap.hcol != null && focusEl($(`[data-hcol="${CSS.escape(snap.hcol)}"]`, el))) return;
+            let matchedRow = snap.tid != null ? $(`.srow[data-tid="${CSS.escape(snap.tid)}"]`, el) : null;
+            if (!matchedRow && snap.suri) {
+              const winMatch = (sc.items || []).find((x) => x && (
+                x.uri === snap.suri
+                || x.page === snap.suri
+                || x.playable === snap.suri
+                || x.stream_uri === snap.suri
+                || (Array.isArray(x.entry_uris) && x.entry_uris.includes(snap.suri))
+                || (Array.isArray(x.sources) && x.sources.some((s) => s && (s.stream_uri === snap.suri || s.url === snap.suri)))
+              ));
+              const candUris = [snap.suri, ...(winMatch ? [
+                winMatch.uri, winMatch.page, winMatch.playable, winMatch.stream_uri,
+                ...(Array.isArray(winMatch.sources) ? winMatch.sources.map((s) => s && (s.stream_uri || s.url)) : []),
+              ] : [])].filter(Boolean);
+              for (const u of candUris) {
+                matchedRow = $(`.srow[data-suri="${CSS.escape(u)}"]`, el);
+                if (matchedRow) break;
+              }
+              if (!matchedRow && winMatch && winMatch.in_library && winMatch.in_library.id != null) {
+                matchedRow = $(`.srow[data-tid="${CSS.escape(String(winMatch.in_library.id))}"]`, el);
+              }
+            }
+            if (!matchedRow && snap.rowIdx != null) {
+              const rows = $$('.srow[data-srow]', el);
+              if (rows.length) matchedRow = rows[Math.min(Number(snap.rowIdx), rows.length - 1)];
+            }
+            if (matchedRow) {
+              const btn = snap.ctrl ? $(snap.ctrl, matchedRow) : null;
+              if (focusEl(btn) || firstFocusable('.selbox input, [data-splay], [data-smore], [data-sfav], [data-ssong], [data-cmore], [data-tileplay]', matchedRow) || focusEl(matchedRow)) return;
+            }
+            if (fallbackInBody()) return;
+            if (firstFocusable('[data-tag-add]', cot) || focusEl($('#tagmkcol', main))) return;
+            const h = $('.page-head h2', main); if (h) focusPage(h);
+          };
+          const paintTag = (sc, keepFocus = false) => {
+            const snap = keepFocus ? snapTagFocus() : null;
             sc.items = sc.items || []; sc.tags = sc.tags || [];
             // Narrowing further only while another label fits (deduplicated after normalizing case/#)
             const seenCo = new Map();
@@ -313,6 +416,7 @@
             $$('[data-tag-add]', cot).forEach((b) => b.onclick = () => setView('tag', [...labels, cleanTag(b.dataset.tagAdd)].join(',')));
             el.innerHTML = homeBody(sc, 'tag', true); el.classList.add('fadein'); bindHome(el, sc, true);
             retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); fill(hold); }, false);
+            if (snap) restoreTagFocus(snap, sc);
           };
           const pollTagPending = (attempt = 0) => {
             if (attempt >= 8 || state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
@@ -327,7 +431,7 @@
               const anchor = main.scrollTop > 0 ? $$('.srow', el).find((r) => r.getBoundingClientRect().bottom >= mr.top) : null;
               const anchorUri = anchor ? (anchor.dataset.suri || anchor.dataset.tid) : null;
               const beforeTop = anchor ? anchor.getBoundingClientRect().top : 0;
-              paintTag(sc);
+              paintTag(sc, true);
               if (anchorUri) {
                 const winMatch = (sc.items || []).find((x) => x && (x.uri === anchorUri || x.page === anchorUri || (Array.isArray(x.entry_uris) && x.entry_uris.includes(anchorUri))));
                 const matchUri = winMatch ? (winMatch.uri || winMatch.page || anchorUri) : anchorUri;
@@ -1173,7 +1277,11 @@
           break;
         }
         case 'genres': {
-          loading();
+          const again = redrawing('genres');
+          if (!again) loading();
+          const genresMine = state.genresDraw = (state.genresDraw || 0) + 1;
+          const staleGenres = () => state.view !== 'genres' || state.genresDraw !== genresMine;
+          drawStale = staleGenres;
           // One tag idea: your Pubky tags and the genres in your files' metadata, side by side. Tags the
           // owner's node couldn't read say so with Try again, not "No tags yet" as if there were none
           // (a listener is always refused /tags, and a node without tags has none to read: theirs stays as it was)
@@ -1181,12 +1289,23 @@
           // (the publish switch's saves when the setting is read: one sent or on its way since, and this
           // answer may be from before it was applied)
           const saveSeq = genreSaves.seq; const saveOpen = genreSaves.open;
-          const [genres, mine, ns] = await Promise.all([api('GET', '/library/genres'), api('GET', '/tags').then((r) => r.tags || []).catch((e) => { tagsUnread = e; return []; }), api('GET', '/node/settings').catch(() => ({}))]);
-          if (state.view !== 'genres') return;
+          let genres; let mine; let ns;
+          try {
+            [genres, mine, ns] = await Promise.all([
+              api('GET', '/library/genres'),
+              api('GET', '/tags?include_pending=1').then((r) => r.tags || []).catch((e) => { tagsUnread = e; return []; }),
+              api('GET', '/node/settings').catch(() => ({})),
+            ]);
+          } catch (e) {
+            if (staleGenres()) return;
+            if (!again) throw e;
+            state.redrawFailed = true; toast(e.message, 'error'); return;
+          }
+          if (staleGenres()) return;
           // No genres: as on Albums, with songs it says their tags have none and opens Songs; with no
           // songs (or no answer about them) the owner gets Add music, as on Songs, Albums and Artists
           const songs = genres.length ? 0 : await api('GET', '/library/stats').then((st) => st.tracks || 0, () => null);
-          if (state.view !== 'genres') return;
+          if (staleGenres()) return;
           // Publishing the files' genres is the owner's setting (the node refuses a listener's), and with
           // no songs there is nothing to publish: then it waits until there is, unless it is already on
           // (so it can still be turned off) or the node didn't say how many songs it has
@@ -1218,6 +1337,11 @@
           if (!newerErr && (!genreSaves.tagsError || tagsSeq > genreSaves.tagsError.n)) genreSaves.tagsError = null;
           const tagsSec = `<section class="section"><div class="section-head"><h3>Your Pubky tags</h3><span class="muted small">public, on your homeserver</span>${canTag() ? '<button type="button" class="btn sm" id="openmytags">Manage tags</button>' : ''}</div><div id="mytags">${myTags(newerTags || mine, newerErr || (newerTags ? null : tagsUnread))}</div>${pubBox}</section>`;
           const genresHead = `<div class="section-head"${genres.length > 12 ? ' id="genreshead"' : ''}><h3>From your files</h3><span class="muted small">the genres in your files' metadata</span>${genres.length > 12 ? `<span class="count" data-filtered=""></span>${filterBox('Filter genres')}` : ''}</div>`;
+          const oldFilter = again ? $('#filter', main) : null;
+          const oldFilterState = oldFilter ? { value: oldFilter.value, start: oldFilter.selectionStart, end: oldFilter.selectionEnd, dir: oldFilter.selectionDirection || 'none' } : null;
+          const oldNone = again ? ($('.filter-none', main)?.textContent || '') : '';
+          const hadFocus = again && main.contains(document.activeElement);
+          const place = again ? keepPlace() : null;
           main.innerHTML = pageHead('Genres', genres.length) + tagsSec + `<section class="section">${genresHead}` + (genres.length ? `<div class="cards genres">${genres.map((g) => `<button class="card genre" data-genre="${g.id}" style="--h:${hue(g.name)}"><h3 style="margin-bottom:4px">${esc(g.name)}</h3><div class="muted small">${g.albums} album${g.albums === 1 ? '' : 's'} · ${countOf(g.tracks, 'songs')}</div></button>`).join('')}</div>` : songs ? emptyState('genre', 'No genres yet', `${songs === 1 ? 'The song in the library has no genre in its tags' : `The ${fmtCount(songs)} songs in the library have no genre in their tags`}. Genres come from the tags of scanned files.`, { view: 'tracks', label: 'Open Songs' }) : emptyState('genre', 'No genres yet', ...noMusicYet('Genres')));
           main.insertAdjacentHTML('beforeend', '</section>');
           $$('[data-genre]', main).forEach((b) => b.onclick = () => setView('genre', Number(b.dataset.genre)));
@@ -1226,10 +1350,13 @@
           // is typed (all are drawn, so the others are hidden), the count says how many show, and a
           // line says when none does; Escape empties it
           { const f = $('#filter', main); const grid = $('.cards', main); if (f && grid) {
+            if (oldFilterState && oldFilterState.value) f.value = oldFilterState.value;
             const cards = $$('[data-genre]', grid).map((el, k) => [el, String(genres[k].name || '').toLowerCase()]);
-            const none = filterNone(grid, 'genre');
-            f.oninput = () => { const q = f.value.trim(); const lq = q.toLowerCase(); let n = 0; for (const [el, name] of cards) { el.hidden = !name.includes(lq); if (!el.hidden) n++; } none(q, n); const shown = q ? `${fmtCount(n)} shown` : ''; $$('.page-head .count, #genreshead .count', main).forEach((c) => { c.dataset.filtered = shown; }); };
-            clearOnEsc(f);
+            const none = filterNone(grid, 'genre', oldNone);
+            const applyFilter = () => { const q = f.value.trim(); const lq = q.toLowerCase(); let n = 0; for (const [el, name] of cards) { el.hidden = !name.includes(lq); if (!el.hidden) n++; } none(q, n); const shown = q ? `${fmtCount(n)} shown` : ''; $$('.page-head .count, #genreshead .count', main).forEach((c) => { c.dataset.filtered = shown; }); };
+            f.oninput = applyFilter;
+            clearOnEsc(f, applyFilter);
+            if (f.value.trim()) applyFilter(); else none('', 0);
           } }
           const openTags = () => $$('[data-mytag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.mytag }));
           openTags();
@@ -1252,7 +1379,7 @@
               else if (at) focusPage(box.closest('.section')?.querySelector('h3') || pageHeading());
             };
             // (a node that doesn't offer tags: nothing to try again, the chips stay as they were)
-            return api('GET', '/tags').then((r) => { const tags = r.tags || []; if (!genreSaves.latestTags || n > genreSaves.latestTags.n) genreSaves.latestTags = { n, tags }; if (genreSaves.tagsError && n > genreSaves.tagsError.n) genreSaves.tagsError = null; drawn(() => myTags(tags, null)); }, (e) => { if (offers('tags')) { if ((!genreSaves.latestTags || n > genreSaves.latestTags.n) && (!genreSaves.tagsError || n > genreSaves.tagsError.n)) genreSaves.tagsError = { n, error: e }; drawn((box) => (box.querySelector('.chips')?.outerHTML || '') + failedHtml({ message: `Couldn’t read your Pubky tags: ${e.message || e}` })); } });
+            return api('GET', '/tags?include_pending=1').then((r) => { const tags = r.tags || []; if (!genreSaves.latestTags || n > genreSaves.latestTags.n) genreSaves.latestTags = { n, tags }; if (genreSaves.tagsError && n > genreSaves.tagsError.n) genreSaves.tagsError = null; drawn(() => myTags(tags, null)); }, (e) => { if (offers('tags')) { if ((!genreSaves.latestTags || n > genreSaves.latestTags.n) && (!genreSaves.tagsError || n > genreSaves.tagsError.n)) genreSaves.tagsError = { n, error: e }; drawn((box) => (box.querySelector('.chips')?.outerHTML || '') + failedHtml({ message: `Couldn’t read your Pubky tags: ${e.message || e}` })); } });
           };
           // The notice drawn with the page when its tags couldn't be read: Try again reads them again
           // in place too, as after a save (the page isn't drawn again from its skeleton)
@@ -1287,6 +1414,21 @@
               const sw = state.view === 'genres' && $('#genretags', main); if (sw) sw.checked = now;
               gs.open = false; gs.shown = now; gs.settle();
             };
+          }
+          state.drawnPage = 'genres';
+          if (place) {
+            place();
+            const fEl = $('#filter', main);
+            if (oldFilterState && fEl && fEl.value && document.activeElement === fEl) {
+              try { fEl.setSelectionRange(oldFilterState.start, oldFilterState.end, oldFilterState.dir); } catch { /* no caret */ }
+            }
+          }
+          if (hadFocus && lostFocus() && !menuFocusHold) {
+            const pick = ['#mytags [data-mytag]', '#mytags [data-retry]', '#openmytags', '#genretags', '#genreshead #filter', '[data-genre]', '.empty > .btn']
+              .map((q) => $$(q, main).find((el) => el.getClientRects().length > 0 && !el.closest('[hidden]') && !el.disabled && getComputedStyle(el).visibility !== 'hidden'))
+              .find(Boolean);
+            if (pick) pick.focus({ preventScroll: true });
+            else { const h = $('.page-head h2', main); if (h) focusPage(h); }
           }
           break;
         }
