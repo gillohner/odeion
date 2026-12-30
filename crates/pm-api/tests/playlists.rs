@@ -2464,3 +2464,185 @@ async fn hand_made_collection_keeps_duplicates_and_add_reports_already_in_by_isr
     assert_eq!(added_remix["playlist"]["items"].as_array().unwrap().len(), 3);
     assert_eq!(added_remix["already_in"].as_u64().unwrap_or(0), 0);
 }
+
+#[tokio::test]
+async fn restore_items_keeps_order_pins_local_tracks_and_reports_missing_library_track() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = dir.path().join("music");
+    std::fs::create_dir(&music).unwrap();
+    write_wav(&music.join("local1.wav"), "Local One", None);
+    write_wav(&music.join("local2.wav"), "Local Gone", None);
+    let db = dir.path().join("lib.sqlite");
+    let outputs = OutputRegistry::new();
+    outputs.register(Arc::new(NullOutput::new()));
+    let s = NodeState::new(
+        NodeSettings {
+            name: "t".into(),
+            version: "0".into(),
+            db_path: db.clone(),
+            scan_folders: vec![music.clone()],
+            art_dir: dir.path().join("art"),
+            mirror_dir: dir.path().join("homeserver"),
+            pipeline: PipelineConfig::default(),
+            token: None,
+            subsonic_user: "pubky".into(),
+            pubky: Default::default(),
+            public_url: "http://127.0.0.1:7788".into(),
+            upnp: false,
+            cast: false,
+            slimproto_port: 0,
+            session_secret_path: None,
+            tidal: Default::default(),
+            spotify: Default::default(),
+            acoustid_key: String::new(),
+            jamendo: Default::default(),
+        },
+        Library::open(&db).unwrap(),
+        outputs,
+    );
+    let app = router(s.clone());
+    let (st, _) = call(&app, "POST", "/v1/library/scan", Some(serde_json::json!({}))).await;
+    assert_eq!(st, StatusCode::OK);
+    for _ in 0..500 {
+        if !s.is_scanning() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let (_, found) = call(&app, "GET", "/v1/library/tracks?limit=10", None).await;
+    let tracks = found["tracks"].as_array().unwrap();
+    let local1 = tracks.iter().find(|t| t["title"] == "Local One").unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let local2 = tracks.iter().find(|t| t["title"] == "Local Gone").unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let u1 = format!("https://musicbrainz.org/recording/{MB}");
+    let u2 = "https://tidal.com/track/202".to_string();
+    let u3 = format!("https://musicbrainz.org/recording/{MB2}");
+    let u4 = "https://example.com/notes".to_string();
+    let (st, made) = call(
+        &app,
+        "POST",
+        "/v1/playlists",
+        Some(serde_json::json!({
+            "name": "Restore Mix",
+            "uris": [&u1, &u2, &u3, &u4],
+            "track_ids": [local1, local2],
+            "sources": [null, { "service": "tidal", "uri": "https://tidal.com/track/202" }, null, null],
+            "public": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{made}");
+    let id = made["summary"]["id"].as_str().unwrap().to_string();
+    let orig_item1 = made["playlist"]["items"][0].clone();
+    let orig_item3 = made["playlist"]["items"][2].clone();
+
+    // Remove index 2 then index 0 (multi-select order), and remove local1 and local2.
+    assert_eq!(
+        call(&app, "DELETE", &format!("/v1/playlists/{id}/items/2"), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&app, "DELETE", &format!("/v1/playlists/{id}/items/0"), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&app, "DELETE", &format!("/v1/playlists/{id}/local/1"), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&app, "DELETE", &format!("/v1/playlists/{id}/local/0"), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    // Delete local2 from library meanwhile so it cannot be put back.
+    assert_eq!(
+        call(&app, "DELETE", &format!("/v1/library/tracks/{local2}"), None)
+            .await
+            .0,
+        StatusCode::NO_CONTENT
+    );
+
+    // Pin u2 too before restore so we verify pin preservation on restored items AND untouched items.
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            &format!("/v1/playlists/{id}/items/0/source"),
+            Some(serde_json::json!({ "service": "tidal", "uri": "https://tidal.com/track/202" })),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    // Restore u1 (idx 0), u3 (idx 2, with pin), local1 (idx 0), local2 (idx 1, deleted from library) in ONE call.
+    let pin_u3 = serde_json::json!({ "service": "qobuz", "uri": "https://open.qobuz.com/track/777" });
+    let restore_body = serde_json::json!({
+        "op_id": "op-restore-1",
+        "items": [
+            { "index": 2, "uri": u3, "added_at": orig_item3["added_at"], "source": pin_u3, "after_copies": 0 },
+            { "index": 0, "uri": u1, "added_at": orig_item1["added_at"], "after_copies": 0 }
+        ],
+        "local": [
+            { "index": 0, "track_id": local1, "after_copies": 0 },
+            { "index": 1, "track_id": local2, "after_copies": 0 }
+        ]
+    });
+    let (st, res) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id}/items/restore"),
+        Some(restore_body.clone()),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(res["restored"], 3, "{res}");
+    assert_eq!(res["already_present"], 0, "{res}");
+    assert_eq!(res["failed"].as_array().unwrap().len(), 1, "{res}");
+    assert_eq!(res["failed"][0]["kind"], "local");
+    assert_eq!(res["failed"][0]["track_id"], local2);
+
+    let uris: Vec<&str> = res["playlist"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| it["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(uris, vec![u1.as_str(), u2.as_str(), u3.as_str(), u4.as_str()]);
+    assert_eq!(res["playlist"]["items"][2]["source"], pin_u3);
+    assert_eq!(res["playlist"]["items"][0]["added_at"], orig_item1["added_at"]);
+    assert_eq!(res["local_tracks"].as_array().unwrap().len(), 1);
+    assert_eq!(res["local_tracks"][0]["id"], local1);
+
+    // Repeating same op_id (lost response retry) returns cached result without duplicating.
+    let (st2, res2) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id}/items/restore"),
+        Some(restore_body),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::OK, "{res2}");
+    assert_eq!(res2["playlist"]["items"].as_array().unwrap().len(), 4);
+
+    // Missing collection returns 404.
+    let (st404, _) = call(
+        &app,
+        "POST",
+        "/v1/playlists/0000000000000/items/restore",
+        Some(serde_json::json!({ "items": [{ "index": 0, "uri": u1 }] })),
+    )
+    .await;
+    assert_eq!(st404, StatusCode::NOT_FOUND);
+}

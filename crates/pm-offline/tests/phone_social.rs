@@ -5476,3 +5476,126 @@ async fn phone_smart_pin_queues_homeserver_sync_except_suggested() {
     srv1.abort();
     srv2.abort();
 }
+
+#[tokio::test]
+async fn phone_collection_restore_keeps_order_pins_and_queues_single_save() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+
+    let u1 = "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111";
+    let u2 = "https://tidal.com/track/202";
+    let u3 = "https://musicbrainz.org/recording/33333333-3333-4333-8333-333333333333";
+
+    let (st, created) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({ "name": "Phone Restore", "uris": [u1, u2, u3] })),
+    )
+    .await;
+    assert_eq!(st, 200, "{created}");
+    let id = created["summary"]["id"].as_str().unwrap().to_string();
+
+    let (st, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        &format!("/v1/playlists/{id}/visibility"),
+        Some(json!({ "public": true })),
+    )
+    .await;
+    assert_eq!(st, 200);
+
+    // Remove idx 2 then idx 0
+    assert_eq!(
+        call(
+            &http,
+            &base,
+            &key,
+            Method::DELETE,
+            &format!("/v1/playlists/{id}/items/2"),
+            None
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        call(
+            &http,
+            &base,
+            &key,
+            Method::DELETE,
+            &format!("/v1/playlists/{id}/items/0"),
+            None
+        )
+        .await
+        .0,
+        200
+    );
+
+    let _ = data::write_pending(&p, &acct).await;
+    hs.store.put_paths.lock().unwrap().clear();
+
+    let pin_u3 = json!({ "service": "tidal", "uri": "https://tidal.com/track/303" });
+    let body = json!({
+        "op_id": "phone-op-1",
+        "items": [
+            { "index": 2, "uri": u3, "source": pin_u3, "after_copies": 0 },
+            { "index": 0, "uri": u1, "after_copies": 0 }
+        ]
+    });
+    let (st, res) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        &format!("/v1/playlists/{id}/items/restore"),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(st, 200, "{res}");
+    assert_eq!(res["restored"], 2, "{res}");
+    let uris: Vec<&str> = res["playlist"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| it["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(uris, vec![u1, u2, u3]);
+    assert_eq!(res["playlist"]["items"][2]["source"], pin_u3);
+
+    // One CollectionOp::Save queued and synced (1 priv + 1 pub PUT at /posts/{id}/)
+    let rep = data::write_pending(&p, &acct).await;
+    assert_eq!(rep.left, 0, "restore pending write must flush");
+    let post_puts = hs
+        .store
+        .put_paths
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|path| path.contains(&format!("/posts/{id}/")) && !path.contains("visibility"))
+        .count();
+    assert!(
+        post_puts <= 2,
+        "restore must flush a single Save (at most 1 priv + 1 pub), saw {post_puts}"
+    );
+
+    // Repeat op_id returns cached result without duplicating
+    let (st2, res2) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        &format!("/v1/playlists/{id}/items/restore"),
+        Some(body),
+    )
+    .await;
+    assert_eq!(st2, 200, "{res2}");
+    assert_eq!(res2["playlist"]["items"].as_array().unwrap().len(), 3);
+
+    srv.abort();
+}

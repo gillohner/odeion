@@ -383,6 +383,10 @@ fn v1_routes() -> access::Routes {
         )
         .route("/collections/{id}/items", post(personal_collections::add_items))
         .route(
+            "/collections/{id}/items/restore",
+            post(personal_collections::restore_items),
+        )
+        .route(
             "/collections/{id}/items/{index}",
             axum::routing::delete(personal_collections::remove_item),
         )
@@ -448,6 +452,10 @@ fn v1_routes() -> access::Routes {
                 .delete(personal_collections::delete),
         )
         .route("/playlists/{id}/items", post(personal_collections::add_items))
+        .route(
+            "/playlists/{id}/items/restore",
+            post(personal_collections::restore_items),
+        )
         .route(
             "/playlists/{id}/local/{index}",
             axum::routing::delete(playlists::remove_local),
@@ -1338,6 +1346,7 @@ async fn info(
         outputs: s.outputs.len(),
         scanning: s.is_scanning(),
         last_scan,
+        collection_undo: true,
     }))
 }
 

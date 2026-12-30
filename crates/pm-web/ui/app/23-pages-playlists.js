@@ -956,7 +956,7 @@
             if (!(e && e.status === 404)) throw e;
             const retry = !!pfRetry && !pfRetry.acted;
             if (pfRetry) { pfRetry.ctl.abort(); state.plPfRetry = null; }
-            const held = plHolds.get(plId); plHolds.delete(plId);
+            const held = plHolds.get(plId); clearPlHold(plId);
             const at = document.activeElement; const onPage = main.contains(at) && at !== main;
             const heldOk = !!held && !!held.focus && (!held.focus.tf || (held.focus.tf.stop(), held.focus.tf.ok()));
             const had = onPage || ((retry || heldOk || (!!chipWas && !chipWas.act.acted())) && (!at || at === document.body || at === main));
@@ -1270,7 +1270,7 @@
           const plHoldNow = plHolds.get(plId);
           if (plHoldNow) {
             if (plRead < plHoldNow.after) plHoldShow();
-            else { if (again || plHoldNow.retry === navGen) heldFocus = plHoldNow.retry != null ? plSettle(plHoldNow.focus) : plHoldNow.focus; plHolds.delete(plId); } // (a fresh open keeps its own place; Try again, on this visit, is in place. A focus handed on by the press keeps its kind in the read that ends its hold, not after Try again, a second press: plSettle)
+            else { if (again || plHoldNow.retry === navGen) heldFocus = plHoldNow.retry != null ? plSettle(plHoldNow.focus) : plHoldNow.focus; clearPlHold(plId); } // (a fresh open keeps its own place; Try again, on this visit, is in place. A focus handed on by the press keeps its kind in the read that ends its hold, not after Try again, a second press: plSettle)
           }
           // (after a change's hold this read ended: the read again takes its focus on)
           if (pfReadAgain && !plHolds.has(plId)) { holdForReread(plSettle(heldFocus) || focusWas); heldFocus = null; }
@@ -1334,8 +1334,195 @@
               return finish(useSongs, albums, o);
             }), playOpts.ev);
           };
+          const canUndoCollection = () => !!(state.info && (state.info.collection_undo || (Array.isArray(state.info.capabilities) && state.info.capabilities.includes('collection-undo'))));
+          const titleOfPlItem = (it, song) => {
+            if (song && song.title && !song.pending && song.title !== 'Loading…') return song.title;
+            return it ? itemName({ uri: it.uri }) : '';
+          };
+          const restoreCollectionItems = async (targetPlId, snap, opts = {}) => {
+            const hadToastFocus = focusLeft();
+            const act = watchAct(hadToastFocus, '#toast, dialog');
+            const opId = opts.opId || `cr-${Date.now()}-${state.plRestoreSeq = (state.plRestoreSeq || 0) + 1}`;
+            const noun = opts.noun || 'songs';
+            const totalItems = (snap.items ? snap.items.length : 0) + (snap.local ? snap.local.length : 0);
+            const singleTitle = totalItems === 1 ? ((snap.items && snap.items[0] && snap.items[0].title) || (snap.local && snap.local[0] && snap.local[0].title) || '') : '';
+            const whatText = totalItems === 1 && singleTitle ? `“${singleTitle}”` : countOf(totalItems, noun);
+            const onHere = () => state.view === 'playlist' && state.viewArg === targetPlId;
+            const waitMsg = totalItems === 1 && singleTitle ? `Putting “${singleTitle}” back…` : `Putting ${countOf(totalItems, noun)} back…`;
+            let waitTimer = setTimeout(() => { waitTimer = null; toast(waitMsg, 'wait'); }, 400);
+            let heldHere = false;
+            try {
+              const retryAt = opts.retryAt || 0;
+              const waitMs = retryAt > Date.now() ? Math.min(60000, retryAt - Date.now()) : 0;
+              if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+              if (onHere()) {
+                await waitPlHold(targetPlId);
+                if (plHeld(targetPlId)) clearPlHold(targetPlId);
+                heldHere = true;
+                plHoldShow();
+              }
+              const body = {
+                op_id: opId,
+                items: (snap.items || []).map((x) => ({
+                  index: x.index,
+                  uri: x.uri,
+                  ...(x.added_at != null ? { added_at: x.added_at } : {}),
+                  ...(x.source ? { source: x.source } : {}),
+                  ...(x.after_copies != null ? { after_copies: x.after_copies } : {}),
+                })),
+                local: (snap.local || []).map((x) => ({
+                  index: x.index,
+                  track_id: x.track_id,
+                  ...(x.after_copies != null ? { after_copies: x.after_copies } : {}),
+                })),
+              };
+              const res = await api('POST', `/playlists/${encodeURIComponent(targetPlId)}/items/restore`, body);
+              if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; } else toastDone(waitMsg);
+              if (res && res.summary) {
+                editPlaylists((l) => l.map((p) => (p.id === targetPlId ? { ...p, ...res.summary } : p)));
+              }
+              const restored = (res && res.restored) || 0;
+              const already = (res && res.already_present) || 0;
+              const failed = (res && Array.isArray(res.failed) ? res.failed : []);
+              if (state.plPf && state.plPf.id === targetPlId) state.plPf = null;
+
+              const titleForFailure = (f) => {
+                if (f.kind === 'local' && f.track_id != null && snap.local) {
+                  const m = snap.local.find((x) => x.track_id === f.track_id);
+                  if (m && m.title) return m.title;
+                }
+                if (f.uri && snap.items) {
+                  const m = snap.items.find((x) => x.uri === f.uri);
+                  if (m && m.title) return m.title;
+                }
+                return '';
+              };
+
+              if (heldHere) {
+                $$('#plsongs, #pllocal').forEach((x) => { x.inert = false; });
+                heldHere = false;
+              }
+              if (onHere()) {
+                let targetFocus = null;
+                if (hadToastFocus && !act.acted()) {
+                  if (snap.items && snap.items.length && res && res.playlist && Array.isArray(res.playlist.items)) {
+                    const uris = res.playlist.items.map((it) => it.uri);
+                    const first = [...snap.items].sort((a, b) => a.index - b.index)[0];
+                    const idx = !first ? -1 : uris[first.index] === first.uri ? first.index : uris.indexOf(first.uri);
+                    if (idx >= 0) targetFocus = plSongFocus('plsongs', uris, idx, PL_MORE);
+                  } else if (snap.local && snap.local.length && res && Array.isArray(res.local_tracks)) {
+                    const lKeys = res.local_tracks.map((t) => String(t.id));
+                    const first = [...snap.local].sort((a, b) => a.index - b.index)[0];
+                    const idx = !first ? -1 : lKeys[first.index] === String(first.track_id) ? first.index : lKeys.indexOf(String(first.track_id));
+                    if (idx >= 0) targetFocus = plSongFocus('pllocal', lKeys, idx, 'button[data-lrm]');
+                  }
+                  if (targetFocus) plHolds.set(targetPlId, { id: targetPlId, after: plDraws + 1, focus: targetFocus, from: targetFocus });
+                }
+                await render();
+                if (hadToastFocus && !act.acted() && lostFocus()) {
+                  const fall = $('#plmore', main) || $('#plsongs .section-head h3', main);
+                  if (fall) { if (fall.tagName === 'H3') focusPage(fall); else fall.focus({ preventScroll: true }); }
+                }
+              } else if (state.view === 'playlists') {
+                render();
+              }
+
+              const syncedPending = !!(res && res.summary && res.summary.synced === false && (isListener() || phoneMode() || (res.summary.visibility === 'public' && !!state.pubkyUser)));
+              const pendingNote = isOffline() ? ' (sent to your node when it is back)' : syncedPending ? (phoneMode() ? ' (on this phone until your homeserver answers)' : ' (on this node until your homeserver answers)') : '';
+              if (failed.length && !restored && !already) {
+                const fn = titleForFailure(failed[0]);
+                const who = failed.length === 1 && fn ? `“${fn}” ` : failed.length > 1 ? `${countOf(failed.length, noun)} ` : '';
+                const why = failed[0].reason ? `: ${failed[0].reason}` : '';
+                toast(`Couldn’t put ${who}back${why}`, 'error');
+              } else if (failed.length) {
+                const fn = titleForFailure(failed[0]);
+                const who = failed.length === 1 && fn ? `“${fn}”` : countOf(failed.length, noun);
+                const why = failed[0].reason ? ` (${failed[0].reason})` : '';
+                const putTxt = restored ? (restored === 1 && singleTitle ? `Put “${singleTitle}” back` : `Put ${countOf(restored, noun)} back`) : 'Already back in this collection';
+                toast(`${putTxt}; couldn’t put ${who} back${why}`, 'warn');
+              } else if (already && !restored) {
+                toast(already === 1 && totalItems === 1 && singleTitle ? `“${singleTitle}” is already back in this collection` : 'Already back in this collection');
+              } else if (already) {
+                const putTxt = restored === 1 ? '1' : countOf(restored, noun);
+                toast(`Put ${putTxt} back (${already} already there)` + pendingNote);
+              } else if (restored) {
+                const msg = restored === 1 && totalItems === 1 && singleTitle ? `Put “${singleTitle}” back` : `Put ${countOf(restored, noun)} back`;
+                toast(msg + pendingNote);
+              }
+            } catch (e) {
+              if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; } else toastDone(waitMsg);
+              if (heldHere) {
+                $$('#plsongs, #pllocal').forEach((x) => { x.inert = false; });
+                heldHere = false;
+              }
+              if (e && e.status === 404) {
+                if (onHere()) {
+                  await render();
+                  if (hadToastFocus && !act.acted() && lostFocus()) { const b = $('[data-back]', main); if (b) b.focus({ preventScroll: true }); }
+                }
+                toast(`Couldn’t put ${whatText} back: this collection isn’t here any more`, 'error');
+                return;
+              }
+              const needsConnect = !!(e && e.status === 409 && e.body && e.body.needs_connect);
+              const retryable = !needsConnect && (!e || !e.status || e.status === 0 || e.status === 408 || e.status === 429 || e.status >= 500);
+              const retryAfterHdr = e && e.retryAfterMs ? e.retryAfterMs : 0;
+              const nextRetryAt = retryAfterHdr ? Date.now() + retryAfterHdr : 0;
+              const ub = toast(`Couldn’t put ${whatText} back: ${e.message}`, 'error', retryable ? {
+                label: 'Try again',
+                run: () => restoreCollectionItems(targetPlId, snap, { ...opts, opId, retryAt: nextRetryAt }),
+              } : null);
+              if (hadToastFocus && !act.acted() && ub) focusUndo(ub);
+            } finally {
+              if (heldHere) $$('#plsongs, #pllocal').forEach((x) => { x.inert = false; });
+              act.stop();
+            }
+          };
+          const collectionUndoToast = (targetPlId, snap, msg, opts = {}) => {
+            if (!canUndoCollection()) {
+              if (opts.fallbackToast || opts.kind) toast(msg, opts.kind || '');
+              return null;
+            }
+            const opId = `cr-${Date.now()}-${state.plRestoreSeq = (state.plRestoreSeq || 0) + 1}`;
+            return toast(msg, opts.kind || '', {
+              label: 'Undo',
+              run: () => restoreCollectionItems(targetPlId, snap, { ...opts, opId }),
+            });
+          };
           // Playlist rows can also be removed together (highest index first, so positions hold)
-          enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), play: playPlSelect, remove: (idx, tf, noun) => plWrite(plId, async (signal) => { try { for (const k of idx) await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal }); toast(`Removed ${countOf(idx.length, noun || 'songs')}`); } finally { clearPlPf(); } }, null, tf) });
+          enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), play: playPlSelect, remove: (idx, tf, noun) => plWrite(plId, async (signal) => {
+            const removedIdx = [];
+            let partialErr = null;
+            try {
+              for (const k of idx) {
+                try {
+                  await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal });
+                  removedIdx.push(k);
+                } catch (er) {
+                  partialErr = er;
+                  break;
+                }
+              }
+              if (!removedIdx.length && partialErr) throw partialErr;
+              const removedSet = new Set(removedIdx);
+              const keptCounts = new Map();
+              d.playlist.items.forEach((it, j) => {
+                if (!removedSet.has(j)) keptCounts.set(it.uri, (keptCounts.get(it.uri) || 0) + 1);
+              });
+              const snap = {
+                items: removedIdx.map((k) => {
+                  const it = d.playlist.items[k];
+                  return it ? { index: k, uri: it.uri, added_at: it.added_at, source: it.source || null, after_copies: keptCounts.get(it.uri) || 0, title: titleOfPlItem(it, songs[k]) } : null;
+                }).filter(Boolean),
+                local: [],
+              };
+              if (partialErr) {
+                const msg = `Removed ${removedIdx.length} of ${idx.length} ${noun || 'songs'}${partialErr.message ? ` (${partialErr.message})` : ''}`;
+                collectionUndoToast(d.summary.id, snap, msg, { kind: 'error', noun, fallbackToast: true });
+              } else {
+                collectionUndoToast(d.summary.id, snap, `Removed ${countOf(idx.length, noun || 'songs')}`, { noun, fallbackToast: true });
+              }
+            } finally { clearPlPf(); }
+          }, null, tf) });
           // (a song on this node only that is identified joins the Songs card with the next read, so the songs
           // after it move up a place: no change by place until then, plWrite. The focus follows the song)
           const identifyLocal = async (k) => {
@@ -1349,7 +1536,19 @@
           };
           if (localSongs.length) bindSongRows($('#pllocal'), localSongs, { identify: identifyLocal });
           // (the last one there: to the Songs card's last song that shows, its ⋯)
-          $$('[data-lrm]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const keys = d.playlist.items.map((it) => it.uri); return plWrite(plId, (signal) => api('DELETE', `/playlists/${d.summary.id}/local/${b.dataset.lrm}`, undefined, { signal }), document.activeElement === b ? plNextFocus('pllocal', localKeys, Number(b.dataset.lrm), 'button[data-lrm]') || plSongFocus('plsongs', keys, keys.length - 1, PL_MORE) : null); });
+          $$('[data-lrm]', main).forEach((b) => b.onclick = (e) => {
+            e.stopPropagation();
+            const keys = d.playlist.items.map((it) => it.uri);
+            const k = Number(b.dataset.lrm);
+            const t = d.local_tracks[k];
+            const title = (t && t.title) || 'this song';
+            const afterCopies = t ? d.local_tracks.filter((x, j) => j !== k && x.id === t.id).length : 0;
+            const snap = t ? { items: [], local: [{ index: k, track_id: t.id, after_copies: afterCopies, title }] } : { items: [], local: [] };
+            return plWrite(plId, async (signal) => {
+              await api('DELETE', `/playlists/${d.summary.id}/local/${k}`, undefined, { signal });
+              if (snap.local.length) collectionUndoToast(d.summary.id, snap, `Removed “${title}”`);
+            }, document.activeElement === b ? plNextFocus('pllocal', localKeys, k, 'button[data-lrm]') || plSongFocus('plsongs', keys, keys.length - 1, PL_MORE) : null);
+          });
           // Cards (web pages, posts) play nowhere: Play and Shuffle play the songs around them
           const playable = (list) => list.filter((t) => !t.unavailable && !t.card);
           // In this browser only a library song or a stream plays: a row with neither (a Spotify
@@ -1533,7 +1732,15 @@
           $$('[data-rm]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const keys = d.playlist.items.map((it) => it.uri); const k = Number(b.dataset.rm); const hid = new Set($$('#plsongs [data-srow].filtered', main).map((row) => Number(row.dataset.srow))); const kb = document.activeElement === b; const menu = !kb && viaMenu(b);
             const onward = () => (localKeys.length ? plSongFocus('pllocal', localKeys, 0, PL_MORE) : null);
             const next = kb ? plNextFocus('plsongs', keys, k, 'button[data-rm]', undefined, hid) || onward() : menu ? plNextFocus('plsongs', keys, k, 'button[data-smore]', 'button[data-cmore]', hid) || onward() : null;
-            return plWrite(plId, async (signal) => { await api('DELETE', `/playlists/${d.summary.id}/items/${b.dataset.rm}`, undefined, { signal }); clearPlPf(); }, next); });
+            const it = d.playlist.items[k];
+            const title = titleOfPlItem(it, songs[k]);
+            const afterCopies = it ? d.playlist.items.filter((x, j) => j !== k && x.uri === it.uri).length : 0;
+            const snap = it ? { items: [{ index: k, uri: it.uri, added_at: it.added_at, source: it.source || null, after_copies: afterCopies, title }], local: [] } : { items: [], local: [] };
+            return plWrite(plId, async (signal) => {
+              await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal });
+              clearPlPf();
+              if (snap.items.length) collectionUndoToast(d.summary.id, snap, title ? `Removed “${title}”` : 'Removed from collection');
+            }, next); });
           // A held Enter or Space acts once: the focus handed on to the next song's × or ⋯ (either
           // box) doesn't go on removing songs or open that song's menu (as Identify's Bring back all;
           // a menu or dialog it opens ignores the repeats itself)
