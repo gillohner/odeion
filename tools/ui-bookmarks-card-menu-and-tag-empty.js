@@ -1,0 +1,331 @@
+// Bookmarks › Albums and Artists right-click / keyboard context menus (Add/Remove from Bookmarks,
+// plus focus preservation across Bookmarks and Library › Albums Bookmarks filter redraws) and
+// single-target Tag dialog empty wording when no tag suggestions exist.
+// Real candidate assets, isolated API fixtures; no node or network required.
+//   node tools/ui-bookmarks-card-menu-and-tag-empty.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '/tmp', 'bookmarks-card-menu-and-tag-empty-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+let passed = 0; let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, ms = 6000, label = 'condition') => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`Timed out waiting for ${label}`);
+    await wait(40);
+  }
+};
+
+const MB_ALBUM_10 = '10101010-1010-1010-1010-101010101010';
+const MB_ALBUM_11 = '11111111-1111-1111-1111-111111111111';
+const MB_RG_11 = '12121212-1212-1212-1212-121212121212';
+const MB_ARTIST_20 = '20202020-2020-2020-2020-202020202020';
+const MB_ARTIST_21 = '21212121-2121-2121-2121-212121212121';
+const PK1 = 'pk' + 'a'.repeat(50);
+
+const ALL_ALBUMS = [
+  { id: 10, title: 'First Album', album_artist: 'Sefa', year: 2024, release_mbid: MB_ALBUM_10 },
+  { id: 11, title: 'Second Album', album_artist: 'Dr. Peacock', year: 2023, release_mbid: MB_ALBUM_11, release_group_mbid: MB_RG_11 },
+  { id: 12, title: 'Third Album', album_artist: 'Other', year: 2022, release_mbid: null },
+];
+const ALL_ARTISTS = [
+  { id: 20, name: 'Sefa', mbid: MB_ARTIST_20, albums: 1, tracks: 4 },
+  { id: 21, name: 'Dr. Peacock', mbid: MB_ARTIST_21, albums: 1, tracks: 2 },
+  { id: 22, name: 'Unbookmarked Artist', mbid: null, albums: 1, tracks: 1 },
+];
+
+const openMenuLabels = async (page) => {
+  await until(() => page.evaluate(() => {
+    const m = document.querySelector('.popover.menu:not([hidden])');
+    return !!m && m.getClientRects().length > 0;
+  }), 5000, 'popover menu open');
+  return page.locator('.popover.menu:not([hidden]) .pop-item').allInnerTexts();
+};
+
+const closeMenuEsc = async (page) => {
+  await page.keyboard.press('Escape');
+  await until(() => page.evaluate(() => !document.querySelector('.popover.menu:not([hidden])')), 5000, 'popover menu closed');
+};
+
+(async () => {
+  const browser = await chromium.launch();
+  try {
+    for (const cfg of [
+      { width: 1280, mobile: false, touch: false },
+      { width: 768, mobile: false, touch: false },
+      { width: 412, mobile: true, touch: true },
+      { width: 360, mobile: true, touch: true },
+    ]) {
+      const T = `${cfg.width}${cfg.mobile ? ' phone' : ''}:`;
+      let favAlbumIds = new Set([10, 11]);
+      let favRgUris = new Set();
+      let favArtistIds = new Set([20, 21]);
+      let failFavOnce = false;
+      let tagsCan = true;
+      let suggBody = { tags: [], suggested: [] };
+      let tagList = [];
+      let delaySugg = null;
+      const deletedReqs = [];
+      const putReqs = [];
+
+      const buildFavBody = () => {
+        const albums = ALL_ALBUMS.filter((a) => favAlbumIds.has(a.id));
+        const artists = ALL_ARTISTS.filter((a) => favArtistIds.has(a.id));
+        const uris = [
+          ...albums.map((a) => (a.release_mbid ? `https://musicbrainz.org/release/${a.release_mbid}` : `album:${a.id}`)),
+          ...favRgUris,
+          ...artists.map((a) => (a.mbid ? `https://musicbrainz.org/artist/${a.mbid}` : `artist:${a.id}`)),
+        ];
+        return { uris, albums, artists, tracks: [], other: [] };
+      };
+
+      const { context, page, state } = await fx.create(browser, cfg.width, {
+        mobile: cfg.mobile,
+        touch: cfg.touch,
+        role: 'owner',
+        tracks: [fx.track],
+        fixtures: {
+          '/me': { body: { role: 'owner', key: null, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] } },
+          '/pubky': { body: { user: PK1 } },
+          '/library/albums': { body: ALL_ALBUMS },
+          '/library/albums/formats': { body: [] },
+          '/library/artists': { body: ALL_ARTISTS },
+          '/library/stats': { body: { tracks: 1, albums: 3, artists: 3 } },
+          '/favourites': { body: buildFavBody() },
+          '/bookmarks': { body: buildFavBody() },
+          '/tags/suggestions': { body: suggBody },
+          '/tags': { body: { tags: tagList } },
+        },
+      });
+
+      await page.route('**/v1/**', async (route, req) => {
+        const u = new URL(req.url());
+        const p = u.pathname.replace(/^\/v1/, '');
+        if (p === '/info' && req.method() === 'GET') {
+          if (tagsCan) return route.fallback();
+          const caps = ['library', 'library-admin', 'sources', 'bookmarks', 'collections', 'pubky', 'discover'];
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ name: 'Fixture node', capabilities: caps, library: { tracks: 1, albums: 3, artists: 3, files: 1, missing_files: 0 } }) });
+        }
+        if ((p === '/favourites' || p === '/bookmarks') && req.method() === 'GET') {
+          if (failFavOnce) {
+            failFavOnce = false;
+            return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'temporary failure' }) });
+          }
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(buildFavBody()) });
+        }
+        if ((p === '/favourites' || p === '/bookmarks') && req.method() === 'PUT') {
+          const body = JSON.parse(req.postData() || '{}');
+          putReqs.push(body);
+          if (body.album_id != null) favAlbumIds.add(Number(body.album_id));
+          if (body.artist_id != null) favArtistIds.add(Number(body.artist_id));
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: body.album_id != null ? `album:${body.album_id}` : `artist:${body.artist_id}` }) });
+        }
+        if ((p === '/favourites' || p === '/bookmarks') && req.method() === 'DELETE') {
+          const aid = u.searchParams.get('album_id');
+          const arid = u.searchParams.get('artist_id');
+          const uri = u.searchParams.get('uri');
+          deletedReqs.push({ album_id: aid, artist_id: arid, uri });
+          if (aid != null) favAlbumIds.delete(Number(aid));
+          if (arid != null) favArtistIds.delete(Number(arid));
+          if (uri != null) favRgUris.delete(uri);
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+        }
+        if (p === '/tags/suggestions' && req.method() === 'GET') {
+          if (delaySugg) await delaySugg;
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(suggBody) });
+        }
+        if (p === '/tags' && req.method() === 'GET') {
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: tagList }) });
+        }
+        if (p === '/tags' && req.method() === 'DELETE') {
+          const lbl = u.searchParams.get('label');
+          tagList = tagList.filter((t) => t.label !== lbl);
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: fx.SONG, label: lbl, tagged: false }) });
+        }
+        return route.fallback();
+      });
+
+      try {
+        // 1. Bookmarks › Albums & Artists: right-click menu offers Remove from Bookmarks
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favalbums [data-album="10"]');
+        await page.waitForSelector('#favartists [data-artist="20"]');
+        await fx.cleanCopy(page);
+
+        await page.locator('#favalbums [data-album="10"]').dispatchEvent('contextmenu');
+        const albLabels = await openMenuLabels(page);
+        check(
+          albLabels.includes('Go to album') && albLabels.includes('Remove from Bookmarks') && albLabels.includes('Tag…'),
+          `${T} #favalbums context menu shows Go to album, Remove from Bookmarks, Tag… (${JSON.stringify(albLabels)})`
+        );
+        if (cfg.width === 1280) await page.screenshot({ path: path.join(SHOTS, 'after-favalbums-menu-1280.png') });
+        await closeMenuEsc(page);
+
+        await page.locator('#favartists [data-artist="20"]').dispatchEvent('contextmenu');
+        const artLabels = await openMenuLabels(page);
+        check(
+          artLabels.includes('Go to artist') && artLabels.includes('Remove from Bookmarks') && artLabels.includes('Tag…'),
+          `${T} #favartists context menu shows Go to artist, Remove from Bookmarks, Tag… (${JSON.stringify(artLabels)})`
+        );
+        await closeMenuEsc(page);
+
+        // 2. Desktop keyboard (Shift+F10) removal keeps focus across redraws from album -> next album -> artist -> next artist -> empty state
+        const pickMenuKey = async (label) => {
+          const labels = await openMenuLabels(page);
+          const idx = labels.indexOf(label);
+          if (idx < 0) throw new Error(`Menu item not found: ${label} in ${JSON.stringify(labels)}`);
+          // Menu opens focused on item 0 when opened from keyboard; ArrowDown to target item and press Enter
+          for (let i = 0; i < idx; i++) await page.keyboard.press('ArrowDown');
+          await page.keyboard.press('Enter');
+        };
+        if (!cfg.mobile) {
+          await page.locator('#favalbums [data-album="10"]').focus();
+          await page.keyboard.press('Shift+F10');
+          await pickMenuKey('Remove from Bookmarks');
+          await until(() => page.evaluate(() => !document.querySelector('#favalbums [data-album="10"]')), 5000, 'album 10 removed');
+          const focusAfterAlb10 = await until(() => page.evaluate(() => document.activeElement?.dataset?.album || null), 5000, 'focus on album 11');
+          check(focusAfterAlb10 === '11', `${T} removing first album moves focus to album 11 (${focusAfterAlb10})`);
+
+          await page.keyboard.press('Shift+F10');
+          await pickMenuKey('Remove from Bookmarks');
+          await until(() => page.evaluate(() => !document.querySelector('#favalbums')), 5000, '#favalbums gone');
+          const focusAfterLastAlb = await until(() => page.evaluate(() => document.activeElement?.dataset?.artist || null), 5000, 'focus on artist 20');
+          check(focusAfterLastAlb === '20', `${T} removing last album moves focus to artist 20 (${focusAfterLastAlb})`);
+
+          await page.keyboard.press('Shift+F10');
+          await pickMenuKey('Remove from Bookmarks');
+          await until(() => page.evaluate(() => !document.querySelector('#favartists [data-artist="20"]')), 5000, 'artist 20 removed');
+          const focusAfterArt20 = await until(() => page.evaluate(() => document.activeElement?.dataset?.artist || null), 5000, 'focus on artist 21');
+          check(focusAfterArt20 === '21', `${T} removing first artist moves focus to artist 21 (${focusAfterArt20})`);
+
+          await page.keyboard.press('Shift+F10');
+          await pickMenuKey('Remove from Bookmarks');
+          await until(() => page.evaluate(() => !document.querySelector('#favartists')), 5000, '#favartists gone');
+          const focusAfterLastArt = await until(() => page.evaluate(() => document.activeElement?.closest('.empty') ? 'empty' : null), 5000, 'focus on empty state button');
+          check(focusAfterLastArt === 'empty', `${T} removing last artist moves focus to empty state button`);
+        } else {
+          // On phone widths, verify tapping Remove from Bookmarks works in 1 sheet tap and cleans the section
+          await page.locator('#favalbums [data-album="10"]').dispatchEvent('contextmenu');
+          await openMenuLabels(page);
+          await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+          await until(() => page.evaluate(() => !document.querySelector('#favalbums [data-album="10"]')), 5000, 'phone album 10 removed');
+          await page.locator('#favartists [data-artist="20"]').dispatchEvent('contextmenu');
+          await openMenuLabels(page);
+          await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+          await until(() => page.evaluate(() => !document.querySelector('#favartists [data-artist="20"]')), 5000, 'phone artist 20 removed');
+          check(deletedReqs.some((d) => d.album_id === '10') && deletedReqs.some((d) => d.artist_id === '20'), `${T} phone sheet Remove from Bookmarks sends album and artist DELETE`);
+        }
+
+        // 3. Library › Albums: Bookmarks toggle works with release_mbid & release_group_mbid matching and Bookmarks chip active
+        favAlbumIds = new Set([10]);
+        favRgUris = new Set([`https://musicbrainz.org/release-group/${MB_RG_11}`]);
+        failFavOnce = true;
+        await fx.go(page, '/albums');
+        await page.waitForSelector('#albumgrid [data-album="12"]');
+        await page.locator('#albumgrid [data-album="12"]').dispatchEvent('contextmenu');
+        const libAlb12Labels = await openMenuLabels(page);
+        check(libAlb12Labels.includes('Add to Bookmarks'), `${T} Library › Albums shows Add to Bookmarks for unbookmarked album`);
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to Bookmarks' }).click();
+        await until(() => putReqs.some((r) => r.album_id === 12), 5000, 'PUT /favourites album 12');
+
+        await page.locator('#albumgrid [data-album="10"]').dispatchEvent('contextmenu');
+        const libAlb10Labels = await openMenuLabels(page);
+        check(libAlb10Labels.includes('Remove from Bookmarks'), `${T} Library › Albums recognises release_mbid bookmark and shows Remove from Bookmarks`);
+        await closeMenuEsc(page);
+
+        await page.locator('#albumgrid [data-album="11"]').dispatchEvent('contextmenu');
+        const libAlb11Labels = await openMenuLabels(page);
+        check(libAlb11Labels.includes('Remove from Bookmarks'), `${T} Library › Albums recognises release_group_mbid bookmark after initial favLoad failure`);
+        await closeMenuEsc(page);
+
+        // Turn on Bookmarks filter chip on Library › Albums and remove album 10 and release-group album 11: grid updates cleanly
+        await page.click('[data-lfav]');
+        await until(() => page.evaluate(() => document.querySelectorAll('#albumgrid [data-album]').length === 3), 5000, 'Bookmarks chip shows 3 albums');
+        await page.locator('#albumgrid [data-album="10"]').dispatchEvent('contextmenu');
+        await openMenuLabels(page);
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        await until(() => page.evaluate(() => !document.querySelector('#albumgrid [data-album="10"]') && !!document.querySelector('#albumgrid [data-album="11"]')), 5000, 'filtered album 10 removed');
+        await page.locator('#albumgrid [data-album="11"]').dispatchEvent('contextmenu');
+        await openMenuLabels(page);
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        await until(() => page.evaluate(() => !document.querySelector('#albumgrid [data-album="11"]') && !!document.querySelector('#albumgrid [data-album="12"]')), 5000, 'filtered release-group album 11 removed');
+        check(deletedReqs.some((d) => d.uri === `https://musicbrainz.org/release-group/${MB_RG_11}`), `${T} removing release-group-bookmarked album sends DELETE ?uri=release-group and updates #albumgrid`);
+
+        // Reset albums list pref for subsequent viewport runs
+        await page.evaluate(() => localStorage.removeItem('pm.list.albums'));
+
+        // 4. Library › Artists: context menu still opens for Bookmarks even when tags capability is off
+        tagsCan = false;
+        favArtistIds = new Set([]);
+        await fx.go(page, '/artists');
+        await page.waitForSelector('#artistlist [data-artist="22"]');
+        await page.locator('#artistlist [data-artist="22"]').dispatchEvent('contextmenu');
+        const noTagArtLabels = await openMenuLabels(page);
+        check(
+          noTagArtLabels.includes('Go to artist') && noTagArtLabels.includes('Add to Bookmarks') && !noTagArtLabels.includes('Tag…'),
+          `${T} Library › Artists opens menu without tags capability (${JSON.stringify(noTagArtLabels)})`
+        );
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to Bookmarks' }).click();
+        await until(() => putReqs.some((r) => r.artist_id === 22), 5000, 'PUT /favourites artist 22');
+        await until(() => page.evaluate(() => /Added to Bookmarks/.test(document.querySelector('#toast')?.textContent || '')), 5000, 'Added to Bookmarks toast');
+        tagsCan = true;
+
+        // 5. Single-target Tag dialog: omit "Pick one below or type your own." when #tdsugg is empty
+        suggBody = { tags: [], suggested: [] };
+        tagList = [];
+        let relSugg;
+        delaySugg = new Promise((r) => { relSugg = r; });
+        await fx.go(page, '/song/lib-1');
+        await page.waitForSelector('#imore');
+        await page.click('#imore');
+        await openMenuLabels(page);
+        const suggLanded = page.waitForResponse((res) => new URL(res.url()).pathname === '/v1/tags/suggestions', { timeout: 5000 });
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Tag' }).click();
+        await until(() => page.evaluate(() => {
+          const b = document.querySelector('.tagdialog #tdbody');
+          return !!b && /No tags on this yet/.test(b.textContent || '');
+        }), 5000, 'tdbody loaded');
+        relSugg();
+        await suggLanded;
+        await wait(30);
+        const emptyBodyText = await page.locator('.tagdialog #tdbody').innerText();
+        check(emptyBodyText.trim() === 'No tags on this yet.', `${T} empty #tdsugg omits "Pick one below" (${JSON.stringify(emptyBodyText)})`);
+        if (cfg.width === 1280 || cfg.width === 412) await page.screenshot({ path: path.join(SHOTS, `after-tagdlg-empty-${cfg.width}.png`) });
+        await page.click('#tdclose');
+        await until(() => page.evaluate(() => !document.querySelector('.tagdialog')), 5000, 'tagdialog closed');
+
+        // When suggestions arrive, the full prompt appears; when the last tag is removed with suggestions present, it keeps it
+        delaySugg = null;
+        suggBody = { tags: [], ranked: [{ label: 'ambient' }] };
+        tagList = [{ label: 'ambient', uri: fx.SONG }];
+        await page.click('#imore');
+        await openMenuLabels(page);
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Tag' }).click();
+        await until(() => page.evaluate(() => !!document.querySelector('.tagdialog [data-tdrm="ambient"]')), 5000, 'applied ambient chip');
+        // Since 'ambient' is the only suggestion and already applied, #tdsugg is empty; removing 'ambient' leaves suggestions empty unless loadSugg refreshes it
+        suggBody = { tags: [], ranked: [{ label: 'chill' }] };
+        await page.click('.tagdialog [data-tdrm="ambient"]');
+        await until(() => page.evaluate(() => !!document.querySelector('.tagdialog [data-tsugg="chill"]')), 5000, 'chill suggestion loaded');
+        const withSuggText = await page.locator('.tagdialog #tdbody').innerText();
+        check(/Pick one below or type your own/.test(withSuggText), `${T} non-empty #tdsugg shows "Pick one below or type your own." (${JSON.stringify(withSuggText)})`);
+        if (cfg.width === 1280) await page.screenshot({ path: path.join(SHOTS, 'after-tagdlg-sugg-1280.png') });
+        await page.click('#tdclose');
+
+        check(state.errors.length === 0, `${T} zero page errors (${state.errors.join('; ')})`);
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+  console.log(`\n${passed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

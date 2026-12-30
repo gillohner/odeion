@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-30
+
+- **Right-clicking a bookmarked album tile or artist row on *Bookmarks* (or opening its menu from the keyboard, and across *Library › Albums* and *Library › Artists*) now offers *Add to Bookmarks* / *Remove from Bookmarks*,** so you can bookmark or remove an album or artist directly without opening its page first, while keeping keyboard focus on the next album, artist, or section when *Bookmarks* or the *Bookmarks* filter redraws. Also, the *Tag…* dialog for a single song, album, artist, or collection no longer says “Pick one below or type your own.” when no tag suggestions are shown. Test: `tools/ui-bookmarks-card-menu-and-tag-empty.js`.
+
 ### 2026-12-29
 
 - **On narrow or text-zoomed phones, failed-read notices and homeserver connection prompts wrap long addresses, keys, and action buttons cleanly inside the page instead of running off the side.** Long unbroken error details (such as homeserver URLs or keys) and wide notice buttons (*Connect your homeserver* on *Bookmarks* and *Your tags*) stay within the screen at 320–360 px and 200% text size. Test: `tools/ui-failed-reads.js` (and `tools/ui-phone-webview-layers.js` made deterministic on the `.view-in` transition check).
