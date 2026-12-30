@@ -25,8 +25,8 @@
       el.focus({ preventScroll: true });
       return document.activeElement === el;
     };
-    const restoreAfterUndo = () => {
-      if (!had || act.acted() || gen !== navGen || !lostFocus()) return;
+    const restoreAfterUndo = (allowMain = false) => {
+      if (!had || act.acted() || gen !== navGen || !(lostFocus() || (allowMain && document.activeElement === main))) return;
       const np = $('#nowplaying');
       if (np && !np.hidden) {
         if (batch.openerInNp && typeof batch.restoreFocus === 'function' && batch.restoreFocus()) return;
@@ -46,6 +46,7 @@
       }
       focusPage();
     };
+    let ranUndo = false;
     try {
       const res = await api('POST', '/ai/tags/undo', { pairs: batch.pairs });
       if (state.aiTagUndo === batch) state.aiTagUndo = null;
@@ -54,14 +55,23 @@
       // Restore before async onUndo so keepPlace() captures the target, and again after in case
       // onUndo replaces #main synchronously (e.g. Library ideas or Smart collection loading()).
       restoreAfterUndo();
-      if (typeof batch.onUndo === 'function') await batch.onUndo(res);
+      const focusRetry = had && !act.acted();
+      state.undoFocusRetry = focusRetry ? gen : null;
+      try {
+        if (typeof batch.onUndo === 'function') {
+          ranUndo = true;
+          await batch.onUndo(res, { focusRetry });
+        }
+      } finally {
+        if (state.undoFocusRetry === gen) state.undoFocusRetry = null;
+      }
       while (lastDrawing && lastDrawing.on && gen === navGen) await lastDrawing.done.catch(() => {});
-      restoreAfterUndo();
+      restoreAfterUndo(ranUndo);
       toast(`Removed ${countOf(res.removed, 'tags')}`);
       return res;
     } finally {
       act.stop();
-      restoreAfterUndo();
+      restoreAfterUndo(ranUndo);
     }
   };
 

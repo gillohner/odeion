@@ -141,12 +141,13 @@
   const renderIdeasPage = async (main, apiCall = api, opts = null) => {
     const reqGen = navGen;
     const focusInfo = opts && opts.focus ? opts.focus : null;
+    const focusRetry = !!(opts && opts.focusRetry);
     const restoreOk = () => !!(focusInfo && focusInfo.had && !(focusInfo.act && focusInfo.act.acted()) && focusInfo.gen === navGen && state.view === 'ideas' && lostFocus());
     const stopFocus = () => { if (focusInfo && focusInfo.act) focusInfo.act.stop(); };
     const again = redrawing('ideas') && !(focusInfo && focusInfo.kind === 'retry') && !!$('#ideas-body', main);
     const inBody = () => !!(again && $('#ideas-body', main)?.contains(document.activeElement));
     const hadInBody = !focusInfo && inBody();
-    const bodyAct = watchAct(hadInBody);
+    const bodyAct = watchAct(hadInBody || focusRetry);
 
     if (!again) {
       main.innerHTML = backBtn('playlists', 'Collections')
@@ -180,7 +181,7 @@
             const act = watchAct(had, '#ideas-retry');
             return renderIdeasPage(main, apiCall, { focus: { had, act, gen: navGen, kind: 'retry' } });
           };
-          if (restoreOk() || (!focusInfo && (stillInBody || (hadInBody && !bodyAct.acted())) && lostFocus())) rb.focus({ preventScroll: true });
+          if (restoreOk() || (focusRetry && !bodyAct.acted() && (lostFocus() || !inBody())) || (!focusInfo && (stillInBody || (hadInBody && !bodyAct.acted())) && lostFocus())) rb.focus({ preventScroll: true });
         }
       }
       stopFocus();
@@ -446,9 +447,9 @@
             invalidateAiReviewCache();
             if (state.view === 'ideas') return renderIdeasPage(main, apiCall);
           },
-          onUndo: () => {
+          onUndo: (_res, u) => {
             invalidateAiReviewCache();
-            if (state.view === 'ideas') return renderIdeasPage(main, apiCall);
+            if (state.view === 'ideas') return renderIdeasPage(main, apiCall, u && u.focusRetry ? { focusRetry: true } : null);
           },
         });
       };
