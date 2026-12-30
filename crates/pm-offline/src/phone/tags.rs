@@ -81,9 +81,10 @@ fn is_read_only(t: &data::StoredTag) -> bool {
 
 fn is_known_collection_post(p: &Phone, l: &data::Local, post_u: &str) -> bool {
     if let Some(pid) = data::own_post_id(p, post_u) {
-        if l.playlists.get(&pid).is_some_and(|c| c.visibility == "public") {
-            return true;
-        }
+        return l.playlists.get(&pid).is_some_and(|c| c.visibility == "public");
+    }
+    if l.not_collection_posts.contains(post_u) {
+        return false;
     }
     l.bookmarks
         .keys()
@@ -170,8 +171,10 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -
             Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         };
         let col = l.playlists.get(&post_id);
-        let known_collection =
-            col.is_some() || l.bookmarks.keys().any(|k| data::bookmark_key(k).as_ref() == url);
+        let known_collection = col.is_some()
+            || (!l.priv_not_collections.contains_key(&post_id)
+                && !l.not_collection_posts.contains(&url)
+                && l.bookmarks.keys().any(|k| data::bookmark_key(k).as_ref() == url));
         if !known_collection {
             return err(
                 StatusCode::CONFLICT,
@@ -568,13 +571,15 @@ pub(crate) async fn bulk(State(p): State<Arc<Phone>>, Json(body): Json<BulkTag>)
                 continue;
             }
             if let Some(post_id) = data::own_post_id(&p, &url) {
-                let ok = match l.playlists.get(&post_id) {
-                    Some(c) => c.visibility == "public" && c.pub_head.is_some(),
-                    None => l.bookmarks.keys().any(|k| data::bookmark_key(k).as_ref() == url),
-                };
+                let ok = l
+                    .playlists
+                    .get(&post_id)
+                    .is_some_and(|c| c.visibility == "public" && c.pub_head.is_some());
                 if !ok {
                     continue;
                 }
+            } else if pm_pubky::schemas::post_uri(&url).is_some_and(|u| l.not_collection_posts.contains(&u)) {
+                continue;
             }
             if existing.contains(&url) {
                 already += 1;
@@ -1423,5 +1428,97 @@ mod phone_ranking_tests {
         let loaded = data::load(&p).unwrap();
         assert_eq!(loaded.tag_feedback.get("breakbeat").map(|x| x.taken), Some(1));
         assert!(loaded.tag_feedback.get("warm").is_some_and(|x| x.passed >= 1));
+    }
+
+    #[tokio::test]
+    async fn bookmarked_private_own_collection_and_non_collection_stay_protected() {
+        let dir = tempfile::tempdir().unwrap();
+        let own_key = "pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy";
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(own_key.into()),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+        let now = pm_pubky::ids::now_micros();
+        let priv_id = pm_pubky::ids::timestamp_id(now - 30_000);
+        let not_id = pm_pubky::ids::timestamp_id(now - 20_000);
+        let pub_id = pm_pubky::ids::timestamp_id(now - 10_000);
+        let priv_col = format!("pubky://{own_key}/pub/social/v1/posts/{priv_id}");
+        let own_non_col = format!("pubky://{own_key}/pub/social/v1/posts/{not_id}");
+        let pub_col = format!("pubky://{own_key}/pub/social/v1/posts/{pub_id}");
+        data::change(&p, |l| {
+            let pl = pm_pubky::schemas::Playlist::new("Mixed", None, None, vec![]);
+            l.playlists.insert(
+                priv_id.clone(),
+                data::StoredCollection {
+                    id: priv_id.clone(),
+                    playlist: pl.clone(),
+                    visibility: "private".into(),
+                    synced: false,
+                    priv_head: None,
+                    pub_head: None,
+                    base: None,
+                    pub_retry: false,
+                    local_sources: Default::default(),
+                },
+            );
+            l.playlists.insert(
+                pub_id.clone(),
+                data::StoredCollection {
+                    id: pub_id.clone(),
+                    playlist: pl,
+                    visibility: "public".into(),
+                    synced: true,
+                    priv_head: None,
+                    pub_head: Some("edit1".into()),
+                    base: None,
+                    pub_retry: false,
+                    local_sources: Default::default(),
+                },
+            );
+            l.priv_not_collections.insert(not_id.clone(), "edit1".into());
+            l.bookmarks.insert(priv_col.clone(), 1);
+            l.bookmarks.insert(own_non_col.clone(), 2);
+            for (idx, u) in [priv_col.as_str(), own_non_col.as_str(), pub_col.as_str()]
+                .iter()
+                .enumerate()
+            {
+                l.tags.insert(
+                    format!("t-{idx}"),
+                    data::StoredTag {
+                        uri: (*u).to_string(),
+                        label: "dub".into(),
+                        created_at: idx as i64 + 1,
+                        synced: false,
+                        path: None,
+                    },
+                );
+            }
+        })
+        .unwrap();
+
+        let remote_other_key = "bdcw5rdyfxswnpnxnmepn5com3xm83rfazphcfp9zkxxqsow6ycy";
+        let remote_not_id = pm_pubky::ids::timestamp_id(now - 5_000);
+        let remote_non_col = format!("pubky://{remote_other_key}/pub/social/v1/posts/{remote_not_id}");
+        data::change(&p, |l| {
+            l.not_collection_posts.insert(remote_non_col.clone());
+            l.bookmarks.insert(remote_non_col.clone(), 3);
+        })
+        .unwrap();
+
+        let l = data::load(&p).unwrap();
+        assert!(super::is_known_collection_post(&p, &l, &pub_col));
+        assert!(!super::is_known_collection_post(&p, &l, &priv_col));
+        assert!(!super::is_known_collection_post(&p, &l, &own_non_col));
+        assert!(!super::is_known_collection_post(&p, &l, &remote_non_col));
     }
 }

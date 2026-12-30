@@ -1419,25 +1419,96 @@ fn read_err_resp(e: ReadError) -> Response {
     }
 }
 
+fn update_not_collection_posts(p: &Phone, updates: &[(String, bool)]) {
+    if updates.is_empty() {
+        return;
+    }
+    let Ok(cur) = data::load(p) else {
+        return;
+    };
+    if !updates
+        .iter()
+        .any(|(link, is_not)| cur.not_collection_posts.contains(link) != *is_not)
+    {
+        return;
+    }
+    let _ = data::change(p, |l| {
+        for (link, is_not) in updates {
+            if *is_not {
+                l.not_collection_posts.insert(link.clone());
+            } else {
+                l.not_collection_posts.remove(link);
+            }
+        }
+    });
+}
+
+async fn read_shared_collection(
+    p: &Phone,
+    hs: &pm_pubky::homeserver::NodeHomeserver,
+    key: &str,
+    owner: &v1::PubkyId,
+    id: &str,
+) -> Result<Playlist, ReadError> {
+    let raw = format!("pubky://{key}/pub/social/v1/posts/{id}");
+    let canonical = pm_pubky::schemas::post_uri(&raw).unwrap_or(raw);
+    match read_one_public(hs, key, owner, id, ListBounds::SHARED).await {
+        Ok(pl) => {
+            update_not_collection_posts(p, &[(canonical, false)]);
+            Ok(pl)
+        }
+        Err(e) => {
+            if matches!(e, ReadError::Unprocessable(_)) {
+                update_not_collection_posts(p, &[(canonical, true)]);
+            }
+            Err(e)
+        }
+    }
+}
+
 /// `GET /v1/shared/following`.
 pub(crate) async fn following(State(p): State<Arc<Phone>>) -> Response {
     let l = match data::load(&p) {
         Ok(l) => l,
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
-    let Some(hs) = data::homeserver() else {
+    let has_hs = p.test_homeserver().is_some() || data::homeserver().is_some();
+    if !has_hs {
         return Json(json!([])).into_response();
-    };
+    }
     let pairs: Vec<(String, String)> = l
         .bookmarks
         .keys()
         .filter_map(|raw| parse_social_post(raw))
         .collect();
     let targets = followed_targets(pairs);
-    let reads = fetch_following(targets, move |k, owner, id| async move {
-        read_one_public(hs, &k, &owner, &id, ListBounds::SHARED).await
+    let reads = fetch_following(targets, {
+        let p = p.clone();
+        move |k, owner, id| {
+            let p = p.clone();
+            async move {
+                let Some(hs) = p.test_homeserver().or(data::homeserver()) else {
+                    return Err(ReadError::BadGateway("Pubky unavailable".into()));
+                };
+                read_one_public(hs, &k, &owner, &id, ListBounds::SHARED).await
+            }
+        }
     })
     .await;
+    let status_updates: Vec<(String, bool)> = reads
+        .iter()
+        .filter_map(|r| {
+            let link = pm_pubky::schemas::post_uri(&r.link).unwrap_or_else(|| r.link.clone());
+            if r.not_collection {
+                Some((link, true))
+            } else if r.playlist.is_some() {
+                Some((link, false))
+            } else {
+                None
+            }
+        })
+        .collect();
+    update_not_collection_posts(&p, &status_updates);
     let mut out: Vec<Value> = reads
         .into_iter()
         .filter(|r| !r.not_collection)
@@ -1537,7 +1608,7 @@ pub(crate) async fn get_shared(
     let Some(hs) = p.test_homeserver().or(data::homeserver()) else {
         return err(StatusCode::SERVICE_UNAVAILABLE, "Pubky unavailable");
     };
-    let pl = match read_one_public(hs, &key, &owner, &id, ListBounds::SHARED).await {
+    let pl = match read_shared_collection(&p, hs, &key, &owner, &id).await {
         Ok(pl) => pl,
         Err(e) => return read_err_resp(e),
     };
@@ -1594,7 +1665,7 @@ pub(crate) async fn shared_play_from(
     let Some(hs) = p.test_homeserver().or(data::homeserver()) else {
         return err(StatusCode::SERVICE_UNAVAILABLE, "Pubky unavailable");
     };
-    let pl = match read_one_public(hs, &key, &owner, &id, ListBounds::SHARED).await {
+    let pl = match read_shared_collection(&p, hs, &key, &owner, &id).await {
         Ok(pl) => pl,
         Err(e) => return read_err_resp(e),
     };
@@ -1616,7 +1687,7 @@ pub(crate) async fn duplicate(
     let Some(hs) = data::homeserver() else {
         return err(StatusCode::SERVICE_UNAVAILABLE, "Pubky unavailable");
     };
-    let mut pl = match read_one_public(hs, &key, &owner, &id, ListBounds::SHARED).await {
+    let mut pl = match read_shared_collection(&p, hs, &key, &owner, &id).await {
         Ok(pl) => pl,
         Err(e) => return read_err_resp(e),
     };

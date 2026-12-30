@@ -264,6 +264,10 @@ pub struct Local {
     pub playlists: BTreeMap<String, StoredCollection>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub priv_not_collections: BTreeMap<String, String>,
+    /// Canonical `pubky://<owner>/pub/social/v1/posts/<id>` URIs confirmed by a public
+    /// fetch to be ordinary social posts rather than Odeion collections (even when bookmarked).
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub not_collection_posts: HashSet<String>,
     #[serde(default)]
     pub smart: BTreeMap<String, StoredSmart>,
     #[serde(default)]

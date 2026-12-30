@@ -60,6 +60,9 @@ async function setupBookmarks(browser, width, opts = {}) {
   const stateRef = {
     offline: false,
     needsConnect: false,
+    failGetStatus: null,
+    failPutStatus: null,
+    failNextGet: null,
     missingTrackIds: new Set(opts.missingTrackIds || []),
     puts: [],
     deletes: [],
@@ -140,6 +143,8 @@ async function setupBookmarks(browser, width, opts = {}) {
     }
     if (m === 'GET') {
       stateRef.gets++;
+      const st = stateRef.failGetStatus || (stateRef.failNextGet && (() => { const x = stateRef.failNextGet; stateRef.failNextGet = null; return x; })());
+      if (st) return r.fulfill({ status: st, contentType: 'application/json', body: JSON.stringify({ error: `HTTP ${st}` }) });
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(buildPayload()) });
     }
     if (m === 'DELETE') {
@@ -152,6 +157,9 @@ async function setupBookmarks(browser, width, opts = {}) {
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(opts.role === 'listener' ? { pending: true } : {}) });
     }
     if (m === 'PUT') {
+      if (stateRef.failPutStatus) {
+        return r.fulfill({ status: stateRef.failPutStatus, contentType: 'application/json', body: JSON.stringify({ error: `HTTP ${stateRef.failPutStatus}` }) });
+      }
       const body = JSON.parse(req.postData() || '{}');
       stateRef.puts.push(body);
       if (body.track_id != null && stateRef.missingTrackIds.has(Number(body.track_id))) {
@@ -495,6 +503,44 @@ async function setupBookmarks(browser, width, opts = {}) {
         await page.click('#toast .toast-act');
         await until(async () => (await page.locator('#favsongs .track').count()) === 1, 'merged song restored');
         assert.deepEqual(ref.puts, [{ track_id: 1 }, { uri: TIDAL_URI }]);
+        assert.deepEqual(state.errors, []);
+      } finally { await context.close(); }
+    });
+
+    await check('1280: transient 429 on Undo offers Try again and recovers', async () => {
+      const { page, context, state, ref } = await setupBookmarks(browser, 1280);
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favsongs .track[data-tid="1"]');
+        await page.click('#favsongs .track[data-tid="1"] [data-act="fav"]');
+        await until(async () => (await toastInfo(page)).btn === 'Undo', 'Undo toast shown');
+        ref.failGetStatus = 429;
+        await page.click('#toast .toast-act');
+        await until(async () => {
+          const t = await toastInfo(page);
+          return t.shown && t.btn === 'Try again';
+        }, '429 shows Try again');
+        ref.failGetStatus = null;
+        await page.click('#toast .toast-act');
+        await until(async () => (await page.locator('#favsongs .track').count()) === 3, 'Try again restores song 1 after 429');
+        assert.deepEqual(state.errors, []);
+      } finally { await context.close(); }
+    });
+
+    await check('1280: failed refresh after DELETE still shows Undo toast and restores', async () => {
+      const { page, context, state, ref } = await setupBookmarks(browser, 1280);
+      try {
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('#isongs [data-tid="1"] [data-sfav].on');
+        ref.failNextGet = 503;
+        await page.click('#isongs [data-tid="1"] [data-sfav]');
+        await until(async () => {
+          const t = await toastInfo(page);
+          return t.shown && /Removed from Bookmarks/.test(t.words) && t.btn === 'Undo';
+        }, 'Undo toast shown despite 503 refresh');
+        await until(async () => !(await page.locator('#isongs [data-tid="1"] [data-sfav]').evaluate((el) => el.classList.contains('on'))), 'heart updated to off despite 503 refresh');
+        await page.click('#toast .toast-act');
+        await until(async () => page.locator('#isongs [data-tid="1"] [data-sfav]').evaluate((el) => el.classList.contains('on')), 'Undo restores song 1 after failed refresh');
         assert.deepEqual(state.errors, []);
       } finally { await context.close(); }
     });

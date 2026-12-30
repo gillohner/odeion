@@ -334,6 +334,133 @@ const PK1 = 'pk' + 'a'.repeat(50);
         await context.close();
       }
     }
+
+    // 11. Merged bookmark removal in My music deletes all aliases and Undo restores them
+    {
+      const TIDAL_URI = 'https://tidal.com/track/7777';
+      const mergedTrack = { ...fx.track, canonical: { kind: 'recording', mbid: fx.track.mbid }, entry_uris: ['track:1', TIDAL_URI] };
+      let favEntries = ['track:1', TIDAL_URI];
+      const favDeletes = [];
+      const favPuts = [];
+      const { context, page, state } = await fx.create(browser, 1280, {
+        role: 'owner',
+        tracks: [mergedTrack],
+        fixtures: {
+          '/me': { body: { role: 'owner', key: null, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] } },
+          '/pubky': { body: { user: PK1, sync: { running: false } } },
+          '/storage': { body: { homeserver: { mode: 'external', user: PK1, quota_mb: 'unlimited' }, saving: { state: 'saved', pending: 0 } } },
+          '/me/music': { body: { files: [
+            { path: '/priv/pubky.music/files/01.flac', name: '01.flac', size: 30e6, song: { id: 1, title: fx.track.title, artist: 'Sefa, Dr. Peacock', album: 'Journey', album_id: 7, duration_ms: 240000, edited: false } },
+          ], count: 1, bytes: 30e6 } },
+        },
+      });
+      await page.route(/\/v1\/(?:favourites|bookmarks)(?:\?.*)?$/, async (r) => {
+        const u = new URL(r.request().url());
+        const m = r.request().method();
+        if (m === 'GET') {
+          return r.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              uris: [...favEntries],
+              tracks: favEntries.length ? [{ ...mergedTrack, entry_uris: [...favEntries] }] : [],
+              albums: [],
+              artists: [],
+              posts: [],
+              other: [],
+              ...(favEntries.length > 1 ? { groups: { 'track:1': [...favEntries] } } : {}),
+            }),
+          });
+        }
+        if (m === 'DELETE') {
+          const tid = u.searchParams.get('track_id');
+          const uri = u.searchParams.get('uri');
+          const k = tid != null ? `track:${tid}` : uri;
+          favDeletes.push(k);
+          favEntries = favEntries.filter((x) => x !== k);
+          return r.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+        }
+        if (m === 'PUT') {
+          const body = r.request().postDataJSON() || {};
+          favPuts.push(body);
+          const k = body.track_id != null ? `track:${body.track_id}` : body.uri;
+          if (k && !favEntries.includes(k)) favEntries.push(k);
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: k }) });
+        }
+        return r.fallback();
+      });
+      try {
+        await fx.go(page, '/library');
+        await page.waitForSelector('#mmlist [data-mmore="0"]');
+        await page.click('#mmlist [data-mmore="0"]');
+        await page.waitForSelector('.popover.menu:not([hidden])');
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        check(await until(() => favDeletes.length === 2), `1280 merged My music bookmark: deletes all aliases (${JSON.stringify(favDeletes)})`);
+        check(favDeletes.includes('track:1') && favDeletes.includes(TIDAL_URI), `1280 merged My music bookmark: deleted track:1 and TIDAL alias (${JSON.stringify(favDeletes)})`);
+        check(await until(() => page.evaluate(() => !!document.querySelector('#toast.show .toast-act'))), '1280 merged My music bookmark: Undo toast shown');
+        if (favDeletes.length === 2) {
+          await page.click('#toast .toast-act');
+          check(await until(() => favPuts.length === 2), `1280 merged My music bookmark: Undo restores both aliases (${JSON.stringify(favPuts)})`);
+        }
+        check(!state.errors.length, `1280 merged My music bookmark: no page errors (${state.errors.join(' | ')})`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 12. Delayed My music queue action keeps the zone selected at press time even if zone changes mid-fetch
+    {
+      const trackHold = fx.held();
+      const queuedTo = [];
+      const z1 = { id: 'z1', name: 'Living Room', output: 'upnp:l', transport: 'stopped', now_playing: null, queue: [], queue_index: null, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 0, volume: { percent: 40 } };
+      const z2 = { id: 'z2', name: 'Kitchen', output: 'upnp:k', transport: 'stopped', now_playing: null, queue: [], queue_index: null, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 0, volume: { percent: 40 } };
+      const { context, page, state } = await fx.create(browser, 1280, {
+        role: 'owner',
+        zone: 'z1',
+        tracks: [fx.track],
+        delay: (v, m) => (v === '/library/tracks/1' && m === 'GET' ? trackHold.wait : 0),
+        fixtures: {
+          '/info': { body: { name: 'Fixture node', offline: false, capabilities: ['library', 'zones'], library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } } },
+          '/me': { body: { role: 'owner', key: null, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] } },
+          '/pubky': { body: { user: PK1, sync: { running: false } } },
+          '/storage': { body: { homeserver: { mode: 'external', user: PK1, quota_mb: 'unlimited' }, saving: { state: 'saved', pending: 0 } } },
+          '/zones': { body: [z1, z2] },
+          '/me/music': { body: { files: [
+            { path: '/priv/pubky.music/files/01.flac', name: '01.flac', size: 30e6, song: { id: 1, title: fx.track.title, artist: 'Sefa, Dr. Peacock', album: 'Journey', album_id: 7, duration_ms: 240000, edited: false } },
+          ], count: 1, bytes: 30e6 } },
+        },
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [z1, z2] }));
+      });
+      await page.route('**/v1/zones/*/queue', async (r) => {
+        const m = r.request().method();
+        const zid = new URL(r.request().url()).pathname.split('/')[3];
+        if (m === 'POST') {
+          queuedTo.push(zid);
+          return r.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+        }
+        return r.fulfill({ status: 200, contentType: 'application/json', body: '[]' });
+      });
+      try {
+        await fx.go(page, '/library');
+        await page.waitForSelector('#mmlist [data-mmore="0"]');
+        await page.click('#mmlist [data-mmore="0"]');
+        await page.waitForSelector('.popover.menu:not([hidden])');
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Play next' }).click();
+        await page.click('#zonebtn');
+        await page.waitForSelector('#zonepop:not([hidden]) [data-zone="z2"]');
+        await page.click('#zonepop [data-zone="z2"]');
+        trackHold.go();
+        check(await until(() => queuedTo.length === 1), `1280 delayed My music queue: queued once (${JSON.stringify(queuedTo)})`);
+        check(queuedTo[0] === 'z1', `1280 delayed My music queue: targets z1 selected at press time, not z2 (${JSON.stringify(queuedTo)})`);
+        check(!state.errors.length, `1280 delayed My music queue: no page errors (${state.errors.join(' | ')})`);
+      } finally {
+        trackHold.go();
+        await context.close();
+      }
+    }
   } finally {
     await browser.close();
   }

@@ -1103,12 +1103,21 @@
   // heart was pressed would otherwise put back the list without that bookmark. An older load
   // waits for the latest and answers with it.
   const favMetaCache = new Map();
+  const favEntryUrisCache = new Map();
   const favRefKey = (ref) => (!ref ? '' : ref.track_id != null ? `track:${ref.track_id}` : ref.album_id != null ? `album:${ref.album_id}` : ref.artist_id != null ? `artist:${ref.artist_id}` : ref.uri ? String(ref.uri) : '');
+  const trackFavRefs = (t, fallbackTid = null) => {
+    const cached = t && t.id != null ? favEntryUrisCache.get(`track:${t.id}`) : fallbackTid != null ? favEntryUrisCache.get(`track:${fallbackTid}`) : null;
+    return entryUriRefs(t && Array.isArray(t.entry_uris) && t.entry_uris.length > 1 ? t : cached ? { entry_uris: cached } : null);
+  };
   const rememberFavMeta = (ref, meta) => { const k = favRefKey(ref); if (k && meta && meta.title) favMetaCache.set(k, meta); };
   const cacheFavouritesMeta = (f) => {
     if (!f) return;
+    favEntryUrisCache.clear();
     for (const t of (f.tracks || [])) {
-      if (t && t.id != null) rememberFavMeta({ track_id: t.id }, trackFavMeta(t));
+      if (t && t.id != null) {
+        rememberFavMeta({ track_id: t.id }, trackFavMeta(t));
+        if (Array.isArray(t.entry_uris) && t.entry_uris.length > 1) favEntryUrisCache.set(`track:${t.id}`, t.entry_uris);
+      }
     }
     for (const a of (f.albums || [])) {
       if (a && a.id != null) rememberFavMeta({ album_id: a.id }, favMeta({ title: a.title, artist: a.album_artist || '', image: `/v1/library/albums/${a.id}/cover`, kind: 'album' }));
@@ -1148,6 +1157,7 @@
   // the latest, so it can't put them back
   const clearFavourites = () => {
     const p = favLoad = Promise.resolve({ uris: [], albums: [], tracks: [], artists: [], other: [] }); p.done = true;
+    favEntryUrisCache.clear();
     state.favUris = new Set(); paintHearts();
   };
   const putFavourite = (ref, meta) => {
@@ -1211,6 +1221,7 @@
     if (state.view === 'item' && pick('#main #ifav')) return;
     focusPage();
   };
+  const isRetryableFavErr = (e) => !e || !e.status || e.status >= 500 || e.status === 429 || e.status === 408;
   const restoreBookmarks = async (undoItems, opts = {}, again = true) => {
     if (!undoItems || !undoItems.length || signedOut() || accountForgotten) return false;
     const kbUndo = keyedLast && focusLeft();
@@ -1224,7 +1235,7 @@
           if (await homeserverDialog(!!e.body.lost)) return restoreBookmarks(undoItems, opts, false);
           return false;
         }
-        if (!e.status || e.status >= 500) {
+        if (isRetryableFavErr(e)) {
           const rb = toast(`Couldn’t put back in Bookmarks: ${e.message || 'node unreachable'}`, 'error', {
             label: 'Try again',
             run: () => restoreBookmarks(undoItems, opts, true),
@@ -1263,7 +1274,7 @@
               if (await homeserverDialog(!!e.body.lost)) return restoreBookmarks(undoItems.slice(idx), opts, false);
               return false;
             }
-            if (!e.status || e.status >= 500) {
+            if (isRetryableFavErr(e)) {
               const remaining = itemRestored === 0
                 ? undoItems.slice(idx)
                 : [{ ...item, refs: missing.slice(rIdx) }, ...undoItems.slice(idx + 1)];
@@ -1359,16 +1370,20 @@
       return false;
     }
     if (!quiet) {
-      await loadFavourites();
       if (on) {
+        const k = favRefKey(ref); if (k) state.favUris.add(k);
+        await loadFavourites().catch(() => {});
         toast('Added to Bookmarks' + note);
       } else {
+        const k = favRefKey(ref); if (k) state.favUris.delete(k);
+        paintHearts();
         const useMeta = meta || favMetaCache.get(favRefKey(ref)) || null;
         bookmarkUndoToast(
           [{ refs: [ref], meta: useMeta, name: (useMeta && useMeta.title) || '', tid: ref.track_id ?? null }],
           'Removed from Bookmarks',
           { opener, openerId: opener && opener.id ? opener.id : null, fromView: state.view },
         );
+        await loadFavourites().catch(() => {});
       }
     }
     return true;
@@ -1405,7 +1420,10 @@
     }
     if (ok === 0 && firstErr) throw firstErr;
     if (!quiet) {
-      await loadFavourites().catch(() => {});
+      for (const r of removed) {
+        const k = favRefKey(r); if (k) state.favUris.delete(k);
+      }
+      paintHearts();
       const useMeta = meta || targets.map((r) => favMetaCache.get(favRefKey(r))).find(Boolean) || null;
       const undoItems = [{
         refs: removed,
@@ -1426,6 +1444,7 @@
           { opener, openerId: opener && opener.id ? opener.id : null, fromView: state.view },
         );
       }
+      await loadFavourites().catch(() => {});
     }
     return ok > 0;
   };

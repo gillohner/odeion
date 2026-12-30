@@ -4809,19 +4809,30 @@ async fn phone_your_tags_protects_non_collection_posts_and_private_collections()
     let priv_id = priv_made["summary"]["id"].as_str().unwrap().to_string();
     let own_private_col = format!("pubky://{}/pub/social/v1/posts/{priv_id}", hs.owner_z32());
 
-    // Bookmark the other person's collection, leave social_post unbookmarked.
-    let (st_bm, _) = call(
-        &http,
-        &base,
-        &key,
-        Method::PUT,
-        "/v1/bookmarks",
-        Some(json!({ "uri": bookmarked_col })),
-    )
-    .await;
-    assert_eq!(st_bm, 200);
+    // Also seed an ordinary non-collection public post on the homeserver, bookmark it, and tag it #dub.
+    let plain_post_id = pm_pubky::ids::timestamp_id(now - 5_000);
+    let edit_id = pm_pubky::ids::timestamp_id(now - 4_000);
+    let plain_post = format!("pubky://{}/pub/social/v1/posts/{plain_post_id}", hs.owner_z32());
+    hs.store.files.lock().unwrap().insert(
+        format!("/pub/social/v1/posts/{plain_post_id}/{edit_id}"),
+        br#"{"content":"ordinary social post"}"#.to_vec(),
+    );
 
-    // POST /v1/tags/bulk must not tag a private own collection, while tagging valid URIs.
+    // Bookmark the other person's collection, plain social post, and own private collection.
+    for bm_u in [&bookmarked_col, &plain_post, &own_private_col] {
+        let (st_bm, _) = call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            "/v1/bookmarks",
+            Some(json!({ "uri": bm_u })),
+        )
+        .await;
+        assert_eq!(st_bm, 200);
+    }
+
+    // POST /v1/tags/bulk must not tag a private own collection even when bookmarked, while tagging valid URIs.
     let (st_bulk, bulk_res) = call(
         &http,
         &base,
@@ -4847,8 +4858,8 @@ async fn phone_your_tags_protects_non_collection_posts_and_private_collections()
         "private collection must not be tagged via bulk: {priv_tags}"
     );
 
-    // Tag own public collection, bookmarked collection, and unbookmarked social post with #dub.
-    for uri in [&own_public_col, &bookmarked_col, &social_post] {
+    // Tag own public collection, bookmarked collection, unbookmarked social post, and plain post with #dub.
+    for uri in [&own_public_col, &bookmarked_col, &social_post, &plain_post] {
         let (st, _) = call(
             &http,
             &base,
@@ -4860,6 +4871,9 @@ async fn phone_your_tags_protects_non_collection_posts_and_private_collections()
         .await;
         assert_eq!(st, 200, "tag {uri}");
     }
+    // Reading following discovers that plain_post is not a collection.
+    let (st_fol, _) = call(&http, &base, &key, Method::GET, "/v1/shared/following", None).await;
+    assert_eq!(st_fol, 200);
     let (st_deep, _) = call(
         &http,
         &base,
@@ -4871,7 +4885,7 @@ async fn phone_your_tags_protects_non_collection_posts_and_private_collections()
     .await;
     assert_eq!(st_deep, 200);
 
-    // GET /v1/tags marks non-collection social_post as stays: true and collections/songs as stays: false.
+    // GET /v1/tags marks non-collection social_post AND bookmarked own private collection as stays: true.
     let (st_list, list_res) = call(&http, &base, &key, Method::GET, "/v1/tags", None).await;
     assert_eq!(st_list, 200);
     let rows = list_res["tags"].as_array().unwrap();
@@ -4884,8 +4898,9 @@ async fn phone_your_tags_protects_non_collection_posts_and_private_collections()
     assert_eq!(stays_for(&own_public_col, "dub"), Some(false), "{rows:?}");
     assert_eq!(stays_for(&bookmarked_col, "dub"), Some(false), "{rows:?}");
     assert_eq!(stays_for(&social_post, "dub"), Some(true), "{rows:?}");
+    assert_eq!(stays_for(&plain_post, "dub"), Some(true), "{rows:?}");
 
-    // Rename #dub -> #ambient renames the 3 bulk-editable items and keeps social_post on #dub.
+    // Rename #dub -> #ambient renames the 3 bulk-editable items and keeps social_post and plain_post on #dub.
     let (st_ren, ren_res) = call(
         &http,
         &base,
@@ -4922,13 +4937,13 @@ async fn phone_your_tags_protects_non_collection_posts_and_private_collections()
         "social_post must not be renamed to #ambient: {post_tags}"
     );
 
-    // Deleting #dub globally leaves social_post untouched and reports removed: 0, kept: 1.
+    // Deleting #dub globally leaves social_post and plain_post untouched and reports removed: 0, kept: 2.
     let (st_del_kept, del_kept_res) =
         call(&http, &base, &key, Method::DELETE, "/v1/tags?label=dub", None).await;
     assert_eq!(st_del_kept, 200, "{del_kept_res}");
     assert_eq!(del_kept_res["removed"], 0, "{del_kept_res}");
     assert_eq!(del_kept_res["deleted"], 0, "{del_kept_res}");
-    assert_eq!(del_kept_res["kept"], 1, "{del_kept_res}");
+    assert_eq!(del_kept_res["kept"], 2, "{del_kept_res}");
 
     // Tag social_post with #ambient directly too, then bulk-delete #ambient: 3 removed, 1 kept.
     let (st_pamb, _) = call(

@@ -492,10 +492,20 @@
       };
       const queueMine = async (id, at) => {
         const gen = navGen; const libGen = state.libGen || 0;
-        if (!isBrowser() && !needZone(state.zone, { play: true, gen })) return false;
-        const t = trackRead(id) || await api('GET', `/library/tracks/${id}`).catch((e) => { if (gen === navGen && !signedOut() && !accountForgotten) toast(e.message, 'error'); return null; });
-        if (!t || gen !== navGen || signedOut() || accountForgotten) return false;
-        return playTracks([t], false, at, { gen, libGen });
+        const zid = isBrowser() ? BROWSER : state.zone;
+        if (zid !== BROWSER && !needZone(zid, { play: true, gen })) return false;
+        const ask = askQueue(zid, true);
+        const run = async (o) => {
+          const sig = o.turn && o.turn.signal ? { signal: o.turn.signal } : undefined;
+          const t = trackRead(id) || await api('GET', `/library/tracks/${id}`, undefined, sig).catch((e) => {
+            if (e && e.name === 'AbortError') return null;
+            if (gen === navGen && !signedOut() && !accountForgotten) toast(e.message, 'error');
+            return null;
+          });
+          if (!t || gen !== navGen || signedOut() || accountForgotten) return false;
+          return playTracks([t], false, at, o);
+        };
+        return zid === BROWSER ? run({ gen, libGen, ask, turn: hereTurn() }) : withTurn(zid, { gen, libGen, ask }, run);
       };
       $$('[data-mmore]', list).forEach((b) => b.onclick = async () => {
         const f = files[Number(b.dataset.mmore)];
@@ -511,7 +521,7 @@
         }
         const keepRowFocus = (fn) => keepMenuRowFocus(b, { tid: f.song.id }, fn);
         const fav = isFav(t || { id: f.song.id });
-        const favItem = offers('bookmarks') ? [{ label: fav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: fav ? 'bookmark-fill' : 'bookmark', run: () => keepRowFocus(async () => { try { if (await setFavourite({ track_id: f.song.id }, !fav)) paintHearts(); } catch (e) { toast(e.message, 'error'); } }) }] : [];
+        const favItem = offers('bookmarks') ? [{ label: fav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: fav ? 'bookmark-fill' : 'bookmark', run: () => keepRowFocus(async () => { try { const meta = trackFavMeta(t || { id: f.song.id, title: f.song.title, artists: f.song.artist ? [{ name: f.song.artist }] : [] }); const refs = fav ? trackFavRefs(t, f.song.id) : null; if (await (refs ? removeFavourites(refs, true, false, meta) : setFavourite({ track_id: f.song.id }, !fav, true, false, meta))) paintHearts(); } catch (e) { toast(e.message, 'error'); } }) }] : [];
         showMenu(b, [
           { title: f.song.title },
           { label: 'Play next', icon: 'playnext', run: () => queueMine(f.song.id, 'next') },
