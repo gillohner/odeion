@@ -460,7 +460,7 @@
       const got = await api('GET', `/tags/suggestions?${tagTargetQs(cleanTagTarget(ref))}`).catch(() => null);
       if (closed || mine !== sugGen || !got) return;
       sugg = got;
-      paint();
+      if (!blocked) paint();
     };
     let reading = false;
     const loadDlg = async () => {
