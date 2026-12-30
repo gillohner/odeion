@@ -94,8 +94,16 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         check(JSON.stringify(posts(state, n0)) === JSON.stringify([fx.track.title]), `${at} one collection: New collection makes the one it said (${JSON.stringify(posts(state, n0))})`);
 
         // 4. the selection bar (songs picked on an album page): its default is the generic name, the
-        // row stays a plain New collection (not New collection: “New collection”)
+        // row stays a plain New collection (not New collection: “New collection”), and picking 1 song
+        // marks collections that already hold it ("· already in it")
         state.collections = [fx.summary];
+        await page.route('**/v1/playlists?*', (r) => {
+          const u = new URL(r.request().url());
+          if (u.searchParams.get('has_track_id') === '1') {
+            return r.fulfill({ json: [{ ...fx.summary, already_has: true }] });
+          }
+          return r.fallback();
+        });
         await fx.go(page, '/album/lib-7'); await page.waitForSelector('#isongs [data-selstart]');
         await tap('#isongs [data-selstart]');
         await page.locator('#isongs .selbox input').first().check();
@@ -103,8 +111,44 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         await page.waitForSelector('dialog[open] #pplist [data-ppnew]');
         const bar = await page.evaluate(() => document.querySelector('dialog[open] [data-ppnew]').textContent.trim());
         check(bar === 'New collection', `${at} selection bar: a plain New collection ("${bar}")`);
+        const hasMark = await page.waitForSelector('dialog[open] [data-ppi="0"] [data-pphas]', { timeout: 2500 }).then(() => true, () => false);
+        check(hasMark, `${at} selection bar (1 song): marks collection already holding the song`);
+        await page.unroute('**/v1/playlists?*');
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        if (width === 1280) {
+          // Selecting 1 raw-scheme streaming song on a Tag page sends canonical https:// has_uri
+          let sawHasUri = null;
+          state.fixtures['/home/tag'] = {
+            body: {
+              section: 'tag',
+              items: [
+                { kind: 'track', title: 'Scheme One', artist: 'Orbital', uri: 'tidal:track:9922', page: 'tidal:track:9922', playable: 'tidal:track:9922' },
+                { kind: 'track', title: 'Scheme Two', artist: 'Orbital', uri: 'tidal:track:9923', page: 'tidal:track:9923', playable: 'tidal:track:9923' },
+              ],
+              tags: [],
+            },
+          };
+          await page.route('**/v1/playlists?*', (r) => {
+            const u = new URL(r.request().url());
+            sawHasUri = u.searchParams.get('has_uri');
+            if (sawHasUri === 'https://tidal.com/track/9922') {
+              return r.fulfill({ json: [{ ...fx.summary, already_has: true }] });
+            }
+            return r.fallback();
+          });
+          await fx.go(page, '/tag/dub');
+          await page.waitForSelector('#hsongs [data-selstart]');
+          await tap('#hsongs [data-selstart]');
+          await page.locator('#hsongs .selbox input').first().check();
+          await tap('.selbar [data-sel="playlist"]');
+          await page.waitForSelector('dialog[open] #pplist [data-ppnew]');
+          const schemeMark = await page.waitForSelector('dialog[open] [data-ppi="0"] [data-pphas]', { timeout: 2500 }).then(() => true, () => false);
+          check(sawHasUri === 'https://tidal.com/track/9922' && schemeMark, `${at} selection bar (1 raw-scheme song): sends canonical has_uri and marks already-in collection (${sawHasUri})`);
+          await page.unroute('**/v1/playlists?*');
+          await page.keyboard.press('Escape');
+          await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        }
 
         // 5. adding to an existing collection updates state.playlists (count + recent order)
         const cOlder = { ...fx.summary, id: 'c1', name: 'Older mix', items: 2, updated_at: 100 };

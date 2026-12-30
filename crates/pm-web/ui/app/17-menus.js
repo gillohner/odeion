@@ -30,14 +30,40 @@
     }
   };
   const isValidSongAddr = (u) => typeof u === 'string' && (/^track:\d+$/.test(u) || /^(?:https?|pubky):\/\//.test(u));
+  const itemWebUri = (it, kind = 'song') => {
+    if (!it) return null;
+    const seg = kind === 'track' ? 'song' : kind;
+    const raw = [it.page, it.uri, ...(Array.isArray(it.entry_uris) ? it.entry_uris : [])];
+    for (const v of raw) {
+      if (v && /^(?:https?|pubky):\/\//.test(v)) return v;
+    }
+    if (seg === 'song' && typeof npPageId === 'function' && typeof uriOf === 'function') {
+      for (const v of raw) {
+        if (!v) continue;
+        const pid = npPageId(v);
+        const u = pid && uriOf('song', pid);
+        if (u && /^(?:https?|pubky):\/\//.test(u)) return u;
+      }
+    }
+    const u = it.id && typeof uriOf === 'function' && ['song', 'album', 'artist'].includes(seg) ? uriOf(seg, String(it.id)) : null;
+    return u && /^(?:https?|pubky):\/\//.test(u) ? u : null;
+  };
   const songUriCandidates = (x) => {
     if (!x) return [];
     const seen = new Set(); const out = [];
-    const push = (u) => {
-      if (isValidSongAddr(u) && !seen.has(u)) {
-        seen.add(u); out.push(u);
-        const alt = state.savedCanonOf && state.savedCanonOf.get(u);
+    const add = (addr) => {
+      if (isValidSongAddr(addr) && !seen.has(addr)) {
+        seen.add(addr); out.push(addr);
+        const alt = state.savedCanonOf && state.savedCanonOf.get(addr);
         if (isValidSongAddr(alt) && !seen.has(alt)) { seen.add(alt); out.push(alt); }
+      }
+    };
+    const push = (u) => {
+      if (typeof u !== 'string' || !u) return;
+      if (isValidSongAddr(u)) { add(u); return; }
+      if (typeof npPageId === 'function' && typeof uriOf === 'function') {
+        const pid = npPageId(u);
+        if (pid) add(uriOf('song', pid));
       }
     };
     if (x.track_id != null) push(`track:${x.track_id}`);
@@ -61,7 +87,7 @@
     if (faved.length > 1 || (merged && faved.length)) return faved;
     if (x.track_id != null) return [{ track_id: Number(x.track_id) }];
     if (faved.length) return faved;
-    const u = [x.page, x.uri, x.id && typeof uriOf === 'function' ? uriOf('song', x.id) : null].find((v) => v && /^(?:https?|pubky):\/\//.test(v));
+    const u = itemWebUri(x, x.kind || 'song');
     if (u) return [{ uri: u }];
     if (x.in_library && x.in_library.id != null) return [{ track_id: Number(x.in_library.id) }];
     return all.slice(0, 1);
@@ -162,10 +188,7 @@
     if (!x) return null;
     if (x.track_id != null) return { has_track_id: x.track_id };
     if (x.in_library && x.in_library.id != null) return { has_track_id: x.in_library.id };
-    const u = (x.page && /^(?:https?|pubky):\/\//.test(x.page) ? x.page : null)
-      || (x.uri && /^(?:https?|pubky):\/\//.test(x.uri) ? x.uri : null)
-      || (Array.isArray(x.entry_uris) ? x.entry_uris.find((e) => /^(?:https?|pubky):\/\//.test(e)) : null)
-      || (x.id && typeof uriOf === 'function' ? uriOf('song', x.id) : null);
+    const u = itemWebUri(x, x.kind || 'song');
     return u ? { has_uri: u } : null;
   };
   // Long-press on a phone, in a list that has Select: selection, with that row ticked (owner,

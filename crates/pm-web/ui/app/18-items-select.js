@@ -461,6 +461,9 @@
     return b;
   };
   liveMenuAnchor = liveMore;
+  const colCheckFor = (col, single = null) => (single && colCheckOf(single))
+    || (col.trackIds.length === 1 && !col.uris.length ? { has_track_id: col.trackIds[0] }
+      : col.uris.length === 1 && !col.trackIds.length ? { has_uri: col.uris[0] } : null);
   const itemMenu = async (anchorEl, o) => {
     const gen = navGen; const pressed = anchorEl;
     const pick = takeMenuPick(pressed);
@@ -486,7 +489,7 @@
     const onThis = (kind, pid) => state.view === 'item' && state.viewArg && state.viewArg.kind === kind && (state.viewArg.id === pid);
     const addTo = async (pl) => { try { await addCollectionItems(pl, col); } catch (e) { toast(e.message, 'error'); } };
     // (a service's song can have neither a page nor an id here: nothing to tag, bookmark or keep in a collection; the rest of the menu stays)
-    const songUri = song ? song.page || (song.id ? uriOf('song', song.id) : null) : null;
+    const songUri = song ? itemWebUri(song, 'song') : null;
     const rawTarget = o.target && (o.target.uri || o.target.track_id != null || o.target.album_id != null || o.target.artist_id != null) ? o.target : null;
     const tagTarget = rawTarget || (song ? songTagTarget(song) : /^\/album\/lib-\d+$/.test(o.path || '') ? { album_id: Number(o.path.split('-').pop()) } : /^\/artist\/lib-\d+$/.test(o.path || '') ? { artist_id: Number(o.path.split('-').pop()) } : o.uri && ['song', 'album', 'artist', 'track'].includes(o.kind || '') ? { uri: o.uri } : null);
     const unmatchedSong = !!((!o.kind || o.kind === 'song') && !o.uri && song && song.track_id != null && (!song.id || /^lib-\d+$/.test(String(song.id))));
@@ -504,7 +507,7 @@
     const tagRows = !tagTarget && o.kind === 'playlist' ? canBeTagged(o.songs) : [];
     const tagCount = tagRows.length ? countOf(tagRows.length, rowsNoun(tagRows)) : '';
     const keepItemFocus = (fn) => keepMenuRowFocus(liveBtn(), { tid: song && song.track_id != null ? song.track_id : null }, fn);
-    const colCheck = song ? colCheckOf(song) : (col.trackIds.length === 1 ? { has_track_id: col.trackIds[0] } : col.uris.length === 1 ? { has_uri: col.uris[0] } : null);
+    const colCheck = colCheckFor(col, song);
     const sourcesList = menuSourcesOf(song || (o.sources ? { ...o, sources: o.sources } : null));
     showMenu(anchorEl, [{ title: songTitle(o) },
       // (a collection with nothing that plays: nothing to queue, as its Play can't be pressed)
@@ -513,7 +516,7 @@
         { label: 'Add to queue', icon: 'plus', run: () => (o.playNone ? o.playNone('end', liveBtn()) : playSongs(o.songs || [], 0, 'end', o.plays_from, liveBtn(), o.fallback)) },
       ]),
       ...(offers('collections') && col.added > 0 ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepItemFocus(() => {
-        if (song && song.track_id != null) return pickTrackCollection(song.track_id, song.title || o.title, { skipRead: true, uri: song.page || song.uri });
+        if (song && song.track_id != null) return pickTrackCollection(song.track_id, song.title || o.title, { skipRead: true, uri: songUri });
         return playlistPicker(addTo, o.title || 'New collection', async (name) => { try { await createCollectionWith(name, col); } catch (e) { toast(e.message, 'error'); } }, colCheck ? { check: colCheck } : {});
       }) }] : []),
       ...(canTag() && (tagTarget || tagRows.length) ? [{ label: tagCount ? `Tag ${tagCount}…` : 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || tagRows, tagCount ? (o.title ? `${tagCount} in ${o.title}` : tagCount) : o.title || songTitle(o), { match: matchAlbum, onDone: redrawAfterTag() })) }] : []),
@@ -919,8 +922,9 @@
             await Promise.all([readPlaylists(), pubkyUser()]);
             if (gen !== navGen || !selOn() || selNow.page !== job.page || selNow.where !== job.where || signedOut() || accountForgotten) return;
             const col = collectionItems(picked);
+            const colCheck = colCheckFor(col, picked.length === 1 ? picked[0] : null);
             const add = async (pl) => { try { await addCollectionItems(pl, col, true); closeSame(job); } catch (er) { toast(er.message, 'error'); } };
-            return playlistPicker(add, 'New collection', async (name) => { try { await createCollectionWith(name, col); closeSame(job); } catch (er) { toast(er.message, 'error'); } });
+            return playlistPicker(add, 'New collection', async (name) => { try { await createCollectionWith(name, col); closeSame(job); } catch (er) { toast(er.message, 'error'); } }, colCheck ? { check: colCheck } : {});
           }, false);
         }
         if (what === 'tag' || what === 'tag-ai') {
@@ -1141,7 +1145,7 @@
       e.stopPropagation(); e.preventDefault();
       const t = all[Number(b.dataset.sfav)]; if (!t) return;
       const refs = removeFavRefsOf(t);
-      const addr = [t.page, t.uri, t.id ? uriOf('song', t.id) : null].find((v) => v && /^(?:https?|pubky):\/\//.test(v)) || null;
+      const addr = itemWebUri(t, 'song');
       const ref = t.track_id != null ? { track_id: t.track_id } : (addr ? { uri: addr } : refs[0]);
       if (!refs.length && (!ref || (ref.uri == null && ref.track_id == null))) { toast('This song has no address to save yet'); return; }
       const on = !b.classList.contains('on');
