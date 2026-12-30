@@ -561,7 +561,12 @@ fn library_tagged(
             if !labels.iter().all(|l| list.iter().any(|(got, _)| got == l)) {
                 continue;
             }
-            let at = list.iter().map(|(_, at)| *at).max().unwrap_or(0);
+            let at = list
+                .iter()
+                .filter(|(got, _)| labels.contains(got))
+                .map(|(_, at)| *at)
+                .max()
+                .unwrap_or(0);
             if let Some(existing) = track_cands.get_mut(&tid) {
                 existing.at = existing.at.max(at);
                 continue;

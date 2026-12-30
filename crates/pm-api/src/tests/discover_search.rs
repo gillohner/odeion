@@ -8711,3 +8711,160 @@ async fn own_tags_stay_on_the_tag_page_with_partial_when_pinakes_fails() {
         "listener sees error: {listener_sec:?}"
     );
 }
+
+/// Only labels matching the search/tag page determine newest-first order: an unrelated later tag on
+/// song B must not let B push newer `#chill` song A out of `limit=1`, for both pending and matched
+/// songs.
+#[tokio::test]
+async fn own_tags_rank_by_searched_labels_only() {
+    let _home_lock = HOME_TEST_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    let song = |path: &str, title: &str, mbid: Option<pm_model::Mbid>| pm_model::Track {
+        id: None,
+        title: title.into(),
+        artists: vec![pm_model::Artist {
+            id: None,
+            name: "Aurora Field".into(),
+            mbid: None,
+        }],
+        album: None,
+        track_no: None,
+        disc_no: None,
+        duration_ms: Some(5_000),
+        file: pm_model::AudioFile {
+            path: dir.path().join(path),
+            size_bytes: 1,
+            mtime_unix: 0,
+            container: "flac".into(),
+            format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+            duration_ms: Some(5_000),
+        },
+        recording_mbid: mbid,
+        isrc: None,
+        acoustid: None,
+        canonical: mbid.map(|mbid| {
+            (
+                pm_model::MusicUri::Recording { mbid },
+                pm_model::Confidence::TaggedMbid,
+            )
+        }),
+        replaygain_track_gain_db: None,
+        replaygain_album_gain_db: None,
+        genres: vec![],
+    };
+    let mbid_a = pm_model::Mbid::parse("0a8e8d55-4b83-4f8a-9732-fbb5ded9f344").unwrap();
+    let mbid_c = pm_model::Mbid::parse("1b9f9e66-5c94-4f9b-a843-0cc6efe0a455").unwrap();
+    let mbid_d = pm_model::Mbid::parse("2c0a0f77-6d05-40ac-b954-1dd7f0f1b566").unwrap();
+    let (pending_b, matched_a, matched_c, matched_d) = {
+        let lib = s.library.lock().unwrap();
+        (
+            lib.upsert_track(&song("b.flac", "Pending B", None)).unwrap().0,
+            lib.upsert_track(&song("a.flac", "Matched A", Some(mbid_a)))
+                .unwrap()
+                .0,
+            lib.upsert_track(&song("c.flac", "Matched C", Some(mbid_c)))
+                .unwrap()
+                .0,
+            lib.upsert_track(&song("d.flac", "Matched D", Some(mbid_d)))
+                .unwrap()
+                .0,
+        )
+    };
+    let app = router(s.clone());
+    let put_tag = |id: i64, label: &str| {
+        let app = app.clone();
+        let body = serde_json::json!({ "track_id": id, "label": label });
+        async move {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            let (st, r) = call(&app, "PUT", "/v1/tags", Some(body)).await;
+            assert_eq!(st, StatusCode::OK, "{r}");
+        }
+    };
+    let lib_hits = |uri: &str| {
+        let app = app.clone();
+        let uri = uri.to_string();
+        async move {
+            let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let text =
+                String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+            let lib_line = text
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .find(|v| v["source"] == "library")
+                .unwrap_or_else(|| panic!("no library line in {text}"));
+            lib_line["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|h| h["track_id"].as_i64())
+                .collect::<Vec<i64>>()
+        }
+    };
+    let home_ids = |uri: &str| {
+        let app = app.clone();
+        let uri = uri.to_string();
+        async move {
+            let (st, sec) = call(&app, "GET", &uri, None).await;
+            assert_eq!(st, StatusCode::OK, "{sec}");
+            sec["items"]
+                .as_array()
+                .unwrap_or(&Vec::new())
+                .iter()
+                .map(|it| it["plays_from"]["id"].as_str().unwrap().parse().unwrap())
+                .collect::<Vec<i64>>()
+        }
+    };
+
+    // 1. Review scenario: pending B tagged #chill, matched A tagged #chill later, pending B tagged #night last
+    put_tag(pending_b, "chill").await;
+    put_tag(matched_a, "chill").await;
+    put_tag(pending_b, "night").await;
+    s.notify_library();
+
+    assert_eq!(
+        lib_hits("/v1/search?q=%23chill&in=library&limit=1").await,
+        vec![matched_a],
+        "A has the newest #chill tag and must win limit=1 over B's later unrelated #night tag"
+    );
+    s.notify_library();
+    assert_eq!(
+        lib_hits("/v1/search?q=%23chill&in=library").await,
+        vec![matched_a, pending_b],
+        "A must rank ahead of B in #chill search"
+    );
+    assert_eq!(
+        home_ids("/v1/home/tag?labels=chill&limit=1").await,
+        vec![matched_a],
+        "A must win limit=1 on #chill tag page over B's later unrelated #night tag"
+    );
+    assert_eq!(
+        home_ids("/v1/home/tag?labels=chill&limit=60").await,
+        vec![matched_a, pending_b],
+        "A must rank ahead of B on #chill tag page"
+    );
+
+    // 2. Same check for matched songs: C tagged #chill, D tagged #chill later, C tagged #night last
+    put_tag(matched_c, "chill").await;
+    put_tag(matched_d, "chill").await;
+    put_tag(matched_c, "night").await;
+    s.notify_library();
+
+    assert_eq!(
+        home_ids("/v1/home/tag?labels=chill&limit=1").await,
+        vec![matched_d],
+        "D has the newest #chill tag and must win limit=1 on tag page over matched C's later #night tag"
+    );
+    assert_eq!(
+        lib_hits("/v1/search?q=%23chill&in=library&limit=1").await,
+        vec![matched_d],
+        "D must win limit=1 in #chill search over matched C's later #night tag"
+    );
+    assert_eq!(
+        home_ids("/v1/home/tag?labels=night&limit=1").await,
+        vec![matched_c],
+        "C has the newest #night tag and must win #night"
+    );
+}
