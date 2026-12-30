@@ -148,22 +148,131 @@ pub(crate) struct MergedPhoneSong {
     pub recording: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct KeptSongMeta {
+    pub title: String,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub album_id: Option<String>,
+    pub image: Option<String>,
+    pub duration_ms: Option<u64>,
+}
+
 impl MergedPhoneSong {
-    /// Title, artist and cover this phone keeps for a song that isn't on it, under any of its
-    /// addresses: from Bookmarks, or from a page of its service opened since the app started. Asks
-    /// nobody. `None`: its name is not known here (its address is no title).
-    pub(crate) fn kept_name(&self, p: &Phone) -> Option<(String, Option<String>, Option<String>)> {
-        let mut addresses = self.keys.iter().filter_map(|k| k.strip_prefix("uri:"));
-        addresses.find_map(|u| {
-            if let Some(c) = p.names.get(&super::describe::cache_key(u)) {
-                return Some((c.title, c.artist, c.image));
+    /// Metadata this phone already keeps for a song that isn't on it, under any of its addresses:
+    /// from Bookmarks (`NameCache`), a service page opened since start (`track_cache`), or the
+    /// per-link cache (`isrc_cache`). Asks nobody.
+    pub(crate) fn kept_meta(&self, p: &Phone) -> Option<KeptSongMeta> {
+        #[derive(Default)]
+        struct Acc {
+            title: Option<String>,
+            artist: Option<String>,
+            album: Option<String>,
+            album_id: Option<String>,
+            image: Option<String>,
+            duration_ms: Option<u64>,
+        }
+        impl Acc {
+            fn merge(
+                &mut self,
+                t: Option<String>,
+                ar: Option<String>,
+                al: Option<String>,
+                al_id: Option<String>,
+                img: Option<String>,
+                dur: Option<u64>,
+            ) {
+                let non_empty = |s: Option<String>| s.filter(|v| !v.trim().is_empty());
+                if self.title.is_none() {
+                    self.title = non_empty(t);
+                }
+                if self.artist.is_none() {
+                    self.artist = non_empty(ar);
+                }
+                if self.album.is_none() {
+                    self.album = non_empty(al);
+                }
+                if self.album_id.is_none() {
+                    self.album_id = non_empty(al_id);
+                }
+                if self.image.is_none() {
+                    self.image = non_empty(img);
+                }
+                if self.duration_ms.is_none() {
+                    self.duration_ms = dur.filter(|&d| d > 0);
+                }
             }
-            let (svc, kind, id) = item::service_item_of_url(u)?;
-            let m = (kind == "track")
-                .then(|| item::cached_service_track_now(svc, &id))
-                .flatten()?;
-            Some((m.title, m.artist, m.image))
+
+            fn is_complete(&self) -> bool {
+                self.title.is_some()
+                    && self.artist.is_some()
+                    && self.album.is_some()
+                    && self.album_id.is_some()
+                    && self.image.is_some()
+                    && self.duration_ms.is_some()
+            }
+        }
+
+        let mut acc = Acc::default();
+        let addresses = self
+            .keys
+            .iter()
+            .filter_map(|k| k.strip_prefix("uri:"))
+            .chain(self.entry_uris.iter().map(String::as_str));
+        for u in addresses {
+            if let Some(c) = p.names.get(&super::describe::cache_key(u)) {
+                acc.merge(
+                    Some(c.title),
+                    c.artist,
+                    c.album,
+                    c.album_id,
+                    c.image,
+                    c.duration_ms,
+                );
+            }
+            if let Some((svc, kind, id)) = item::service_item_of_url(u) {
+                if kind == "track" {
+                    if let Some(m) = item::cached_service_track_now_for(p, svc, &id) {
+                        acc.merge(
+                            Some(m.title),
+                            m.artist,
+                            m.album,
+                            m.album_id,
+                            m.image,
+                            m.duration_ms,
+                        );
+                    }
+                }
+            }
+            if let Some(c) = p.isrc_cache.entry(u) {
+                acc.merge(
+                    c.meta.title,
+                    c.meta.artist,
+                    c.meta.album,
+                    c.meta.album_id,
+                    c.meta.image,
+                    c.meta.duration_ms,
+                );
+            }
+            if acc.is_complete() {
+                break;
+            }
+        }
+
+        acc.title.map(|title| KeptSongMeta {
+            title,
+            artist: acc.artist,
+            album: acc.album,
+            album_id: acc.album_id,
+            image: acc.image,
+            duration_ms: acc.duration_ms,
         })
+    }
+
+    /// Title, artist and cover this phone keeps for a song that isn't on it, under any of its
+    /// addresses: from Bookmarks, a service page opened since start, or `isrc_cache`. Asks nobody.
+    pub(crate) fn kept_name(&self, p: &Phone) -> Option<(String, Option<String>, Option<String>)> {
+        self.kept_meta(p).map(|m| (m.title, m.artist, m.image))
     }
 }
 

@@ -396,19 +396,10 @@ fn service_cache_key(p: Option<&Phone>, svc: &str, sid: &str) -> Option<String> 
     }
 }
 
-/// Synchronous cache-only lookup for a TIDAL or Qobuz track (no network call).
-pub(crate) fn cached_service_track_now(svc: &str, sid: &str) -> Option<SvcTrackMeta> {
-    cached_service_track_now_for_opt(None, svc, sid)
-}
-
 /// Synchronous cache-only lookup scoped to `p` (isolating personal media server lineages).
 pub(crate) fn cached_service_track_now_for(p: &Phone, svc: &str, sid: &str) -> Option<SvcTrackMeta> {
-    cached_service_track_now_for_opt(Some(p), svc, sid)
-}
-
-fn cached_service_track_now_for_opt(p: Option<&Phone>, svc: &str, sid: &str) -> Option<SvcTrackMeta> {
     const TTL: std::time::Duration = std::time::Duration::from_secs(86_400);
-    let key = service_cache_key(p, svc, sid)?;
+    let key = service_cache_key(Some(p), svc, sid)?;
     match track_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         Some(CachedTrack::Ok(at, meta)) if at.elapsed() < TTL => Some(meta.clone()),
         _ => None,

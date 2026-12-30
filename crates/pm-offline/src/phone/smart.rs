@@ -326,6 +326,31 @@ struct Cand {
     recording: Option<String>,
 }
 
+fn local_library_source_meta(s: &super::songs::Song) -> pm_model::SourceMeta {
+    let album_id = s.album_id().map(|a| format!("lib-{a}"));
+    pm_model::SourceMeta {
+        service: "library".into(),
+        name: "This phone".into(),
+        url: s.canonical.clone(),
+        label: "This phone".into(),
+        mode: "full".into(),
+        available: true,
+        stream_uri: Some(format!("track:{}", s.id)),
+        track_id: Some(s.id),
+        title: Some(s.title.clone()),
+        artist: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
+        album: s.album.clone(),
+        album_id,
+        image: s
+            .cover
+            .is_some()
+            .then(|| s.album_id().map(|a| format!("/v1/library/albums/{a}/cover")))
+            .flatten(),
+        duration_ms: s.duration_ms.filter(|&d| d > 0),
+        year: s.year,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cand_source_meta_for_url(
     p: &Phone,
@@ -343,8 +368,10 @@ fn cand_source_meta_for_url(
         return None;
     }
     let on = active.has(svc);
-    let cached_now = item::cached_service_track_now(svc, &sid);
+    let cached_now = item::cached_service_track_now_for(p, svc, &sid);
     let cached_disk = p.isrc_cache.entry(uri);
+    let cached_name = p.names.get(&super::describe::cache_key(uri));
+    let non_empty = |s: Option<String>| s.filter(|v| !v.trim().is_empty());
     let svc_label = item::label(svc).to_string();
     let label = if on {
         svc_label.clone()
@@ -360,35 +387,42 @@ fn cand_source_meta_for_url(
         available: on,
         stream_uri: on.then(|| item::playable_uri(svc, "track", &sid)).flatten(),
         track_id: None,
-        title: cached_now
-            .as_ref()
-            .map(|m| m.title.clone())
-            .or_else(|| cached_disk.as_ref().and_then(|c| c.meta.title.clone()))
+        title: non_empty(cached_now.as_ref().map(|m| m.title.clone()))
+            .or_else(|| non_empty(cached_disk.as_ref().and_then(|c| c.meta.title.clone())))
+            .or_else(|| non_empty(cached_name.as_ref().map(|c| c.title.clone())))
             .or_else(|| title.map(str::to_string)),
-        artist: cached_now
-            .as_ref()
-            .and_then(|m| m.artist.clone())
-            .or_else(|| cached_disk.as_ref().and_then(|c| c.meta.artist.clone()))
+        artist: non_empty(cached_now.as_ref().and_then(|m| m.artist.clone()))
+            .or_else(|| non_empty(cached_disk.as_ref().and_then(|c| c.meta.artist.clone())))
+            .or_else(|| non_empty(cached_name.as_ref().and_then(|c| c.artist.clone())))
             .or_else(|| artist.map(str::to_string)),
-        album: cached_now
-            .as_ref()
-            .and_then(|m| m.album.clone())
-            .or_else(|| cached_disk.as_ref().and_then(|c| c.meta.album.clone()))
+        album: non_empty(cached_now.as_ref().and_then(|m| m.album.clone()))
+            .or_else(|| non_empty(cached_disk.as_ref().and_then(|c| c.meta.album.clone())))
+            .or_else(|| non_empty(cached_name.as_ref().and_then(|c| c.album.clone())))
             .or_else(|| album.map(str::to_string)),
-        album_id: cached_now
-            .as_ref()
-            .and_then(|m| m.album_id.clone())
-            .or_else(|| cached_disk.as_ref().and_then(|c| c.meta.album_id.clone()))
+        album_id: non_empty(cached_now.as_ref().and_then(|m| m.album_id.clone()))
+            .or_else(|| non_empty(cached_disk.as_ref().and_then(|c| c.meta.album_id.clone())))
+            .or_else(|| non_empty(cached_name.as_ref().and_then(|c| c.album_id.clone())))
             .or_else(|| album_id.map(str::to_string)),
-        image: cached_now
-            .as_ref()
-            .and_then(|m| m.image.clone())
-            .or_else(|| cached_disk.as_ref().and_then(|c| c.meta.image.clone()))
+        image: non_empty(cached_now.as_ref().and_then(|m| m.image.clone()))
+            .or_else(|| non_empty(cached_disk.as_ref().and_then(|c| c.meta.image.clone())))
+            .or_else(|| non_empty(cached_name.as_ref().and_then(|c| c.image.clone())))
             .or_else(|| image.map(str::to_string)),
         duration_ms: cached_now
             .as_ref()
             .and_then(|m| m.duration_ms)
-            .or_else(|| cached_disk.as_ref().and_then(|c| c.meta.duration_ms))
+            .filter(|&d| d > 0)
+            .or_else(|| {
+                cached_disk
+                    .as_ref()
+                    .and_then(|c| c.meta.duration_ms)
+                    .filter(|&d| d > 0)
+            })
+            .or_else(|| {
+                cached_name
+                    .as_ref()
+                    .and_then(|c| c.duration_ms)
+                    .filter(|&d| d > 0)
+            })
             .or(duration_ms),
         year: None,
     })
@@ -1587,10 +1621,13 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     record_private(u);
                 }
                 record_private(&m.primary_uri);
-                let (title, artist, image) = match m.song.is_none().then(|| m.kept_name(p)).flatten() {
-                    Some((title, artist, image)) => (Some(title), artist, image),
-                    None => (None, None, None),
-                };
+                let kept = m.song.is_none().then(|| m.kept_meta(p)).flatten();
+                let title = kept.as_ref().map(|k| k.title.clone());
+                let artist = kept.as_ref().and_then(|k| k.artist.clone());
+                let album = kept.as_ref().and_then(|k| k.album.clone());
+                let album_id = kept.as_ref().and_then(|k| k.album_id.clone());
+                let image = kept.as_ref().and_then(|k| k.image.clone());
+                let duration_ms = kept.as_ref().and_then(|k| k.duration_ms);
                 let (stream_uri, plays_from, reason, sites, service_lookup) = if m.song.is_some() {
                     (
                         None,
@@ -1626,16 +1663,19 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     continue;
                 }
                 let mut sm_vec = Vec::new();
+                if let Some(s) = m.song.as_ref() {
+                    push_cand_source(&mut sm_vec, local_library_source_meta(s));
+                }
                 for eu in &m.entry_uris {
                     if let Some(sm) = cand_source_meta_for_url(
                         p,
                         eu,
                         title.as_deref(),
                         artist.as_deref(),
-                        None,
+                        album.as_deref(),
                         None,
                         image.as_deref(),
-                        None,
+                        duration_ms,
                         active,
                     ) {
                         push_cand_source(&mut sm_vec, sm);
@@ -1649,12 +1689,13 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     } else {
                         artist.or_else(|| (!m.artist_names.is_empty()).then(|| m.artist_names.join(", ")))
                     },
-                    album: m.song.as_ref().and_then(|s| s.album.clone()),
+                    album: m.song.as_ref().and_then(|s| s.album.clone()).or(album),
                     album_id: m
                         .song
                         .as_ref()
                         .and_then(|s| s.album_id())
-                        .map(|a| format!("lib-{a}")),
+                        .map(|a| format!("lib-{a}"))
+                        .or(album_id),
                     year: m.song.as_ref().and_then(|s| s.year),
                     image: m
                         .song
@@ -1666,7 +1707,12 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                 .flatten()
                         })
                         .or(image),
-                    duration_ms: m.song.as_ref().and_then(|s| s.duration_ms).filter(|&d| d > 0),
+                    duration_ms: m
+                        .song
+                        .as_ref()
+                        .and_then(|s| s.duration_ms)
+                        .filter(|&d| d > 0)
+                        .or(duration_ms),
                     song: m.song,
                     stream_uri,
                     plays_from,
@@ -1702,34 +1748,14 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             let direct_tag_match = is_direct_user_song(&ut);
             let artist_refs: Vec<&str> = s.artists.iter().map(String::as_str).collect();
             let sk = super::song_ids::keys_for_song(p, s);
-            let lib_sm = pm_model::SourceMeta {
-                service: "library".into(),
-                name: "This phone".into(),
-                url: s.canonical.clone(),
-                label: "This phone".into(),
-                mode: "full".into(),
-                available: true,
-                stream_uri: Some(format!("track:{}", s.id)),
-                track_id: Some(s.id),
-                title: Some(s.title.clone()),
-                artist: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
-                album: s.album.clone(),
-                album_id: s.album_id().map(|a| format!("lib-{a}")),
-                image: s
-                    .cover
-                    .is_some()
-                    .then(|| s.album_id().map(|a| format!("/v1/library/albums/{a}/cover")))
-                    .flatten(),
-                duration_ms: s.duration_ms.filter(|&d| d > 0),
-                year: s.year,
-            };
+            let lib_sm = local_library_source_meta(s);
             pool.insert(
                 Cand {
                     uri: uri.clone(),
                     title: Some(s.title.clone()),
                     artist: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
                     album: s.album.clone(),
-                    album_id: s.album_id().map(|a| format!("lib-{a}")),
+                    album_id: lib_sm.album_id.clone(),
                     year: s.year,
                     image: lib_sm.image.clone(),
                     duration_ms: s.duration_ms.filter(|&d| d > 0),
@@ -2472,12 +2498,18 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
     // Fill cached metadata synchronously for all tag-matched candidates first.
     for c in &mut tag_matched {
         if let Some((svc, sid)) = c.service_lookup.as_ref() {
-            if let Some(m) = item::cached_service_track_now(svc, sid) {
+            if let Some(m) = item::cached_service_track_now_for(p, svc, sid) {
                 if c.title.is_none() {
                     c.title = Some(m.title);
                 }
                 if c.artist.is_none() {
                     c.artist = m.artist;
+                }
+                if c.album.is_none() {
+                    c.album = m.album;
+                }
+                if c.album_id.is_none() {
+                    c.album_id = m.album_id;
                 }
                 if c.image.is_none() {
                     c.image = m.image;
@@ -2722,6 +2754,9 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             tags.sort();
             let mut sources = c.sources.clone();
             for sm in &mut sources {
+                if sm.service == "library" {
+                    continue;
+                }
                 if let Some(u) = &sm.url {
                     if let Some(fresh) = cand_source_meta_for_url(
                         p,
@@ -2792,10 +2827,17 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 .as_ref()
                 .and_then(|w| w.album.clone())
                 .or_else(|| c.album.clone());
-            let win_album_id = win
-                .as_ref()
-                .and_then(|w| w.album_id.clone())
-                .or_else(|| c.album_id.clone());
+            let win_album_id = if win.is_some() {
+                win.as_ref().and_then(|w| w.album_id.clone())
+            } else if !sources.is_empty() {
+                sources
+                    .iter()
+                    .find(|s| s.url.as_deref() == Some(c.uri.as_str()))
+                    .or_else(|| sources.first())
+                    .and_then(|s| s.album_id.clone())
+            } else {
+                c.album_id.clone()
+            };
             let win_image = win
                 .as_ref()
                 .and_then(|w| w.image.clone())
@@ -3537,5 +3579,387 @@ mod my_network_phone_tests {
                     .any(|it| it["title"] == "PhAlb 1"));
             })
             .await;
+    }
+
+    #[tokio::test]
+    async fn suggested_smart_collection_uses_cached_album_and_duration_offline() {
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const URI_NAME_CACHE: &str = "https://tidal.com/track/99101";
+        const URI_ISRC_CACHE: &str = "https://tidal.com/track/99102";
+        const URI_NAME_SHORT: &str = "https://tidal.com/track/99103";
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let music_dir = data_dir.join("music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        std::fs::write(
+            music_dir.join("songs.json"),
+            serde_json::to_vec(&vec![json!({
+                "id": 701,
+                "file": "701-local.flac",
+                "title": "Local Canonical Song",
+                "artists": ["Phone Artist"],
+                "album": "Phone Album",
+                "album_artist": "Phone Artist",
+                "year": 2024,
+                "duration_ms": 150_000,
+                "canonical": "https://tidal.com/track/99701",
+                "container": "flac",
+                "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                "bytes": 1234
+            })])
+            .unwrap(),
+        )
+        .unwrap();
+        let p = Phone::new(Config {
+            dir: data_dir,
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:1/auth".into(),
+                login_base: "http://127.0.0.1:1/login".into(),
+                v1_base: "http://127.0.0.1:1/v1".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+
+        let st = pm_sources::tidal::full::ModeState {
+            enabled: true,
+            session: Some(pm_sources::tidal::full::Session {
+                access_token: "AT".into(),
+                expires_at: pm_sources::now_unix() + 3600,
+                country: "CH".into(),
+                user_id: Some("phone-acct".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let sv = serde_json::to_string(&st).unwrap();
+        p.store
+            .update(pm_sources::tidal::full::STATE_KEY, &mut |_| Some(sv.clone()));
+
+        p.names
+            .put_many(vec![
+                (
+                    super::super::describe::cache_key(URI_NAME_CACHE),
+                    super::super::describe::CachedName {
+                        title: "Cached Name Ambient".into(),
+                        artist: Some("Cache Artist".into()),
+                        image: Some("https://img.example/a.jpg".into()),
+                        kind: "track".into(),
+                        site: Some("TIDAL".into()),
+                        playable: Some("tidal:track:99101".into()),
+                        album: Some("Cache Album".into()),
+                        album_id: Some("tidal-99501".into()),
+                        isrc: None,
+                        duration_ms: Some(120_000),
+                        at: 1,
+                    },
+                ),
+                (
+                    super::super::describe::cache_key(URI_NAME_SHORT),
+                    super::super::describe::CachedName {
+                        title: "Cached Name Two".into(),
+                        artist: Some("Cache Artist".into()),
+                        image: None,
+                        kind: "track".into(),
+                        site: Some("TIDAL".into()),
+                        playable: Some("tidal:track:99103".into()),
+                        album: Some("Second Album".into()),
+                        album_id: Some("tidal-99503".into()),
+                        isrc: None,
+                        duration_ms: Some(120_000),
+                        at: 2,
+                    },
+                ),
+            ])
+            .await;
+
+        p.isrc_cache.save_link(
+            URI_ISRC_CACHE,
+            None,
+            None,
+            Some(&super::super::song_ids::CachedLinkMeta {
+                title: Some("Cached Isrc Ambient".into()),
+                artist: Some("Isrc Artist".into()),
+                album: Some("Isrc Album".into()),
+                album_id: Some("tidal-99502".into()),
+                image: Some("https://img.example/b.jpg".into()),
+                duration_ms: Some(120_000),
+            }),
+        );
+
+        data::change(&p, |l| {
+            l.suggested_enabled = Some(true);
+            for u in [URI_NAME_CACHE, URI_ISRC_CACHE, URI_NAME_SHORT] {
+                l.suggested_cache.insert(
+                    u.into(),
+                    super::super::data::StoredSuggested {
+                        uri: u.into(),
+                        kind: "track".into(),
+                        labels: vec!["ambient".into()],
+                        status: "ok".into(),
+                        ..Default::default()
+                    },
+                );
+            }
+        })
+        .unwrap();
+
+        let rules: Rules = serde_json::from_value(json!({
+            "reach": "suggested",
+            "tags": ["ambient"],
+            "minutes": 5,
+            "limit": 20
+        }))
+        .unwrap();
+        let (status, body) = read_json(preview(State(p.clone()), Json(rules)).await).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(
+            items.len(),
+            3,
+            "3 x 120s songs must all fit in 5 min (300s) offline using cached duration_ms: {body}"
+        );
+        let item_a = items.iter().find(|it| it["uri"] == URI_NAME_CACHE).unwrap();
+        assert_eq!(item_a["album"], "Cache Album", "{item_a}");
+        assert_eq!(item_a["album_id"], "tidal-99501", "{item_a}");
+        assert_eq!(item_a["duration_ms"], 120_000, "{item_a}");
+        assert_eq!(item_a["sources"][0]["album"], "Cache Album", "{item_a}");
+        assert_eq!(item_a["sources"][0]["album_id"], "tidal-99501", "{item_a}");
+        assert_eq!(item_a["sources"][0]["duration_ms"], 120_000, "{item_a}");
+
+        let item_b = items.iter().find(|it| it["uri"] == URI_ISRC_CACHE).unwrap();
+        assert_eq!(item_b["title"], "Cached Isrc Ambient", "{item_b}");
+        assert_eq!(item_b["album"], "Isrc Album", "{item_b}");
+        assert_eq!(item_b["album_id"], "tidal-99502", "{item_b}");
+        assert_eq!(item_b["duration_ms"], 120_000, "{item_b}");
+        assert_eq!(item_b["sources"][0]["album"], "Isrc Album", "{item_b}");
+        assert_eq!(item_b["sources"][0]["duration_ms"], 120_000, "{item_b}");
+
+        // Cross-service merged song: winning TIDAL source without album_id must not inherit Qobuz's album_id.
+        const URI_TIDAL_CROSS: &str = "https://tidal.com/track/88202";
+        const URI_QOBUZ_CROSS: &str = "https://open.qobuz.com/track/88101";
+        p.names
+            .put_many(vec![
+                (
+                    super::super::describe::cache_key(URI_TIDAL_CROSS),
+                    super::super::describe::CachedName {
+                        title: "Cross Service".into(),
+                        artist: Some("Cross Artist".into()),
+                        image: None,
+                        kind: "track".into(),
+                        site: Some("TIDAL".into()),
+                        playable: Some("tidal:track:88202".into()),
+                        album: Some("Cross Album".into()),
+                        album_id: None,
+                        isrc: Some("GBCROSS0001".into()),
+                        duration_ms: Some(120_000),
+                        at: 3,
+                    },
+                ),
+                (
+                    super::super::describe::cache_key(URI_QOBUZ_CROSS),
+                    super::super::describe::CachedName {
+                        title: "Cross Service".into(),
+                        artist: Some("Cross Artist".into()),
+                        image: None,
+                        kind: "track".into(),
+                        site: Some("Qobuz".into()),
+                        playable: Some("qobuz:track:88101".into()),
+                        album: Some("Cross Album".into()),
+                        album_id: Some("qobuz-88555".into()),
+                        isrc: Some("GBCROSS0001".into()),
+                        duration_ms: Some(120_000),
+                        at: 4,
+                    },
+                ),
+            ])
+            .await;
+        p.isrc_cache
+            .save_link(URI_TIDAL_CROSS, Some("GBCRS0000001"), None, None);
+        p.isrc_cache
+            .save_link(URI_QOBUZ_CROSS, Some("GBCRS0000001"), None, None);
+        data::change(&p, |l| {
+            for u in [URI_TIDAL_CROSS, URI_QOBUZ_CROSS] {
+                l.suggested_cache.insert(
+                    u.into(),
+                    super::super::data::StoredSuggested {
+                        uri: u.into(),
+                        kind: "track".into(),
+                        labels: vec!["cross".into()],
+                        status: "ok".into(),
+                        ..Default::default()
+                    },
+                );
+            }
+        })
+        .unwrap();
+
+        let cross_rules: Rules = serde_json::from_value(json!({
+            "reach": "suggested",
+            "tags": ["cross"],
+            "limit": 20
+        }))
+        .unwrap();
+        let (cst, cbody) = read_json(preview(State(p.clone()), Json(cross_rules)).await).await;
+        assert_eq!(cst, StatusCode::OK, "{cbody}");
+        let cross_item = &cbody["items"][0];
+        assert_eq!(cross_item["plays_from"]["service"], "tidal", "{cross_item}");
+        assert!(
+            cross_item["album_id"].is_null(),
+            "winning TIDAL item without album_id must not leak Qobuz album_id: {cross_item}"
+        );
+        let tidal_src = cross_item["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["service"] == "tidal")
+            .unwrap();
+        assert!(tidal_src["album_id"].is_null(), "{tidal_src}");
+        let qobuz_src = cross_item["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["service"] == "qobuz")
+            .unwrap();
+        assert_eq!(qobuz_src["album_id"], "qobuz-88555", "{qobuz_src}");
+
+        // Local phone song with a canonical TIDAL URI and cached TIDAL album_id must still pick "This phone".
+        const URI_LOCAL_CANON: &str = "https://tidal.com/track/99701";
+        p.names
+            .put_many(vec![(
+                super::super::describe::cache_key(URI_LOCAL_CANON),
+                super::super::describe::CachedName {
+                    title: "TIDAL Shadow Title".into(),
+                    artist: Some("TIDAL Artist".into()),
+                    image: None,
+                    kind: "track".into(),
+                    site: Some("TIDAL".into()),
+                    playable: Some("tidal:track:99701".into()),
+                    album: Some("TIDAL Album".into()),
+                    album_id: Some("tidal-99701".into()),
+                    isrc: None,
+                    duration_ms: Some(150_000),
+                    at: 5,
+                },
+            )])
+            .await;
+        data::change(&p, |l| {
+            l.suggested_cache.insert(
+                URI_LOCAL_CANON.into(),
+                super::super::data::StoredSuggested {
+                    uri: URI_LOCAL_CANON.into(),
+                    kind: "track".into(),
+                    labels: vec!["localcanon".into()],
+                    status: "ok".into(),
+                    ..Default::default()
+                },
+            );
+        })
+        .unwrap();
+        let local_rules: Rules = serde_json::from_value(json!({
+            "reach": "suggested",
+            "tags": ["localcanon"],
+            "limit": 20
+        }))
+        .unwrap();
+        let (lst, lbody) = read_json(preview(State(p.clone()), Json(local_rules)).await).await;
+        assert_eq!(lst, StatusCode::OK, "{lbody}");
+        let local_item = &lbody["items"][0];
+        assert_eq!(local_item["plays_from"]["service"], "library", "{local_item}");
+        assert_eq!(local_item["stream_uri"], "track:701", "{local_item}");
+        assert_eq!(local_item["album"], "Phone Album", "{local_item}");
+        assert!(
+            local_item["album_id"]
+                .as_str()
+                .is_some_and(|a| a.starts_with("lib-")),
+            "local song must keep its lib- album_id: {local_item}"
+        );
+
+        // When no source is connected (win == None), primary Qobuz URI without album_id must not leak TIDAL album_id.
+        const URI_QOBUZ_OFF: &str = "https://open.qobuz.com/track/88102";
+        const URI_TIDAL_OFF: &str = "https://tidal.com/track/88203";
+        p.store.put(pm_sources::tidal::full::STATE_KEY, None).unwrap();
+        p.names
+            .put_many(vec![
+                (
+                    super::super::describe::cache_key(URI_QOBUZ_OFF),
+                    super::super::describe::CachedName {
+                        title: "Offline Cross".into(),
+                        artist: Some("Cross Artist".into()),
+                        image: None,
+                        kind: "track".into(),
+                        site: Some("Qobuz".into()),
+                        playable: Some("qobuz:track:88102".into()),
+                        album: Some("Cross Album".into()),
+                        album_id: None,
+                        isrc: Some("GBCRS0000002".into()),
+                        duration_ms: Some(120_000),
+                        at: 6,
+                    },
+                ),
+                (
+                    super::super::describe::cache_key(URI_TIDAL_OFF),
+                    super::super::describe::CachedName {
+                        title: "Offline Cross".into(),
+                        artist: Some("Cross Artist".into()),
+                        image: None,
+                        kind: "track".into(),
+                        site: Some("TIDAL".into()),
+                        playable: Some("tidal:track:88203".into()),
+                        album: Some("Cross Album".into()),
+                        album_id: Some("tidal-88666".into()),
+                        isrc: Some("GBCRS0000002".into()),
+                        duration_ms: Some(120_000),
+                        at: 7,
+                    },
+                ),
+            ])
+            .await;
+        p.isrc_cache
+            .save_link(URI_QOBUZ_OFF, Some("GBCRS0000002"), None, None);
+        p.isrc_cache
+            .save_link(URI_TIDAL_OFF, Some("GBCRS0000002"), None, None);
+        data::change(&p, |l| {
+            for u in [URI_QOBUZ_OFF, URI_TIDAL_OFF] {
+                l.suggested_cache.insert(
+                    u.into(),
+                    super::super::data::StoredSuggested {
+                        uri: u.into(),
+                        kind: "track".into(),
+                        labels: vec!["crossoffline".into()],
+                        status: "ok".into(),
+                        ..Default::default()
+                    },
+                );
+            }
+        })
+        .unwrap();
+        let offline_cross_rules: Rules = serde_json::from_value(json!({
+            "reach": "suggested",
+            "tags": ["crossoffline"],
+            "limit": 20
+        }))
+        .unwrap();
+        let (ost, obody) = read_json(preview(State(p), Json(offline_cross_rules)).await).await;
+        assert_eq!(ost, StatusCode::OK, "{obody}");
+        let off_item = &obody["items"][0];
+        assert_eq!(off_item["uri"], URI_QOBUZ_OFF, "{off_item}");
+        assert!(
+            off_item["sources"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s["available"] == false),
+            "both sources must be disconnected so win == None is exercised: {off_item}"
+        );
+        assert!(
+            off_item["album_id"].is_null(),
+            "disconnected primary Qobuz item without album_id must not leak TIDAL album_id: {off_item}"
+        );
     }
 }
