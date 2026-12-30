@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-30
+
+- **In the desktop and Android apps, signing in again at the same node, logging out or changing the node’s app password in Settings, or switching to another node at the same address no longer traps the page in a reload loop or hands the previous node’s token to the new one.** Tests: `crates/pm-desktop/src/lib.rs` (`token_sync_tracks_changes_without_reverting_to_startup_token`).
+
 ### 2026-12-29
 
 - **On narrow or text-zoomed phones, failed-read notices and homeserver connection prompts wrap long addresses, keys, and action buttons cleanly inside the page instead of running off the side.** Long unbroken error details (such as homeserver URLs or keys) and wide notice buttons (*Connect your homeserver* on *Bookmarks* and *Your tags*) stay within the screen at 320–360 px and 200% text size. Test: `tools/ui-failed-reads.js` (and `tools/ui-phone-webview-layers.js` made deterministic on the `.view-in` transition check).
