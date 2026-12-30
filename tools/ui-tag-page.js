@@ -698,6 +698,115 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       } finally { await context.close(); }
     }
   }
+  // ---- pollTagPending preserves keyboard focus inside #tagbody and #tagcotags ----
+  {
+    const EXT_PENDING = 'https://tidal.com/track/998877';
+    const STREAM_PENDING = 'tidal:track:998877';
+    const matched2 = { ...fx.track2, id: 2, title: 'Pending Song', mbid: fx.track2.mbid, canonical_uri: fx.SONG2 };
+    for (const [w, mobile] of [[1280, false], [360, true]]) {
+      let pollCount = 0;
+      const { page, context, state } = await fx.create(browser, w, { mobile, touch: mobile, tracks: [fx.track, matched2] });
+      try {
+        await context.route('**/v1/home/tag?*', async (r) => {
+          pollCount++;
+          const body = pollCount === 1
+            ? {
+                items: [
+                  { uri: EXT_PENDING, playable: STREAM_PENDING, title: matched2.title, artist: 'Sefa, Dr. Peacock', kind: 'track', site: 'TIDAL', plays_from: { service: 'tidal', kind: 'track', id: '998877', label: 'TIDAL', url: EXT_PENDING, mode: 'full' }, sources: [{ service: 'tidal', stream_uri: STREAM_PENDING, url: EXT_PENDING }] },
+                ],
+                tags: [['dub', 2]],
+                identity_pending: true,
+              }
+            : {
+                items: [
+                  { uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', in_library: fx.track, kind: 'track', site: 'Your library', plays_from: { service: 'library', kind: 'track', id: '1', label: 'Your library', url: null, mode: 'full' } },
+                  { uri: fx.SONG2, entry_uris: [fx.SONG2], title: matched2.title, artist: 'Sefa, Dr. Peacock', in_library: matched2, kind: 'track', site: 'Your library', plays_from: { service: 'library', kind: 'track', id: '2', label: 'Your library', url: null, mode: 'full' }, sources: [{ service: 'library', track_id: 2 }, { service: 'tidal', stream_uri: STREAM_PENDING, url: EXT_PENDING }] },
+                ],
+                tags: [['dub', 2]],
+                identity_pending: false,
+              };
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+        });
+        await fx.go(page, '/tag/chill');
+        await page.waitForSelector(`#tagbody .srow[data-suri="${STREAM_PENDING}"] [data-smore]`, { timeout: 8000 });
+        await page.locator(`#tagbody .srow[data-suri="${STREAM_PENDING}"] [data-smore]`).focus();
+        await until(page, () => document.querySelectorAll('#tagbody .srow').length === 2 && !!document.querySelector('#tagbody .srow[data-tid="2"]'), null, 8000);
+        await sleep(50);
+        const kept = await page.evaluate(() => {
+          const a = document.activeElement;
+          const r = a && a.closest('.srow');
+          return {
+            hasMore: !!(a && a.hasAttribute('data-smore')),
+            tid: r ? r.dataset.tid : null,
+            srow: r ? r.dataset.srow : null,
+            tag: a ? a.tagName : null,
+          };
+        });
+        check(pollCount >= 2 && kept.hasMore && kept.tid === '2' && kept.srow === '1', `${w}: pollTagPending keeps focus on resolved row's ⋯ via sources[].stream_uri after reordering (${JSON.stringify({ pollCount, ...kept })})`);
+        if (w === 1280 || w === 360) await page.screenshot({ path: path.join(SHOTS, `tag-poll-focus-${w}.png`) });
+        check(!state.errors.length, `${w} pollTagPending: no page errors`);
+      } finally { await context.close(); }
+
+      // Also verify [data-splay] (desktop), #tagcotags [data-tag-add="dub"] disappearance fallback (skips hidden [data-splay] on phone), and #tagcotags focus preservation
+      {
+        let p2 = 0;
+        let resolveP3;
+        const p3Done = new Promise((res) => { resolveP3 = res; });
+        let releaseP3;
+        const p3Gate = new Promise((res) => { releaseP3 = res; });
+        const { page, context, state } = await fx.create(browser, w, { mobile, touch: mobile, tracks: [fx.track, matched2] });
+        try {
+          await context.route('**/v1/home/tag?*', async (r) => {
+            p2++;
+            if (p2 >= 3) await p3Gate;
+            const body = {
+              items: p2 === 1
+                ? [{ uri: EXT_PENDING, playable: STREAM_PENDING, title: matched2.title, artist: 'Sefa, Dr. Peacock', kind: 'track', site: 'TIDAL', plays_from: { service: 'tidal', kind: 'track', id: '998877', label: 'TIDAL', url: EXT_PENDING, mode: 'full' } }]
+                : [{ uri: fx.SONG2, entry_uris: [fx.SONG2, EXT_PENDING], title: matched2.title, artist: 'Sefa, Dr. Peacock', in_library: matched2, kind: 'track', site: 'Your library', plays_from: { service: 'library', kind: 'track', id: '2', label: 'Your library', url: null, mode: 'full' }, sources: [{ service: 'tidal', stream_uri: STREAM_PENDING, url: EXT_PENDING }] }],
+              tags: p2 >= 3 ? [] : [['dub', 2], ['ambient', 1]],
+              identity_pending: p2 < 3,
+            };
+            const out = r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+            if (p2 >= 3) resolveP3();
+            return out;
+          });
+          await fx.go(page, '/tag/chill');
+          if (!mobile) {
+            await page.waitForSelector(`#tagbody .srow[data-suri="${STREAM_PENDING}"] [data-splay]`, { timeout: 8000 });
+            await page.locator(`#tagbody .srow[data-suri="${STREAM_PENDING}"] [data-splay]`).focus();
+            await until(page, () => !!document.querySelector('#tagbody .srow[data-tid="2"]'), null, 8000);
+            await sleep(50);
+            const splayKept = await page.evaluate(() => {
+              const a = document.activeElement;
+              const r = a && a.closest('.srow');
+              return { hasSplay: !!(a && a.hasAttribute('data-splay')), tid: r ? r.dataset.tid : null };
+            });
+            check(p2 >= 2 && splayKept.hasSplay && splayKept.tid === '2', `${w}: pollTagPending keeps focus on [data-splay] (${JSON.stringify(splayKept)})`);
+          } else {
+            await page.waitForSelector('#tagcotags [data-tag-add="dub"]', { timeout: 8000 });
+          }
+
+          // Move focus to #tagcotags [data-tag-add="dub"]; on poll 3 co-tags clear, so focus falls back to visible row control (skipping hidden [data-splay] on phone)
+          await page.locator('#tagcotags [data-tag-add="dub"]').focus();
+          releaseP3();
+          await Promise.race([p3Done, sleep(8000)]);
+          await sleep(100);
+          const cotFallback = await page.evaluate((isMob) => {
+            const a = document.activeElement;
+            const r = a && a.closest('.srow');
+            return {
+              tid: r ? r.dataset.tid : null,
+              attr: a ? (a.hasAttribute('data-splay') ? 'splay' : a.hasAttribute('data-smore') ? 'smore' : a.tagName) : null,
+              visible: !!(a && a.getClientRects().length > 0),
+              expected: isMob ? 'smore' : 'splay',
+            };
+          }, mobile);
+          check(p2 >= 3 && cotFallback.tid === '2' && cotFallback.visible && cotFallback.attr === cotFallback.expected, `${w}: pollTagPending fallback from vanished #tagcotags lands on visible ${cotFallback.expected} (${JSON.stringify(cotFallback)})`);
+          check(!state.errors.length, `${w} pollTagPending splay/cotags: no page errors`);
+        } finally { releaseP3(); await context.close(); }
+      }
+    }
+  }
   await browser.close();
   console.log(failed ? `${failed} failed` : 'all passed'); console.log(`screenshots: ${SHOTS}`);
   process.exit(failed ? 1 : 0);

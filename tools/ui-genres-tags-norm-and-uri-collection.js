@@ -1,7 +1,9 @@
 // Checks two improvements:
 // 1. Library › Genres ("Your Pubky tags"): normalizes and deduplicates tag chips via cleanTag
-//    (counting distinct URIs per normalized label), opens normalized /tag/<label>, and guides
-//    to "⋯ › Tag… on a song, album or artist, or + Tag… on a collection page." when empty.
+//    (including pending tags on unmatched songs via ?include_pending=1, counting distinct URIs
+//    per normalized label), opens normalized /tag/<label>, preserves filter/scroll/focus on
+//    in-place redraws, and guides to "⋯ › Tag… on a song, album or artist, or + Tag… on a
+//    collection page." when empty.
 // 2. uriMenu ("Add to collection… › New collection" on Discover/external URIs): routes through
 //    createCollectionWith so the confirmation toast shows the node's saved summary name.
 // Real candidate assets, isolated API fixtures; no node or external network required.
@@ -28,6 +30,11 @@ const until = async (fn, ms = 6000) => {
 };
 
 const EXT_SONG = 'https://tidal.com/track/424242';
+const GENRES_30 = [
+  'Ambient', 'Blues', 'Classical', 'Country', 'Disco', 'Electronic', 'Folk',
+  'Hip Hop', 'Jazz', 'Metal', 'Pop', 'Progressive Rock', 'Punk Rock', 'Soul',
+  ...Array.from({ length: 16 }, (_, i) => `Genre ${i + 15}`),
+].map((name, i) => ({ id: i + 1, name, albums: 1, tracks: 2 }));
 const TAGS_MIXED = {
   body: {
     tags: [
@@ -35,6 +42,7 @@ const TAGS_MIXED = {
       { uri: 'track:1', label: '#ambient', created_at: 2, synced: true, pending: false },
       { uri: 'track:2', label: 'ambient', created_at: 3, synced: true, pending: false },
       { uri: 'album:7', label: ' #Chill ', created_at: 4, synced: false, pending: false },
+      { uri: 'track:3', label: 'Late-Night', created_at: 6, synced: false, pending: true },
       { uri: 'track:1', label: '   ', created_at: 5, synced: true, pending: false },
     ],
   },
@@ -67,13 +75,107 @@ const TAGS_MIXED = {
             })));
             return list.length ? list : null;
           });
-          check(Array.isArray(chips) && chips.length === 2, `${what}: only 2 normalized chips shown (${JSON.stringify(chips)})`);
+          check(Array.isArray(chips) && chips.length === 3, `${what}: 3 normalized chips shown including pending tag (${JSON.stringify(chips)})`);
           check(chips?.[0]?.label === 'ambient' && chips?.[0]?.name === 'ambient' && chips?.[0]?.count === '2', `${what}: ambient deduplicated across cases/# and same URI (${JSON.stringify(chips?.[0])})`);
           check(chips?.[1]?.label === 'chill' && chips?.[1]?.name === 'chill' && chips?.[1]?.count === '1', `${what}: #Chill normalized to chill (${JSON.stringify(chips?.[1])})`);
+          check(chips?.[2]?.label === 'late-night' && chips?.[2]?.name === 'late-night' && chips?.[2]?.count === '1', `${what}: pending Late-Night shown as late-night (${JSON.stringify(chips?.[2])})`);
+          check(state.hits.some((x) => x.v === '/tags' && x.m === 'GET' && x.q === '?include_pending=1'), `${what}: Genres requested /tags?include_pending=1`);
           if (w === 1280 || w === 360) await page.screenshot({ path: path.join(shots, `genres-norm-${w}.png`), fullPage: true });
           await page.locator('#mytags [data-mytag="ambient"]').click();
           const onTag = await until(() => page.evaluate(() => location.pathname === '/tag/ambient'));
           check(!!onTag, `${what}: clicking normalized chip opens /tag/ambient`);
+          check(!state.errors.length, `${what}: no page errors ${state.errors.join('; ')}`);
+        } catch (e) { failed++; console.log(`FAIL ${what}: ${e.message.split('\n')[0]}`); }
+        finally { await context.close(); }
+      }
+
+      // 1b. /genres in-place redraw (library_changed) keeps #filter, caret, filtered cards, scroll, and focus without skeleton flash
+      {
+        const what = `${w} genres-redraw`;
+        let wsRef = null;
+        let tagsBody = { tags: [{ uri: 'track:1', label: 'ambient', created_at: 1, synced: true, pending: false }] };
+        let tagsCalls = 0;
+        const { page, context, state } = await fx.create(browser, w, {
+          mobile,
+          fixtures: {
+            '/library/genres': { body: GENRES_30 },
+          },
+        });
+        await context.routeWebSocket(/\/v1\/events/, (ws) => {
+          wsRef = ws;
+          ws.onMessage((m) => {
+            let j;
+            try { j = JSON.parse(m); } catch { return; }
+            if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id }));
+          });
+          ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
+        });
+        await context.route('**/v1/tags**', (r) => {
+          tagsCalls++;
+          return r.fulfill({ json: tagsBody });
+        });
+        try {
+          await fx.go(page, '/genres');
+          await page.waitForSelector('#genreshead #filter', { timeout: 8000 });
+          await page.evaluate(() => {
+            const m = document.getElementById('main');
+            window.__sawSkeletonOnGenres = false;
+            new MutationObserver(() => {
+              if (m.querySelector('.skeleton')) window.__sawSkeletonOnGenres = true;
+            }).observe(m, { childList: true, subtree: true });
+          });
+          const f = page.locator('#genreshead #filter');
+          await f.click();
+          await f.fill('rock');
+          await f.evaluate((el) => el.setSelectionRange(1, 3));
+          tagsBody = {
+            tags: [
+              { uri: 'track:1', label: 'ambient', created_at: 1, synced: true, pending: false },
+              { uri: 'track:2', label: 'dub', created_at: 2, synced: false, pending: true },
+            ],
+          };
+          const prevCalls = tagsCalls;
+          wsRef.send(JSON.stringify({ type: 'library_changed', seq: 1 }));
+          const redrawn = await until(() => page.evaluate((c) => !!document.querySelector('#mytags [data-mytag="dub"]'), prevCalls), 6000);
+          const after = await page.evaluate(() => {
+            const inp = document.querySelector('#genreshead #filter');
+            const shown = [...document.querySelectorAll('.main [data-genre]')].filter((e) => !e.hidden).map((e) => e.querySelector('h3')?.textContent);
+            return {
+              sawSkeleton: !!window.__sawSkeletonOnGenres,
+              val: inp ? inp.value : null,
+              focused: document.activeElement === inp,
+              s: inp ? inp.selectionStart : -1,
+              e: inp ? inp.selectionEnd : -1,
+              shown,
+            };
+          });
+          check(!!redrawn, `${what}: library_changed updated Your Pubky tags with dub`);
+          check(!after.sawSkeleton, `${what}: in-place redraw did not flash loading skeleton`);
+          check(after.val === 'rock' && after.focused && after.s === 1 && after.e === 3, `${what}: #filter kept text, caret, and focus (${JSON.stringify(after)})`);
+          check(JSON.stringify(after.shown) === JSON.stringify(['Progressive Rock', 'Punk Rock']), `${what}: filtered genres stayed filtered (${JSON.stringify(after.shown)})`);
+          // Clear filter so all 30 genres overflow, scroll down while focused on a genre card, and verify scroll + focus stay across redraw
+          await f.fill('');
+          await page.locator('[data-genre="30"]').focus();
+          const scrollBefore = await page.evaluate(() => {
+            const m = document.getElementById('main');
+            m.scrollTop = Math.min(180, m.scrollHeight - m.clientHeight);
+            return m.scrollTop;
+          });
+          tagsBody = {
+            tags: [
+              { uri: 'track:1', label: 'ambient', created_at: 1, synced: true, pending: false },
+              { uri: 'track:2', label: 'dub', created_at: 2, synced: false, pending: true },
+              { uri: 'track:3', label: 'chill', created_at: 3, synced: false, pending: true },
+            ],
+          };
+          wsRef.send(JSON.stringify({ type: 'library_changed', seq: 2 }));
+          const keptCard = await until(() => page.evaluate(() => {
+            const hasChill = !!document.querySelector('#mytags [data-mytag="chill"]');
+            const m = document.getElementById('main');
+            const act = document.activeElement;
+            return hasChill ? { genre: act?.dataset?.genre || null, scrollAfter: m ? m.scrollTop : -1 } : null;
+          }), 6000);
+          check(keptCard?.genre === '30' && scrollBefore > 0 && Math.abs(keptCard.scrollAfter - scrollBefore) <= 2, `${what}: redraw keeps non-zero scroll (${scrollBefore} -> ${keptCard?.scrollAfter}) and focus on [data-genre="30"] (${keptCard?.genre})`);
           check(!state.errors.length, `${what}: no page errors ${state.errors.join('; ')}`);
         } catch (e) { failed++; console.log(`FAIL ${what}: ${e.message.split('\n')[0]}`); }
         finally { await context.close(); }
