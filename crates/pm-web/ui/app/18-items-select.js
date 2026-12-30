@@ -383,7 +383,8 @@
     const og = npOpenGen;
     const stale = () => gen !== navGen || signedOut() || accountForgotten || (npWasOpen && (npEl.hidden || npOpenGen !== og));
     const playlistsP = skipRead ? Promise.resolve() : readPlaylists();
-    const info = await trackCheck(tid);
+    // (and whether collections go to a homeserver, for stayNote: asked alongside, each read ends in 15 s)
+    const [info] = await Promise.all([trackCheck(tid), pubkyUser()]);
     if (stale()) return;
     if (info.gone) { toast('This song isn’t in the library any more', 'error'); return; }
     await playlistsP;
@@ -891,11 +892,12 @@
         });
         if (what === 'playlist') {
           return runSel('playlist', e, async (job) => {
-            const col = collectionItems(picked);
-            if (!col.added) { const n = rowsNoun(picked); toast(`Nothing here can be added to a collection: ${picked.length === 1 ? `this ${n.slice(0, -1)} has` : `these ${n} have`} no address yet`); return; }
+            if (!collectionItems(picked).added) { const n = rowsNoun(picked); toast(`Nothing here can be added to a collection: ${picked.length === 1 ? `this ${n.slice(0, -1)} has` : `these ${n} have`} no address yet`); return; }
             const gen = navGen;
-            await readPlaylists();
+            // (whether collections go to a homeserver too, asked alongside: the toast's stayNote says so only then)
+            await Promise.all([readPlaylists(), pubkyUser()]);
             if (gen !== navGen || !selOn() || selNow.page !== job.page || selNow.where !== job.where || signedOut() || accountForgotten) return;
+            const col = collectionItems(picked);
             const add = async (pl) => { try { await addCollectionItems(pl, col, true); closeSame(job); } catch (er) { toast(er.message, 'error'); } };
             return playlistPicker(add, 'New collection', async (name) => { try { await createCollectionWith(name, col); closeSame(job); } catch (er) { toast(er.message, 'error'); } });
           }, false);
