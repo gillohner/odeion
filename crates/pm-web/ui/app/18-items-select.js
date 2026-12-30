@@ -502,7 +502,7 @@
       ...(canTag() && (tagTarget || tagRows.length) ? [{ label: tagCount ? `Tag ${tagCount}…` : 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || tagRows, tagCount ? (o.title ? `${tagCount} in ${o.title}` : tagCount) : o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres' || state.view === 'tag')) render(); } })) }] : []),
       ...(o.dl ? dlItem(o.dl.kind, o.dl.id, o.title, o.dl.sub, o.dl.online, o.dl.songs) : song && song.track_id != null ? dlItem('track', song.track_id, song.title, song.artist) : []),
       ...(o.svcDl ? svcDlItems(o.svcDl, o.title) : song ? svcDlItems(svcRefOf(song.uri), song.title) : []),
-      ...(song && !pageHeart && (song.track_id != null || songUri || favRefsOf(song).length) && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'bookmark-fill' : 'bookmark', run: () => keepItemFocus(async () => { try { const ok = singleFav ? await removeFavourites(removeFavRefsOf(song), true) : await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri || favRefsOf(song)[0].uri }, true, true, false, favMeta({ title: song.title || o.title, artist: song.artist || o.artistName, image: song.image, kind: 'track', site: serviceOfUrl(songUri || '') })); if (ok) { if (['favourites', 'item', 'smart', 'tag'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : []),
+      ...(song && !pageHeart && (song.track_id != null || songUri || favRefsOf(song).length) && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'bookmark-fill' : 'bookmark', run: () => keepItemFocus(async () => { try { const meta = favMeta({ title: song.title || o.title, artist: song.artist || o.artistName, image: song.image, kind: 'track', site: serviceOfUrl(songUri || '') }); const ok = singleFav ? await removeFavourites(removeFavRefsOf(song), true, false, meta) : await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri || favRefsOf(song)[0].uri }, true, true, false, meta); if (ok) { if (['favourites', 'item', 'smart', 'tag'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : []),
       // (as a song row's Start radio, trackMenu: the radio goes on for the zone whose queue the song
       // replaced, also when you switch zone while it is sent, and the toast then names that zone;
       // before, the zone switched to got the radio and the one playing the song had none)
@@ -1020,11 +1020,12 @@
       const ref = t.track_id != null ? { track_id: t.track_id } : (addr ? { uri: addr } : refs[0]);
       if (!refs.length && (!ref || (ref.uri == null && ref.track_id == null))) { toast('This song has no address to save yet'); return; }
       const on = !b.classList.contains('on');
+      const meta = favMeta({ title: t.title, artist: t.artist, image: t.image, kind: 'track', site: serviceOfUrl(t.page || '') });
       try {
         if (on) {
-          if (await setFavourite(ref, true, true, false, favMeta({ title: t.title, artist: t.artist, image: t.image, kind: 'track', site: serviceOfUrl(t.page || '') }))) setHeart(b, true, t.title);
+          if (await setFavourite(ref, true, true, false, meta)) setHeart(b, true, t.title);
         } else {
-          await removeFavourites(refs.length ? refs : [ref], true);
+          await removeFavourites(refs.length ? refs : [ref], true, false, meta);
           setHeart(b, songFav(t), t.title);
         }
       } catch (er) {

@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-30
+
+- **Removing a song, album, artist, or link from *Bookmarks* (from a heart, a *⋯* menu, or multi-select *Remove*) now offers *Undo* in the toast without asking first,** putting the entries back in order (including phone-mode details and listener homeserver re-approval), saying what was already back or could not be restored after another change, offering *Try again* when offline, and returning keyboard focus on *Enter*. Test: `tools/ui-bookmarks-undo.js`.
+
 ### 2026-12-29
 
 - **On narrow or text-zoomed phones, failed-read notices and homeserver connection prompts wrap long addresses, keys, and action buttons cleanly inside the page instead of running off the side.** Long unbroken error details (such as homeserver URLs or keys) and wide notice buttons (*Connect your homeserver* on *Bookmarks* and *Your tags*) stay within the screen at 320–360 px and 200% text size. Test: `tools/ui-failed-reads.js` (and `tools/ui-phone-webview-layers.js` made deterministic on the `.view-in` transition check).

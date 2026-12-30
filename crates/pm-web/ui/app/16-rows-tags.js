@@ -1,5 +1,6 @@
   // ---- templates -----------------------------------------------------------
   const isFav = (t) => { if (t.id != null && state.favUris.has(`track:${t.id}`)) return true; const c = t.canonical; const uri = Array.isArray(c) ? c[0] : c; const url = uri && typeof uri === 'object' ? canonicalUrl(uri) : null; return url ? state.favUris.has(url) : false; };
+  const entryUriRefs = (t) => (t && Array.isArray(t.entry_uris) && t.entry_uris.length > 1 ? t.entry_uris.map((u) => (/^track:(\d+)$/.test(u) ? { track_id: Number(u.slice(6)) } : { uri: u })) : null);
   const canonicalUrl = (u) => {
     if (!u) return null;
     // The node's shape: { kind: 'recording', mbid } (fresh-eyes review: every library track
@@ -399,11 +400,12 @@
         const on = btn.classList.contains('on');
         const t = tracks[i];
         try {
-          if (on && Array.isArray(t.entry_uris) && t.entry_uris.length > 1) {
-            const refs = t.entry_uris.map((u) => (/^track:(\d+)$/.test(u) ? { track_id: Number(u.slice(6)) } : { uri: u }));
-            await removeFavourites(refs, true);
+          const meta = trackFavMeta(t);
+          const refs = on ? entryUriRefs(t) : null;
+          if (refs) {
+            await removeFavourites(refs, true, false, meta);
             setHeart(btn, songFav(t), t.title);
-          } else if (await setFavourite({ track_id: t.id }, !on)) {
+          } else if (await setFavourite({ track_id: t.id }, !on, true, false, meta)) {
             setHeart(btn, !on, t.title);
           }
         } catch (er) { toast(er.message, 'error'); }

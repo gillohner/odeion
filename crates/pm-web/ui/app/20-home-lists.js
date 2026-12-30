@@ -781,6 +781,7 @@
     }
   };
   const rowWebLink = (it) => !sharedOf(it) && phoneMode() && webOnly(it);
+  const trackFavMeta = (t) => (!t ? null : favMeta({ title: t.title, artist: (t.artists || []).map((a) => a.name).join(', '), image: t.album ? `/v1/library/albums/${t.album.id}/cover` : null, kind: 'track' }));
   const favMeta = (m) => {
     if (!m || !m.title) return null;
     const out = { title: m.title };
@@ -828,7 +829,7 @@
           return uriMenu(b, [it.uri || it.page], itemName(it), null, colCheckOf(it));
         }) }] : []),
         ...(offers('bookmarks') && favRef ? [{ label: isRowFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isRowFav ? 'bookmark-fill' : 'bookmark', run: () => keepMenuRowFocus(b, {}, async () => {
-          try { if (await (isRowFav ? removeFavourites(removeFavRefsOf(it), true) : setFavourite(favRef, true, true, false, favMeta(it)))) render(); } catch (er) { toast(er.message, 'error'); }
+          try { if (await (isRowFav ? removeFavourites(removeFavRefsOf(it), true, false, favMeta(it)) : setFavourite(favRef, true, true, false, favMeta(it)))) render(); } catch (er) { toast(er.message, 'error'); }
         }) }] : []),
         ...(sourcesList.length >= 2 ? [{ label: 'Sources…', icon: 'zone', run: () => showSourcesSubmenu(() => b, it, sourcesList) }] : []),
         ...(it.playable && (openSharedHere || !rowWebLink(it)) ? [{ label: it.plays_from && it.plays_from.service === 'library' && !siteLabel ? 'Play' : `Play on ${siteLabel || 'service'}`, icon: 'zone', run: () => (phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b)) }] : []),
@@ -1092,9 +1093,25 @@
   // Only the latest load's answer counts: on a cold start a slow first answer that lands after a
   // heart was pressed would otherwise put back the list without that bookmark. An older load
   // waits for the latest and answers with it.
+  const favMetaCache = new Map();
+  const favRefKey = (ref) => (!ref ? '' : ref.track_id != null ? `track:${ref.track_id}` : ref.album_id != null ? `album:${ref.album_id}` : ref.artist_id != null ? `artist:${ref.artist_id}` : ref.uri ? String(ref.uri) : '');
+  const rememberFavMeta = (ref, meta) => { const k = favRefKey(ref); if (k && meta && meta.title) favMetaCache.set(k, meta); };
+  const cacheFavouritesMeta = (f) => {
+    if (!f) return;
+    for (const t of (f.tracks || [])) {
+      if (t && t.id != null) rememberFavMeta({ track_id: t.id }, trackFavMeta(t));
+    }
+    for (const a of (f.albums || [])) {
+      if (a && a.id != null) rememberFavMeta({ album_id: a.id }, favMeta({ title: a.title, artist: a.album_artist || '', image: `/v1/library/albums/${a.id}/cover`, kind: 'album' }));
+    }
+    for (const ar of (f.artists || [])) {
+      if (ar && ar.id != null) rememberFavMeta({ artist_id: ar.id }, favMeta({ title: ar.name, kind: 'artist' }));
+    }
+  };
   const loadFavourites = () => {
     const p = favLoad = api('GET', '/favourites?merge=1').then((f) => {
       if (p !== favLoad) return favLoad;
+      cacheFavouritesMeta(f);
       state.favUris = new Set(f.uris || []); paintHearts(); return f;
     }, (e) => { if (p !== favLoad) return favLoad; throw e; });
     // (`error`: the latest answer was a failure, so a page can say so instead of "none")
@@ -1111,10 +1128,12 @@
   // turns over in its other rows and in Now Playing, and bookmarks that arrive after the page (a
   // cold start) fill them in. (A page's own hearts, album and artist ones, are drawn with the page.)
   const heartSong = new WeakMap();
+  let sourceHeartPaint = () => {};
   const paintHearts = () => {
     $$('[data-sfav]').forEach((b) => { const t = heartSong.get(b); if (t) setHeart(b, songFav(t), t.title); });
     $$('.track [data-act="fav"]').forEach((b) => { const list = b.closest('[data-list]'); const t = (rowLists[list ? list.dataset.list : 'tr'] || [])[Number(b.closest('.track').dataset.i)]; if (t) setHeart(b, isFav(t), t.title); });
     npHeartPaint();
+    sourceHeartPaint();
   };
   // No favourites here any more (the homeserver disconnected): a load still on its way is no longer
   // the latest, so it can't put them back
@@ -1122,16 +1141,201 @@
     const p = favLoad = Promise.resolve({ uris: [], albums: [], tracks: [], artists: [], other: [] }); p.done = true;
     state.favUris = new Set(); paintHearts();
   };
+  const putFavourite = (ref, meta) => {
+    const body = phoneMode() && meta && meta.title ? { ...ref, ...meta } : ref;
+    return api('PUT', '/favourites', body);
+  };
+  const favRefIn = (ref, f) => {
+    if (!ref || !f) return false;
+    const uris = new Set(f.uris || []);
+    if (ref.track_id != null) return uris.has(`track:${ref.track_id}`) || (f.tracks || []).some((t) => t && Number(t.id) === Number(ref.track_id));
+    if (ref.album_id != null) return uris.has(`album:${ref.album_id}`) || (f.albums || []).some((a) => a && Number(a.id) === Number(ref.album_id));
+    if (ref.artist_id != null) return uris.has(`artist:${ref.artist_id}`) || (f.artists || []).some((a) => a && Number(a.id) === Number(ref.artist_id));
+    if (ref.uri) {
+      const u = String(ref.uri);
+      if (uris.has(u) || (f.other || []).includes(u) || (f.posts || []).includes(u)) return true;
+      if ((f.tracks || []).some((t) => {
+        if (!t) return false;
+        const c = Array.isArray(t.canonical) ? t.canonical[0] : t.canonical;
+        const url = t.canonical_uri || (c && typeof c === 'object' ? canonicalUrl(c) : null);
+        return url === u;
+      })) return true;
+      if (f.groups && Object.values(f.groups).some((arr) => Array.isArray(arr) && arr.includes(u))) return true;
+    }
+    return false;
+  };
+  const focusAfterBookmarkUndo = (items, opts) => {
+    if (signedOut() || accountForgotten || !lostFocus()) return;
+    const pick = (q) => {
+      const el = $$(q, document).find((x) => x.getClientRects().length > 0 && !x.closest('[hidden]') && getComputedStyle(x).visibility !== 'hidden');
+      if (el) { el.focus({ preventScroll: true }); return true; }
+      return false;
+    };
+    if (state.view === 'favourites') {
+      for (const it of items) {
+        if (it.tid != null && (pick(`#main #favsongs .track[data-tid="${CSS.escape(String(it.tid))}"] [data-act="more"]`) || pick(`#main #favsongs .track[data-tid="${CSS.escape(String(it.tid))}"] [data-act="fav"]`))) return;
+        for (const r of (it.refs || [])) {
+          if (r.track_id != null && (pick(`#main #favsongs .track[data-tid="${CSS.escape(String(r.track_id))}"] [data-act="more"]`) || pick(`#main #favsongs .track[data-tid="${CSS.escape(String(r.track_id))}"] [data-act="fav"]`))) return;
+          if (r.album_id != null && pick(`#main #favalbums [data-album="${CSS.escape(String(r.album_id))}"]`)) return;
+          if (r.artist_id != null && pick(`#main #favartists [data-artist="${CSS.escape(String(r.artist_id))}"]`)) return;
+          if (r.uri) {
+            const row = $$('#favother [data-ditem]', main).find((el) => el.dataset.uri === r.uri);
+            const btn = row && ($('[data-dmore]', row) || $('[data-dplay]', row));
+            if (btn && btn.getClientRects().length > 0) { btn.focus({ preventScroll: true }); return; }
+          }
+        }
+      }
+      if (pick('#main #favsongs [data-selstart]:not(.selone)') || pick('#main #favsongs [data-act="more"]') || pick('#main #favother [data-dmore]') || pick('#main #favartists [data-artist]') || pick('#main #favalbums [data-album]')) return;
+    }
+    const np = $('#nowplaying');
+    if (np && !np.hidden && pick('#nowplaying #npfav')) return;
+    if (state.view === 'item' && opts && opts.openerId === 'ifav' && pick('#main #ifav')) return;
+    if (state.view === 'source-item' && pick('#main #aheart')) return;
+    if (opts && opts.opener && opts.opener.isConnected && !opts.opener.disabled && shown(opts.opener)) { opts.opener.focus({ preventScroll: true }); return; }
+    for (const it of items) {
+      const tid = it.tid ?? (it.refs || []).find((r) => r.track_id != null)?.track_id;
+      if (tid != null && (pick(`#main [data-tid="${CSS.escape(String(tid))}"] [data-sfav]`) || pick(`#main [data-tid="${CSS.escape(String(tid))}"] [data-act="fav"]`) || pick(`#main [data-tid="${CSS.escape(String(tid))}"] [data-smore]`) || pick(`#main [data-tid="${CSS.escape(String(tid))}"] [data-act="more"]`))) return;
+      for (const r of (it.refs || [])) {
+        if (r.uri && (pick(`#main [data-suri="${CSS.escape(r.uri)}"] [data-sfav]`) || pick(`#main [data-suri="${CSS.escape(r.uri)}"] [data-smore]`))) return;
+      }
+    }
+    if (state.view === 'item' && pick('#main #ifav')) return;
+    focusPage();
+  };
+  const restoreBookmarks = async (undoItems, opts = {}, again = true) => {
+    if (!undoItems || !undoItems.length || signedOut() || accountForgotten) return false;
+    const kbUndo = keyedLast && focusLeft();
+    const act = watchAct(kbUndo);
+    try {
+      let live;
+      try {
+        live = await api('GET', '/favourites?merge=1');
+      } catch (e) {
+        if (again && e.status === 409 && e.body && e.body.needs_connect) {
+          if (await homeserverDialog(!!e.body.lost)) return restoreBookmarks(undoItems, opts, false);
+          return false;
+        }
+        if (!e.status || e.status >= 500) {
+          const rb = toast(`Couldn’t put back in Bookmarks: ${e.message || 'node unreachable'}`, 'error', {
+            label: 'Try again',
+            run: () => restoreBookmarks(undoItems, opts, true),
+          });
+          if (kbUndo && !act.acted()) focusUndo(rb);
+          return false;
+        }
+        toast((e && e.message) || 'Could not update Bookmarks', 'error');
+        return false;
+      }
+
+      const restoredItems = [];
+      const alreadyNames = [];
+      const failed = [];
+      let pending = false;
+
+      for (let idx = 0; idx < undoItems.length; idx++) {
+        const item = undoItems[idx];
+        const refs = (item && item.refs) || [];
+        const missing = refs.filter((r) => !favRefIn(r, live));
+        if (!missing.length) {
+          alreadyNames.push((item && item.name) || '');
+          continue;
+        }
+        let itemRestored = 0;
+        let itemFailed = null;
+        for (let rIdx = 0; rIdx < missing.length; rIdx++) {
+          const ref = missing[rIdx];
+          const useMeta = (item && item.meta) || favMetaCache.get(favRefKey(ref)) || null;
+          try {
+            const r = await putFavourite(ref, useMeta);
+            itemRestored++;
+            if (r && r.pending) pending = true;
+          } catch (e) {
+            if (again && e.status === 409 && e.body && e.body.needs_connect && !restoredItems.length && !failed.length && itemRestored === 0) {
+              if (await homeserverDialog(!!e.body.lost)) return restoreBookmarks(undoItems.slice(idx), opts, false);
+              return false;
+            }
+            if (!e.status || e.status >= 500) {
+              const remaining = itemRestored === 0
+                ? undoItems.slice(idx)
+                : [{ ...item, refs: missing.slice(rIdx) }, ...undoItems.slice(idx + 1)];
+              if (restoredItems.length || itemRestored > 0) {
+                await loadFavourites().catch(() => {});
+                if (['favourites', 'item', 'smart', 'tag'].includes(state.view) && !signedOut() && !accountForgotten) await render();
+              }
+              const who = item && item.name ? `“${item.name}” ` : '';
+              const rb = toast(`Couldn’t put ${who}back in Bookmarks: ${e.message || 'node unreachable'}`, 'error', {
+                label: 'Try again',
+                run: () => restoreBookmarks(remaining, opts, true),
+              });
+              if (kbUndo && !act.acted()) focusUndo(rb);
+              return false;
+            }
+            itemFailed = itemFailed || (e && e.message) || 'couldn’t be added';
+          }
+        }
+        if (itemRestored > 0) restoredItems.push(item);
+        if (itemFailed) failed.push({ name: (item && item.name) || '', reason: itemFailed });
+      }
+
+      if (restoredItems.length || alreadyNames.length) {
+        await loadFavourites().catch(() => {});
+        if (['favourites', 'item', 'smart', 'tag'].includes(state.view) && !signedOut() && !accountForgotten) {
+          await render();
+          if (state.view === 'favourites' && state.favOther && undoItems.some((it) => (it.refs || []).some((r) => r.uri && !/^track:\d+$/.test(r.uri)))) {
+            await Promise.race([state.favOther.catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
+          }
+        }
+      }
+
+      const noun = (opts && opts.noun) || 'songs';
+      const restoredCount = restoredItems.length;
+      const alreadyCount = alreadyNames.length;
+      const pendingNote = isOffline() ? ' (sent to your node when it is back)' : pending ? ' (on this node until your homeserver answers)' : '';
+      if (failed.length && !restoredCount && !alreadyCount) {
+        const who = failed.length === 1 && failed[0].name ? `“${failed[0].name}” ` : failed.length > 1 ? `${countOf(failed.length, noun)} ` : '';
+        const why = failed[0].reason ? `: ${failed[0].reason}` : '';
+        toast(`Couldn’t put ${who}back in Bookmarks${why}`, 'error');
+      } else if (failed.length) {
+        const whoFail = failed.length === 1 && failed[0].name ? `“${failed[0].name}”` : countOf(failed.length, noun);
+        const why = failed[0].reason ? ` (${failed[0].reason})` : '';
+        const putTxt = restoredCount ? (restoredCount === 1 && undoItems.length === 1 ? 'Put back in Bookmarks' : `Put ${countOf(restoredCount, noun)} back in Bookmarks`) : 'Already in Bookmarks';
+        toast(`${putTxt}; couldn’t put ${whoFail} back${why}`, 'warn');
+      } else if (alreadyCount && !restoredCount) {
+        toast(alreadyCount === 1 && undoItems.length === 1 ? 'Already back in Bookmarks' : `${countOf(alreadyCount, noun)} already in Bookmarks`);
+      } else if (alreadyCount) {
+        const putTxt = restoredCount === 1 && restoredItems[0].name ? `“${restoredItems[0].name}”` : countOf(restoredCount, noun);
+        const alrTxt = alreadyCount === 1 && alreadyNames[0] ? `“${alreadyNames[0]}”` : countOf(alreadyCount, noun);
+        toast(`Put ${putTxt} back in Bookmarks (${alrTxt} already there)${pendingNote}`);
+      } else if (restoredCount) {
+        const msg = restoredCount === 1 && undoItems.length === 1 ? 'Put back in Bookmarks' : `Put ${countOf(restoredCount, noun)} back in Bookmarks`;
+        toast(msg + pendingNote);
+      }
+
+      if (kbUndo && !act.acted()) focusAfterBookmarkUndo(restoredItems.length ? restoredItems : undoItems, opts);
+      return restoredCount > 0;
+    } finally {
+      act.stop();
+    }
+  };
+  const bookmarkUndoToast = (undoItems, msg, opts = {}) => {
+    const ub = toast(msg, opts.kind || '', {
+      label: 'Undo',
+      run: () => restoreBookmarks(undoItems, opts),
+    });
+    if (keyedLast && !opts.deferFocus) focusUndo(ub);
+    return ub;
+  };
   // A song not identified yet is a favourite on this node only until "Which song is this?".
   // A listener's go to their own homeserver: the first one asks them to connect it.
   // True once changed; false when they chose not to connect (nothing was changed): callers
   // toggle or redraw only on true.
   const setFavourite = async (ref, on, again = true, quiet = false, meta = null) => {
     let note = '';
+    rememberFavMeta(ref, meta);
+    const opener = !on && !quiet && document.activeElement && document.activeElement !== document.body && document.activeElement.isConnected ? document.activeElement : null;
     try {
       if (on) {
-        const body = phoneMode() && meta && meta.title ? { ...ref, ...meta } : ref;
-        const r = await api('PUT', '/favourites', body); const k = ((r && r.uri) || '').split(':')[0];
+        const r = await putFavourite(ref, meta); const k = ((r && r.uri) || '').split(':')[0];
         if (isOffline()) note = ' (sent to your node when it is back)';
         else if (r && r.pending) note = ' (on this node until your homeserver answers)';
         else if (k === 'track') note = ' (kept on this node until you pick which song it is: ⋯ › Which song is this?…)';
@@ -1147,11 +1351,20 @@
     }
     if (!quiet) {
       await loadFavourites();
-      toast(on ? 'Added to Bookmarks' + note : 'Removed from Bookmarks');
+      if (on) {
+        toast('Added to Bookmarks' + note);
+      } else {
+        const useMeta = meta || favMetaCache.get(favRefKey(ref)) || null;
+        bookmarkUndoToast(
+          [{ refs: [ref], meta: useMeta, name: (useMeta && useMeta.title) || '', tid: ref.track_id ?? null }],
+          'Removed from Bookmarks',
+          { opener, openerId: opener && opener.id ? opener.id : null, fromView: state.view },
+        );
+      }
     }
     return true;
   };
-  const removeFavourites = async (refs, again = true, quiet = false) => {
+  const removeFavourites = async (refs, again = true, quiet = false, meta = null) => {
     const uniq = []; const seen = new Set();
     for (const r of (refs || [])) {
       if (!r || (r.track_id == null && !r.uri)) continue;
@@ -1161,16 +1374,20 @@
     if (!uniq.length) return false;
     const faved = uniq.filter((r) => isRefFaved(r));
     const targets = faved.length ? faved : [uniq[0]];
-    if (targets.length === 1) return setFavourite(targets[0], false, again, quiet);
+    if (targets.length === 1) return setFavourite(targets[0], false, again, quiet, meta);
+    for (const r of targets) rememberFavMeta(r, meta);
+    const opener = !quiet && document.activeElement && document.activeElement !== document.body && document.activeElement.isConnected ? document.activeElement : null;
     let ok = 0; let failed = 0; let firstErr = null; let pending = false;
+    const removed = [];
     for (const ref of targets) {
       try {
         const r = await api('DELETE', '/favourites?' + new URLSearchParams(Object.entries(ref).map(([k, v]) => [k, String(v)])).toString());
         ok++;
+        removed.push(ref);
         if (r && r.pending) pending = true;
       } catch (e) {
         if (again && e.status === 409 && e.body && e.body.needs_connect && ok === 0 && failed === 0) {
-          if (await homeserverDialog(!!e.body.lost)) return removeFavourites(refs, false, quiet);
+          if (await homeserverDialog(!!e.body.lost)) return removeFavourites(refs, false, quiet, meta);
           return false;
         }
         failed++;
@@ -1180,10 +1397,25 @@
     if (ok === 0 && firstErr) throw firstErr;
     if (!quiet) {
       await loadFavourites().catch(() => {});
+      const useMeta = meta || targets.map((r) => favMetaCache.get(favRefKey(r))).find(Boolean) || null;
+      const undoItems = [{
+        refs: removed,
+        meta: useMeta,
+        name: (useMeta && useMeta.title) || '',
+        tid: (removed.find((r) => r.track_id != null) || {}).track_id ?? null,
+      }];
       if (failed > 0) {
-        toast(`Removed ${ok} of ${targets.length} entries from Bookmarks (${failed} failed${firstErr && firstErr.message ? `: ${firstErr.message}` : ''})`, 'error');
+        bookmarkUndoToast(
+          undoItems,
+          `Removed ${ok} of ${targets.length} entries from Bookmarks (${failed} failed${firstErr && firstErr.message ? `: ${firstErr.message}` : ''})`,
+          { kind: 'error', opener, openerId: opener && opener.id ? opener.id : null, fromView: state.view },
+        );
       } else {
-        toast(`Removed from Bookmarks${pending ? ' (on this node until your homeserver answers)' : ''}`);
+        bookmarkUndoToast(
+          undoItems,
+          `Removed from Bookmarks${pending ? ' (on this node until your homeserver answers)' : ''}`,
+          { opener, openerId: opener && opener.id ? opener.id : null, fromView: state.view },
+        );
       }
     }
     return ok > 0;

@@ -439,3 +439,4 @@ ui-phone-np-tags-redraw-wrap.js phone-np-tags-redraw-wrap-shots
 ui-phone-webview-layers.js phone-webview-layers-shots
 ui-bookmarks-and-home-routes.js bookmarks-home-routes-shots
 ui-phone-server-sources.js phone-server-sources-shots
+ui-bookmarks-undo.js bookmarks-undo-shots
