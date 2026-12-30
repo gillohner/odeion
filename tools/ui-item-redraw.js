@@ -384,7 +384,8 @@ async function collectionMenuRedraw(browser, width) {
     const settled = await smoreState('#plsongs');
     assert.deepEqual(settled, { busy: null, dis: null, hasBusy: false, spin: false }, `${where}: [data-smore] clears busy state once menu opens (${JSON.stringify(settled)})`);
     const menuItems = await page.locator('.popover.menu:not([hidden]) .pop-item').allTextContents();
-    const hasArtistGo = width < 600 ? (menuItems.some((t) => t.trim() === 'Go to Sefa') && menuItems.some((t) => t.trim() === 'Go to Dr. Peacock')) : menuItems.some((t) => t.trim() === 'Go to artist');
+    // (two credited artists: one Go to per artist at every width)
+    const hasArtistGo = menuItems.some((t) => t.trim() === 'Go to Sefa') && menuItems.some((t) => t.trim() === 'Go to Dr. Peacock');
     assert.ok(hasArtistGo && menuItems.some((t) => t.trim() === 'Go to album'), `${where}: menu refreshed after play-from offers artist and Go to album (${menuItems.join(' | ')})`);
     assert.ok(!menuItems.some((t) => /^Search “/.test(t.trim())), `${where}: stale Search “artist” is gone (${menuItems.join(' | ')})`);
     await page.keyboard.press('Escape');
