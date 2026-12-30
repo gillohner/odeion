@@ -1201,6 +1201,10 @@ async fn play_from_resolved(
         pending = true;
     }
 
+    // Refresh active sources after async hydration/ISRC waits so a source switched off
+    // mid-request is never returned as playable in `sources` or `plays_from`.
+    let active = p.active_sources();
+
     let mut out = Vec::with_capacity(items.len());
     for (index, it) in items.iter().enumerate() {
         let matched_song = matched_songs[index].as_ref();
