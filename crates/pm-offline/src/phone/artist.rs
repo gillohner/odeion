@@ -242,11 +242,18 @@ async fn from_releases(
 ) -> Result<(Vec<Value>, bool), SourceError> {
     let mut songs = Vec::new();
     let mut failed = None;
+    let mut credited_songs = false;
+    let mut credited_failed = false;
     let mut seen_releases = HashSet::new();
     let mut seen_songs = HashSet::new();
     let mut seen_uris = HashSet::new();
     let mut read = 0usize;
     for r in pm_sources::releases::to_play(&a.albums, &a.name, a.albums.len()) {
+        let is_credited = pm_sources::releases::credited(r, &a.name);
+        // Only fall back to appearances when credited releases finished cleanly with no playable songs.
+        if !is_credited && (credited_songs || credited_failed) {
+            break;
+        }
         let rel_key = norm_title(&r.hit.title);
         let rel_key = if rel_key.is_empty() {
             r.hit.id.clone()
@@ -257,6 +264,7 @@ async fn from_releases(
             continue;
         }
         read += 1;
+        let before = songs.len();
         match tokio::time::timeout(RELEASE_FOR, item::read_item(p, svc, &r.hit.id)).await {
             Ok(Ok(it)) => {
                 for h in it.tracks.iter().filter_map(|t| hit_of(t, &it)) {
@@ -271,9 +279,22 @@ async fn from_releases(
                         songs.push(row(&h, &a.name));
                     }
                 }
+                if is_credited && songs.len() > before {
+                    credited_songs = true;
+                }
             }
-            Ok(Err(e)) => failed = failed.or(Some(e)),
-            Err(_) => failed = failed.or(Some(too_late(svc))),
+            Ok(Err(e)) => {
+                if is_credited {
+                    credited_failed = true;
+                }
+                failed = failed.or(Some(e));
+            }
+            Err(_) => {
+                if is_credited {
+                    credited_failed = true;
+                }
+                failed = failed.or(Some(too_late(svc)));
+            }
         }
         if songs.len() >= SONGS || read >= RELEASES {
             break;

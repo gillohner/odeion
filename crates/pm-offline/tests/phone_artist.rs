@@ -46,6 +46,14 @@ struct Service {
     artist_down: std::sync::atomic::AtomicBool,
     /// `artists/9` answers 401 while top songs may still work.
     tidal_ended: std::sync::atomic::AtomicBool,
+    /// Return one release credited to Band (`a21`) and two appearances credited to Someone Else (`a22`, `a23`).
+    with_appearances: std::sync::atomic::AtomicBool,
+    /// Make the release credited to Band (`a21`) have only an unstreamable track.
+    own_unstreamable: std::sync::atomic::AtomicBool,
+    /// Make the release credited to Band (`a21`) fail with 500.
+    own_fails: std::sync::atomic::AtomicBool,
+    /// Make the first appearance (`a22`) fail with 500.
+    first_appearance_fails: std::sync::atomic::AtomicBool,
     go: tokio::sync::Notify,
     asked: Mutex<Vec<String>>,
     album_ids: Mutex<Vec<String>>,
@@ -131,6 +139,15 @@ async fn qobuz(
                            "release_date_original": format!("{year}-01-01"), "artist": {"id": 99, "name": "Band"}})
                 })
                 .collect()
+            } else if s.with_appearances.load(Ordering::SeqCst) {
+                vec![
+                    json!({"id": "a21", "title": "Own Release", "product_type": "album",
+                           "release_date_original": "2025-01-01", "artist": {"id": 99, "name": "Band"}}),
+                    json!({"id": "a22", "title": "Guest Appearance", "product_type": "album",
+                           "release_date_original": "2024-01-01", "artist": {"id": 88, "name": "Someone Else"}}),
+                    json!({"id": "a23", "title": "Second Appearance", "product_type": "album",
+                           "release_date_original": "2023-01-01", "artist": {"id": 88, "name": "Someone Else"}}),
+                ]
             } else {
                 RELEASES
                     .iter()
@@ -197,6 +214,20 @@ async fn qobuz(
                 };
                 return Json(json!({"id": id, "title": "Release", "artist": {"name": "Band"}, "tracks": {"items": tracks}}))
                     .into_response();
+            }
+            if id == "a21" && s.own_fails.load(Ordering::SeqCst) {
+                return failure();
+            }
+            if id == "a22" && s.first_appearance_fails.load(Ordering::SeqCst) {
+                return failure();
+            }
+            if id == "a21" && s.own_unstreamable.load(Ordering::SeqCst) {
+                return Json(
+                    json!({"id": id, "title": "Own Release", "artist": {"name": "Band"},
+                    "tracks": {"items": [
+                        {"id": 211, "title": "21 Off", "track_number": 1, "streamable": false}]}}),
+                )
+                .into_response();
             }
             let n: u32 = id[1..].parse().unwrap();
             Json(json!({"id": id, "title": format!("Release {n}"), "artist": {"name": "Band"},
@@ -662,4 +693,45 @@ async fn play_uses_top_songs_when_the_artist_read_fails() {
     f3.service.tidal_ended.store(true, Ordering::SeqCst);
     let (status, _) = f3.get(&format!("{TIDAL_PAGE}?play=1")).await;
     assert_eq!(status, 412);
+}
+
+#[tokio::test]
+async fn appearances_play_only_when_credited_releases_have_no_playable_songs() {
+    // Credited release has a playable song: do not read or mix in appearances.
+    let f = Fixture::new(Top::None).await;
+    f.service.with_appearances.store(true, Ordering::SeqCst);
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 200, "{play}");
+    assert_eq!(uris(&play), ["qobuz:track:211"]);
+    assert_eq!(f.service.count("album/get"), 1);
+    drop(f);
+
+    // Credited release has no playable song: fall back across appearances.
+    let f = Fixture::new(Top::None).await;
+    f.service.with_appearances.store(true, Ordering::SeqCst);
+    f.service.own_unstreamable.store(true, Ordering::SeqCst);
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 200, "{play}");
+    assert_eq!(uris(&play), ["qobuz:track:221", "qobuz:track:231"]);
+    assert_eq!(f.service.count("album/get"), 3);
+    drop(f);
+
+    // Credited release fails: surface the error instead of playing appearances.
+    let f = Fixture::new(Top::None).await;
+    f.service.with_appearances.store(true, Ordering::SeqCst);
+    f.service.own_fails.store(true, Ordering::SeqCst);
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 502, "{play}");
+    assert_eq!(f.service.count("album/get"), 1);
+    drop(f);
+
+    // Credited release has no playable song and the first appearance fails: keep trying the next appearance.
+    let f = Fixture::new(Top::None).await;
+    f.service.with_appearances.store(true, Ordering::SeqCst);
+    f.service.own_unstreamable.store(true, Ordering::SeqCst);
+    f.service.first_appearance_fails.store(true, Ordering::SeqCst);
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 200, "{play}");
+    assert_eq!(uris(&play), ["qobuz:track:231"]);
+    assert_eq!(f.service.count("album/get"), 3);
 }
