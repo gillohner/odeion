@@ -729,6 +729,11 @@
             shPfDone = true;
             if (x && x.items) shCurSp = { ...sp, play_from: x };
             if (!live()) return;
+            const pb = $('#shplay', main);
+            const hadPlayFocus = !!(pb && document.activeElement === pb);
+            const sec0 = $('#shsongs', main);
+            const hadSongsFocus = !!(sec0 && sec0.contains(document.activeElement));
+            const place = (hadSongsFocus || hadPlayFocus) ? keepPlace() : null;
             if (x && x.items) {
               const curSongs = sharedSongs(shCurSp);
               const curPlayable = curSongs.filter((t) => !t.unavailable && !t.card);
@@ -745,13 +750,20 @@
               }
             }
             enableSelect($('#shsongs', main), sharedSongs(shCurSp));
-            const pb = $('#shplay', main);
             if (pb) {
               const curSongs = sharedSongs(shCurSp);
               const curPlayable = curSongs.filter((t) => !t.unavailable && !t.card);
               const curSongCount = curSongs.filter((t) => !t.card).length;
               pb.disabled = !curPlayable.length;
               pb.title = curPlayable.length ? '' : (curSongCount ? 'None of these songs is on your services' : 'Nothing to play yet');
+            }
+            if (place) place();
+            if (hadSongsFocus && lostFocus()) {
+              const to = $('#shsongs [data-smore], #shsongs [data-splay], #shsongs [data-selstart]', main) || (pb && !pb.disabled ? pb : $('[data-back]', main));
+              if (to) to.focus({ preventScroll: true });
+            } else if (hadPlayFocus && lostFocus() && pb && pb.disabled) {
+              const to = $('#shfollow:not([disabled]), #shcopy, #shlink, [data-back]', main);
+              if (to) to.focus({ preventScroll: true });
             }
           };
           const pollSharedPending = (attempt) => {
@@ -1372,6 +1384,19 @@
             const waitMsg = totalItems === 1 && singleTitle ? `Putting “${singleTitle}” back…` : `Putting ${countOf(totalItems, noun)} back…`;
             let waitTimer = setTimeout(() => { waitTimer = null; toast(waitMsg, 'wait'); }, 400);
             let heldHere = false;
+            const releaseHoldUi = () => {
+              $$('#plsongs, #pllocal').forEach((x) => { x.inert = false; });
+              heldHere = false;
+              if (!onHere() || plHeld(targetPlId)) return;
+              const bar = $('.selbar');
+              if (!bar) return;
+              const hasChecked = !!$('#plsongs .selbox input:checked', main);
+              const hasVis = !!$('#plsongs .srow[data-srow]:not(.filtered), #plsongs .track[data-i]:not(.filtered)', main);
+              $$('button[data-sel]', bar).forEach((b) => {
+                const k = b.dataset.sel;
+                b.disabled = k === 'cancel' ? false : k === 'all' ? !hasVis : !hasChecked;
+              });
+            };
             try {
               const retryAt = opts.retryAt || 0;
               const waitMs = retryAt > Date.now() ? Math.min(60000, retryAt - Date.now()) : 0;
@@ -1472,10 +1497,7 @@
               }
             } catch (e) {
               if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; } else toastDone(waitMsg);
-              if (heldHere) {
-                $$('#plsongs, #pllocal').forEach((x) => { x.inert = false; });
-                heldHere = false;
-              }
+              if (heldHere) releaseHoldUi();
               if (e && e.status === 404) {
                 if (onHere()) {
                   await render();
@@ -1492,9 +1514,15 @@
                 label: 'Try again',
                 run: () => restoreCollectionItems(targetPlId, snap, { ...opts, opId, retryAt: nextRetryAt }),
               } : null);
-              if (hadToastFocus && !act.acted() && ub) focusUndo(ub);
+              if (hadToastFocus && !act.acted()) {
+                if (ub) focusUndo(ub);
+                else if (onHere() && lostFocus()) {
+                  const fb = $('.selbar [data-sel="cancel"]') || $('#plmore', main) || $('[data-back]', main);
+                  if (fb) fb.focus({ preventScroll: true });
+                }
+              }
             } finally {
-              if (heldHere) $$('#plsongs, #pllocal').forEach((x) => { x.inert = false; });
+              if (heldHere) releaseHoldUi();
               act.stop();
             }
           };
