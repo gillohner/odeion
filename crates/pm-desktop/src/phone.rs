@@ -412,10 +412,7 @@ async fn open(
         crate::android::start_player_service(app, "Plays your music on this phone".into(), false);
     }
     let page = url::Url::parse(&format!("{origin}/search")).map_err(|e| e.to_string())?;
-    app.get_webview_window(crate::MAIN)
-        .ok_or("the window is gone")?
-        .navigate(page)
-        .map_err(|e| e.to_string())?;
+    crate::navigate_window(app, state, page)?;
     tracing::info!("phone mode: started");
     Ok(None)
 }
