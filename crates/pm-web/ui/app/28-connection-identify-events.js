@@ -340,7 +340,7 @@
   // Favourites', the queue's and an empty collection's empty states pick their button by whether
   // the library has songs (favWayOn: Open Songs or Add music, canShuffleMine: Shuffle my music); a
   // new song count from GET /info that turns "no songs" into "songs" or back draws the one on screen again
-  const songsChanged = () => { const e = $('#main .empty[data-songs]'); if (e && ['favourites', 'queue', 'playlist'].includes(state.view) && e.dataset.songs !== String(hasSongs())) render(); };
+  const songsChanged = () => { const e = $('#main .empty[data-songs]'); if (e && ['favourites', 'queue', 'playlist', 'tags'].includes(state.view) && e.dataset.songs !== String(hasSongs())) render(); };
   // The library changed. What was kept from it goes at once (libraryForget); the page on screen is
   // drawn again (libraryRedraw)
   const libraryForget = () => {

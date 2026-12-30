@@ -4060,7 +4060,6 @@ html[data-shell="phone"] .srcline :is(.chiplink, [data-also], .srcmore)::before 
 .idhow > summary::after { content: '▾'; margin-left: var(--sp-1h); font-size: 0.9em; }
 .idhow[open] > summary::after { content: '▴'; }
 .idhow > p { margin: 0 0 var(--sp-1); max-width: 72ch; }
-.idnote { margin: 0 0 var(--sp-3); }
 .idpath { margin-top: var(--sp-0h); min-width: 0; }
 .idpath > summary { list-style: none; cursor: pointer; }
 .idpath > summary::-webkit-details-marker { display: none; }
@@ -4528,6 +4527,7 @@ dialog[open].ai-dialog { display: flex; flex-direction: column; max-height: calc
 .ai-pick-row > .muted.small { flex: none; }
 .ai-queue-status { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); flex-wrap: wrap; }
 .ai-queue-status > span { min-width: 0; overflow-wrap: anywhere; }
+.ai-queue-acts { display: inline-flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; max-width: 100%; }
 .ai-pick-reason { color: var(--accent-strong); margin-top: var(--sp-0h); }
 .ai-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; margin-bottom: var(--sp-3); }
 .ai-save-row { margin-top: var(--sp-2); margin-bottom: 0; }

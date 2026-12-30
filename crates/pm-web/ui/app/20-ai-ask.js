@@ -318,6 +318,7 @@
       sess.applied = false;
       sess.appliedHow = null;
       sess.queueNote = '';
+      sess.savedLink = null;
     }
     syncAiControls();
     if (!quiet && !askDialogVisible()) toast('Restored the previous queue');
@@ -422,7 +423,7 @@
     const zid = state.zone || BROWSER;
     const zObj = zid === BROWSER ? null : state.zones[zid];
     const zLabel = zid === BROWSER ? hereName() : ((zObj && zObj.name) || 'Zone');
-    const sess = aiSessionMap().get(zid) || { reach: 'me', history: [], last: null, lastPrompt: '', applied: false, appliedHow: null, queueNote: '' };
+    const sess = aiSessionMap().get(zid) || { reach: 'me', history: [], last: null, lastPrompt: '', applied: false, appliedHow: null, queueNote: '', savedLink: null };
     aiSessionMap().set(zid, sess);
 
     const d = document.createElement('dialog');
@@ -536,9 +537,11 @@
       const waitingChoice = !sess.applied && hasExisting;
       const isQueueNote = /^(Queued|Playing|Added)\b/.test(sess.queueNote || '');
       const undoLabel = isQueueNote ? 'Undo' : 'Undo last queue change';
+      const sl = sess.savedLink && sess.savedLink.id ? sess.savedLink : null;
+      const openBtnHtml = sl ? `<button class="btn sm" type="button" id="${esc(sl.btnId)}">${icon('playlist')} Open collection</button>` : '';
       const undoBtnHtml = aiUndoAvailable(zid) ? `<button class="btn ghost sm" type="button" id="aiundo">${esc(undoLabel)}</button>` : '';
-      const queueStatus = sess.queueNote || undoBtnHtml
-        ? `<div class="ai-queue-status" role="status"><span class="muted small">${esc(sess.queueNote || '')}</span>${undoBtnHtml}</div>`
+      const queueStatus = sess.queueNote || openBtnHtml || undoBtnHtml
+        ? `<div class="ai-queue-status" role="status"><span class="muted small">${esc(sess.queueNote || '')}</span>${openBtnHtml || undoBtnHtml ? `<div class="ai-queue-acts">${openBtnHtml}${undoBtnHtml}</div>` : ''}</div>`
         : '';
       resEl.innerHTML = (sess.lastPrompt ? `<p class="muted small ai-asked">You asked: “${esc(sess.lastPrompt)}”</p>` : '')
         + `<p class="ai-reply">${esc(r.reply)}</p>`
@@ -557,6 +560,7 @@
           sess.applied = true;
           sess.appliedHow = 'replace';
           sess.queueNote = note;
+          sess.savedLink = null;
           redraw();
         }
       }, ev);
@@ -567,13 +571,22 @@
           sess.applied = true;
           sess.appliedHow = 'end';
           sess.queueNote = note;
+          sess.savedLink = null;
           redraw();
         }
       }, ev);
+      const oc = sl && $(`#${sl.btnId}`, resEl);
+      if (oc) oc.onclick = () => {
+        const view = sl.view;
+        const targetId = sl.id;
+        done();
+        setView(view, targetId);
+      };
       const un = $('#aiundo', resEl);
       if (un) un.onclick = (ev) => keepResultFocus(un, ['#aiplaynow', '#aisavecol', '#aisavesmart', '#aisubmit'], async (redraw) => {
         if (await undoAiQueue(zid, true)) {
           sess.queueNote = 'Restored the previous queue.';
+          sess.savedLink = null;
           redraw();
         }
       }, ev);
@@ -587,16 +600,19 @@
           : { uris: items.map((it) => it.uri), name };
         const res = await api('POST', '/playlists/from-queue', body);
         if (res && res.playlist && res.playlist.summary) {
-          await collectionMade(res.playlist.summary);
+          const sum = res.playlist.summary;
+          await collectionMade(sum);
+          if (state.view === 'playlists') render();
           const skipped = Array.isArray(res.skipped) ? res.skipped.length : 0;
           const msg = skipped
-            ? `Saved “${res.playlist.summary.name}”; ${countOf(skipped, 'songs')} left out`
-            : `Saved private collection “${res.playlist.summary.name}”`;
-          if (askDialogVisible()) {
+            ? `Saved “${sum.name}”; ${countOf(skipped, 'songs')} left out`
+            : `Saved private collection “${sum.name}”`;
+          if (d.isConnected && d.open) {
             sess.queueNote = msg;
+            sess.savedLink = sum.id ? { view: 'playlist', id: sum.id, btnId: 'aiopencol' } : null;
             redraw();
           } else {
-            toast(msg);
+            toast(msg, '', sum.id ? { label: 'Open collection', run: () => setView('playlist', sum.id) } : null);
           }
         }
       }, ev);
@@ -605,12 +621,14 @@
         const nameInp = $('#aisavename', resEl);
         const name = (nameInp && nameInp.value.trim()) || r.title_suggestion || 'AI Smart Collection';
         const created = await api('POST', '/smart', { ...r.suggested_rules, name });
+        if (state.view === 'playlists') render();
         const msg = `Saved “${(created && created.name) || name}”. It stays up to date.`;
-        if (askDialogVisible()) {
+        if (d.isConnected && d.open) {
           sess.queueNote = msg;
+          sess.savedLink = created && created.id ? { view: 'smart', id: created.id, btnId: 'aiopensmart' } : null;
           redraw();
         } else {
-          toast(msg);
+          toast(msg, '', created && created.id ? { label: 'Open collection', run: () => setView('smart', created.id) } : null);
         }
       }, ev);
     };
@@ -666,6 +684,7 @@
         sess.applied = false;
         sess.appliedHow = null;
         sess.queueNote = '';
+        sess.savedLink = null;
         inp.value = '';
         inp.placeholder = 'e.g. fewer vocals';
         if (queueEmpty(zid)) {

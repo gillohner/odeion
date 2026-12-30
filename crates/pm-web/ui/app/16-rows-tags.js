@@ -138,13 +138,18 @@
   // "Wrong match?" (owner, 2026-11-11): the Confirm matches view for songs that have a match, each
   // with its match now, the options it was chosen from, a MusicBrainz search and "Not matched".
   // Nothing changes until Save; a choice names the match the page showed (409: reload).
-  const renderFixMatches = async (ids) => {
+  // Songs none of which has a match (an unmatched album's Match): the same page, named Match songs.
+  const renderFixMatches = async (ids, unmatched = false) => {
     const gen = state.idGen = (state.idGen || 0) + 1;
     const live = () => state.view === 'identify' && state.idGen === gen;
-    main.innerHTML = pageHead('Wrong match?', null) + '<p class="muted small idloading" role="status">Loading the songs’ matches…</p>';
+    let title = unmatched ? 'Match songs' : 'Wrong match?';
+    main.innerHTML = pageHead(title, null) + '<p class="muted small idloading" role="status">Loading the songs’ matches…</p>';
     let page; let st;
-    try { [page, st] = await Promise.all([api('GET', `/library/identify/fix?tracks=${ids.map(Number).join(',')}`), api('GET', '/library/identify').catch(() => null)]); } catch (e) { if (live()) main.innerHTML = pageHead('Wrong match?', null) + emptyState('search', 'Couldn’t load these songs', e.message); return; }
+    try { [page, st] = await Promise.all([api('GET', `/library/identify/fix?tracks=${ids.map(Number).join(',')}`), api('GET', '/library/identify').catch(() => null)]); } catch (e) { if (live()) main.innerHTML = pageHead(title, null) + emptyState('search', 'Couldn’t load these songs', e.message); return; }
     if (!live()) return;
+    const noneMatched = page.albums.every((a) => a.songs.every((g) => !g.current));
+    // (it stays Match songs after a Save there, when the songs now have their matches)
+    if (page.albums.length) title = unmatched || noneMatched ? 'Match songs' : 'Wrong match?';
     const files = !st ? '' : st.write_ids ? '"Write IDs into my files" is on: the file’s IDs are replaced or removed (its tags are backed up first).' : 'Your files stay as they are ("Write IDs into my files" is off).';
     const how = (o) => (o.source === 'fingerprint' ? 'audio fingerprint' : o.source === 'album' ? 'the folder as an album' : 'search');
     const recOf = (o) => o.recording_mbid || o.recording;
@@ -164,7 +169,7 @@
       // None of the songs is in the library now (Back or a reload brings the page back for songs
       // removed since; the node leaves missing songs out): say so, and the way on, not a bare intro
       if (!page.albums.length) {
-        main.innerHTML = pageHead('Wrong match?', null) + emptyState('search', 'These songs are no longer in your library', 'They were removed, or moved to another folder. If one was moved, find it in Songs and choose Wrong match? in its menu again.', { id: 'fxsongs', label: 'Open Songs' });
+        main.innerHTML = pageHead(title, null) + emptyState('search', 'These songs are no longer in your library', `They were removed, or moved to another folder. If one was moved, find it in Songs and choose ${title === 'Match songs' ? 'Which song is this?' : 'Wrong match?'} in its menu.`, { id: 'fxsongs', label: 'Open Songs' });
         $('#fxsongs', main).onclick = () => setView('tracks');
         return;
       }
@@ -174,12 +179,12 @@
       const on = focusSel && !lostFocus() && !document.activeElement.closest(fallbackSel) ? document.activeElement : null;
       const spot = (el) => { const f = el.closest('[data-find]'); const r = el.closest('.idrow[data-track]'); return !main.contains(el) ? null : f ? `[data-find="${f.dataset.find}"] ${el.tagName.toLowerCase()}` : el.id ? `#${CSS.escape(el.id)}` : el.matches('a.idmb[href]') && r ? `.idrow[data-track="${CSS.escape(r.dataset.track)}"] a.idmb[href="${CSS.escape(el.getAttribute('href'))}"]` : el.dataset.fixsave != null ? `[data-fixsave="${el.dataset.fixsave}"]` : el.matches('summary') ? 'details.idhow > summary' : null; };
       const elsewhere = on ? { sel: spot(on), s: on.selectionStart, e: on.selectionEnd } : null;
-      const say = `Pick the right recording, search MusicBrainz for it, or choose Not matched. The match you replace is never picked again for this song. ${esc(files)} Tags you already published on Pubky for the old match stay on it.`;
+      const say = title === 'Match songs' ? `Pick the right recording, search MusicBrainz for it, or choose Not matched. ${esc(files)}` : `Pick the right recording, search MusicBrainz for it, or choose Not matched. The match you replace is never picked again for this song. ${esc(files)} Tags you already published on Pubky for the old match stay on it.`;
       // (on a phone it folds under the title, as Confirm matches' does, so the first choice is on the first screen)
       const opened = !!$('#main details.idhow[open]'); // (a search redraws the page: an opened fold stays open)
-      const intro = shellMode() === 'phone' ? `<details class="idhow small"${opened ? ' open' : ''}><summary class="muted">How fixing a match works</summary><p class="muted idintro">${say}</p></details>` : `<p class="muted small idintro">${say}</p>`;
+      const intro = shellMode() === 'phone' ? `<details class="idhow small"${opened ? ' open' : ''}><summary class="muted">${title === 'Match songs' ? 'How matching works' : 'How fixing a match works'}</summary><p class="muted idintro">${say}</p></details>` : `<p class="muted small idintro">${say}</p>`;
       const albumHtml = (a, ai) => `<section class="section idalbum" data-album="${ai}"><div class="section-head"><h3>${esc(a.album || a.key.split('/').filter(Boolean).slice(-1)[0] || 'Library')}${a.artist ? ` <span class="muted small">${esc(a.artist)}</span>` : ''}</h3><span class="muted small">${countOf(a.songs.length, 'songs')}</span></div><div class="list">${a.songs.map(songHtml).join('')}</div><div class="actions idconfirm"><button class="btn primary" type="button" data-fixsave="${ai}">Save</button><span class="small muted" role="status" data-fixout="${ai}"></span></div></section>`;
-      main.innerHTML = pageHead('Wrong match?', page.songs) + intro + page.albums.map(albumHtml).join('');
+      main.innerHTML = pageHead(title, page.songs) + intro + page.albums.map(albumHtml).join('');
       $$('[data-find]', main).forEach((el) => { if (prevFinds[el.dataset.find]) el.q.value = prevFinds[el.dataset.find]; });
       $$('.idrow input[type=radio]', main).forEach((r) => r.onchange = () => chosen.set(Number(r.name.slice(3)), r.value));
       $$('[data-find]', main).forEach((f) => f.onsubmit = async (e) => {
@@ -216,11 +221,12 @@
           const body = v === 'none' ? { none: true, expect: cur } : v === 'keep' ? { recording_mbid: cur, expect: cur } : { recording_mbid: v, release_mbid: (input && input.dataset.rel) || null, expect: cur };
           try { const r = await api('POST', `/library/tracks/${g.track.id}/match`, body); done++; if (r.files && !r.files.written) notWritten++; } catch (e) { failed = e.message; break; }
         }
-        toast(`${countOf(done, 'songs')} corrected${notWritten ? `; IDs not written into ${countOf(notWritten, 'files')}` : ''}${failed ? `; stopped: ${failed}` : ''}`, failed || notWritten ? 'error' : '');
+        const word = todo.every((g) => !g.current) ? 'matched' : 'corrected';
+        toast(`${countOf(done, 'songs')} ${word}${notWritten ? `; IDs not written into ${countOf(notWritten, 'files')}` : ''}${failed ? `; stopped: ${failed}` : ''}`, failed || notWritten ? 'error' : '');
         if (!live()) return;
         // What was saved is the page's now; a stale choice shows as it stands
-        if (failed) { await renderFixMatches(ids); return; }
-        await renderFixMatches(ids);
+        if (failed) { await renderFixMatches(ids, title === 'Match songs'); return; }
+        await renderFixMatches(ids, title === 'Match songs');
       });
       if (elsewhere) {
         const to = elsewhere.sel && $(elsewhere.sel, main);

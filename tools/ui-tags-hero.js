@@ -365,12 +365,16 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       await page.locator('#main h1, #main h2').filter({ hasText: /Confirm matches/ }).first().waitFor(); await sleep(500);
       assert.equal(await page.locator('#toast').textContent(), '', 'no second message');
       assert.equal(await page.evaluate(() => !!(document.activeElement && document.activeElement.closest && document.activeElement.closest('.idalbum'))), false, 'no second jump to the folder');
-      // Its folder further down the list: the page says how to get there
+      // Its folder further down the list (or nowhere in it): its songs' own Match songs page in that
+      // page's place, with their open options and a search (tools/ui-album-match-way-on.js); before, a
+      // note to look further down
       folders = [folder('a', 300), folder('b', 400)];
+      await page.route(/\/v1\/library\/identify\/fix(\?.*)?$/, (r) => r.fulfill({ json: { albums: [{ ...folder('Frenchcore Worldwide 05', 501), songs: [{ ...folder('x', 501).songs[0], current: null, status: 'none' }] }], songs: 1, total_albums: 1, offset: 0, next: null } }));
       await go('/album/lib-137'); await page.locator('#hmatch [data-htag-match]').click();
-      await page.locator('#main h1, #main h2').filter({ hasText: /Confirm matches/ }).first().waitFor(); await sleep(400);
-      // (said on the page, at the top of the list: a toast floated over the rows)
-      assert.match(await page.locator('#main .idnote').textContent(), /Show more/);
+      await page.locator('#main .page-head h2').filter({ hasText: /Match songs/ }).first().waitFor(); await sleep(400);
+      assert.equal(await page.locator('#main form[data-find="501"]').count(), 1, 'a MusicBrainz search for its song');
+      assert.equal(await page.locator('#main .idpick input[type=radio]').count() >= 3, true, 'its open option, Not matched and No change');
+      await page.unroute(/\/v1\/library\/identify\/fix(\?.*)?$/);
       folders = null;
       // A matched library album: the node's URI for its tags, and on_pubky about exactly that one (no second lookup)
       pages['album/lib-7'] = item('album', 'lib-7', { target: { album_id: 7 }, on_pubky: { uri: RELEASE, indexed: true, tags: [['gabber', 5]], taggers: 5, faces: { gabber: [P[2]] } } });

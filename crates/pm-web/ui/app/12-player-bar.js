@@ -64,10 +64,11 @@
     if (Array.isArray(credits) && credits.length) return credits.filter((a) => a && a.name).map((a) => ({ name: a.name, id: a.id != null && /^\d+$/.test(String(a.id)) && libPages ? 'lib-' + a.id : null, join: a.join_phrase ?? a.joinphrase ?? ', ' }));
     return it.artist ? [{ name: it.artist, id: it.artist_id && !/[,;&/]/.test(it.artist) && libId(it.artist_id) ? it.artist_id : null, join: '' }] : [];
   };
-  // A song's ⋯ on a phone, where its row's names take no taps or Tab (rowLinkTab): one Go to per
-  // credited artist when there are two or more ("Go to Sefa", "Go to Dr. Peacock"); else null and
-  // the menu's one Go to artist
-  const goArtists = (credits) => (shellMode() === 'phone' && credits && credits.length > 1 ? credits.map((a) => (a.id
+  // A song's ⋯: one Go to per credited artist when there are two or more ("Go to Sefa", "Go to
+  // Dr. Peacock"), at every width, as the row's names are one link per artist (and take no taps on a
+  // phone, rowLinkTab); else null and the menu's one Go to artist. (Before, a desktop ⋯ went to the
+  // first artist only, or searched the joined "Sefa, Dr. Peacock".)
+  const goArtists = (credits) => (credits && credits.length > 1 ? credits.map((a) => (a.id
     ? { label: `Go to ${a.name}`, icon: 'artist', run: () => setView('item', { kind: 'artist', id: a.id }) }
     : { label: `Search “${a.name}”`, icon: 'artist', run: () => { search.value = a.name; runSearch(); } })) : null);
   // (`tab`: a song row's names on a phone are not Tab stops, rowLinkTab)

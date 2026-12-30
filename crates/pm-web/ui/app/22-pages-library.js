@@ -999,7 +999,7 @@
         }
         case 'identify': {
           // "Wrong match?" from a song or album menu: those songs' matches
-          if (state.viewArg && Array.isArray(state.viewArg.fix) && state.viewArg.fix.length) { await renderFixMatches(state.viewArg.fix); break; }
+          if (state.viewArg && Array.isArray(state.viewArg.fix) && state.viewArg.fix.length) { await renderFixMatches(state.viewArg.fix, !!state.viewArg.unmatched); break; }
           // Album review: each folder's songs together, every song with its own options and
           // evidence. A song with one strong option is offered ticked; a song whose options
           // disagree waits for the owner's pick. Confirm stores the album's choices in one go,
@@ -1060,25 +1060,18 @@
             if (!a.songs.length) return '';
             return `<section class="section idalbum" data-album="${ai}"><div class="section-head"><h3>${head}</h3><span class="muted small">${parts}</span></div>${rel}<div class="list">${songs}</div><div class="actions idconfirm"><button class="btn ghost" type="button" data-skip="${ai}" title="Leave these songs as they are: they play and show as usual, and Identify again leaves them alone">Leave as is</button><button class="btn primary" type="button" data-confirm="${ai}"></button><span class="small muted" role="status" data-confirm-out="${ai}"></span></div></section>`;
           };
-          let idNote = ''; // a note at the top of the list (the album asked for is not among these)
-          let idNoteOpen = false;
           const draw = () => {
-            // (the note is for the draw it came with: a later one, after Show more or Skip all, leaves it out)
             const hasList = albums.some((a) => a.songs.length) || next != null;
-            const note = idNote ? `<p class="notice small idnote" role="status">${esc(idNote)}${idNoteOpen && hasList ? ' <button class="btn sm lineact" type="button" data-idopen>Open Identify</button>' : ''}</p>` : ''; idNote = ''; idNoteOpen = false;
-            main.innerHTML = pageHead('Confirm matches', page.songs, page.songs ? '<button class="btn ghost" id="idskipall" title="Leave every unsure song as it is">Skip all unsure</button>' : '') + (hasList ? `${idHow(files, true)}${note}${albums.map(albumHtml).join('')}${next != null ? '<div class="actions"><button class="btn" type="button" id="idmore">Show more albums</button></div>' : ''}` : note + emptyState('search', 'Nothing to confirm', 'Unsure matches from Identify (Your library › Node library) show up here.', { id: 'idopen', label: 'Open Identify' }));
+            main.innerHTML = pageHead('Confirm matches', page.songs, page.songs ? '<button class="btn ghost" id="idskipall" title="Leave every unsure song as it is">Skip all unsure</button>' : '') + (hasList ? `${idHow(files, true)}${albums.map(albumHtml).join('')}${next != null ? '<div class="actions"><button class="btn" type="button" id="idmore">Show more albums</button></div>' : ''}` : emptyState('search', 'Nothing to confirm', 'Unsure matches from Identify (Your library › Node library) show up here.', { id: 'idopen', label: 'Open Identify' }));
             $$('[data-album]', main).forEach(wire);
             const ido = $('#idopen'); if (ido) ido.onclick = openIdentify;
-            const idn = $('[data-idopen]', main); if (idn) idn.onclick = openIdentify;
             const ska = $('#idskipall'); if (ska) ska.onclick = (ev) => { if (locked.size) return undefined; hold('all', ska); return busy(ska, async () => { let r; try { r = await api('POST', '/library/suggestions/skip', { all: true }); } catch (e) { hold('all', null); throw noRoute(e); } const ub = toast(`${countOf(r.skipped, 'songs')} left as they are`, '', { label: undoLabel(r), run: undoSkip({ all: true }) }); if (!live()) return; listGen++; albums.forEach((a) => { a.songs = []; }); page.songs = 0; next = null; hold('all', null); draw(); focusUndo(ub); }, ev); };
             // (a "Show more" answer that comes after Skip all is for a list that is gone)
             const more = $('#idmore'); if (more) more.onclick = async () => { more.disabled = true; const gen = listGen; try { const p = await api('GET', `/library/suggestions/albums?limit=50&${next}`); if (!live() || gen !== listGen) return; albums.push(...p.albums.filter((a) => !albums.some((x) => x.key === a.key))); next = cursor(p); draw(); } catch (e) { if (!live() || gen !== listGen) return; toast(e.message, 'error'); more.disabled = false; } };
           };
           // One album drawn again from what is known here, after a confirm or a "Not this" (the
-          // rest of the page, its choices and where it is scrolled stay; nothing is fetched; the
-          // note at the top was for the first draw and goes)
+          // rest of the page, its choices and where it is scrolled stay; nothing is fetched)
           const redraw = (ai) => {
-            { const n = $('.idnote', main); if (n) n.remove(); }
             const sec = $(`[data-album="${ai}"]`, main); if (!sec) return;
             const html = albumHtml(albums[ai], ai);
             if (!html) { sec.remove(); } else { sec.insertAdjacentHTML('afterend', html); sec.remove(); wire($(`[data-album="${ai}"]`, main)); }
@@ -1155,16 +1148,22 @@
               } catch (e) { hold(ai, null); toast(e.message, 'error'); }
             });
           };
-          draw();
-          // From an album page ("Match this album to tag it"): to its folder, when it waits here
+          // From an album page ("Match this album to tag it"): to its folder, when it waits among these
           // (once: a later redraw of the list stays where the owner is)
           const want = state.viewArg && state.viewArg.tracks;
+          if (want && want.length) {
+            // Not among them (nothing waits for it, or it is further down the list): its songs' own page in
+            // this one's place, with their open options and a MusicBrainz search for each (before: "Nothing to
+            // confirm", or a note to look further down; the way on was ⋯ › Wrong match?…)
+            const wanted = new Set(want.map(Number));
+            if (!albums.some((a) => a.songs.some((g) => wanted.has(g.track.id)))) { setView('identify', { fix: [...wanted].slice(0, 500), unmatched: true }, 'replace'); break; }
+          }
+          draw();
           if (want && want.length) {
             state.viewArg = { ...state.viewArg, tracks: null };
             try { history.replaceState({ ...(history.state || {}), arg: histArg('identify', state.viewArg) }, '', location.pathname + location.search); } catch { /* sandboxed */ }
             const row = want.map((t) => $(`.idrow[data-track="${Number(t)}"]`, main)).find(Boolean); const sec = row && row.closest('.idalbum');
             if (sec) { sec.scrollIntoView({ block: 'start' }); const h = $('h3', sec); if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); } }
-            else { idNote = next != null ? 'This album isn\'t among the first folders here: Show more at the end lists the rest.' : 'This album has no matches waiting to be confirmed. Identify (Your library › Node library) looks for it again.'; idNoteOpen = next == null; draw(); }
           }
           break;
         }
@@ -1195,10 +1194,18 @@
           const pubBox = isOwner() && (genres.length || songs !== 0 || pubOn) ? `<div class="set-rows genre-pub"><div class="set-row"><div class="set-label"><div class="set-name" id="genretags-name">Publish my files’ genres as tags</div><p class="set-help">Public on Pubky, on songs that are matched.</p></div><div class="set-ctl"><input type="checkbox" class="switch" role="switch" id="genretags" ${pubOn ? 'checked' : ''} aria-labelledby="genretags-name"></div></div></div>` : '';
           // (the chips alone: drawn again in place once turning the switch on has made the genres tags)
           const myTags = (list, unread) => {
-            const byLabel = new Map(); for (const t of list) byLabel.set(t.label, (byLabel.get(t.label) || 0) + 1);
-            const chips = byLabel.size ? `<div class="chips">${[...byLabel.entries()].sort((a, b) => b[1] - a[1]).map(([l, n]) => tagChip(l, { own: true, count: n, attrs: `data-mytag="${esc(l)}"`, title: `Your tag · ${countOf(n, 'items')}` })).join('')}</div>` : '';
+            const byLabel = new Map();
+            for (const t of list) {
+              const l = cleanTag(t && t.label);
+              if (!l) continue;
+              let entry = byLabel.get(l);
+              if (!entry) { entry = { uris: new Set(), n: 0 }; byLabel.set(l, entry); }
+              if (t.uri) entry.uris.add(t.uri); else entry.n++;
+            }
+            const counts = [...byLabel.entries()].map(([l, e]) => [l, e.uris.size + e.n]).sort((a, b) => b[1] - a[1]);
+            const chips = counts.length ? `<div class="chips">${counts.map(([l, n]) => tagChip(l, { own: true, count: n, attrs: `data-mytag="${esc(l)}"`, title: `Your tag · ${countOf(n, 'items')}` })).join('')}</div>` : '';
             const fail = unread && canTag() ? failedHtml({ message: `Couldn’t read your Pubky tags: ${unread.message || unread}` }) : '';
-            return chips || fail ? chips + fail : '<p class="muted small">No tags yet. Add them on any song, album or artist page.</p>';
+            return chips || fail ? chips + fail : '<p class="muted small">No tags yet. Use ⋯ › Tag… on a song, album or artist, or + Tag… on a collection page.</p>';
           };
           const newerTags = genreSaves.latestTags && genreSaves.latestTags.n > tagsSeq ? genreSaves.latestTags.tags : null;
           const newerErr = genreSaves.tagsError && genreSaves.tagsError.n > tagsSeq ? genreSaves.tagsError.error : null;

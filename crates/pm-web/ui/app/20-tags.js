@@ -196,7 +196,9 @@
   };
 
   // One-tap Tag dialog for a single song/album/artist target or several selected songs.
-  const openTagDialog = (targetOrList, title, { onChanged, onDone } = {}) => new Promise((resolve) => {
+  // `match` ({ label, tracks }): a target that needs a MusicBrainz match (an unmatched album) gets one where
+  // its page's Match goes; `tracks()` gives (or reads) its songs' ids
+  const openTagDialog = (targetOrList, title, { onChanged, onDone, match } = {}) => new Promise((resolve) => {
     if (!canTag()) { resolve(false); return; }
     const multi = Array.isArray(targetOrList);
     const items = multi ? targetOrList : null;
@@ -258,7 +260,8 @@
         : curAct?.dataset?.tdrm ? `[data-tdrm="${CSS.escape(curAct.dataset.tdrm)}"]`
           : curAct?.dataset?.tdopen ? `[data-tdopen="${CSS.escape(curAct.dataset.tdopen)}"]`
             : curAct?.hasAttribute?.('data-tdconnect') ? '[data-tdconnect]'
-              : null;
+              : curAct?.hasAttribute?.('data-tdmatch') ? '[data-tdmatch]'
+                : null;
       $('#tdnotice', d).innerHTML = tagNoticeHtml();
       if (applied) sugg = newTagsOnly(sugg, applied.map((t) => t.label));
       const suggHtml = blocked ? '' : tagSuggestionsHtml(sugg);
@@ -272,8 +275,17 @@
           : '';
         body.innerHTML = hsNote + partialNote + (applied.length
           ? `<div class="chips" role="list" aria-label="Current tags">${applied.map((t) => tagChip(t.label, { own: true, del: partialErr ? `data-tdrm="${esc(t.label)}" disabled title="Load all entries before removing tags"` : `data-tdrm="${esc(t.label)}"`, title: `Open #${t.label}`, attrs: `data-tdopen="${esc(t.label)}"` })).join('')}</div>`
-          : `<p class="muted small">${blocked ? 'This needs a MusicBrainz match before it can be tagged.' : suggHtml ? 'No tags on this yet. Pick one below or type your own.' : 'No tags on this yet.'}</p>`);
+          : `<p class="muted small">${blocked ? 'This needs a MusicBrainz match before it can be tagged.' : suggHtml ? 'No tags on this yet. Pick one below or type your own.' : 'No tags on this yet.'}${blocked && match ? ` <button type="button" class="btn sm lineact" data-tdmatch>${esc(match.label)}</button>` : ''}</p>`);
         $('#tdform', d).hidden = blocked;
+        // (the way on from "needs a match": not a dead end)
+        const dm = $('[data-tdmatch]', body);
+        // (busy while its songs are read; a dialog closed meanwhile goes nowhere)
+        if (dm) dm.onclick = (e) => busy(dm, async () => {
+          const ids = ((await match.tracks()) || []).filter((x) => x != null);
+          if (closed) return;
+          if (!ids.length) { say('None of its songs is in the library now.', true); return; }
+          finish(); setView('identify', { tracks: ids.slice(0, 500) });
+        }, e);
         const dr = $('#tdretry', body);
         if (dr) dr.onclick = () => {
           const hadRetry = document.activeElement === dr;
@@ -643,7 +655,8 @@
                   : prevAct?.id === 'ytmerge' ? ['merge', '']
                   : prevAct?.matches?.('[data-back]') ? ['back', '']
                     : prevAct?.matches?.('[data-hsconnect]') ? ['hsconnect', '']
-                      : prevAct?.matches?.('.page-head h2[data-navfocus]') ? ['head', ''] : null;
+                      : prevAct?.matches?.('#yourtags .empty > .btn') ? ['emptyBtn', '']
+                        : prevAct?.matches?.('.page-head h2[data-navfocus]') ? ['head', ''] : null;
 
     const byLabel = new Map();
     for (const row of (data.tags || [])) {
@@ -677,7 +690,13 @@
     };
     const partial = !!(data.homeserver && data.homeserver.stale);
     const most = 20; // (the node merges up to this many at once)
-    const mergeBtn = () => { const m = $('#ytmerge', main); if (m) { m.disabled = selected.size < 2 || selected.size > most; m.textContent = selected.size > most ? `Merge up to ${most} tags` : selected.size >= 2 ? `Merge ${selected.size} tags…` : 'Merge…'; } };
+    const mergeBtn = () => {
+      const m = $('#ytmerge', main);
+      if (!m) return;
+      m.disabled = selected.size < 2 || selected.size > most;
+      m.textContent = selected.size > most ? `Merge up to ${most} tags` : selected.size >= 2 ? `Merge ${selected.size} tags…` : 'Merge…';
+      m.title = selected.size < 2 ? 'Select at least 2 tags to merge' : selected.size > most ? `Select at most ${most} tags to merge` : '';
+    };
     // What a rename or merge came to: how many items, what is still on its way, what was refused
     const saidEdit = (what, rep) => {
       const kept = rep.kept || 0; const n = (rep.updated || 0) - kept;
@@ -687,12 +706,19 @@
     const requireTagPick = ({ text, focusField }) => {
       if (!cleanTag(text)) { toast('Enter a tag', 'error'); focusField(); return false; }
     };
+    const hsDisconnected = !phoneMode() && !!(data.homeserver && !data.homeserver.connected);
     const drawList = () => {
       const q = ($('#filter', main)?.value || '').trim().toLowerCase().replace(/^#+/, '');
       const shown = q ? entries.filter((x) => x.label.includes(q)) : entries;
       const list = $('#yourtags', main); if (!list) return;
+      const hideEmpty = hsDisconnected && !entries.length;
+      list.hidden = hideEmpty;
       if (!shown.length) {
-        list.innerHTML = entries.length ? '<p class="muted small">No matching tags.</p>' : emptyState('tag', 'No tags yet', 'Tap any song, album or artist to add your first public tag.');
+        list.innerHTML = entries.length
+          ? '<p class="muted small" role="status">No matching tags.</p>'
+          : hideEmpty
+            ? ''
+            : emptyState('tag', 'No tags yet', 'Use ⋯ › Tag… on a song, album or artist, or + Tag… on a collection page.', favWayOn(), true);
       } else {
         list.innerHTML = shown.map((t) => `<div class="list-row yourtag-row" data-ytrow="${esc(t.label)}">
           ${t.readOnly ? '<span class="yourtag-sel" aria-hidden="true"></span>' : `<label class="yourtag-sel"><input type="checkbox" data-ytpick="${esc(t.label)}" ${selected.has(t.label) ? 'checked' : ''} aria-label="Select #${esc(t.label)}"></label>`}
@@ -891,6 +917,7 @@
                   : kind === 'del' ? $(`[data-ytdel="${escK}"]`, main) || $('[data-ytdel]', main)
                     : kind === 'pick' ? $(`[data-ytpick="${escK}"]`, main) || $('[data-ytpick]', main)
                       : kind === 'open' ? $(`[data-ytopen="${escK}"]`, main) || $('[data-ytopen]', main)
+                        : kind === 'emptyBtn' ? $('#yourtags .empty > .btn', main)
                         : null;
       if (to && !to.disabled) {
         to.focus({ preventScroll: true });

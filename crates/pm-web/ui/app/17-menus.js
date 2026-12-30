@@ -453,7 +453,7 @@
     await readPlaylists();
     if (gen !== navGen || (still && !still()) || signedOut() || accountForgotten) return;
     const chk = check || (uris.length === 1 ? { has_uri: uris[0] } : null);
-    return playlistPicker((pl) => addToPlaylist(pl, [], uris), name || 'New collection', async (n) => { try { const d = await api('POST', '/playlists', { name: n, uris }); await collectionMade(d && d.summary); toast(`Created “${n}”`); } catch (e) { toast(e.message, 'error'); } }, chk ? { check: chk } : {});
+    return playlistPicker((pl) => addToPlaylist(pl, [], uris), name || 'New collection', async (n) => { try { await createCollectionWith(n, { trackIds: [], uris, note: '' }, true); } catch (e) { toast(e.message, 'error'); } }, chk ? { check: chk } : {});
   };
   // (head: items before the song's own, e.g. a queue row's name and its Move up / Move down / Remove;
   // live: whether the menu is still wanted once its reads are in, e.g. that queue row still drawn
@@ -598,9 +598,10 @@
     const nav = single ? [
       // (the song's own page first, as in itemMenu)
       { label: 'Go to song page', icon: 'compass', run: () => setView('item', { kind: 'song', id: trackPageId(single) }) },
-      // (a phone without a node has no artist pages: its songs' artists are a search there)
-      ...(phoneMode() && !offers('library') ? (single.artists || []).slice(0, 1).map((a) => ({ label: `Search “${a.name}”`, icon: 'artist', run: () => { search.value = a.name; runSearch(); } }))
-        : goArtists(artistCredits({ ...single, track_id: single.id })) || (single.artists && single.artists[0] && single.artists[0].id != null ? [{ label: 'Go to artist', icon: 'artist', run: () => setView('item', { kind: 'artist', id: 'lib-' + single.artists[0].id }) }] : [])),
+      // (a phone without a node has no artist pages: its songs' artists are a search there, one per
+      // artist with two or more, as artistCredits gives them no page id)
+      ...(goArtists(artistCredits({ ...single, track_id: single.id })) || (phoneMode() && !offers('library') ? (single.artists || []).slice(0, 1).map((a) => ({ label: `Search “${a.name}”`, icon: 'artist', run: () => { search.value = a.name; runSearch(); } }))
+        : single.artists && single.artists[0] && single.artists[0].id != null ? [{ label: 'Go to artist', icon: 'artist', run: () => setView('item', { kind: 'artist', id: 'lib-' + single.artists[0].id }) }] : [])),
       ...(single.album && single.album.id != null ? [{ label: 'Go to album', icon: 'disc', run: () => setView('item', { kind: 'album', id: 'lib-' + single.album.id }) }] : []),
     ] : [];
     const items = [
@@ -709,6 +710,9 @@
       ? favMeta({ title, artist: albArtist, image: `/v1/library/albums/${id}/cover`, kind: 'album' })
       : favMeta({ title, kind: 'artist' });
     const undoOpts = kind === 'album' ? { cardAlbumId: id, noun: 'albums' } : { cardArtistId: id, noun: 'artists' };
+    // An album that needs a MusicBrainz match before it can be tagged: Tag…'s dialog leads to matching it,
+    // where its page's Match goes (its songs are read when that is pressed; the dialog shows it only then)
+    const matchAlbum = kind === 'album' && isOwner() && offers('library-admin') ? { label: 'Match this album', tracks: async () => ((await api('GET', `/library/albums/${id}/tracks`)).tracks || []).map((t) => t.id) } : null;
     const toggleFav = async () => {
       if (kind === 'album' && faved) {
         const relUri = el.dataset.mbid ? `https://musicbrainz.org/release/${el.dataset.mbid}` : null;
@@ -736,7 +740,7 @@
           } catch (er) { toast(er.message, 'error'); }
         }),
       }] : []),
-      ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepMenuRowFocus(el, focusOpts, () => openTagDialog(target, title, { onDone: redrawAfterTag() })) }] : []),
+      ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepMenuRowFocus(el, focusOpts, () => openTagDialog(target, title, { match: matchAlbum, onDone: redrawAfterTag() })) }] : []),
     ]);
   };
   const bindArtistRows = (box) => $$('[data-artist]', box).forEach((el) => {

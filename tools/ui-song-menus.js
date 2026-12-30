@@ -49,7 +49,8 @@ const oneTagItem = (labels, where) => {
   assert.ok(labels.includes('Tag…'), `${where}: the menu has Tag… (${labels.join(' · ')})`);
   assert.deepEqual(labels.filter((l) => /\btag/i.test(l)), ['Tag…'], `${where}: only Tag… says "tag" (${labels.join(' · ')})`);
 };
-const inOrder = (labels) => { const known = labels.filter((l) => ORDER.includes(l)); return known.every((l, i) => i === 0 || ORDER.indexOf(known[i - 1]) < ORDER.indexOf(l)); };
+// ("Go to Sefa", "Go to Dr. Peacock": a song with two artists has one Go to per artist, in Go to artist's place)
+const inOrder = (labels) => { const known = labels.map((l) => (/^Go to (?!song page$|album$)/.test(l) ? 'Go to artist' : l)).filter((l) => ORDER.includes(l)); return known.every((l, i) => i === 0 || ORDER.indexOf(known[i - 1]) < ORDER.indexOf(l) || (l === 'Go to artist' && known[i - 1] === l)); };
 
 async function run(browser, width) {
   const { page, state } = await fx.create(browser, width, { fixtures });
