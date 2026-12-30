@@ -717,6 +717,10 @@ def row_named(title):
     return pred
 
 
+# (by row, not by first word: see self_test)
+JAMENDO_ROW = row_named(JAMENDO_TITLE)
+
+
 def keyboard_shown():
     out = adb("shell", "dumpsys", "input_method")
     return "mInputShown=true" in out or "mIsInputViewShown=true" in out
@@ -1158,9 +1162,9 @@ def run():
         # Free source (Jamendo) search + background playback via AppPlayer
         log("Free-source BG: searching Jamendo and confirming background playback")
         search_for("Jamendo")
-        into_view(labelled(JAMENDO_TITLE), f"{JAMENDO_TITLE} in search results")
+        into_view(JAMENDO_ROW, f"{JAMENDO_TITLE} in search results")
         mark_jam = len(logcat())
-        tap(labelled(JAMENDO_TITLE), JAMENDO_TITLE)
+        tap(JAMENDO_ROW, JAMENDO_TITLE)
         jm = until(
             "the app's own player playing the Jamendo song",
             lambda: next((m for m in NATIVE.finditer(logcat()[mark_jam:])
@@ -1379,6 +1383,15 @@ def self_test():
     paeth_dec = png_pixels(paeth_png)
     assert paeth_dec == (2, 2, [[(0, 0, 0), (10, 0, 0)], [(30, 0, 0), (30, 0, 0)]]), paeth_dec
     assert ocr_nodes(b"bad") == []
+    # A song row in search: OCR and new WebViews say its title first, API 30's WebView reads the whole
+    # row as one button that starts with "Play" (nightly run 52662450447)
+    for row in ("Jamendo Fixture Tone",
+                "Play Jamendo Fixture Tone Jamendo Fixture Tone Fixture Composer 0:14 More for Jamendo Fixture Tone"):
+        assert JAMENDO_ROW(f'<node text="{row}" content-desc="" bounds="[15,429][305,489]" />'), row
+    for other in ("Results for “Jamendo”", "jamendo Jamendo 1", "More for Jamendo Fixture Tone",
+                  "Now playing: Jamendo Fixture Tone, Fixture Composer",
+                  "Play Fixture Tone Fixture Tone Fixture Artist 0:18 More for Fixture Tone"):
+        assert not JAMENDO_ROW(f'<node text="{other}" content-desc="" bounds="[15,369][305,429]" />'), other
     # open_album() scrolls past top banners when Play is visible in OCR mode before tracks appear
     swipes = []
     real_open = (g["adb"], g["log"], time.sleep)

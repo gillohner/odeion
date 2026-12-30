@@ -367,7 +367,15 @@ def ui_nodes(evidence=False):
     raises AppNotResponding, except with `evidence` (the screen as it is, for a failure's
     artifact: saving it must not hide the failure being reported)."""
     for _ in range(4):
-        adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+        try:
+            adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+        except RuntimeError as e:
+            # uiautomator itself crashed on its way out ("Bad file descriptor"): read once more
+            if "dumped to" not in str(e):
+                raise
+            log("uiautomator crashed after its dump: reading the screen once more")
+            time.sleep(1)
+            adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
         xml = adb("exec-out", "cat", "/sdcard/ui.xml")
         nodes = re.findall(r"<node [^>]*>", xml)
         prompt = next((n for n in nodes if PROMPT.search(n)), None)
