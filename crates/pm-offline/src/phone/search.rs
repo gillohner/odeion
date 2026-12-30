@@ -229,6 +229,26 @@ pub(crate) async fn source_search(
 }
 
 /// One source's line.
+fn cached_isrc_service_link(
+    p: &Phone,
+    keys: &[String],
+    play_order: &[String],
+    require_active: bool,
+) -> Option<(String, String)> {
+    keys.iter()
+        .filter_map(|k| k.strip_prefix("isrc:"))
+        .find_map(|isrc| {
+            play_order.iter().find_map(|svc| {
+                if require_active && !p.is_source_active(svc) {
+                    return None;
+                }
+                let (url, sid, _) = p.isrc_cache.cached_service_hit_by_isrc(isrc, svc)?;
+                let stream = super::item::playable_uri(svc, "track", &sid)?;
+                Some((url, stream))
+            })
+        })
+}
+
 /// The phone's own songs as library hits (they play from the phone: `track_id`).
 fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: bool) -> Vec<SearchHit> {
     let Ok(l) = super::data::load(p) else {
@@ -244,6 +264,7 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
         .collect::<Vec<_>>()
         .join(" ");
     let sugg_on = include_suggested && super::suggested::enabled(&l);
+    let play_order = super::visible_play_order(p, super::stored_play_order(p.store.as_ref()));
     let cap = limit as usize;
     let mut user_hits = Vec::new();
     let mut sugg_hits = Vec::new();
@@ -265,10 +286,10 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
         if !user_matched && !sugg_matched {
             continue;
         }
-        let name = if m.song.is_none() { m.kept_name(p) } else { None };
+        let meta = if m.song.is_none() { m.kept_meta(p) } else { None };
         // Its address is no title: a song that only a suggested tag brings waits until its name is
         // known, one the person tagged stays and says so
-        if m.song.is_none() && name.is_none() && !user_matched {
+        if m.song.is_none() && meta.is_none() && !user_matched {
             continue;
         }
         let keys: Vec<String> = m
@@ -293,7 +314,7 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
                 id: format!("lib-{}", s.id),
                 track_id: Some(s.id),
                 album: s.album.clone(),
-                duration_ms: s.duration_ms,
+                duration_ms: s.duration_ms.filter(|&d| d > 0),
                 year: s.year,
                 keys,
                 tagged,
@@ -301,21 +322,67 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
                 ..Default::default()
             }
         } else {
-            let (title, subtitle, image) = name.unwrap_or_else(|| {
-                let untitled = match pm_sources::pages::site_of(&m.primary_uri) {
-                    Some(site) => format!("Untitled on {site}"),
-                    None => "Untitled".into(),
-                };
-                (untitled, None, None)
-            });
+            let (title, subtitle, album, image, duration_ms) = match meta {
+                Some(x) => (
+                    x.title,
+                    x.artist
+                        .or_else(|| (!m.artist_names.is_empty()).then(|| m.artist_names.join(", "))),
+                    x.album,
+                    x.image,
+                    x.duration_ms,
+                ),
+                None => {
+                    let untitled = match pm_sources::pages::site_of(&m.primary_uri) {
+                        Some(site) => format!("Untitled on {site}"),
+                        None => "Untitled".into(),
+                    };
+                    (
+                        untitled,
+                        (!m.artist_names.is_empty()).then(|| m.artist_names.join(", ")),
+                        None,
+                        None,
+                        None,
+                    )
+                }
+            };
+            let active_hit = std::iter::once(m.primary_uri.as_str())
+                .chain(m.entry_uris.iter().map(String::as_str))
+                .find_map(|u| {
+                    let (svc, kind, id) = super::item::service_item_for_phone_url(p, u)?;
+                    (kind == "track" && p.is_source_active(svc))
+                        .then(|| {
+                            super::item::playable_uri(svc, "track", &id).map(|stream| (u.to_string(), stream))
+                        })
+                        .flatten()
+                })
+                .or_else(|| cached_isrc_service_link(p, &keys, &play_order, true));
+            let (page_uri, uri) = match active_hit {
+                Some((u, stream)) => (u, Some(stream)),
+                None => (m.primary_uri, None),
+            };
+            let site = pm_sources::pages::site_of(&page_uri)
+                .filter(|s| s != "MusicBrainz")
+                .or_else(|| {
+                    m.entry_uris
+                        .iter()
+                        .find_map(|u| pm_sources::pages::site_of(u).filter(|s| s != "MusicBrainz"))
+                })
+                .or_else(|| {
+                    cached_isrc_service_link(p, &keys, &play_order, false)
+                        .and_then(|(u, _)| pm_sources::pages::site_of(&u).filter(|s| s != "MusicBrainz"))
+                });
             SearchHit {
                 kind: "song".into(),
                 title,
                 subtitle,
                 image,
-                id: pm_sources::pages::page_id(&m.primary_uri),
-                page: Some(m.primary_uri),
+                id: pm_sources::pages::page_id(&page_uri),
+                uri,
+                page: Some(page_uri),
+                album,
+                duration_ms,
                 keys,
+                site,
                 tagged,
                 suggested,
                 ..Default::default()
@@ -506,7 +573,8 @@ pub(crate) async fn search(State(p): State<Arc<Phone>>, Query(q): Query<Params>)
 
 #[cfg(test)]
 mod tests {
-    use super::tag_labels;
+    use super::{library_tagged, tag_labels};
+    use crate::phone::{data, song_ids, Config, Phone, TidalConf};
 
     #[test]
     fn tag_words_count_in_any_case() {
@@ -515,5 +583,208 @@ mod tests {
             ["chill", "90s", "dub"]
         );
         assert!(tag_labels("Tag: tags:x", None).is_empty());
+    }
+
+    #[tokio::test]
+    async fn library_tagged_keeps_suggested_songs_with_isrc_cache_and_fills_missing_meta() {
+        let dir = tempfile::tempdir().unwrap();
+        let phone = Phone::open(Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "0.0.0-test".into(),
+            pubky: None,
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+        phone
+            .store()
+            .put(
+                pm_sources::tidal::full::STATE_KEY,
+                Some(
+                    &serde_json::json!({
+                        "enabled": true,
+                        "session": {
+                            "access_token": "tok",
+                            "expires_at": pm_sources::now_unix() + 3600,
+                            "country": "CH"
+                        }
+                    })
+                    .to_string(),
+                ),
+            )
+            .unwrap();
+
+        // Hint in `NameCache` (no album/duration) + `isrc_cache` (has album + duration)
+        let u1 = "https://tidal.com/track/101";
+        phone
+            .names
+            .remember_hint(u1, Some("Hint Title"), Some("Hint Artist".into()), None, None)
+            .await;
+        phone.isrc_cache.save_link(
+            u1,
+            Some("GBSIN0000001"),
+            None,
+            Some(&song_ids::CachedLinkMeta {
+                title: Some("Hint Title".into()),
+                artist: Some("Hint Artist".into()),
+                album: Some("Hint Album".into()),
+                album_id: None,
+                image: Some("https://example.com/101.jpg".into()),
+                duration_ms: Some(185_000),
+            }),
+        );
+
+        // Suggested-tag-only track with metadata only in `isrc_cache` (no `p.names`, no `track_cache`)
+        let u2 = "https://tidal.com/track/102";
+        phone.isrc_cache.save_link(
+            u2,
+            Some("GBREM0000002"),
+            None,
+            Some(&song_ids::CachedLinkMeta {
+                title: Some("Suggested Track".into()),
+                artist: Some("Suggested Artist".into()),
+                album: Some("Club Remixes".into()),
+                album_id: None,
+                image: Some("https://example.com/102.jpg".into()),
+                duration_ms: Some(210_000),
+            }),
+        );
+
+        // ISRC key in `p.names` (`https://musicbrainz.org/isrc/...`) matched via `isrc_cache` ISRC on a
+        // disconnected-service / Qobuz-backed link
+        let u_isrc_named = "https://open.qobuz.com/track/777";
+        let isrc_only = "GBISR0000777";
+        phone
+            .names
+            .remember_hint(
+                &format!("https://musicbrainz.org/isrc/{isrc_only}"),
+                Some("ISRC Named"),
+                Some("ISRC Artist".into()),
+                None,
+                None,
+            )
+            .await;
+
+        // Canonical MB recording key in `p.names` matched via `isrc_cache` MBID on a YouTube Music track
+        let yt = "https://music.youtube.com/watch?v=dQw4w9WgXcQ";
+        let mb_rec = "11111111-1111-4111-8111-111111111199";
+        phone.names.set_youtube_available(true);
+        phone
+            .names
+            .remember_hint(
+                &format!("https://musicbrainz.org/recording/{mb_rec}"),
+                Some("MB Named"),
+                Some("MB Artist".into()),
+                None,
+                None,
+            )
+            .await;
+
+        data::change(&phone, |l| {
+            l.tags.insert(
+                format!("{u1}\0chill"),
+                data::StoredTag {
+                    uri: u1.into(),
+                    label: "chill".into(),
+                    created_at: 1,
+                    synced: false,
+                    path: None,
+                },
+            );
+            l.suggested_cache.insert(
+                u2.into(),
+                data::StoredSuggested {
+                    uri: u2.into(),
+                    kind: "track".into(),
+                    mbid: None,
+                    isrcs: vec!["GBREM0000002".into()],
+                    artist_names: vec!["Suggested Artist".into()],
+                    labels: vec!["chill".into()],
+                    genres: Vec::new(),
+                    credits: Vec::new(),
+                    status: "ok".into(),
+                    fetched_at: pm_sources::now_unix(),
+                    next_retry_at: 0,
+                },
+            );
+            l.tags.insert(
+                format!("{yt}\0chill"),
+                data::StoredTag {
+                    uri: yt.into(),
+                    label: "chill".into(),
+                    created_at: 2,
+                    synced: false,
+                    path: None,
+                },
+            );
+            l.tags.insert(
+                format!("{u_isrc_named}\0chill"),
+                data::StoredTag {
+                    uri: u_isrc_named.into(),
+                    label: "chill".into(),
+                    created_at: 3,
+                    synced: false,
+                    path: None,
+                },
+            );
+        })
+        .unwrap();
+        phone.isrc_cache.save_link(yt, None, Some(mb_rec), None);
+        phone
+            .isrc_cache
+            .save_link(u_isrc_named, Some(isrc_only), None, None);
+
+        let hits = library_tagged(&phone, &["chill".into()], 20, true);
+        let h_isrc = hits
+            .iter()
+            .find(|h| h.page.as_deref() == Some(u_isrc_named))
+            .expect("ISRC-named hit");
+        assert_eq!(h_isrc.title, "ISRC Named");
+        assert_eq!(h_isrc.subtitle.as_deref(), Some("ISRC Artist"));
+        assert_eq!(h_isrc.site.as_deref(), Some("Qobuz"));
+        let h1 = hits
+            .iter()
+            .find(|h| h.id == "tidal-101")
+            .expect("user-tagged 101");
+        assert_eq!(h1.title, "Hint Title");
+        assert_eq!(h1.subtitle.as_deref(), Some("Hint Artist"));
+        assert_eq!(h1.album.as_deref(), Some("Hint Album"));
+        assert_eq!(h1.image.as_deref(), Some("https://example.com/101.jpg"));
+        assert_eq!(h1.duration_ms, Some(185_000));
+        assert_eq!(h1.uri.as_deref(), Some("tidal:track:101"));
+        assert_eq!(h1.site.as_deref(), Some("TIDAL"));
+        assert_eq!(h1.tagged.as_deref(), Some("#chill"));
+
+        let h2 = hits
+            .iter()
+            .find(|h| h.id == "tidal-102")
+            .expect("suggested-only 102");
+        assert_eq!(h2.title, "Suggested Track");
+        assert_eq!(h2.subtitle.as_deref(), Some("Suggested Artist"));
+        assert_eq!(h2.album.as_deref(), Some("Club Remixes"));
+        assert_eq!(h2.duration_ms, Some(210_000));
+        assert_eq!(h2.uri.as_deref(), Some("tidal:track:102"));
+        assert_eq!(h2.site.as_deref(), Some("TIDAL"));
+        assert_eq!(h2.suggested.as_deref(), Some("#chill"));
+
+        let h_yt = hits
+            .iter()
+            .find(|h| h.page.as_deref() == Some(yt))
+            .expect("youtube hit");
+        assert_eq!(h_yt.title, "MB Named");
+        assert_eq!(h_yt.subtitle.as_deref(), Some("MB Artist"));
+        assert_eq!(h_yt.site.as_deref(), Some("YouTube"));
+        assert!(
+            h_yt.uri.is_none(),
+            "YouTube disabled without backend keeps uri None"
+        );
+
+        phone.close();
     }
 }
