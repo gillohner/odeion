@@ -69,6 +69,17 @@ pub struct NodeSettings {
     pub jamendo: crate::jamendo::JamendoCredentials,
 }
 
+pub(crate) const CLEAR_UNDO_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+#[derive(Debug, Clone)]
+pub(crate) struct SavedClearedQueue {
+    pub cleared_at: std::time::Instant,
+    pub zone_instance: u64,
+    pub cleared: pm_zones::ClearedQueue,
+    pub restored: bool,
+    pub restored_version: Option<u64>,
+}
+
 pub struct NodeState {
     /// The config file the node was started with (a backup carries it, encrypted).
     config_file: Mutex<Option<PathBuf>>,
@@ -94,6 +105,12 @@ pub struct NodeState {
     /// Bounded idempotency cache for collection item Undo (`POST /playlists/{id}/items/restore`).
     pub(crate) collection_restore_ops:
         pm_pubky::collections_util::RestoreOpCache<crate::types::RestorePlaylistResult>,
+    /// Last cleared queue per zone (in memory only, short TTL) for atomic Clear-queue Undo.
+    pub(crate) cleared_queues: Mutex<HashMap<String, SavedClearedQueue>>,
+    /// Serializes Undo per zone so concurrent duplicate requests cannot race.
+    pub(crate) zone_undo_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Whether the background TTL eviction task for `cleared_queues` is currently scheduled.
+    pub(crate) clear_undo_gc: std::sync::atomic::AtomicBool,
     /// The static sign-in return page for the project's apps (`[auth] return_page`).
     return_page: std::sync::RwLock<String>,
     /// What the last scan did (shown when it ends, and in Settings).
@@ -736,6 +753,9 @@ impl NodeState {
             sync_activity: Mutex::new(Default::default()),
             zones_in_listeners_hands: Mutex::new(Default::default()),
             collection_restore_ops: Default::default(),
+            cleared_queues: Mutex::new(Default::default()),
+            zone_undo_locks: Mutex::new(Default::default()),
+            clear_undo_gc: Default::default(),
             return_page: std::sync::RwLock::new(crate::project_apps::RETURN_PAGE.to_string()),
             last_scan: Mutex::new(None),
             known_tokens: std::sync::RwLock::new(None),
@@ -1086,6 +1106,14 @@ impl NodeState {
 
     pub fn remove_zone(&self, id: &ZoneId) -> Option<Arc<Zone>> {
         let z = self.zones.remove(id)?;
+        self.cleared_queues
+            .lock()
+            .expect("cleared queues poisoned")
+            .retain(|k, v| k != &id.0 && v.cleared_at.elapsed() < CLEAR_UNDO_TTL);
+        self.zone_undo_locks
+            .lock()
+            .expect("zone undo locks poisoned")
+            .remove(&id.0);
         // Two zones on the same speakers share the group entry: it goes with the last of them
         let out = z.output().id();
         if self.zones.for_output(&out).is_none() {

@@ -1,0 +1,427 @@
+// Clear queue carries Undo (no confirmation dialog) when the node supports queue_undo:
+//   * desktop (#qclear) and phone (⋯ › Clear queue) send DELETE /zones/{id}/queue without a prior
+//     GET snapshot and show an Undo toast (>= 44 px target on phone);
+//   * Undo sends POST /zones/{id}/queue/undo and restores order, sources, selected place,
+//     repeat, and shuffle while keeping the zone stopped without sending any transport command
+//     (and without calling GET /queue + POST /load);
+//   * on an older node without queue_undo, Clear works as before without offering Undo;
+//   * works for owner and listener on open zones;
+//   * on 409 (queue changed meanwhile), refuses to overwrite and explains why (no Try again);
+//   * on 429 (with Retry-After) or offline/lost Undo answer, keeps Undo recoverable via Try again;
+//   * on a lost DELETE answer (network error/drop after node cleared it), reconciles via GET /queue
+//     and still offers Undo;
+//   * keeps keyboard focus on #qradio after Clear, holds the toast while Undo is focused, and returns
+//     focus to #qclear / #qmenu after pressing Undo with Enter.
+//   node tools/ui-clear-queue-undo.js [repo] [shots]
+const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const fx = require('./ui-fixture');
+
+const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'clear-queue-undo-shots'));
+fs.mkdirSync(SHOTS, { recursive: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const until = async (fn, label, ms = 6000) => {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const v = await fn().catch(() => false);
+    if (v) return v;
+    await sleep(50);
+  }
+  throw new Error('Timed out: ' + label);
+};
+
+const baseTracks = [
+  { ...fx.track, id: 1, title: 'Song 1', mbid: null, canonical_uri: null },
+  { ...fx.track, id: 4, title: 'Song 4', mbid: null, canonical_uri: null },
+  { ...fx.track, id: 5, title: 'Song 5', mbid: null, canonical_uri: null },
+];
+const mixedItems = [
+  { id: 101, uri: 'track:1', track_id: 1, title: 'Song 1', artist: 'Sefa', album: 'Journey', duration_ms: 180000 },
+  { id: 102, uri: 'tidal:track:42', title: 'Song 2', artist: 'D-Sturb', album: 'Next', duration_ms: 210000 },
+  { id: 103, uri: 'qobuz:track:99', title: 'Song 3', artist: 'Sub Zero', album: 'Live', duration_ms: 200000 },
+  { id: 104, uri: 'track:4', track_id: 4, title: 'Song 4', artist: 'Sefa', album: 'Journey', duration_ms: 195000 },
+];
+const rows = (page) => page.evaluate(() => [...document.querySelectorAll('.queue [data-qrow]')].map((r) => r.querySelector('.name')?.textContent.trim() || ''));
+const curIndex = (page) => page.evaluate(() => [...document.querySelectorAll('.queue [data-qrow]')].findIndex((r) => r.classList.contains('cur')));
+const toastInfo = (page) => page.evaluate(() => {
+  const t = document.getElementById('toast');
+  const b = t && t.querySelector('.toast-act');
+  const words = t ? [...t.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim() : '';
+  return {
+    shown: !!(t && t.classList.contains('show')),
+    words,
+    role: t ? t.getAttribute('role') : null,
+    live: t ? t.getAttribute('aria-live') : null,
+    btn: b ? b.textContent.trim() : null,
+    btnH: b ? b.getBoundingClientRect().height : 0,
+  };
+});
+
+async function setupZone(browser, width, opts = {}) {
+  const initial = (opts.items || mixedItems).map((it) => ({ ...it }));
+  const Z = {
+    id: 'z1',
+    name: 'Kitchen',
+    output: 'upnp:z1',
+    transport: opts.transport || 'playing',
+    now_playing: opts.transport === 'stopped' ? null : (opts.index != null ? { item: initial[opts.index], index: opts.index, position_ms: opts.positionMs ?? 15000, duration_ms: initial[opts.index].duration_ms } : { item: initial[1], index: 1, position_ms: 15000, duration_ms: initial[1].duration_ms }),
+    queue: initial.map((it) => ({ ...it })),
+    queue_index: opts.index != null ? opts.index : 1,
+    queue_version: 1,
+    repeat: opts.repeat || 'all',
+    shuffle: !!opts.shuffle,
+    radio: !!opts.radio,
+    error: null,
+    acked: 1,
+    volume: { percent: 40 },
+  };
+  let items = initial.map((it) => ({ ...it }));
+  let savedClear = null;
+  const stateRef = {
+    offline: false,
+    dropDeleteAnswer: false,
+    dropUndoAnswer: false,
+    undo429Left: 0,
+    retryAfterSec: null,
+    loads: [],
+    transports: [],
+    deletes: 0,
+    undos: 0,
+    queueGetsBeforeDelete: 0,
+    sock: null,
+    setItems: (next) => {
+      items = next.map((x) => ({ ...x }));
+      Z.queue = items.map((x) => ({ ...x }));
+      Z.queue_version++;
+    },
+  };
+  const infoBody = {
+    name: 'Fixture node',
+    offline: false,
+    library: { tracks: baseTracks.length, albums: 1, artists: 2, files: 1, missing_files: 0 },
+    ...(opts.oldNode ? {} : { queue_undo: true }),
+  };
+  const fixtures = {
+    '/info': { body: infoBody },
+    '/zones': { get body() { return [Z]; } },
+    '/zones/z1': { get body() { return Z; } },
+    '/zones/z1/queue': { get body() { return items; } },
+    '/outputs': { body: [{ id: 'upnp:z1', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+  };
+  const run = await fx.create(browser, width, {
+    mobile: width < 600,
+    zone: 'z1',
+    role: opts.role || 'owner',
+    tracks: baseTracks,
+    fixtures,
+  });
+  await run.context.routeWebSocket(/\/v1\/events/, (ws) => {
+    stateRef.sock = ws;
+    ws.onMessage((m) => {
+      try { const j = JSON.parse(m); if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); } catch {}
+    });
+    ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [Z] }));
+  });
+  await run.context.route(/\/v1\/zones\/z1(\/.*)?$/, async (r) => {
+    const req = r.request();
+    const m = req.method();
+    const pathname = new URL(req.url()).pathname;
+    if (stateRef.offline && (pathname === '/v1/zones/z1' || pathname === '/v1/zones/z1/queue/undo')) {
+      return r.abort('failed');
+    }
+    if (pathname === '/v1/zones/z1/queue' && m === 'GET') {
+      if (stateRef.deletes === 0) stateRef.queueGetsBeforeDelete++;
+      return r.fallback();
+    }
+    if (pathname === '/v1/zones/z1/queue' && m === 'DELETE') {
+      stateRef.deletes++;
+      if (items.length > 0) {
+        savedClear = {
+          items: items.map((x) => ({ ...x })),
+          index: Z.queue_index,
+          transport: Z.transport,
+          repeat: Z.repeat,
+          shuffle: Z.shuffle,
+          radio: Z.radio,
+          now_playing: Z.now_playing ? { ...Z.now_playing } : null,
+          cleared_version: Z.queue_version + 1,
+          restored: false,
+          restored_version: null,
+        };
+      }
+      const clearedCount = items.length;
+      items = [];
+      Z.queue = [];
+      Z.transport = 'stopped';
+      Z.now_playing = null;
+      Z.queue_index = null;
+      Z.queue_version++;
+      if (stateRef.dropDeleteAnswer) {
+        stateRef.dropDeleteAnswer = false;
+        return r.abort('failed');
+      }
+      return r.fulfill({
+        status: 204,
+        headers: { 'x-cleared-count': String(clearedCount) },
+        body: '',
+      });
+    }
+    if (pathname === '/v1/zones/z1/queue/undo' && m === 'POST') {
+      stateRef.undos++;
+      if (stateRef.undo429Left > 0) {
+        stateRef.undo429Left--;
+        const headers = stateRef.retryAfterSec != null ? { 'retry-after': String(stateRef.retryAfterSec) } : {};
+        return r.fulfill({
+          status: 429,
+          headers,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'Too many requests' }),
+        });
+      }
+      if (!savedClear) {
+        return r.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'Nothing to undo: that cleared queue is no longer kept' }) });
+      }
+      if (savedClear.restored) {
+        if (Z.queue_version === savedClear.restored_version) {
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(Z) });
+        }
+        return r.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'The queue changed meanwhile' }) });
+      }
+      if (Z.queue_version !== savedClear.cleared_version) {
+        return r.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'The queue changed meanwhile' }) });
+      }
+      items = savedClear.items.map((it, k) => ({ ...it, id: 200 + k }));
+      Z.queue = items.map((it) => ({ ...it }));
+      Z.queue_index = savedClear.index;
+      Z.transport = 'stopped';
+      Z.repeat = savedClear.repeat;
+      Z.radio = savedClear.radio;
+      Z.shuffle = savedClear.shuffle;
+      Z.queue_version++;
+      Z.now_playing = null;
+      savedClear.restored = true;
+      savedClear.restored_version = Z.queue_version;
+      if (stateRef.dropUndoAnswer) {
+        stateRef.dropUndoAnswer = false;
+        return r.abort('failed');
+      }
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(Z) });
+    }
+    if (pathname === '/v1/zones/z1/load' && m === 'POST') {
+      stateRef.loads.push(JSON.parse(req.postData() || '{}'));
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(Z) });
+    }
+    if (pathname === '/v1/zones/z1/transport' && m === 'POST') {
+      stateRef.transports.push(JSON.parse(req.postData() || '{}'));
+      return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(Z) });
+    }
+    return r.fallback();
+  });
+  await fx.go(run.page, '/queue');
+  await until(async () => (await rows(run.page)).length === initial.length, `${width}: initial queue shows`);
+  await sleep(200);
+  return { ...run, Z, ref: stateRef };
+}
+
+(async () => {
+  const browser = await chromium.launch();
+  let failed = 0;
+  const check = async (label, fn) => {
+    try { await fn(); console.log('ok   ' + label); }
+    catch (e) { failed++; console.log('FAIL ' + label + '\n     ' + e.message.split('\n').slice(0, 4).join(' ')); }
+  };
+  try {
+    // 1. Desktop (1280) & Phone (360): Clear sends DELETE without prior GET; Undo sends POST /queue/undo
+    for (const width of [1280, 360]) {
+      await check(`${width}: Clear queue shows Undo (no dialog) and POST /queue/undo restores exact order & selected song`, async () => {
+        const { page, context, state, ref, Z } = await setupZone(browser, width, { shuffle: true });
+        try {
+          const getsBefore = ref.queueGetsBeforeDelete;
+          if (width === 1280) await page.click('#qclear');
+          else {
+            await page.click('#qmenu');
+            await page.locator('[data-mi]', { hasText: 'Clear queue' }).click();
+          }
+          await until(async () => ref.deletes === 1 && (await rows(page)).length === 0, 'queue cleared');
+          assert.equal(ref.queueGetsBeforeDelete, getsBefore, 'Clear did not read GET /queue before DELETE');
+          assert.equal(await page.locator('dialog[open]').count(), 0, 'no confirmation dialog opened');
+          const t = await until(async () => { const x = await toastInfo(page); return x.shown && x.btn === 'Undo' ? x : false; }, 'Undo toast appears');
+          assert.equal(t.words, 'Cleared 4 songs from queue', 'cleared toast wording');
+          if (width < 600) assert.ok(t.btnH >= 44, `phone Undo touch target >= 44 px (${t.btnH})`);
+          await page.screenshot({ path: path.join(SHOTS, `after-clear-toast-${width}.png`) });
+
+          await page.click('#toast .toast-act');
+          await until(async () => ref.undos === 1 && (await rows(page)).length === 4, 'queue restored via POST /queue/undo');
+          assert.equal(ref.loads.length, 0, 'POST /load was NOT used');
+          assert.equal(ref.transports.length, 0, 'POST /transport was NOT used');
+          assert.equal(Z.transport, 'stopped', 'zone stays stopped after Undo');
+          assert.deepEqual(await rows(page), ['Song 1', 'Song 2', 'Song 3', 'Song 4'], 'UI rows restored in order');
+          assert.equal(await curIndex(page), 1, 'Song 2 stays selected');
+          const rt = await until(async () => { const x = await toastInfo(page); return x.shown && /Restored 4 songs/.test(x.words) ? x : false; }, 'restored toast');
+          assert.equal(rt.words, 'Restored 4 songs to queue');
+          const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+          assert.ok(over <= 0, `no horizontal overflow (${over})`);
+          await page.screenshot({ path: path.join(SHOTS, `after-undo-restored-${width}.png`) });
+          assert.deepEqual(state.errors, [], 'no page errors');
+          assert.deepEqual(state.unhandled.filter((u) => /^\/zones\b/.test(u)), [], 'no unhandled zone endpoints');
+        } finally { await context.close(); }
+      });
+    }
+
+    // 1b. Stopped zone keeps its selected place after Clear + Undo without starting playback
+    await check('1280: stopped zone keeps selected place on Undo without sending transport', async () => {
+      const { page, context, state, ref } = await setupZone(browser, 1280, { transport: 'stopped', index: 1 });
+      try {
+        await page.click('#qclear');
+        await until(async () => ref.deletes === 1 && (await rows(page)).length === 0, 'stopped queue cleared');
+        await page.click('#toast .toast-act');
+        await until(async () => ref.undos === 1 && (await rows(page)).length === 4, 'stopped queue restored');
+        assert.equal(ref.transports.length, 0, 'no transport command sent');
+        assert.equal(await curIndex(page), 1, 'Song 2 stays selected on stopped zone');
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+    // 2. Old node (no queue_undo capability): Clear works as before without Undo
+    await check('1280: older node without queue_undo clears without offering Undo', async () => {
+      const { page, context, state, ref } = await setupZone(browser, 1280, { oldNode: true });
+      try {
+        await page.click('#qclear');
+        await until(async () => ref.deletes === 1 && (await rows(page)).length === 0, 'old node queue cleared');
+        await sleep(300);
+        const t = await toastInfo(page);
+        assert.notEqual(t.btn, 'Undo', `older node must not offer Undo (${JSON.stringify(t)})`);
+        assert.equal(ref.undos, 0, 'no undo call sent');
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+
+    // 3. Listener (360 phone): same rights as Clear, POST /queue/undo restores all cleared items
+    await check('360: listener Clear queue + Undo restores queue via POST /queue/undo', async () => {
+      const { page, context, state, ref } = await setupZone(browser, 360, { role: 'listener' });
+      try {
+        await page.click('#qmenu');
+        await page.locator('[data-mi]', { hasText: 'Clear queue' }).click();
+        await until(async () => ref.deletes === 1 && (await rows(page)).length === 0, 'listener cleared queue');
+        await page.click('#toast .toast-act');
+        await until(async () => ref.undos === 1 && (await rows(page)).length === 4, 'listener restored queue');
+        assert.deepEqual(await rows(page), ['Song 1', 'Song 2', 'Song 3', 'Song 4']);
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+
+    // 4. Undo after another change (409 Conflict): refuses to overwrite new songs, no Try again
+    await check('1280: Undo after another change (409) refuses to overwrite new song and says why', async () => {
+      const { page, context, state, ref } = await setupZone(browser, 1280);
+      try {
+        await page.click('#qclear');
+        await until(async () => (await rows(page)).length === 0, 'queue cleared');
+        ref.setItems([{ id: 301, uri: 'track:5', track_id: 5, title: 'Song 5', artist: 'Sefa', album: 'New', duration_ms: 150000 }]);
+        await page.click('#toast .toast-act');
+        const et = await until(async () => { const x = await toastInfo(page); return x.shown && x.role === 'alert' && /changed meanwhile/.test(x.words) ? x : false; }, 'changed meanwhile alert');
+        assert.equal(et.words, 'Couldn’t put 4 songs back: the queue changed meanwhile');
+        assert.equal(et.btn, null, '409 conflict does not offer Try again');
+        assert.equal(ref.loads.length, 0, 'POST /load was NOT called');
+        await until(async () => (await rows(page)).join(',') === 'Song 5', 'new song stayed in queue');
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+
+    // 5. 429 on Undo (with Retry-After): keeps Undo recoverable via Try again and respects Retry-After
+    await check('1280: 429 on Undo keeps Try again pressable and respects Retry-After before succeeding', async () => {
+      const { page, context, state, ref } = await setupZone(browser, 1280);
+      try {
+        await page.click('#qclear');
+        await until(async () => (await rows(page)).length === 0, 'queue cleared');
+        ref.undo429Left = 1;
+        ref.retryAfterSec = 1;
+        await page.click('#toast .toast-act');
+        const et = await until(async () => { const x = await toastInfo(page); return x.shown && x.role === 'alert' && x.btn === 'Try again' ? x : false; }, '429 error toast with Try again');
+        assert.match(et.words, /^Couldn’t restore the queue:/);
+        assert.equal((await rows(page)).length, 0, 'queue stayed empty after 429');
+
+        const retryAt = Date.now();
+        await page.click('#toast .toast-act');
+        await until(async () => ref.undos === 2 && (await rows(page)).length === 4, 'restored on Try again after 429');
+        assert.ok(Date.now() - retryAt >= 750, `waited Retry-After before second Undo (${Date.now() - retryAt} ms)`);
+        assert.deepEqual(await rows(page), ['Song 1', 'Song 2', 'Song 3', 'Song 4']);
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+
+    // 6. Lost DELETE answer: reconciles with node, still offers Undo, and restores
+    await check('1280: lost DELETE answer reconciles with empty queue and still offers Undo', async () => {
+      const { page, context, state, ref } = await setupZone(browser, 1280);
+      try {
+        ref.dropDeleteAnswer = true;
+        await page.click('#qclear');
+        await until(async () => ref.deletes === 1 && (await rows(page)).length === 0, 'queue cleared despite dropped DELETE answer');
+        const t = await until(async () => { const x = await toastInfo(page); return x.shown && x.btn === 'Undo' ? x : false; }, 'Undo toast offered after reconciliation');
+        assert.equal(t.words, 'Cleared 4 songs from queue');
+
+        await page.click('#toast .toast-act');
+        await until(async () => ref.undos === 1 && (await rows(page)).length === 4, 'restored after lost DELETE answer');
+        assert.deepEqual(await rows(page), ['Song 1', 'Song 2', 'Song 3', 'Song 4']);
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+
+    // 7. Lost Undo answer + offline retry: Try again repeats POST /queue/undo harmlessly
+    await check('1280: lost Undo answer keeps Try again and repeating POST /queue/undo succeeds cleanly', async () => {
+      const { page, context, state, ref } = await setupZone(browser, 1280);
+      try {
+        await page.click('#qclear');
+        await until(async () => (await rows(page)).length === 0, 'queue cleared');
+        ref.dropUndoAnswer = true;
+        await page.click('#toast .toast-act');
+        const et = await until(async () => { const x = await toastInfo(page); return x.shown && x.role === 'alert' && x.btn === 'Try again' ? x : false; }, 'lost Undo answer shows Try again');
+        assert.match(et.words, /^Couldn’t restore the queue:/);
+
+        await page.click('#toast .toast-act');
+        await until(async () => ref.undos === 2 && (await rows(page)).length === 4, 'second Undo idempotently succeeds');
+        const rt = await until(async () => { const x = await toastInfo(page); return x.shown && /Restored 4 songs/.test(x.words) ? x : false; }, 'restored toast on repeat');
+        assert.equal(rt.words, 'Restored 4 songs to queue');
+        assert.deepEqual(await rows(page), ['Song 1', 'Song 2', 'Song 3', 'Song 4']);
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+
+    // 8. Keyboard focus on Undo: stays on #qradio after Clear, holds toast while focused, returns focus to #qclear / #qmenu
+    for (const width of [1280, 360]) {
+      await check(`${width}: keyboard focus holds Undo toast and returns to ${width === 1280 ? '#qclear' : '#qmenu'} after Enter`, async () => {
+        const { page, context, state, ref } = await setupZone(browser, width);
+        try {
+          if (width === 1280) {
+            await page.focus('#qclear');
+            await page.keyboard.press('Enter');
+          } else {
+            await page.focus('#qmenu');
+            await page.keyboard.press('Enter');
+            const item = page.locator('[data-mi]', { hasText: 'Clear queue' }).first();
+            await item.waitFor();
+            await item.focus();
+            await page.keyboard.press('Enter');
+          }
+          await until(async () => (await rows(page)).length === 0, 'queue cleared');
+          await until(async () => page.evaluate(() => document.activeElement && document.activeElement.id === 'qradio'), 'focus falls back to #qradio');
+
+          await page.focus('#toast .toast-act');
+          await until(async () => page.evaluate(() => document.activeElement && document.activeElement.matches('#toast .toast-act')), 'Undo focused');
+          await sleep(width === 1280 ? 8500 : 1500);
+          assert.equal((await toastInfo(page)).btn, 'Undo', 'toast stays while Undo is focused');
+
+          await page.keyboard.press('Enter');
+          await until(async () => ref.undos === 1 && (await rows(page)).length === 4, 'Undo restored via Enter');
+          const wantId = width === 1280 ? 'qclear' : 'qmenu';
+          await until(async () => page.evaluate((id) => document.activeElement && document.activeElement.id === id, wantId), `focus returned to #${wantId}`);
+          assert.deepEqual(state.errors, [], 'no page errors');
+        } finally { await context.close(); }
+      });
+    }
+  } finally {
+    await browser.close();
+  }
+  if (failed) { console.log(`${failed} failed`); process.exit(1); }
+  console.log('all clear-queue-undo checks passed');
+})().catch((e) => { console.error(e); process.exit(1); });

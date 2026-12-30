@@ -35,6 +35,9 @@ pub struct Info {
     /// Whether this node supports `POST /v1/collections/{id}/items/restore` for collection Undo.
     #[serde(default)]
     pub collection_undo: bool,
+    /// Whether this node keeps a cleared zone queue briefly so Undo can restore it atomically.
+    #[serde(default)]
+    pub queue_undo: bool,
 }
 
 /// The last library scan, for "your library is up to date" and the files it skipped.

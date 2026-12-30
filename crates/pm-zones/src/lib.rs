@@ -39,4 +39,6 @@ pub use sink::{caps_for_source, unmute_each, DeviceFormat, LastLevel, UnmuteSafe
 pub use source::{
     FrameSource, Processor, ReplayGain, SkipFrames, SourceError, SourceFactory, StreamInfo, WithReplayGain,
 };
-pub use zone::{cap_volume, NowPlaying, Transport, VolumeLimit, Zone, ZoneEvent, ZoneId, ZoneState, Zones};
+pub use zone::{
+    cap_volume, ClearedQueue, NowPlaying, Transport, VolumeLimit, Zone, ZoneEvent, ZoneId, ZoneState, Zones,
+};

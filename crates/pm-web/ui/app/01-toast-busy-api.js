@@ -536,7 +536,7 @@
     // A listener's collections are on their own homeserver: connect it (or approve it again), then the change goes
     // again (sent as it is: this one is still the change on its way, so api() would hand back this very answer)
     if (r.status === 409 && json && json.needs_connect && /^\/(?:playlists|collections|smart|tags|bookmarks|ai\/tags\/(apply|undo))\b/.test(path) && await homeserverDialog(!!json.lost)) return apiSend(method, path, body, opts);
-    if (!r.ok) { const hasErr = !!(json && json.error); const raw = hasErr ? json.error : htmlErr ? `The node answered ${r.status}` : `HTTP ${r.status}`; const msg = hasErr ? humanError(raw, path) : raw; if (json && json.detail) console.warn(`${method} ${path}: ${json.detail}`); else if (raw !== msg) console.warn(`${method} ${path}: ${raw}`); const err = new Error(msg); err.raw = raw; err.status = r.status; err.body = json; throw err; }
+    if (!r.ok) { const hasErr = !!(json && json.error); const raw = hasErr ? json.error : htmlErr ? `The node answered ${r.status}` : `HTTP ${r.status}`; const msg = hasErr ? humanError(raw, path) : raw; if (json && json.detail) console.warn(`${method} ${path}: ${json.detail}`); else if (raw !== msg) console.warn(`${method} ${path}: ${raw}`); const err = new Error(msg); err.raw = raw; err.status = r.status; err.body = json; const ra = r.headers.get('retry-after'); if (ra) { const secs = Number(ra); const ms = Number.isFinite(secs) ? secs * 1000 : Date.parse(ra) - Date.now(); if (Number.isFinite(ms) && ms > 0) err.retryAfterMs = Math.min(60000, Math.ceil(ms)); } throw err; }
     return json;
   };
 
