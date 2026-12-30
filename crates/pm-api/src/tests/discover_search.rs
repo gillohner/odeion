@@ -8353,6 +8353,7 @@ async fn own_tags_are_on_the_tag_page_and_in_tag_search_before_a_match() {
         "{before}"
     );
     for (id, label) in [(waiting, "chill"), (matched, "chill"), (matched, "night")] {
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
         let (st, r) = call(&app, "PUT", "/v1/tags", Some(tag(id, label))).await;
         assert_eq!(st, StatusCode::OK, "{r}");
     }
@@ -8402,32 +8403,42 @@ async fn own_tags_are_on_the_tag_page_and_in_tag_search_before_a_match() {
     assert_eq!(st, StatusCode::OK, "{r}");
     let (_, after) = call(&app, "GET", "/v1/home/tag?labels=chill&limit=60", None).await;
     assert_eq!(ids(&after), vec![matched], "{after}");
+    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
     let (st, r) = call(&app, "PUT", "/v1/tags", Some(tag(waiting, "chill"))).await;
     assert_eq!(st, StatusCode::OK, "{r}");
 
-    // `#chill` in the library finds the song that waits for a match too
-    let req = Request::builder()
-        .uri("/v1/search?q=%23chill&in=library")
-        .body(Body::empty())
-        .unwrap();
-    let resp = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let text = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    let lib_line = text
-        .lines()
-        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .find(|v| v["source"] == "library")
-        .unwrap_or_else(|| panic!("no library line in {text}"));
-    let mut found: Vec<i64> = lib_line["hits"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|h| h["track_id"].as_i64())
-        .collect();
-    found.sort();
-    let mut want = vec![waiting, matched];
-    want.sort();
-    assert_eq!(found, want, "{lib_line}");
+    // `#chill` in the library finds the song that waits for a match too, newest-tagged first
+    let lib_hits_for = |uri: String| {
+        let app = app.clone();
+        async move {
+            let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let text =
+                String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+            let lib_line = text
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .find(|v| v["source"] == "library")
+                .unwrap_or_else(|| panic!("no library line in {text}"));
+            let found: Vec<i64> = lib_line["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|h| h["track_id"].as_i64())
+                .collect();
+            (found, lib_line)
+        }
+    };
+    let (limited, limited_line) = lib_hits_for("/v1/search?q=%23chill&in=library&limit=1".into()).await;
+    assert_eq!(
+        limited,
+        vec![waiting],
+        "newest unmatched song must win limit=1 over older matched song: {limited_line}"
+    );
+    s.notify_library();
+    let (found, lib_line) = lib_hits_for("/v1/search?q=%23chill&in=library".into()).await;
+    assert_eq!(found, vec![waiting, matched], "{lib_line}");
     assert!(
         lib_line["hits"]
             .as_array()
@@ -8548,4 +8559,155 @@ async fn own_tags_lead_the_tag_page_with_pubky_search_on() {
         "Pinakes's row, in the library: {page}"
     );
     assert!(page["items"][2]["in_library"].is_null(), "{page}");
+}
+
+/// When Pubky search answers 429 or 503 on a tag page, the owner's own local tagged songs (even
+/// unmatched) still appear with `partial: true`, while empty tags keep their error-only response
+/// and listeners never see the owner's local tags.
+#[tokio::test]
+async fn own_tags_stay_on_the_tag_page_with_partial_when_pinakes_fails() {
+    let _home_lock = HOME_TEST_LOCK.lock().await;
+    let status = Arc::new(std::sync::atomic::AtomicU16::new(503));
+    let st_ref = status.clone();
+    let mock = Router::new().route(
+        "/v1/search",
+        get(move || {
+            let st_ref = st_ref.clone();
+            async move {
+                StatusCode::from_u16(st_ref.load(std::sync::atomic::Ordering::SeqCst))
+                    .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        nexus_base: format!("{base}/nexus"),
+        pinakes_base: base,
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), None, pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    let known = pm_model::Mbid::parse("0a8e8d55-4b83-4f8a-9732-fbb5ded9f344").unwrap();
+    let song = |path: &str, title: &str, mbid: Option<pm_model::Mbid>| pm_model::Track {
+        id: None,
+        title: title.into(),
+        artists: vec![pm_model::Artist {
+            id: None,
+            name: "Aurora Field".into(),
+            mbid: None,
+        }],
+        album: None,
+        track_no: None,
+        disc_no: None,
+        duration_ms: Some(5_000),
+        file: pm_model::AudioFile {
+            path: dir.path().join(path),
+            size_bytes: 1,
+            mtime_unix: 0,
+            container: "flac".into(),
+            format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+            duration_ms: Some(5_000),
+        },
+        recording_mbid: mbid,
+        isrc: None,
+        acoustid: None,
+        canonical: mbid.map(|mbid| {
+            (
+                pm_model::MusicUri::Recording { mbid },
+                pm_model::Confidence::TaggedMbid,
+            )
+        }),
+        replaygain_track_gain_db: None,
+        replaygain_album_gain_db: None,
+        genres: vec![],
+    };
+    let (matched, waiting) = {
+        let lib = s.library.lock().unwrap();
+        (
+            lib.upsert_track(&song("b.flac", "Slow Comet", Some(known)))
+                .unwrap()
+                .0,
+            lib.upsert_track(&song("a.flac", "Glass River", None)).unwrap().0,
+        )
+    };
+    let app = router(s.clone());
+    for id in [matched, waiting] {
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let (st, r) = call(
+            &app,
+            "PUT",
+            "/v1/tags",
+            Some(serde_json::json!({ "track_id": id, "label": "chill" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{r}");
+    }
+
+    for code in [503_u16, 429_u16] {
+        status.store(code, std::sync::atomic::Ordering::SeqCst);
+        let (st, page) = call(
+            &app,
+            "GET",
+            "/v1/home/tag?labels=chill&limit=60&suggested=false",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "pinakes {code}: {page}");
+        let titles: Vec<&str> = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|it| it["title"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            titles,
+            vec!["Glass River", "Slow Comet"],
+            "pinakes {code}: {page}"
+        );
+        assert_eq!(page["partial"], true, "pinakes {code}: {page}");
+        assert!(page["error"].is_null(), "pinakes {code}: {page}");
+    }
+
+    // No local songs on #jazz: retains error-only response
+    let (st, empty_err) = call(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=jazz&limit=60&suggested=false",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{empty_err}");
+    assert!(empty_err["items"].as_array().unwrap().is_empty(), "{empty_err}");
+    assert!(empty_err["error"].is_string(), "{empty_err}");
+    assert_ne!(empty_err["partial"], true, "{empty_err}");
+
+    // A listener never sees the owner's local #chill songs when Pinakes fails
+    let l_key = "ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1u";
+    let axum::Json(listener_sec) = crate::accounts::ASKING
+        .scope(crate::accounts::Who::Listener(l_key.into()), async {
+            crate::home::tag_section(
+                axum::extract::State(s.clone()),
+                axum::extract::Query(crate::home::HomeQuery {
+                    labels: Some("chill".into()),
+                    limit: Some(60),
+                    suggested: Some(false),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+        })
+        .await;
+    assert!(
+        listener_sec.items.is_empty(),
+        "listener must not see owner's local songs: {listener_sec:?}"
+    );
+    assert!(
+        listener_sec.error.is_some(),
+        "listener sees error: {listener_sec:?}"
+    );
 }

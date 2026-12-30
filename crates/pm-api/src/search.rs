@@ -331,7 +331,7 @@ async fn one_source(
                         let tags = crate::personal_tags::all_tags(&st, &k)
                             .await
                             .map_err(|e| e.message)?;
-                        Some(tags.into_iter().map(|t| (t.uri, t.label)).collect())
+                        Some(tags.into_iter().map(|t| (t.uri, t.label, t.created_at)).collect())
                     }
                     crate::accounts::Who::Nobody => Some(Vec::new()),
                     crate::accounts::Who::Owner => None,
@@ -466,9 +466,20 @@ fn library_tagged(
     limit: u32,
     owner: bool,
     include_suggested: bool,
-    personal_tags: Option<Vec<(String, String)>>,
+    personal_tags: Option<Vec<(String, String, i64)>>,
 ) -> pm_library::Result<Vec<SearchHit>> {
-    let mut by_uri: HashMap<String, Vec<String>> = HashMap::new();
+    struct TrackCand {
+        at: i64,
+        track: pm_model::Track,
+        hit: SearchHit,
+        extra_pages: Vec<String>,
+    }
+    enum TaggedCand {
+        Track(Box<TrackCand>),
+        Album(Box<SearchHit>),
+    }
+
+    let mut by_uri: HashMap<String, (Vec<String>, i64)> = HashMap::new();
     // (the owner's tags on songs not matched yet wait on the node; a listener has none)
     let owners_tags = personal_tags.is_none();
     let tag_rows = match personal_tags {
@@ -476,23 +487,22 @@ fn library_tagged(
         None => lib
             .list_tags(None)?
             .into_iter()
-            .map(|t| (t.uri, t.label))
+            .map(|t| (t.uri, t.label, t.created_at))
             .collect(),
     };
-    for (uri, label) in tag_rows.into_iter().filter(|(_, l)| labels.contains(l)) {
-        by_uri.entry(uri).or_default().push(label);
+    for (uri, label, created_at) in tag_rows.into_iter().filter(|(_, l, _)| labels.contains(l)) {
+        let e = by_uri.entry(uri).or_default();
+        e.0.push(label);
+        e.1 = e.1.max(created_at);
     }
     let shown = labels
         .iter()
         .map(|l| format!("#{l}"))
         .collect::<Vec<_>>()
         .join(" ");
-    let mut out = Vec::new();
-    let mut seen_tracks: std::collections::HashSet<i64> = std::collections::HashSet::new();
-    let mut seen_recs: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut seen_isrcs: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut seen_pages: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for (uri, got) in by_uri {
+    let mut album_cands: HashMap<i64, (i64, SearchHit)> = HashMap::new();
+    let mut track_cands: HashMap<i64, TrackCand> = HashMap::new();
+    for (uri, (got, at)) in by_uri {
         if !labels.iter().all(|l| got.contains(l)) {
             continue;
         }
@@ -502,69 +512,118 @@ fn library_tagged(
         if let pm_model::MusicUri::Release { mbid } = &m {
             if let Some(a) = lib.album_by_release_mbid(*mbid)? {
                 if let Some(id) = a.id {
-                    out.push(SearchHit {
-                        kind: "album".into(),
-                        title: a.title.clone(),
-                        subtitle: a.album_artist.clone(),
-                        image: Some(format!("/v1/library/albums/{id}/cover")),
-                        id: format!("lib-{id}"),
-                        tagged: Some(shown.clone()),
-                        ..Default::default()
+                    let entry = album_cands.entry(id).or_insert_with(|| {
+                        (
+                            at,
+                            SearchHit {
+                                kind: "album".into(),
+                                title: a.title.clone(),
+                                subtitle: a.album_artist.clone(),
+                                image: Some(format!("/v1/library/albums/{id}/cover")),
+                                id: format!("lib-{id}"),
+                                tagged: Some(shown.clone()),
+                                ..Default::default()
+                            },
+                        )
                     });
+                    entry.0 = entry.0.max(at);
                 }
             }
             continue;
         }
+        let page_url = m.to_url();
         for t in lib.tracks_by_canonical(&m)?.into_iter().take(1) {
-            if let Some(mbid) = t.recording() {
-                let s = mbid.to_string();
-                seen_recs.insert(s.clone());
-                seen_pages.insert(crate::suggested_tags::recording_uri(&s));
+            let Some(mut h) = song_hit(&t) else {
+                continue;
+            };
+            let Some(tid) = h.track_id else {
+                continue;
+            };
+            h.tagged = Some(shown.clone());
+            let entry = track_cands.entry(tid).or_insert_with(|| TrackCand {
+                at,
+                track: t,
+                hit: h,
+                extra_pages: Vec::new(),
+            });
+            entry.at = entry.at.max(at);
+            if !entry.extra_pages.contains(&page_url) {
+                entry.extra_pages.push(page_url.clone());
             }
-            if let Some(i) = t.isrc.as_ref() {
-                let up = i.as_str().to_ascii_uppercase();
-                seen_isrcs.insert(up.clone());
-                if let Some(code) = pm_library::suggested_tags::isrc_uri(&up) {
-                    seen_pages.insert(code);
-                }
+            if !entry.extra_pages.contains(&uri) {
+                entry.extra_pages.push(uri.clone());
             }
-            if let Some(mut h) = song_hit(&t) {
-                if let Some(tid) = h.track_id {
-                    seen_tracks.insert(tid);
-                }
-                h.tagged = Some(shown.clone());
-                out.push(h);
-            }
-        }
-        seen_pages.insert(m.to_url());
-        seen_pages.insert(uri);
-        if out.len() >= limit as usize {
-            break;
         }
     }
 
     if owners_tags {
-        let mut waiting: Vec<(i64, i64)> = crate::tags::all_pending(lib)
-            .into_iter()
-            .filter(|(_, list)| labels.iter().all(|l| list.iter().any(|(got, _)| got == l)))
-            .map(|(tid, list)| (tid, list.iter().map(|(_, at)| *at).max().unwrap_or(0)))
-            .collect();
-        // The last tagged first
-        waiting.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-        for (tid, _) in waiting {
-            if out.len() >= limit as usize {
-                break;
+        for (tid, list) in crate::tags::all_pending(lib) {
+            if !labels.iter().all(|l| list.iter().any(|(got, _)| got == l)) {
+                continue;
             }
-            if !seen_tracks.insert(tid) {
+            let at = list.iter().map(|(_, at)| *at).max().unwrap_or(0);
+            if let Some(existing) = track_cands.get_mut(&tid) {
+                existing.at = existing.at.max(at);
                 continue;
             }
             let Some(t) = lib.get_track(pm_model::TrackId(tid))? else {
                 continue;
             };
-            if let Some(mut h) = song_hit(&t) {
-                h.tagged = Some(shown.clone());
-                out.push(h);
+            let Some(mut h) = song_hit(&t) else {
+                continue;
+            };
+            h.tagged = Some(shown.clone());
+            track_cands.insert(
+                tid,
+                TrackCand {
+                    at,
+                    track: t,
+                    hit: h,
+                    extra_pages: Vec::new(),
+                },
+            );
+        }
+    }
+
+    let mut ranked: Vec<(i64, u8, i64, TaggedCand)> =
+        Vec::with_capacity(track_cands.len() + album_cands.len());
+    for (tid, cand) in track_cands {
+        ranked.push((cand.at, 0, tid, TaggedCand::Track(Box::new(cand))));
+    }
+    for (aid, (at, hit)) in album_cands {
+        ranked.push((at, 1, aid, TaggedCand::Album(Box::new(hit))));
+    }
+    ranked.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+
+    let mut out = Vec::new();
+    let mut seen_tracks: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    let mut seen_recs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_isrcs: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut seen_pages: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (_, _, _, item) in ranked.into_iter().take(limit as usize) {
+        match item {
+            TaggedCand::Track(cand) => {
+                if let Some(mbid) = cand.track.recording() {
+                    let s = mbid.to_string();
+                    seen_recs.insert(s.clone());
+                    seen_pages.insert(crate::suggested_tags::recording_uri(&s));
+                }
+                if let Some(i) = cand.track.isrc.as_ref() {
+                    let up = i.as_str().to_ascii_uppercase();
+                    seen_isrcs.insert(up.clone());
+                    if let Some(code) = pm_library::suggested_tags::isrc_uri(&up) {
+                        seen_pages.insert(code);
+                    }
+                }
+                for p in cand.extra_pages {
+                    seen_pages.insert(p);
+                }
+                if let Some(tid) = cand.hit.track_id {
+                    seen_tracks.insert(tid);
+                }
+                out.push(cand.hit);
             }
+            TaggedCand::Album(hit) => out.push(*hit),
         }
     }
 
@@ -672,7 +731,7 @@ fn library(
     limit: u32,
     owner: bool,
     include_suggested: bool,
-    personal_tags: Option<Vec<(String, String)>>,
+    personal_tags: Option<Vec<(String, String, i64)>>,
 ) -> pm_library::Result<Vec<SearchHit>> {
     let lib = s.library.lock().expect("library poisoned");
     let hashed = hash_tags(q);

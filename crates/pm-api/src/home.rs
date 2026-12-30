@@ -600,6 +600,20 @@ pub(crate) fn filter_owned_or_bookmarked_songs(
     });
 }
 
+async fn tag_page_local_fallback(
+    s: &Arc<NodeState>,
+    caller: &crate::accounts::Caller,
+    tag_labels: &[String],
+    limit: usize,
+    suggested: Option<bool>,
+) -> Vec<DiscoverItem> {
+    let own = own_tagged(s, caller, tag_labels, limit, Vec::new()).await;
+    if suggested == Some(false) {
+        return own;
+    }
+    crate::discover::append_suggested_discover_items(s, own, tag_labels.to_vec(), limit).await
+}
+
 /// A tag page's `items` with the owner's own library songs carrying all `labels` put first, the
 /// last tagged first, at most `limit` in all. Where Pinakes lists one of them too, its row (with the
 /// song's other sources) takes that place.
@@ -841,10 +855,20 @@ async fn build_for(
     let page = match d.pinakes().search(&query).await {
         Ok(p) => p,
         Err(e) => {
+            if name == "tag" {
+                let items = tag_page_local_fallback(s, caller, &tag_labels, limit, q.suggested).await;
+                if !items.is_empty() {
+                    return HomeSection {
+                        items,
+                        partial: true,
+                        ..Default::default()
+                    };
+                }
+            }
             return HomeSection {
                 error: Some(clean_pinakes_err("pinakes home search", &e)),
                 ..Default::default()
-            }
+            };
         }
     };
     let tags: Vec<(String, i64)> = page
