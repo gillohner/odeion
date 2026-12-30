@@ -80,6 +80,7 @@
           const bindDac = (myOut) => {
             const dva = $('#dvallow', main); if (dva && myOut) dva.onclick = async () => { dva.disabled = true; try { await api('PUT', `/outputs/${encodeURIComponent(myOut.id)}/device`, { mode: 'exclusive' }); toast('Allow the DAC when Android asks: Exclusive USB from the next song'); refreshOutputs(); } catch (e) { dva.disabled = false; toast(e.message, 'error'); } };
           };
+          const keyboardGroup = () => group('Keyboard', block('', '', '<p class="muted small">Shortcuts: <kbd>/</kbd> search · <kbd>Space</kbd> play/pause · <kbd>←</kbd> <kbd>→</kbd> previous/next · <kbd>N</kbd> now playing · <kbd>Esc</kbd> close</p>'));
           const nodeLeaveGroup = (listener) => {
             if (!window.pmDesktop || !tauriInvoke()) return '';
             const why = listener ? 'Disconnect from this node. Your bookmarks, collections, tags and music services stay yours.' : 'Disconnect this device from this node. Your node and library stay untouched.';
@@ -191,9 +192,12 @@
           if (isListener()) {
             const me = state.me; state.info = state.info || await api('GET', '/info');
             const profKeys = me.owner ? [me.key, me.owner] : [me.key];
-            const [who, ownerProf] = await loadProfiles(profKeys);
-            const ms = await api('GET', '/me/sources').catch(() => null);
-            const hs = await api('GET', '/me/homeserver').catch(() => null);
+            const [[who, ownerProf], ms, hs] = await Promise.all([
+              loadProfiles(profKeys),
+              api('GET', '/me/sources').catch(() => null),
+              api('GET', '/me/homeserver').catch(() => null),
+              !state.outputs && window.pmDesktop ? loadOutputs().catch(() => []) : Promise.resolve([]),
+            ]);
             if (state.view !== 'settings') return;
             if (sDraw !== settingsDraw) { const newer = lastDrawing; return newer && newer.done; }
             const ownerLabel = me.owner_name || (ownerProf && ownerProf.name) || (me.owner ? shortKey(me.owner) : '');
@@ -220,7 +224,8 @@
               + group('Privacy', '<div id="usageme"></div>')
               + '</details>';
             const playPanel = group('', block('Where songs play from', 'Your personal source order applies to every collection.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:120px"></div></div></div>'));
-            const devPanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + appGroup() + nodeLeaveGroup(true);
+            const { myOut: listenerOut, html: listenerDac } = renderDac();
+            const devPanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + listenerDac + appGroup() + nodeLeaveGroup(true) + keyboardGroup();
             const placed = put(tabs.page(`${panel('accounts', accPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playPanel)}${panel('device', devPanel)}`));
             tabs.wire(main, onTab);
             markConsumed(!(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services') && (!window.PM_USAGE || wantJump !== 'privacy')); placed();
@@ -241,6 +246,7 @@
             loadOrder();
             if (window.PM_USAGE) Promise.resolve(PM_USAGE.renderPersonal($('#usageme', main))).finally(() => { jumpPrivacy(); unbindMove(); if (sDraw === settingsDraw && wantJump === 'privacy') state.argJumpGen = navGen; });
             else unbindMove();
+            bindDac(listenerOut);
             wireLogOut($('#lsignout'));
             wireAppGroup(main);
             bindNodeLeave(main);
@@ -323,8 +329,7 @@
             + homeTab
             + group('Privacy', '<div id="usageme"></div>')
             + '</details>';
-          const devicePanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + ownerDac + appGroup() + nodeLeaveGroup(false)
-            + group('Keyboard', block('', '', '<p class="muted small">Shortcuts: <kbd>/</kbd> search · <kbd>Space</kbd> play/pause · <kbd>←</kbd> <kbd>→</kbd> previous/next · <kbd>N</kbd> now playing · <kbd>Esc</kbd> close</p>'));
+          const devicePanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + ownerDac + appGroup() + nodeLeaveGroup(false) + keyboardGroup();
           const unreadWhy = ns.unread ? String(ns.unread).trim().replace(/\.$/, '').replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase()) : '';
           const typedContact = (() => { const i = $('#contact'); return i && i.value.trim() && i.value !== i.defaultValue && i.value.trim() !== (ns.contact || '').trim() ? i.value : null; })();
           const nodeSug = offers('suggested-tags') ? group('', row(

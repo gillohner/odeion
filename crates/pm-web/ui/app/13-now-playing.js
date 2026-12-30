@@ -384,7 +384,7 @@
   };
   const npMoreItems = (b, songPage, it = npMoreItem) => [
     ...(offers('collections') && it && (trackIdOf(it) != null || !!npSongUri(it, songPage)) ? [{ say: 'add to collection', label: 'Add to collection…', icon: 'playlist', run: () => npAddCollection(it, songPage) }] : []),
-    ...(aiReady() && canTag() && it && (trackIdOf(it) != null || !!npSongUri(it, songPage)) ? [{ say: 'tag these', label: 'Tag these', icon: 'ai', run: () => {
+    ...(aiReady() && canTag() && it && (trackIdOf(it) != null || !!npSongUri(it, songPage)) ? [{ say: 'tag these', label: 'Tag these', icon: 'ai', own: true, run: () => {
       const refreshNpTags = () => {
         const cur = currentNowPlayingItem();
         if (!overlay.hidden && $('#nppubky', overlay) && cur && trackIdOf(cur) === trackIdOf(it) && (cur.uri || '') === (it.uri || '')) fillNpPubky(cur);

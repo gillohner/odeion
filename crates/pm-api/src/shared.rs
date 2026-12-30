@@ -914,26 +914,27 @@ pub(crate) async fn duplicate(
     State(s): State<Arc<NodeState>>,
     axum::Extension(caller): axum::Extension<crate::accounts::Caller>,
     Path((user, id)): Path<(String, String)>,
-) -> ApiResult<PlaylistDetail> {
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
     let (key, owner) = user_of(&user)?;
     let p = read_one(&s, &key, &owner, &id).await?;
     let link = format!("pubky://{key}/pub/social/v1/posts/{id}");
     record_known_collections(&s, &caller, std::slice::from_ref(&link)).await;
-    let Json(d) = crate::playlists::create(
-        State(s.clone()),
-        Json(CreatePlaylist {
-            name: p.name.clone(),
-            description: p.description.clone(),
-            image: None,
-            uris: p.items.iter().map(|i| i.uri.clone()).collect(),
-            track_ids: Vec::new(),
-            sources: p.items.iter().map(|i| i.source.clone()).collect(),
-            layout: p.layout.clone(),
-            public: None,
-            original: Some(format!("pubky://{key}/pub/social/v1/posts/{id}")),
-        }),
-    )
-    .await?;
+    let body = CreatePlaylist {
+        name: p.name.clone(),
+        description: p.description.clone(),
+        image: None,
+        uris: p.items.iter().map(|i| i.uri.clone()).collect(),
+        track_ids: Vec::new(),
+        sources: p.items.iter().map(|i| i.source.clone()).collect(),
+        layout: p.layout.clone(),
+        public: None,
+        original: Some(format!("pubky://{key}/pub/social/v1/posts/{id}")),
+    };
+    if caller.role == crate::accounts::Role::Listener {
+        return crate::personal_collections::create(State(s), axum::Extension(caller), Json(body)).await;
+    }
+    let Json(d) = crate::playlists::create(State(s.clone()), Json(body)).await?;
     if let Some(order) = p.source_order.clone() {
         let Json(d) = crate::playlists::set_order(
             State(s.clone()),
@@ -941,9 +942,9 @@ pub(crate) async fn duplicate(
             Json(SetPlaylistOrder { order: Some(order) }),
         )
         .await?;
-        return Ok(Json(d));
+        return Ok(Json(d).into_response());
     }
-    Ok(Json(d))
+    Ok(Json(d).into_response())
 }
 
 #[cfg(test)]

@@ -501,7 +501,7 @@
     const here = () => gen === navGen && state.view === 'search' && !(state.viewArg && state.viewArg.q) && box.isConnected;
     const defs = discoverDefs();
     const rowOf = (k) => defs.find(([x]) => x === k);
-    const svcAllowed = () => (phoneMode() || can('owner_music')) && offers('service-library');
+    const svcAllowed = () => (phoneMode() || can('own_play') || can('owner_music')) && offers('service-library');
     const showRow = (k) => !(lay.hidden || []).includes(k) && !!rowOf(k);
     const visible = ordered.filter(showRow);
     const PUBKY_DISC = ['following', 'new-collections', 'tags', 'similar-people', 'trending-songs', 'trending-albums', 'trending-artists', 'concerts', 'podcasts', 'new'];
