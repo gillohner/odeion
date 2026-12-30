@@ -486,6 +486,13 @@
     const tagTarget = rawTarget || (song ? songTagTarget(song) : /^\/album\/lib-\d+$/.test(o.path || '') ? { album_id: Number(o.path.split('-').pop()) } : /^\/artist\/lib-\d+$/.test(o.path || '') ? { artist_id: Number(o.path.split('-').pop()) } : o.uri && ['song', 'album', 'artist', 'track'].includes(o.kind || '') ? { uri: o.uri } : null);
     const unmatchedSong = !!((!o.kind || o.kind === 'song') && !o.uri && song && song.track_id != null && (!song.id || /^lib-\d+$/.test(String(song.id))));
     const identifyRun = o.identify || (unmatchedSong ? () => identifySongTrack(song.track_id, song) : null);
+    // A library album with no MusicBrainz match: matched where its page's "Match" goes (its folder in
+    // Confirm matches, else its songs' Match songs page), from Tag…'s dialog when it needs a match (the
+    // dialog shows it only then), and from this menu when none of its songs is matched either (with one
+    // matched: Wrong match?…, which lists them all)
+    const matchAlbum = o.kind === 'album' && !o.uri && isOwner() && offers('library-admin') && trackIds.length && /^\/album\//.test(o.path || '')
+      ? { label: 'Match this album', tracks: () => trackIds } : null;
+    const albumUnmatched = !!matchAlbum && (o.songs || []).every((t) => !t.id || /^lib-\d+$/.test(String(t.id)));
     const liveBtn = () => liveMore(anchorEl);
     // A collection's ⋯ tags the songs in it; the collection itself is tagged by its page's + Tag… (which shares
     // it first). So this item and its dialog name the songs: before, both said "Tag…" and the dialog "Tag <collection>".
@@ -504,7 +511,7 @@
         if (song && song.track_id != null) return pickTrackCollection(song.track_id, song.title || o.title, { skipRead: true, uri: song.page || song.uri });
         return playlistPicker(addTo, o.title || 'New collection', async (name) => { try { await createCollectionWith(name, col); } catch (e) { toast(e.message, 'error'); } }, colCheck ? { check: colCheck } : {});
       }) }] : []),
-      ...(canTag() && (tagTarget || tagRows.length) ? [{ label: tagCount ? `Tag ${tagCount}…` : 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || tagRows, tagCount ? (o.title ? `${tagCount} in ${o.title}` : tagCount) : o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres' || state.view === 'tag')) render(); } })) }] : []),
+      ...(canTag() && (tagTarget || tagRows.length) ? [{ label: tagCount ? `Tag ${tagCount}…` : 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || tagRows, tagCount ? (o.title ? `${tagCount} in ${o.title}` : tagCount) : o.title || songTitle(o), { match: matchAlbum, onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres' || state.view === 'tag')) render(); } })) }] : []),
       ...(o.dl ? dlItem(o.dl.kind, o.dl.id, o.title, o.dl.sub, o.dl.online, o.dl.songs) : song && song.track_id != null ? dlItem('track', song.track_id, song.title, song.artist) : []),
       ...(o.svcDl ? svcDlItems(o.svcDl, o.title) : song ? svcDlItems(svcRefOf(song.uri), song.title) : []),
       ...(song && !pageHeart && (song.track_id != null || songUri || favRefsOf(song).length) && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'bookmark-fill' : 'bookmark', run: () => keepItemFocus(async () => { try { const meta = favMeta({ title: song.title || o.title, artist: song.artist || o.artistName, image: song.image, kind: 'track', site: serviceOfUrl(songUri || '') }); const ok = singleFav ? await removeFavourites(removeFavRefsOf(song), true, false, meta) : await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri || favRefsOf(song)[0].uri }, true, true, false, meta); if (ok) { if (['favourites', 'item', 'smart', 'tag'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : []),
@@ -543,7 +550,8 @@
       ...(isOwner() && offers('library-admin') && /^\/album\/lib-\d+$/.test(o.path || '') ? [{ label: 'Rename album…', icon: 'disc', run: () => keepItemFocus(() => editAlbumTags(Number(o.path.split('-').pop()), o.title)) }] : []),
       ...(isOwner() && offers('library-admin') && identifyRun ? [{ label: 'Which song is this?…', icon: 'search', run: () => keepItemFocus(identifyRun) }] : []),
       // A library song's or album's match corrected: the Confirm matches view for its songs
-      ...(isOwner() && offers('library-admin') && !identifyRun && trackIds.length && /^\/(song|album)\//.test(o.path || '') ? [{ label: 'Wrong match?…', icon: 'search', run: () => setView('identify', { fix: trackIds.slice(0, 500) }) }] : []),
+      ...(albumUnmatched ? [{ label: `${matchAlbum.label}…`, icon: 'search', run: () => setView('identify', { tracks: trackIds.slice(0, 500) }) }]
+        : isOwner() && offers('library-admin') && !identifyRun && trackIds.length && /^\/(song|album)\//.test(o.path || '') ? [{ label: 'Wrong match?…', icon: 'search', run: () => setView('identify', { fix: trackIds.slice(0, 500) }) }] : []),
       ...(o.path ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(o.path) }] : []),
       // Library files only: services' songs are not the user's files
       ...(state.pubkyUser && trackIds.length && !phoneMode() ? [{ label: trackIds.length === 1 ? 'Copy to my homeserver' : `Copy ${countOf(trackIds.length, 'songs')} to my homeserver`, icon: 'upload', run: () => keepItemFocus(() => startUpload({ track_ids: trackIds })) }] : []),
