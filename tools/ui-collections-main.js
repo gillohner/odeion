@@ -364,9 +364,22 @@ const ZONES = [{
       await page.locator('dialog.dialog button', { hasText: 'Share & tag' }).click();
       await page.locator('dialog.dialog #tdinput').waitFor();
       failNextTagPut409 = true;
+      await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
       await page.locator('dialog.dialog [data-tsugg="ambient"]').click();
-      await page.locator('#toast.error').waitFor();
-      check((await page.locator('#toast.error').innerText()).includes('public'), `${at}: PUT /tags 409 displays clear conflict message`);
+      await page.locator('dialog[open].tagdialog #tdmsg[role="alert"]').waitFor();
+      const tag409 = await page.evaluate(() => {
+        const d = document.querySelector('dialog[open].tagdialog');
+        const m = d?.querySelector('#tdmsg[role="alert"]');
+        const r = m ? m.getBoundingClientRect() : null;
+        const cs = m ? getComputedStyle(m) : null;
+        return {
+          open: !!d,
+          msg: m?.textContent?.trim() || '',
+          visible: !!(r && r.width > 0 && r.height > 0 && cs && cs.visibility !== 'hidden' && cs.display !== 'none'),
+          toastErr: !!document.querySelector('#toast.show.error'),
+        };
+      });
+      check(tag409.open && tag409.visible && tag409.msg.includes('public') && !tag409.toastErr, `${at}: PUT /tags 409 displays clear conflict message inside dialog (${JSON.stringify(tag409)})`);
       await page.locator('dialog.dialog [data-tsugg="ambient"]').click();
       await page.locator('dialog.dialog #tdclose').click();
       await page.locator('#pltags [data-pltag-open="ambient"]').waitFor();

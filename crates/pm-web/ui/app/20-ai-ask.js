@@ -339,7 +339,7 @@
     ord: k,
   }));
 
-  const applyAiPicks = async (zid, picks, how = 'replace') => {
+  const applyAiPicks = async (zid, picks, how = 'replace', { rethrow = false } = {}) => {
     const items = picksToQueueItems(picks);
     if (!items.length) return false;
     if (zid !== BROWSER && !needZone(zid, { play: how === 'replace' })) return false;
@@ -405,8 +405,9 @@
       }
       return note;
     } catch (e) {
-      if (how === 'replace') startFail(e.message, false, wait);
-      else toast(e.message, 'error');
+      if (how === 'replace') startFail(e.message, !!(rethrow && askDialogVisible()), wait);
+      else if (!(rethrow && askDialogVisible())) toast(e.message, 'error');
+      if (rethrow) throw e;
       return false;
     }
   };
@@ -520,6 +521,12 @@
       return false;
     };
 
+    const showErr = (msg) => {
+      errEl.hidden = false;
+      errEl.textContent = msg;
+      errEl.scrollIntoView({ block: 'nearest' });
+    };
+
     const keepResultFocus = (btn, targets, fn, ev) => {
       const had = document.activeElement === btn || resEl.contains(document.activeElement);
       const act = watchAct(had, btn);
@@ -530,6 +537,12 @@
             paintResult();
             if (had && !act.acted() && lostFocus()) focusFirst(targets);
           });
+        } catch (er) {
+          if (d.isConnected && d.open) {
+            showErr((er && er.message) || 'That didn’t work; try again.');
+            return;
+          }
+          throw er;
         } finally {
           act.stop();
         }
@@ -577,7 +590,7 @@
 
       const pn = $('#aiplaynow', resEl);
       if (pn) pn.onclick = (ev) => keepResultFocus(pn, ['#aiundo', '#aisavecol', '#aisubmit'], async (redraw) => {
-        const note = await applyAiPicks(zid, r.picks, 'replace');
+        const note = await applyAiPicks(zid, r.picks, 'replace', { rethrow: true });
         if (note) {
           sess.applied = true;
           sess.appliedHow = 'replace';
@@ -588,7 +601,7 @@
       }, ev);
       const ae = $('#aiaddend', resEl);
       if (ae) ae.onclick = (ev) => keepResultFocus(ae, ['#aiundo', '#aisavecol', '#aisubmit'], async (redraw) => {
-        const note = await applyAiPicks(zid, r.picks, 'end');
+        const note = await applyAiPicks(zid, r.picks, 'end', { rethrow: true });
         if (note) {
           sess.applied = true;
           sess.appliedHow = 'end';
@@ -677,6 +690,7 @@
       setBusy(false);
       errEl.hidden = false;
       errEl.textContent = 'Stopped.';
+      errEl.scrollIntoView({ block: 'nearest' });
       if (hadStop) {
         // Avoid opening the phone soft keyboard when Stop is tapped by touch.
         const to = keyedLast || shellMode() !== 'phone' ? inp : submitBtn;
@@ -712,21 +726,25 @@
         inp.placeholder = 'e.g. fewer vocals';
         if (queueEmpty(zid)) {
           try {
-            const note = await applyAiPicks(zid, res.picks, 'replace');
+            const note = await applyAiPicks(zid, res.picks, 'replace', { rethrow: true });
             if (note) {
               sess.applied = true;
               sess.appliedHow = 'replace';
               sess.queueNote = note;
             }
           } catch (applyErr) {
-            toast((applyErr && applyErr.message) || 'Could not queue songs', 'error');
+            const msg = (applyErr && applyErr.message) || 'Could not queue songs';
+            if (d.isConnected && d.open) {
+              showErr(msg);
+            } else {
+              toast(msg, 'error');
+            }
           }
         }
         paintResult();
       } catch (er) {
         if (er && er.name === 'AbortError') return;
-        errEl.hidden = false;
-        errEl.textContent = (er && er.message) || 'Could not ask the AI server.';
+        showErr((er && er.message) || 'Could not ask the AI server.');
       } finally {
         setBusy(false);
         askCtrl = null;

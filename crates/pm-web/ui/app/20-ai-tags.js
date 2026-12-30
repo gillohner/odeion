@@ -316,6 +316,7 @@
         loadEl.hidden = true;
         errEl.hidden = false;
         errEl.innerHTML = `${esc((er && er.message) || 'Could not ask the AI server.')} <button class="btn sm ghost again" type="button" id="aitagretry">Try again</button>`;
+        errEl.scrollIntoView({ block: 'nearest' });
         const rb = $('#aitagretry', errEl);
         if (rb) {
           rb.onclick = () => {
@@ -351,39 +352,50 @@
     };
 
     pubBtn.onclick = (ev) => busy(pubBtn, async () => {
+      errEl.hidden = true;
       const pairs = selectedPairs();
       if (!pairs.length) return;
-      const res = await api('POST', '/ai/tags/apply', { pairs });
-      invalidateTagCaches();
-      const added = Array.isArray(res && res.added) ? res.added : [];
-      const skipped = Number((res && res.skipped_existing) || 0);
-      if (!added.length) {
-        toast(skipped ? 'Those tags were already on these songs.' : 'No tags were added.');
-        done(undefined, false);
-        return;
+      try {
+        const res = await api('POST', '/ai/tags/apply', { pairs });
+        invalidateTagCaches();
+        const added = Array.isArray(res && res.added) ? res.added : [];
+        const skipped = Number((res && res.skipped_existing) || 0);
+        if (!added.length) {
+          toast(skipped ? 'Those tags were already on these songs.' : 'No tags were added.');
+          done(undefined, false);
+          return;
+        }
+        const onRefresh = opts.onUndo || opts.onApplied || (() => {
+          if (['item', 'playlist', 'smart', 'tags', 'tag'].includes(state.view)) return render();
+          return undefined;
+        });
+        const batch = {
+          pairs: added,
+          scope: opts.scope || 'songs',
+          title,
+          onUndo: onRefresh,
+          openerInNp,
+          restoreFocus: restoreOpener,
+        };
+        state.aiTagUndo = batch;
+        syncAiTagControls();
+        if (typeof opts.onApplied === 'function') opts.onApplied(res);
+        const msg = skipped
+          ? `Published ${countOf(added.length, 'tags')} (${skipped} already present)`
+          : `Published ${countOf(added.length, 'tags')}`;
+        done(undefined, true);
+        const ub = toast(msg, '', { label: 'Undo', run: () => undoAiTagBatch(batch, { fromToast: true }) });
+        focusUndo(ub);
+        if (lostFocus()) restoreOpener();
+      } catch (er) {
+        if (!settled && d.isConnected && d.open) {
+          errEl.hidden = false;
+          errEl.textContent = (er && er.message) || 'Could not publish tags.';
+          errEl.scrollIntoView({ block: 'nearest' });
+          return;
+        }
+        throw er;
       }
-      const onRefresh = opts.onUndo || opts.onApplied || (() => {
-        if (['item', 'playlist', 'smart', 'tags', 'tag'].includes(state.view)) return render();
-        return undefined;
-      });
-      const batch = {
-        pairs: added,
-        scope: opts.scope || 'songs',
-        title,
-        onUndo: onRefresh,
-        openerInNp,
-        restoreFocus: restoreOpener,
-      };
-      state.aiTagUndo = batch;
-      syncAiTagControls();
-      if (typeof opts.onApplied === 'function') opts.onApplied(res);
-      const msg = skipped
-        ? `Published ${countOf(added.length, 'tags')} (${skipped} already present)`
-        : `Published ${countOf(added.length, 'tags')}`;
-      done(undefined, true);
-      const ub = toast(msg, '', { label: 'Undo', run: () => undoAiTagBatch(batch, { fromToast: true }) });
-      focusUndo(ub);
-      if (lostFocus()) restoreOpener();
     }, ev);
 
     $$('[data-close]', d).forEach((b) => { b.onclick = () => done(undefined, false); });
