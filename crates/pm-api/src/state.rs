@@ -903,8 +903,22 @@ impl NodeState {
                             last_started = Some(item.id);
                             if let Some(n) = node.upgrade() {
                                 on_zone_track_started(&n, &id.0, item);
-                                if crate::listens::play_is_the_owners(&n, &id.0, item) {
+                                if let Some(listener) =
+                                    crate::personal_listens::zone_listener_of(&n, &id.0, item)
+                                {
+                                    crate::personal_listens::record_zone_play(&n, &listener, &id.0, item);
+                                } else if item.by.is_none()
+                                    && !n
+                                        .zones_in_listeners_hands
+                                        .lock()
+                                        .expect("zone hands")
+                                        .contains(&id.0)
+                                {
+                                    // Preserve base SQLite play-count recording for unmarked party
+                                    // plays while keeping owner listen posts and scrobbles suppressed.
                                     record_play(&library, &id, &item.uri);
+                                }
+                                if crate::listens::play_is_the_owners(&n, &id.0, item) {
                                     crate::listens::record_zone_play(
                                         &library.lock().expect("library poisoned"),
                                         &item.uri,
@@ -916,10 +930,6 @@ impl NodeState {
                                         item.clone(),
                                     );
                                     crate::lastfm::track_started(&n, zone_for_radio.clone(), item.clone());
-                                } else if let Some(listener) =
-                                    crate::personal_listens::zone_listener_of(&n, &id.0, item)
-                                {
-                                    crate::personal_listens::record_zone_play(&n, &listener, &id.0, item);
                                 }
                             } else {
                                 record_play(&library, &id, &item.uri);

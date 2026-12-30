@@ -620,3 +620,106 @@ async fn disconnected_and_older_grant_listener_can_delete_unsynced_local_history
     assert_eq!(st, StatusCode::OK);
     assert!(bo_after["listens"].as_array().unwrap().is_empty(), "{bo_after}");
 }
+
+#[tokio::test]
+async fn party_plays_keep_owner_history_and_isolate_listener_plays() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fake, ann_tok, _bo_tok, tid) = node_with_zone(dir.path()).await;
+    fake.connected.lock().unwrap().insert(ANN.to_string());
+    let app = router(s.clone());
+
+    let (st, z) = call(&app, OWNER, "GET", "/v1/zones", None).await;
+    assert_eq!(st, StatusCode::OK, "zones: {z}");
+    let zid = z[0]["id"].as_str().unwrap().to_string();
+
+    // 1. Owner starts a party on the zone and plays their own library track
+    let (st, party) = call(
+        &app,
+        OWNER,
+        "POST",
+        "/v1/party",
+        Some(serde_json::json!({"zone": zid, "name": "House Party"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "start party: {party}");
+
+    let (st, _) = call(
+        &app,
+        OWNER,
+        "POST",
+        &format!("/v1/zones/{zid}/queue"),
+        Some(serde_json::json!({
+            "items": [{"uri": format!("track:{tid}"), "title": "Song"}],
+            "replace": true,
+            "play": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Owner's SQLite play history & Home Recently played MUST record the party play
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let n = s.library.lock().unwrap().history(10).unwrap().len();
+            if n >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("owner party play should enter owner's SQLite plays");
+
+    let (st, own_home) = call(&app, OWNER, "GET", "/v1/library/home?limit=12", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        own_home["recently_played"].as_array().unwrap().len(),
+        1,
+        "owner Home recently_played should include party play: {own_home}"
+    );
+    // Party listens/scrobbles stay suppressed (no activity music_post written)
+    assert!(
+        s.library
+            .lock()
+            .unwrap()
+            .music_posts_page("activity", None, 10)
+            .unwrap()
+            .is_empty(),
+        "party play must not create an owner Pubky listen post"
+    );
+
+    // 2. A listener queues their own track during the party -> goes to listener's history ONLY, NOT owner's
+    let (st, _) = call(
+        &app,
+        &ann_tok,
+        "POST",
+        &format!("/v1/zones/{zid}/queue"),
+        Some(serde_json::json!({
+            "items": [{"uri": format!("track:{tid}"), "title": "Song"}],
+            "replace": true,
+            "play": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let (_, h) = call(&app, &ann_tok, "GET", "/v1/library/history", None).await;
+            if h["plays"].as_array().is_some_and(|a| !a.is_empty()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("listener party play should enter listener history");
+
+    // Give any stray owner write a moment, then assert owner's SQLite plays stayed at 1
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(
+        s.library.lock().unwrap().history(10).unwrap().len(),
+        1,
+        "listener's party play must never increment owner's SQLite plays"
+    );
+}
