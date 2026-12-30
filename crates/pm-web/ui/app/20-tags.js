@@ -927,7 +927,7 @@
                   : kind === 'del' ? $(`[data-ytdel="${escK}"]`, main) || $('[data-ytdel]', main) || filterFallback()
                     : kind === 'pick' ? $(`[data-ytpick="${escK}"]`, main) || $('[data-ytpick]', main)
                       : kind === 'open' ? $(`[data-ytopen="${escK}"]`, main) || $('[data-ytopen]', main)
-                        : kind === 'empty' ? ($('#yourtags .empty > .btn', main) || filterFallback() || $('[data-ytdel]', main))
+                        : kind === 'empty' ? (filterFallback() || $('[data-ytdel]', main))
                         : kind === 'emptyBtn' ? $('#yourtags .empty > .btn', main)
                         : null;
       if (to && !to.disabled) {
