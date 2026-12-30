@@ -422,18 +422,20 @@
       const act = watchAct(had, b); b.disabled = true;
       try {
         const r = await api('POST', path);
-        collectionMade(r.playlist && r.playlist.summary).catch(() => {});
+        const summary = r.playlist && r.playlist.summary;
+        collectionMade(summary).catch(() => {});
         const skipped = r.skipped || 0;
         const omitted = r.omitted || 0;
         const oldWarn = $('#plimportwarn', bodyEl);
         if (oldWarn) oldWarn.remove();
         const sec = b.closest('section.section');
+        const colName = (summary && summary.name) || 'collection';
         if (omitted > 0 && sec) {
           const note = document.createElement('p');
           note.id = 'plimportwarn';
           note.className = 'notice warn';
           note.setAttribute('role', 'status');
-          note.textContent = `“${r.playlist.summary.name}” imported only the first ${countOf(r.imported, 'songs')}; ${countOf(omitted, 'songs')} beyond the 1,000-song limit ${omitted === 1 ? 'was' : 'were'} omitted.`;
+          note.textContent = `“${colName}” imported only the first ${countOf(r.imported, 'songs')}; ${countOf(omitted, 'songs')} beyond the 1,000-song limit ${omitted === 1 ? 'was' : 'were'} omitted.`;
           sec.insertBefore(note, sec.querySelector('.list'));
         }
         const notes = [
@@ -442,9 +444,10 @@
         ].filter(Boolean).join(', ');
         toast(
           omitted
-            ? `Partially imported “${r.playlist.summary.name}”: ${countOf(r.imported, 'songs')} (${notes})`
-            : `Imported “${r.playlist.summary.name}”: ${countOf(r.imported, 'songs')}${notes ? `, ${notes}` : ''}`,
-          omitted ? 'warn' : undefined
+            ? `Partially imported “${colName}”: ${countOf(r.imported, 'songs')} (${notes})`
+            : `Imported “${colName}”: ${countOf(r.imported, 'songs')}${notes ? `, ${notes}` : ''}`,
+          omitted ? 'warn' : '',
+          summary && summary.id ? { label: 'Open collection', run: () => setView('playlist', summary.id) } : null
         );
       }
       catch (e) { toast(e.message, 'error'); }

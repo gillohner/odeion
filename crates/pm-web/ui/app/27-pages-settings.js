@@ -168,9 +168,9 @@
             $('#phoneleave').onclick = (e) => phoneCmd(e.currentTarget, 'phone_leave', true);
             const ps = $('#phonestore', main); if (ps) {
               const draw = (st) => {
-                const why = st.bundled ? 'On by default: keeps private copies on your Pubky homeserver.' : 'Keeps private copies on your Pubky homeserver.';
+                const why = st.bundled ? 'On by default.' : '';
                 const cant = st.cant || 0; const left = st.unreadable ? ` What this phone copied can’t be read here${st.on ? ', so no song is copied until it can' : ''}.` : (st.on && st.total > st.uploaded + cant ? ` ${countOf(st.total - st.uploaded - cant, 'songs')} still to copy.` : '') + (st.on && cant ? ` ${countOf(cant, 'songs')} can’t be copied: too big, or refused by your homeserver.` : '');
-                ps.innerHTML = row('Keep added songs on my homeserver', `Copies the songs you add here to your Pubky homeserver (private). ${why}${left}`, `<input type="checkbox" class="switch" role="switch" id="psfiles" ${st.on ? 'checked' : ''} aria-label="Keep added songs on my homeserver">`);
+                ps.innerHTML = row('Keep added songs on my homeserver', `Copies the songs you add here to your Pubky homeserver (private).${why ? ' ' + why : ''}${left}`, `<input type="checkbox" class="switch" role="switch" id="psfiles" ${st.on ? 'checked' : ''} aria-label="Keep added songs on my homeserver">`);
                 const box = $('#psfiles', ps); box.onchange = async () => { box.disabled = true; try { draw(await api('PUT', '/phone/storage', { on: box.checked })); } catch (e) { box.checked = !box.checked; box.disabled = false; toast(e.message, 'error'); } };
               };
               api('GET', '/phone/storage').then((st) => { if (ps.isConnected) draw(st); }).catch(() => { ps.remove(); });
@@ -532,14 +532,39 @@
             }
             let pls = []; try { pls = await api('GET', '/listenbrainz/playlists'); } catch { /* none */ }
             if (stale()) return newest();
+            const lbImporting = state.lbImporting || (state.lbImporting = new Map());
             box.innerHTML = `<div class="toolbar"><span class="pill ok account">Connected · ${esc(lb.user || '')}</span>${lb.pending ? `<span class="pill warn" title="ListenBrainz did not take them yet; they go with the next listen">${lb.pending} waiting</span>` : ''}</div>`
               + `<div class="set-row"><div class="set-label"><div class="set-name">Send what I play</div></div><div class="set-ctl"><input type="checkbox" class="switch" role="switch" id="lbsubmit" ${lb.submit ? 'checked' : ''} aria-label="Send what I play to ListenBrainz"></div></div>`
               + `<div class="toolbar" style="margin-top:8px"><button class="btn sm" id="lbimport">${icon('download')} Bring my listens here</button><button class="btn sm ghost" id="lbout">Disconnect</button></div>`
-              + (pls.length ? `<p class="muted small" style="margin-top:12px">Made for you</p><div class="list">${pls.slice(0, 6).map((p) => `<div class="list-row"><div class="grow"><div class="name" title="${esc(p.name)}">${esc(p.name)}</div><div class="sub">${p.songs ? p.songs + ' songs' : 'ListenBrainz playlist'}</div></div><button class="btn sm" data-lbpl="${esc(p.id)}" aria-label="Import ${esc(p.name)}">${icon('download')} Import</button></div>`).join('')}</div>` : '');
+              + (pls.length ? `<p class="muted small" style="margin-top:12px">Made for you</p><div class="list">${pls.slice(0, 6).map((p) => `<div class="list-row"><div class="grow"><div class="name" title="${esc(p.name)}">${esc(p.name)}</div><div class="sub">${p.songs ? countOf(p.songs, 'songs') : 'ListenBrainz playlist'}</div></div><button class="btn sm" data-lbpl="${esc(p.id)}" data-lbname="${esc(p.name)}" aria-label="Import ${esc(p.name)}">${icon('download')} Import</button></div>`).join('')}</div>` : '');
             box.querySelector('#lbsubmit').onchange = async (e) => { try { await api('PUT', '/listenbrainz', { submit: e.target.checked }); toast(e.target.checked ? 'Plays go to ListenBrainz' : 'Plays stay on this node'); } catch (er) { toast(er.message, 'error'); e.target.checked = !e.target.checked; } };
             box.querySelector('#lbimport').onclick = async (e) => { const place = holdFocus(box); e.currentTarget.disabled = true; try { const r = await api('POST', '/listenbrainz/import'); toast(`${r.imported} listen${r.imported === 1 ? '' : 's'} added to your history${r.skipped ? `, ${r.skipped} without a MusicBrainz id skipped` : ''}`); } catch (er) { toast(er.message, 'error'); } try { await loadLb(); } finally { place('[data-lb="retry"], #lbimport'); } };
             box.querySelector('#lbout').onclick = async () => { const place = holdFocus(box); try { await api('DELETE', '/listenbrainz'); toast('ListenBrainz disconnected'); } catch (er) { toast(er.message, 'error'); place('#lbout'); return; } try { await loadLb(); } finally { place('[data-lb="retry"]'); } };
-            $$('[data-lbpl]', box).forEach((b) => b.onclick = async () => { b.disabled = true; try { const r = await api('POST', `/listenbrainz/playlists/${b.dataset.lbpl}/import`); collectionMade(r.playlist && r.playlist.summary).catch(() => {}); toast(`Imported “${r.playlist.summary.name}”: ${countOf(r.imported, 'songs')}`); } catch (er) { toast(er.message, 'error'); } b.disabled = false; });
+            $$('[data-lbpl]', box).forEach((b) => {
+              const id = b.dataset.lbpl;
+              const live = lbImporting.get(id);
+              if (live && live.gen === lg.gen) busy(b, () => live.p.catch(() => {}), { type: 'redrawn', at: live.at });
+              b.onclick = () => {
+                const cur = lbImporting.get(id);
+                if (cur && cur.gen === lg.gen) return cur.p;
+                const name = b.dataset.lbname || '';
+                const gen = lg.gen;
+                const p = (async () => {
+                  try {
+                    const r = await api('POST', `/listenbrainz/playlists/${encodeURIComponent(id)}/import`);
+                    const summary = r && r.playlist && r.playlist.summary;
+                    collectionMade(summary).catch(() => {});
+                    toast(`Imported “${(summary && summary.name) || name || 'collection'}”: ${countOf(r.imported, 'songs')}${r.skipped ? `, ${r.skipped} skipped` : ''}`, '', summary && summary.id ? { label: 'Open collection', run: () => setView('playlist', summary.id) } : null);
+                  } catch (er) {
+                    toast(er.message, 'error');
+                  } finally {
+                    if (lbImporting.get(id)?.p === p) lbImporting.delete(id);
+                  }
+                })();
+                lbImporting.set(id, { gen, p, at: Date.now() });
+                return p;
+              };
+            });
           };
           loadLb();
           // ---- backup and restore (steward next-4, item 1)
