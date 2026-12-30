@@ -2358,10 +2358,48 @@ async fn profiles_and_follows_are_social_v1() {
         nh.set_contact("test@example.org").unwrap();
         let app_h = router(nh.clone());
 
-        // Sync (`t 2`): prime `yours`, write tag on homeserver, verify cache stays before sync, sync, see new row
+        // Sync (`t 2`): prime `yours` and `tag`, write tag on homeserver, verify cache stays before sync, sync, see new row
+        {
+            let mbid = pm_model::Mbid::parse("b1a9c0e9-d987-4042-ae91-78d6a3267d69").unwrap();
+            let track = pm_model::Track {
+                id: None,
+                title: "Synced Testnet Song".into(),
+                artists: vec![pm_model::Artist {
+                    id: None,
+                    name: "Testnet Artist".into(),
+                    mbid: None,
+                }],
+                album: None,
+                track_no: None,
+                disc_no: None,
+                duration_ms: Some(5_000),
+                file: pm_model::AudioFile {
+                    path: dir_h.path().join("synced.flac"),
+                    size_bytes: 1,
+                    mtime_unix: 0,
+                    container: "flac".into(),
+                    format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                    duration_ms: Some(5_000),
+                },
+                recording_mbid: Some(mbid),
+                isrc: None,
+                acoustid: None,
+                canonical: Some((
+                    pm_model::MusicUri::Recording { mbid },
+                    pm_model::Confidence::TaggedMbid,
+                )),
+                replaygain_track_gain_db: None,
+                replaygain_album_gain_db: None,
+                genres: vec![],
+            };
+            nh.library.lock().unwrap().upsert_track(&track).unwrap();
+        }
         let (st, y0) = call(&app_h, "GET", "/v1/home/yours", None).await;
         assert_eq!(st, StatusCode::OK, "{y0}");
         assert!(y0["items"].as_array().is_none_or(|a| a.is_empty()), "{y0}");
+        let (st, t0) = call(&app_h, "GET", "/v1/home/tag?labels=dub&suggested=false", None).await;
+        assert_eq!(st, StatusCode::OK, "{t0}");
+        assert!(t0["items"].as_array().is_none_or(|a| a.is_empty()), "{t0}");
 
         let (tag_obj, _tag_id, tag_path) = v1::music_tag(
             "https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69",
@@ -2379,12 +2417,22 @@ async fn profiles_and_follows_are_social_v1() {
             y_cached["items"].as_array().is_none_or(|a| a.is_empty()),
             "cached yours row stays empty until PubkySync::sync runs: {y_cached}"
         );
+        let (_, t_cached) = call(&app_h, "GET", "/v1/home/tag?labels=dub&suggested=false", None).await;
+        assert!(
+            t_cached["items"].as_array().is_none_or(|a| a.is_empty()),
+            "cached tag row stays empty until PubkySync::sync runs: {t_cached}"
+        );
         let rep = sync_h.sync(&nh.library).await.unwrap();
         assert!(rep.pulled > 0, "sync must pull the homeserver tag: {rep:?}");
         let (_, y1) = call(&app_h, "GET", "/v1/home/yours", None).await;
         assert_eq!(
             y1["items"][0]["title"], "Synced Testnet Song",
             "PubkySync::sync invalidated cached yours row: {y1}"
+        );
+        let (_, t1) = call(&app_h, "GET", "/v1/home/tag?labels=dub&suggested=false", None).await;
+        assert_eq!(
+            t1["items"][0]["title"], "Synced Testnet Song",
+            "PubkySync::sync invalidated cached tag row: {t1}"
         );
 
         // Follow & Unfollow (`t 11`): prime `following`, follow, check row, unfollow, check row
