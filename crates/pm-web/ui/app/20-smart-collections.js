@@ -139,12 +139,26 @@
       reason: s.reason || '',
     });
 
+    const clearPendingFocus = () => {
+      if (entry.pendingFocus && entry.pendingFocus.act) entry.pendingFocus.act.stop();
+      entry.pendingFocus = null;
+    };
+    const takePendingFocus = () => {
+      const pf = entry.pendingFocus;
+      entry.pendingFocus = null;
+      if (!pf) return null;
+      const acted = !!(pf.act && pf.act.acted());
+      if (pf.act) pf.act.stop();
+      return !acted && pf.nav === navGen ? pf : null;
+    };
+    if (!again && entry.pendingFocus && entry.pendingFocus.nav !== navGen) clearPendingFocus();
+
     const captureFocus = () => {
       const a = document.activeElement;
       if (!a || !box.contains(a)) return null;
+      if (a === $('h3', box)) return a.dataset.sgWait != null ? { kind: 'head' } : { kind: 'heading' };
       if (a.id === 'sgsretry') return { kind: 'retry' };
       if (a.id === 'sgsothers') return { kind: 'others' };
-      if (a.matches('h3') && a.hasAttribute('data-navfocus')) return { kind: 'head' };
       const row = a.closest('[data-srow]');
       const idx = row ? Number(row.dataset.srow) : -1;
       const uri = row && entry.page && entry.page.items && entry.page.items[idx] ? entry.page.items[idx].uri : null;
@@ -154,7 +168,12 @@
     };
 
     const restoreFocus = (had, rows, act = null) => {
-      if (!had || (act && act.acted()) || !lostFocus()) return;
+      if (!had || (act && act.acted()) || (had.act && had.act.acted()) || !lostFocus()) return;
+      if (had.kind === 'heading') {
+        const h = $('h3', box);
+        if (h) focusPage(h);
+        return;
+      }
       const vis = (x) => (x && !x.hidden && x.getClientRects().length ? x : null);
       const othersBtn = vis($('#sgsothers', box));
       let el = null;
@@ -182,40 +201,46 @@
       const hadMore = !!entry.page.has_more;
       entry.page.items = entry.page.items.filter((x) => x.uri !== uri);
       if (!entry.page.items.length) {
-        entry.page = null;
+        const atStart = entry.offset === 0;
         entry.err = null;
-        if (!hadMore && entry.offset > 0) { entry.offset = 0; entry.want = 0; }
+        if (!hadMore && !atStart) { entry.offset = 0; entry.want = 0; }
+        entry.page = !hadMore && atStart
+          ? { items: [], has_more: false, next_offset: null }
+          : null;
       }
     };
 
     const paint = (act = null) => {
       if (!box.isConnected || !isCurrent()) return;
-      const had = captureFocus();
+      const curHad = captureFocus();
       const items = (entry.page && entry.page.items) || [];
       const more = !!(entry.page && entry.page.has_more);
       box.hidden = false;
       const head = `<div class="section-head"><h3>Suggested songs</h3><button type="button" class="btn sm" id="sgsothers"${more ? '' : ' hidden'}>Show others</button></div>`;
       if (!items.length && entry.err) {
+        if (curHad && curHad.kind !== 'head') clearPendingFocus();
         if ($('.sg-note', box)) return;
+        const pending = curHad && curHad.kind !== 'head' ? null : takePendingFocus();
         box.innerHTML = head + '<p class="muted small sg-note" role="status">Couldn’t find songs for this collection. <button type="button" class="link" id="sgsretry">Try again</button></p>';
         const ob = $('#sgsothers', box);
         if (ob) ob.onclick = () => fetchPage(0, ob);
         const rt = $('#sgsretry', box);
         if (rt) rt.onclick = () => fetchPage(entry.offset, rt);
-        if (had && !(act && act.acted()) && lostFocus() && rt) rt.focus({ preventScroll: true });
+        if (((curHad && (curHad.kind === 'others' || curHad.kind === 'heading' || curHad.kind === 'head')) || pending) && !(act && act.acted()) && lostFocus() && rt) rt.focus({ preventScroll: true });
         return;
       }
       if (!entry.page) {
-        const wantHead = had || (entry.pendingFocus && lostFocus() ? entry.pendingFocus : null);
-        entry.pendingFocus = null;
+        const pf = entry.pendingFocus && !(entry.pendingFocus.act && entry.pendingFocus.act.acted()) && entry.pendingFocus.nav === navGen ? entry.pendingFocus : null;
+        const wantHead = curHad || (pf && lostFocus() ? pf : null);
         box.innerHTML = head + '<p class="muted small">Finding songs for this collection…</p>';
         if (wantHead && !(act && act.acted()) && lostFocus()) {
           const h = $('h3', box);
-          if (h) focusPage(h);
+          if (h) { h.dataset.sgWait = ''; focusPage(h); }
         }
         return;
       }
-      entry.pendingFocus = null;
+      if (curHad) clearPendingFocus();
+      const had = curHad || takePendingFocus();
       if (!items.length) {
         // Nothing to suggest, and nothing asked here: no heading over a "none" line at the end of
         // every such collection (a person's empty sections are hidden alike). After an add, a Not
@@ -253,9 +278,10 @@
           if (act) act.stop();
         }
         if (!isCurrent()) return;
-        const hadBefore = had && !(act && act.acted()) && (box.contains(document.activeElement) || lostFocus());
+        const hadOnWrite = captureFocus();
+        clearPendingFocus();
         removeSuggestion(r.rawUri);
-        if (!entry.page && onAdded && hadBefore) entry.pendingFocus = had;
+        if (hadOnWrite) entry.pendingFocus = { ...hadOnWrite, nav: navGen, act: watchAct(true) };
         after(r);
       };
       $$('[data-sgadd]', box).forEach((btn) => {
@@ -266,7 +292,7 @@
             const payload = r.track_id != null && (r.rawUri.startsWith('track:') || r.rawUri.startsWith('library:'))
               ? { track_ids: [r.track_id] }
               : { uris: [r.rawUri] };
-            await api('POST', `/playlists/${encodeURIComponent(id)}/items`, payload);
+            await postPlaylistItems(id, payload);
           }
         }, (r) => {
           toast(kind === 'smart' ? `Pinned “${r.title}”` : `Added “${r.title}”`);

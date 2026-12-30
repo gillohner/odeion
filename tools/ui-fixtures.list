@@ -459,3 +459,4 @@ ui-song-identity-save.js song-identity-save-shots
 ui-clear-queue-undo.js clear-queue-undo-shots
 ui-tag-redraw-views.js tag-redraw-views-shots
 ui-smart-edit-gone-and-tag-norm.js smart-edit-gone-and-tag-norm-shots
+ui-collection-suggestions-focus.js collection-suggestions-focus-shots
