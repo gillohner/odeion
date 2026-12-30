@@ -3050,14 +3050,19 @@ pub(crate) fn own_tagged_discover_items(s: &NodeState, labels: &[String], limit:
     let mut by_uri: std::collections::HashMap<String, (Vec<String>, i64)> = std::collections::HashMap::new();
     for row in lib.list_tags(None).unwrap_or_default() {
         let lbl = row.label.trim().to_lowercase();
+        if lbl.is_empty() {
+            continue;
+        }
         let e = by_uri.entry(row.uri).or_default();
-        e.0.push(lbl.clone());
+        if !e.0.contains(&lbl) {
+            e.0.push(lbl.clone());
+        }
         if labels.contains(&lbl) {
             e.1 = e.1.max(row.created_at);
         }
     }
     for (uri, (got, at)) in by_uri {
-        if !labels.iter().all(|l| got.contains(l)) {
+        if !got.iter().any(|l| labels.contains(l)) {
             continue;
         }
         let Ok(m) = pm_model::MusicUri::parse(&uri) else {
@@ -3074,19 +3079,29 @@ pub(crate) fn own_tagged_discover_items(s: &NodeState, labels: &[String], limit:
         merge_song(&mut songs, tid.0, got, at);
     }
     for (tid, list) in crate::tags::all_pending(&lib) {
-        let got: Vec<String> = list.iter().map(|(l, _)| l.trim().to_lowercase()).collect();
-        if labels.iter().all(|l| got.contains(l)) {
-            let at = list
-                .iter()
-                .filter(|(l, _)| labels.contains(&l.trim().to_lowercase()))
-                .map(|(_, at)| *at)
-                .max()
-                .unwrap_or(0);
+        let mut got = Vec::new();
+        let mut at = 0_i64;
+        for (l, created_at) in list {
+            let lbl = l.trim().to_lowercase();
+            if lbl.is_empty() {
+                continue;
+            }
+            if !got.contains(&lbl) {
+                got.push(lbl.clone());
+            }
+            if labels.contains(&lbl) {
+                at = at.max(created_at);
+            }
+        }
+        if songs.contains_key(&tid) || got.iter().any(|l| labels.contains(l)) {
             merge_song(&mut songs, tid, got, at);
         }
     }
-    let mut songs: Vec<(i64, Vec<String>, i64)> =
-        songs.into_iter().map(|(tid, (got, at))| (tid, got, at)).collect();
+    let mut songs: Vec<(i64, Vec<String>, i64)> = songs
+        .into_iter()
+        .filter(|(_, (got, _))| labels.iter().all(|l| got.contains(l)))
+        .map(|(tid, (got, at))| (tid, got, at))
+        .collect();
     songs.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
     let mut out = Vec::new();
     for (tid, got, _) in songs {

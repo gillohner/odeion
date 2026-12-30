@@ -470,6 +470,7 @@ fn library_tagged(
 ) -> pm_library::Result<Vec<SearchHit>> {
     struct TrackCand {
         at: i64,
+        got: Vec<String>,
         track: pm_model::Track,
         hit: SearchHit,
         extra_pages: Vec<String>,
@@ -490,9 +491,15 @@ fn library_tagged(
             .map(|t| (t.uri, t.label, t.created_at))
             .collect(),
     };
-    for (uri, label, created_at) in tag_rows.into_iter().filter(|(_, l, _)| labels.contains(l)) {
+    for (uri, label, created_at) in tag_rows {
+        let lbl = label.trim().to_lowercase();
+        if !labels.contains(&lbl) {
+            continue;
+        }
         let e = by_uri.entry(uri).or_default();
-        e.0.push(label);
+        if !e.0.contains(&lbl) {
+            e.0.push(lbl);
+        }
         e.1 = e.1.max(created_at);
     }
     let shown = labels
@@ -503,13 +510,13 @@ fn library_tagged(
     let mut album_cands: HashMap<i64, (i64, SearchHit)> = HashMap::new();
     let mut track_cands: HashMap<i64, TrackCand> = HashMap::new();
     for (uri, (got, at)) in by_uri {
-        if !labels.iter().all(|l| got.contains(l)) {
-            continue;
-        }
         let Ok(m) = pm_model::MusicUri::parse(&uri) else {
             continue;
         };
         if let pm_model::MusicUri::Release { mbid } = &m {
+            if !labels.iter().all(|l| got.contains(l)) {
+                continue;
+            }
             if let Some(a) = lib.album_by_release_mbid(*mbid)? {
                 if let Some(id) = a.id {
                     let entry = album_cands.entry(id).or_insert_with(|| {
@@ -542,10 +549,16 @@ fn library_tagged(
             h.tagged = Some(shown.clone());
             let entry = track_cands.entry(tid).or_insert_with(|| TrackCand {
                 at,
+                got: Vec::new(),
                 track: t,
                 hit: h,
                 extra_pages: Vec::new(),
             });
+            for l in &got {
+                if !entry.got.contains(l) {
+                    entry.got.push(l.clone());
+                }
+            }
             entry.at = entry.at.max(at);
             if !entry.extra_pages.contains(&page_url) {
                 entry.extra_pages.push(page_url.clone());
@@ -558,17 +571,31 @@ fn library_tagged(
 
     if owners_tags {
         for (tid, list) in crate::tags::all_pending(lib) {
-            if !labels.iter().all(|l| list.iter().any(|(got, _)| got == l)) {
+            let mut got = Vec::new();
+            let mut at = 0_i64;
+            for (l, created_at) in list {
+                let lbl = l.trim().to_lowercase();
+                if !labels.contains(&lbl) {
+                    continue;
+                }
+                if !got.contains(&lbl) {
+                    got.push(lbl);
+                }
+                at = at.max(created_at);
+            }
+            if got.is_empty() {
                 continue;
             }
-            let at = list
-                .iter()
-                .filter(|(got, _)| labels.contains(got))
-                .map(|(_, at)| *at)
-                .max()
-                .unwrap_or(0);
             if let Some(existing) = track_cands.get_mut(&tid) {
+                for l in got {
+                    if !existing.got.contains(&l) {
+                        existing.got.push(l);
+                    }
+                }
                 existing.at = existing.at.max(at);
+                continue;
+            }
+            if !labels.iter().all(|l| got.contains(l)) {
                 continue;
             }
             let Some(t) = lib.get_track(pm_model::TrackId(tid))? else {
@@ -582,6 +609,7 @@ fn library_tagged(
                 tid,
                 TrackCand {
                     at,
+                    got,
                     track: t,
                     hit: h,
                     extra_pages: Vec::new(),
@@ -593,6 +621,9 @@ fn library_tagged(
     let mut ranked: Vec<(i64, u8, i64, TaggedCand)> =
         Vec::with_capacity(track_cands.len() + album_cands.len());
     for (tid, cand) in track_cands {
+        if !labels.iter().all(|l| cand.got.contains(l)) {
+            continue;
+        }
         ranked.push((cand.at, 0, tid, TaggedCand::Track(Box::new(cand))));
     }
     for (aid, (at, hit)) in album_cands {

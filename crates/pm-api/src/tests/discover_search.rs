@@ -8868,3 +8868,147 @@ async fn own_tags_rank_by_searched_labels_only() {
         "C has the newest #night tag and must win #night"
     );
 }
+
+/// A song tagged `#chill` while unmatched, then matched and tagged `#night` before `promote_pending`
+/// runs, still appears on `/v1/home/tag?labels=chill,night` and in `#chill #night` library search,
+/// ranked by its newest searched label.
+#[tokio::test]
+async fn own_tags_merge_pending_and_matched_labels_by_track_id() {
+    let _home_lock = HOME_TEST_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    let song = |path: &str, title: &str, mbid: Option<pm_model::Mbid>| pm_model::Track {
+        id: None,
+        title: title.into(),
+        artists: vec![pm_model::Artist {
+            id: None,
+            name: "Aurora Field".into(),
+            mbid: None,
+        }],
+        album: None,
+        track_no: None,
+        disc_no: None,
+        duration_ms: Some(5_000),
+        file: pm_model::AudioFile {
+            path: dir.path().join(path),
+            size_bytes: 1,
+            mtime_unix: 0,
+            container: "flac".into(),
+            format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+            duration_ms: Some(5_000),
+        },
+        recording_mbid: mbid,
+        isrc: None,
+        acoustid: None,
+        canonical: mbid.map(|mbid| {
+            (
+                pm_model::MusicUri::Recording { mbid },
+                pm_model::Confidence::TaggedMbid,
+            )
+        }),
+        replaygain_track_gain_db: None,
+        replaygain_album_gain_db: None,
+        genres: vec![],
+    };
+    let mbid_split = pm_model::Mbid::parse("3d1b1088-7e16-41bd-c065-2ee80102c677").unwrap();
+    let mbid_other = pm_model::Mbid::parse("4e2c2199-8f27-42ce-d176-3ff91213d788").unwrap();
+    let (split_id, other_id) = {
+        let lib = s.library.lock().unwrap();
+        (
+            lib.upsert_track(&song("split.flac", "Split Song", None))
+                .unwrap()
+                .0,
+            lib.upsert_track(&song("other.flac", "Other Song", Some(mbid_other)))
+                .unwrap()
+                .0,
+        )
+    };
+    let app = router(s.clone());
+    let put_tag = |id: i64, label: &str| {
+        let app = app.clone();
+        let body = serde_json::json!({ "track_id": id, "label": label });
+        async move {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            let (st, r) = call(&app, "PUT", "/v1/tags", Some(body)).await;
+            assert_eq!(st, StatusCode::OK, "{r}");
+        }
+    };
+    let lib_hits = |uri: &str| {
+        let app = app.clone();
+        let uri = uri.to_string();
+        async move {
+            let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let text =
+                String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+            let lib_line = text
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .find(|v| v["source"] == "library")
+                .unwrap_or_else(|| panic!("no library line in {text}"));
+            lib_line["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|h| h["track_id"].as_i64())
+                .collect::<Vec<i64>>()
+        }
+    };
+
+    // 1. Tag split_id #chill while unmatched (stored in pending tags).
+    put_tag(split_id, "chill").await;
+
+    // 2. Match split_id in the library without calling promote_pending.
+    {
+        let lib = s.library.lock().unwrap();
+        let upserted = lib
+            .upsert_track(&song("split.flac", "Split Song", Some(mbid_split)))
+            .unwrap()
+            .0;
+        assert_eq!(upserted, split_id);
+    }
+
+    // 3. Tag other_id #chill and #night, then split_id #night (stored in list_tags), then other_id #unrelated.
+    put_tag(other_id, "chill").await;
+    put_tag(other_id, "night").await;
+    put_tag(split_id, "night").await;
+    put_tag(other_id, "unrelated").await;
+    s.notify_library();
+
+    let (st, page) = call(&app, "GET", "/v1/home/tag?labels=chill,night&limit=60", None).await;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    let page_ids: Vec<i64> = page["items"]
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .iter()
+        .map(|it| it["plays_from"]["id"].as_str().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(
+        page_ids,
+        vec![split_id, other_id],
+        "split pending+matched song must appear first on /tag/chill,night: {page}"
+    );
+    let split_tags: Vec<&str> = page["items"][0]["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        split_tags.contains(&"chill") && split_tags.contains(&"night"),
+        "merged DiscoverItem tags must include both pending and matched labels: {page}"
+    );
+
+    assert_eq!(
+        lib_hits("/v1/search?q=%23chill+%23night&in=library&limit=1").await,
+        vec![split_id],
+        "split pending+matched song must win limit=1 in #chill #night library search"
+    );
+    s.notify_library();
+    assert_eq!(
+        lib_hits("/v1/search?q=%23chill+%23night&in=library").await,
+        vec![split_id, other_id],
+        "split pending+matched song must appear ahead of other_id in #chill #night library search"
+    );
+}
