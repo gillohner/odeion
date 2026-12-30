@@ -470,3 +470,73 @@ async fn older_grant_without_listens_cap_reads_and_plays_locally_and_asks_only_w
     assert_eq!(st, StatusCode::CONFLICT, "visibility move needs cap: {vis}");
     assert_eq!(vis["needs_connect"], true, "{vis}");
 }
+
+#[tokio::test]
+async fn delete_removes_duplicate_listen_copies_across_both_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fake, ann, _) = node(dir.path());
+    fake.connected.lock().unwrap().insert(ANN.to_string());
+    let app = router(s.clone());
+
+    let owner = pm_pubky::v1::PubkyId::try_from(ANN).unwrap();
+    let uri = pm_model::MusicUri::parse(SONG_A).unwrap();
+    let mut act = pm_pubky::Activity::new(&uri, pm_pubky::ActivitySource::Local, Some(180_000));
+    act.played_at = pm_pubky::ids::now_micros() - 60_000_000;
+    let id = pm_pubky::ids::timestamp_id(act.played_at);
+    let v1_post = pm_pubky::v1::to_v1(&pm_pubky::MusicContent::Activity(act)).unwrap();
+
+    // Public listen (older edit) + private listen (newer edit) of the same id on homeserver.
+    let pub_path = v1_post
+        .version_path(&id, None, pm_pubky::v1::Root::Pub, &owner)
+        .unwrap();
+    let priv_path = v1_post
+        .version_path(&id, Some(&id), pm_pubky::v1::Root::Priv, &owner)
+        .unwrap();
+    {
+        let mut files = fake.files.lock().unwrap();
+        let ann_files = files.entry(ANN.to_string()).or_default();
+        ann_files.insert(pub_path.clone(), serde_json::to_vec(&v1_post.to_json()).unwrap());
+        ann_files.insert(priv_path.clone(), serde_json::to_vec(&v1_post.to_json()).unwrap());
+    }
+
+    // Sync reads both roots; then homeserver goes offline when Ann clicks Delete history.
+    let (st, l) = call(&app, &ann, "GET", "/v1/me/listens", None).await;
+    assert_eq!(st, StatusCode::OK, "{l}");
+    assert_eq!(l["listens"].as_array().unwrap().len(), 1, "{l}");
+
+    fake.down.store(true, Ordering::SeqCst);
+    let (st, del) = call(&app, &ann, "DELETE", "/v1/me/listens?local=true", None).await;
+    assert_eq!(st, StatusCode::OK, "delete while hs down: {del}");
+    assert_eq!(del["deleted"], 1, "{del}");
+
+    // When homeserver comes back, cleared_before + pending_delete must remove BOTH roots on sync!
+    fake.down.store(false, Ordering::SeqCst);
+    // Also simulate another device re-depositing both roots before cleared_before, then sync once:
+    let (st, l2) = call(&app, &ann, "GET", "/v1/me/listens", None).await;
+    assert_eq!(st, StatusCode::OK, "{l2}");
+    assert!(l2["listens"].as_array().unwrap().is_empty(), "{l2}");
+    {
+        let files = fake.files.lock().unwrap();
+        let ann_files = files.get(ANN).unwrap();
+        assert!(
+            !ann_files.contains_key(&priv_path) && !ann_files.contains_key(&pub_path),
+            "neither root may still contain the deleted listen: {ann_files:?}"
+        );
+    }
+
+    // Repeat with both roots present on a cleared_before pass in a single GET /v1/me/listens:
+    {
+        let mut files = fake.files.lock().unwrap();
+        let ann_files = files.entry(ANN.to_string()).or_default();
+        ann_files.insert(pub_path.clone(), serde_json::to_vec(&v1_post.to_json()).unwrap());
+        ann_files.insert(priv_path.clone(), serde_json::to_vec(&v1_post.to_json()).unwrap());
+    }
+    let (st, l3) = call(&app, &ann, "GET", "/v1/me/listens", None).await;
+    assert_eq!(st, StatusCode::OK, "{l3}");
+    let files = fake.files.lock().unwrap();
+    let ann_files = files.get(ANN).unwrap();
+    assert!(
+        !ann_files.contains_key(&priv_path) && !ann_files.contains_key(&pub_path),
+        "single cleared_before sync pass must remove BOTH roots: {ann_files:?}"
+    );
+}

@@ -747,7 +747,15 @@ async fn push_pending(
                         copy.pending_delete.push(sp);
                     }
                 }
-                copy.remote_versions.insert(id.clone(), vec![path]);
+                let mut remaining: Vec<String> = copy
+                    .remote_versions
+                    .remove(&id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|p| p != &path && !copy.pending_delete.contains(p))
+                    .collect();
+                remaining.push(path);
+                copy.remote_versions.insert(id.clone(), remaining);
                 dirty = true;
             }
             Ok(Err(PersonalError::Rejected(_))) => {
@@ -868,10 +876,21 @@ async fn sync_listens(
     let priv_heads = v1::heads(priv_paths);
     let pub_heads = v1::heads(pub_paths);
     let mut remote_seen: BTreeMap<String, (&str, v1::Head)> = BTreeMap::new();
+    let mut all_versions: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut push_versions = |id: &str, versions: &[String]| {
+        let entry = all_versions.entry(id.to_string()).or_default();
+        for vp in versions {
+            if !entry.contains(vp) {
+                entry.push(vp.clone());
+            }
+        }
+    };
     for (id, h) in priv_heads {
+        push_versions(&id, &h.versions);
         remote_seen.insert(id, ("private", h));
     }
     for (id, h) in pub_heads {
+        push_versions(&id, &h.versions);
         match remote_seen.get(&id) {
             Some((_, prev)) if prev.edit_id.as_bytes() > h.edit_id.as_bytes() => {}
             _ => {
@@ -886,13 +905,17 @@ async fn sync_listens(
     let mut remote_ids: BTreeSet<String> = BTreeSet::new();
 
     for (id, (vis, head)) in remote_seen {
+        let union_paths = all_versions.remove(&id).unwrap_or_else(|| head.versions.clone());
         // Respect prior clear cutoff for listens written at/before cleared_before
         if copy.cleared_before.is_some_and(|c| head.edited_micros() <= c) {
-            for vp in head.versions {
+            for vp in union_paths {
                 if !copy.pending_delete.contains(&vp) {
                     copy.pending_delete.push(vp);
                     dirty = true;
                 }
+            }
+            if copy.remote_versions.remove(&id).is_some() {
+                dirty = true;
             }
             continue;
         }
@@ -900,9 +923,8 @@ async fn sync_listens(
         if copy.pending_put.contains(&id) {
             continue;
         }
-        let paths = head.versions.clone();
-        if copy.remote_versions.get(&id) != Some(&paths) {
-            copy.remote_versions.insert(id.clone(), paths);
+        if copy.remote_versions.get(&id) != Some(&union_paths) {
+            copy.remote_versions.insert(id.clone(), union_paths);
             dirty = true;
         }
         if let Some(cur) = copy.items.get_mut(&id) {
