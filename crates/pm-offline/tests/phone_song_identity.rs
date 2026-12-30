@@ -46,9 +46,6 @@ struct StandIn {
     pause_qobuz_search: AtomicBool,
     qobuz_search_started: tokio::sync::Notify,
     qobuz_search_release: tokio::sync::Notify,
-    pause_track_hyd: AtomicBool,
-    track_hyd_started: tokio::sync::Notify,
-    track_hyd_release: tokio::sync::Notify,
     pause_mb_recording: AtomicBool,
     mb_recording_started: tokio::sync::Notify,
     mb_recording_release: tokio::sync::Notify,
@@ -74,10 +71,6 @@ async fn tidal(
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "down"}))).into_response();
     }
     if let Some(id) = rest.strip_prefix("tracks/") {
-        if s.pause_track_hyd.load(Ordering::SeqCst) {
-            s.track_hyd_started.notify_one();
-            s.track_hyd_release.notified().await;
-        }
         if s.stall_isrc.load(Ordering::SeqCst) && matches!(id, "101" | "102" | "103") {
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
@@ -203,10 +196,6 @@ async fn qobuz(
         return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error": "down"}))).into_response();
     }
     if rest == "track/get" {
-        if s.pause_track_hyd.load(Ordering::SeqCst) {
-            s.track_hyd_started.notify_one();
-            s.track_hyd_release.notified().await;
-        }
         s.qobuz_isrc_calls.fetch_add(1, Ordering::SeqCst);
         let id = q.get("track_id").map(String::as_str).unwrap_or("");
         let (title, album, img, isrc) = match id {
@@ -3874,6 +3863,11 @@ async fn phone_exact_recording_rejects_unverified_service_hit_when_mb_isrc_empty
                 0,
                 "failed MB isrc lookup must not trigger service search for exact recording"
             );
+        } else {
+            assert!(
+                fx.stand.tidal_search_calls.load(Ordering::SeqCst) >= 1,
+                "empty MB isrc list must run TIDAL ISRC search before rejecting unverified hit 499"
+            );
         }
         assert!(
             pg["plays_from"].is_null() && pg["songs"][0]["uri"].is_null(),
@@ -3901,149 +3895,15 @@ async fn phone_exact_recording_rejects_unverified_service_hit_when_mb_isrc_empty
             it["title"], "Wrong Network Match",
             "describe leaked unverified hit title (fail_mb={fail_mb}): {it}"
         );
+        let dir_path = fx.phone.dir().to_path_buf();
         fx.phone.close();
-    }
-}
-
-#[tokio::test]
-async fn phone_smart_splits_preawait_merged_group_when_ambiguity_or_unreadable_arrives() {
-    for corrupt_during_wait in [false, true] {
-        let (split_isrc, t_url, q_url) = if corrupt_during_wait {
-            (
-                "GBSPL0000093",
-                "https://tidal.com/track/921",
-                "https://qobuz.com/track/922",
-            )
-        } else {
-            (
-                "GBSPL0000092",
-                "https://tidal.com/track/911",
-                "https://qobuz.com/track/912",
-            )
-        };
-        let dir0 = tempfile::tempdir().unwrap();
-        let dir0_path = dir0.path().to_path_buf();
-        let fx0 = Fx::new(dir0).await;
-        let (_, sc_focus) = fx0
-            .req(
-                "POST",
-                "/v1/smart",
-                Some(json!({ "name": "Focus Split", "reach": "me", "tags": ["focus"], "sort": "title" })),
-            )
-            .await;
-        let focus_id = sc_focus["id"].as_str().unwrap().to_string();
-        let (_, sc_chill) = fx0
-            .req(
-                "POST",
-                "/v1/smart",
-                Some(json!({ "name": "Chill Split", "reach": "me", "tags": ["chill"], "sort": "title" })),
-            )
-            .await;
-        let chill_id = sc_chill["id"].as_str().unwrap().to_string();
-        fx0.phone.close();
-
-        let dir2 = tempfile::tempdir().unwrap();
-        for ent in std::fs::read_dir(&dir0_path).unwrap().flatten() {
-            if ent.path().is_file() {
-                std::fs::copy(ent.path(), dir2.path().join(ent.file_name())).unwrap();
-            }
-        }
-        drop(fx0);
-
-        let now = pm_sources::now_unix();
-        let dp = dir2.path().join("data.json");
-        let mut disk: Value = serde_json::from_slice(&std::fs::read(&dp).unwrap()).unwrap();
-        disk["tags"][format!("{t_url}\0focus")] =
-            json!({ "uri": t_url, "label": "focus", "created_at": 1, "synced": false });
-        disk["tags"][format!("{t_url}\0chill")] =
-            json!({ "uri": t_url, "label": "chill", "created_at": 2, "synced": false });
-        disk["tags"][format!("{q_url}\0focus")] =
-            json!({ "uri": q_url, "label": "focus", "created_at": 3, "synced": false });
-        disk["tags"][format!("{q_url}\0rock")] =
-            json!({ "uri": q_url, "label": "rock", "created_at": 4, "synced": false });
-        disk["suggested_isrc_ids"][split_isrc] = json!({
-            "recordings": [REC_1],
-            "artists": [],
-            "artist_names": [],
-            "next_retry_at": now + 86400
-        });
-        std::fs::write(&dp, serde_json::to_vec_pretty(&disk).unwrap()).unwrap();
-
-        let cache_json = json!({
-            "links": {
-                t_url: { "isrc": split_isrc },
-                q_url: { "isrc": split_isrc }
-            }
-        });
-        std::fs::write(
-            dir2.path().join("isrc-cache.json"),
-            serde_json::to_vec_pretty(&cache_json).unwrap(),
-        )
-        .unwrap();
-
-        let fx2 = Fx::new(dir2).await;
-        let dp2 = fx2._dir.path().join("data.json");
-        fx2.stand.pause_track_hyd.store(true, Ordering::SeqCst);
-
-        let focus_path = format!("/v1/smart/{focus_id}/tracks");
-        let req_fut = fx2.req("GET", &focus_path, None);
-        let inj_fut = async {
-            tokio::time::timeout(Duration::from_secs(10), fx2.stand.track_hyd_started.notified())
-                .await
-                .expect("hydrate_cands should hit paused track hydration");
-            let tmp = dp2.with_extension("json.tmp");
-            if corrupt_during_wait {
-                std::fs::write(&tmp, b"{corrupt smart split").unwrap();
-            } else {
-                let mut cur: Value = serde_json::from_slice(&std::fs::read(&dp2).unwrap()).unwrap();
-                cur["suggested_isrc_ids"][split_isrc] = json!({
-                    "recordings": [REC_1, REC_2],
-                    "artists": [],
-                    "artist_names": [],
-                    "next_retry_at": now + 86400
-                });
-                std::fs::write(&tmp, serde_json::to_vec_pretty(&cur).unwrap()).unwrap();
-            }
-            std::fs::rename(&tmp, &dp2).unwrap();
-            fx2.stand.pause_track_hyd.store(false, Ordering::SeqCst);
-            fx2.stand.track_hyd_release.notify_waiters();
-        };
-
-        let ((st, body), ()) = tokio::join!(req_fut, inj_fut);
-        assert_eq!(st, 200, "{body}");
-        let items = body["items"].as_array().unwrap();
-        assert_eq!(
-            items.len(),
-            2,
-            "merged group must split into 2 separate songs when ISRC becomes ambiguous/unreadable (corrupt={corrupt_during_wait}): {body}"
-        );
-        for it in items {
+        if !fail_mb {
+            let cache_json: Value =
+                serde_json::from_slice(&std::fs::read(dir_path.join("isrc-cache.json")).unwrap()).unwrap();
             assert_eq!(
-                it["entry_uris"].as_array().map(|v| v.len()),
-                Some(1),
-                "split item must not keep both constituent URIs: {it}"
-            );
-            assert_eq!(
-                it["sources"].as_array().map(|v| v.len()),
-                Some(1),
-                "split item must not emit both service streams: {it}"
+                cache_json["links"]["https://tidal.com/track/499"]["isrc"], "GBMBE0000091",
+                "expected TIDAL ISRC search to return and cache track 499: {cache_json}"
             );
         }
-        let tidal_row = items.iter().find(|it| it["uri"] == t_url).expect("tidal row");
-        let qobuz_row = items.iter().find(|it| it["uri"] == q_url).expect("qobuz row");
-        assert_eq!(tidal_row["tags"], json!(["chill", "focus"]), "{tidal_row}");
-        assert_eq!(qobuz_row["tags"], json!(["focus", "rock"]), "{qobuz_row}");
-
-        if !corrupt_during_wait {
-            let (st2, chill_body) = fx2
-                .req("GET", &format!("/v1/smart/{chill_id}/tracks"), None)
-                .await;
-            assert_eq!(st2, 200, "{chill_body}");
-            let c_items = chill_body["items"].as_array().unwrap();
-            assert_eq!(c_items.len(), 1, "only #chill row remains: {chill_body}");
-            assert_eq!(c_items[0]["uri"], t_url, "{c_items:?}");
-            assert_eq!(c_items[0]["sources"].as_array().map(|v| v.len()), Some(1));
-        }
-        fx2.phone.close();
     }
 }

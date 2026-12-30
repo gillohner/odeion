@@ -582,6 +582,16 @@ html[data-shell="phone"] .dialog:has(> #dfbox)[open] > #dfmsg:empty { margin-top
 .section { }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: var(--sp-3); }
 #hsongs:not(.hkind) > .section-head { justify-content: flex-end; }
+/* Songs: Select at the end of the title's line. On a phone the title keeps Play all and + beside it
+   (a short list, a wide phone): Select goes under them, on the right; where the filter's row takes a
+   line of its own anyway, Select goes up beside the title, so the list stays straight under that row */
+#allsongs > .page-head > .section-head { margin: 0 0 0 auto; align-self: center; }
+#allsongs > .page-head + * { margin-top: 28px; } /* (as between the main's own blocks: the head is in the list's section) */
+html[data-shell="phone"] #allsongs > .page-head > .section-head { order: 1; }
+@container songshead (width < 480px) {
+  html[data-shell="phone"] #allsongs > .page-head > .section-head:has(+ .actions > #filter) { order: 0; }
+  html[data-shell="phone"] #allsongs > .page-head > .section-head + .actions:has(> #filter) { flex-basis: 100%; }
+}
 /* The count sits beside the title and a button (Select) at the end, all on one baseline (owner, 2026-11-04):
    a button's baseline is its words', not its icon's */
 .section-head > h3 + .muted { margin: 0 auto 0 var(--sp-3); }
@@ -643,9 +653,14 @@ html[data-shell="phone"] .actions > :is(.hero-zone, #imore, #plmore, #qmenu) { m
 /* (the narrowest phones: a playlist's, a service album's, Bookmarks' and a genre's Shuffle is its word, as on an album, so ⋯ stays on the row) */
 @media (max-width: 379px) { html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle) > .ic { display: none; } html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle):is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle):is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
 /* (and Songs' Play all is its word there, so the filter, Play all and + keep one row with a larger font size) */
-/* Songs' Shuffle beside Play all: its icon under 900 px (as Play on…), so the head stays one row on a
-   tablet. */
-@media (max-width: 900px) { #allshuffle > .lbl { display: none; } .page-head .actions > #allshuffle { min-width: 40px; padding-left: var(--sp-2h); padding-right: var(--sp-2h); justify-content: center; } }
+/* Songs' Shuffle and Add music beside Play all: their icons under 900 px (as Play on…), so the head
+   stays one row on a tablet with Select beside the title. */
+@media (max-width: 900px) {
+  #allshuffle > .lbl { display: none; }
+  .page-head .actions > #allshuffle { min-width: 40px; padding-left: var(--sp-2h); padding-right: var(--sp-2h); justify-content: center; }
+  html:not([data-shell="phone"]) #allsongs > .page-head .actions > [data-addmusic] { min-width: 40px; padding-left: var(--sp-2h); padding-right: var(--sp-2h); justify-content: center; }
+  html:not([data-shell="phone"]) #allsongs > .page-head .actions > [data-addmusic] > .btn-label { display: none; }
+}
 @media (max-width: 720px) {
   html:not([data-shell="phone"]) #plideas > .lbl { display: none; }
   html:not([data-shell="phone"]) .page-head .actions > #plideas { min-width: 36px; padding-left: var(--sp-2); padding-right: var(--sp-2); justify-content: center; }

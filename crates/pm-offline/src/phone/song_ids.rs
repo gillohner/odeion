@@ -2841,9 +2841,9 @@ pub(crate) fn keys_can_join(
     p: &Phone,
     local: LocalSnapshot<'_>,
     existing_rec: Option<&str>,
-    _existing_uris: &[String],
+    existing_uris: &[String],
     incoming_rec: Option<&str>,
-    _incoming_uris: &[String],
+    incoming_uris: &[String],
     shared_key: &str,
 ) -> bool {
     let rec_ok = match (existing_rec, incoming_rec) {
@@ -2855,7 +2855,18 @@ pub(crate) fn keys_can_join(
     }
     if let Some(isrc) = shared_key.strip_prefix("isrc:") {
         if p.isrc_cache.is_ambiguous_isrc_in(local, isrc) {
-            return existing_rec.is_some() && existing_rec == incoming_rec;
+            if existing_rec.is_some() != incoming_rec.is_some() {
+                return false;
+            }
+            let is_isrc_only = |uris: &[String]| {
+                !uris.is_empty()
+                    && uris
+                        .iter()
+                        .all(|u| matches!(MusicUri::parse(u.trim()), Ok(MusicUri::Isrc { .. })))
+            };
+            if is_isrc_only(existing_uris) != is_isrc_only(incoming_uris) {
+                return false;
+            }
         }
     }
     true
