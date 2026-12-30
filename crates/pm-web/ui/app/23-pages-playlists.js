@@ -352,7 +352,7 @@
           const taggedSong = (h) => {
             const t = taggedTarget(h); if (t.view !== 'item' || t.arg.kind !== 'song') return null;
             const web = /^https?:/i.test(h.uri || '');
-            return { ...h, artist: h.subtitle, id: t.arg.id, page: h.page || (web ? h.uri : null), uri: web ? null : h.uri };
+            return { ...h, artist: h.subtitle || h.artist, id: t.arg.id, page: h.page || (web ? h.uri : null), uri: web ? null : h.uri };
           };
           const sharedHtml = ({ list, err, partial }) => `<div class="section-head"><h3>Collections they share</h3><span class="muted small">${list.length || ''}</span></div>${list.length ? `<div class="list">${list.map((p) => `<div class="list-row clickable" data-pshared="${esc(p.id)}" tabindex="0" role="button"><div class="avatar" style="background:hsl(${hue(p.name)} 35% 28%)">${icon('playlist')}</div><div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}</div></div></div>`).join('')}</div>` : err ? `<div class="notice warn small retry" role="status">${esc(err)} <button type="button" class="btn sm again" id="pshretry">Try again</button></div>` : '<p class="muted small">No shared collections.</p>'}${partial ? `<p class="muted small" role="status">${esc(SHARED_PARTIAL)}</p>` : ''}`;
           const place = again ? keepPlace() : null;
@@ -462,7 +462,9 @@
           const bindTagsAndTagged = (page) => {
             const list = page.tagged || [];
             $$('[data-ptag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.ptag }));
-            const tSec = $('#ptaggedSec', main); if (tSec) bindSongRows(tSec, list.map(taggedSong).filter(Boolean), {});
+            const tSongs = list.map(taggedSong).filter(Boolean);
+            const tSec = $('#ptaggedSec', main);
+            if (tSec && tSongs.length) { bindSongRows(tSec, tSongs, {}); if (tSongs.length > 1 || (selOn() && selOn().where === 'ptaggedSec')) enableSelect(tSec, tSongs); }
             $$('[data-ptagged]', main).forEach((r) => { const open = () => { const h = list[Number(r.dataset.ptagged)]; const t = taggedTarget(h); if (t.view) setView(t.view, t.arg); else openWebOrTell(t.url); }; r.onclick = open; keyAct(r, open); });
             const tagRetry = $('#ptagretry', main);
             if (tagRetry) tagRetry.onclick = async () => {
@@ -699,7 +701,7 @@
           const songCount0 = songs0.filter((t) => !t.card).length; const linkCount0 = songs0.length - songCount0;
           main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic((shCurSp.play_from.items || []).map((r) => r.image), sp.summary.name)}<div><div class="eyebrow">Shared collection · by ${byAuthor}</div><h1>${esc(sp.summary.name)}</h1><p class="sub" id="shsub">${countOf(songCount0, 'songs')}${linkCount0 ? ` · ${countOf(linkCount0, 'links')}` : ''} · ${playable0.length} play here</p>
               <div class="actions" style="margin-top:12px"><button class="btn primary" id="shplay" ${shPlayTitle(songs0, songCount0, !shPfDone)}>${icon('play')} Play</button>${canFollow ? `<button class="btn" id="shfollow" disabled style="visibility:hidden">${icon('plus')} Follow</button>` : ''}${can('owner_music') ? `<button class="btn" id="shcopy">${icon('copy')} Duplicate</button>` : ''}${sp.summary.link ? `<button class="btn ghost" id="shlink" title="Copy the pubky:// link">${icon('copy')} Copy link</button>` : ''}</div>${canTag() && sp.summary.link ? '<div class="pl-tags" id="shtags"></div>' : ''}</div></div>`
-            + `<section class="section" id="shsongs"><div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on ${phoneMode() ? 'this phone' : 'your node'}</span></div>${songs0.length ? songRows(songs0, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}</section>`
+            + `<section class="section" id="shsongs"><div class="section-head"><h3>Songs</h3></div>${songs0.length ? songRows(songs0, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}</section>`
             + (sp.summary.description ? `<section class="section"><div class="section-head"><h3>About</h3></div><p>${esc(sp.summary.description)}</p></section>` : '');
           bindSongRows($('#shsongs'), songs0, { play: playSharedRow });
           if (shPfDone) enableSelect($('#shsongs'), songs0); // (on a phone only once the names are in: the rows are drawn again then)
@@ -720,7 +722,7 @@
               if (sub) sub.textContent = `${countOf(curSongCount, 'songs')}${curLinkCount ? ` · ${countOf(curLinkCount, 'links')}` : ''} · ${curPlayable.length} play here`;
               const sec = $('#shsongs', main);
               if (sec) {
-                sec.innerHTML = `<div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on ${phoneMode() ? 'this phone' : 'your node'}</span></div>${curSongs.length ? songRows(curSongs, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}`;
+                sec.innerHTML = `<div class="section-head"><h3>Songs</h3></div>${curSongs.length ? songRows(curSongs, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}`;
                 bindSongRows(sec, curSongs, { play: playSharedRow });
               }
             }
@@ -802,7 +804,8 @@
               return;
             }
             let isFollowed = !!(sp.summary.link && (bm.posts || []).includes(sp.summary.link));
-            cur.outerHTML = `<button class="btn ${isFollowed ? '' : 'primary'}" id="shfollow" aria-pressed="${isFollowed}">${isFollowed ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>`;
+            // Play is the hero's one primary action; Follow stays secondary beside it.
+            cur.outerHTML = `<button class="btn" id="shfollow" aria-pressed="${isFollowed}">${isFollowed ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>`;
             const shf = $('#shfollow', main);
             if (shf) shf.onclick = async () => {
               if (!sp.summary.link) return;
@@ -816,7 +819,6 @@
                 state.followedCache = null;
                 homeCache.clear();
                 shf.setAttribute('aria-pressed', String(isFollowed));
-                shf.className = `btn ${isFollowed ? '' : 'primary'}`;
                 shf.innerHTML = isFollowed ? `${icon('check')} Following` : `${icon('plus')} Follow`;
                 toast(isFollowed ? `Following “${sp.summary.name}”` : `Unfollowed “${sp.summary.name}”`);
               } catch (er) { toast(er.message, 'error'); }
@@ -1147,7 +1149,7 @@
           // (the eyebrow is the kind alone: who sees the playlist and where it is kept is the sharing
           // note's sentence under the buttons, said once, at every width)
           main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(d.summary.covers, d.summary.name)}<div><div class="eyebrow">Collection</div><h1>${esc(d.summary.name)}</h1><p class="sub">${countOf(songCount + localSongs.length, 'songs')}${albumCount ? ` · ${countOf(albumCount, 'albums')}` : ''}${linkCount ? ` · ${countOf(linkCount, 'links')}` : ''}${total ? ' · ' + mins(total) : ''}${libNote}</p>
-              <div class="actions" style="margin-top:12px"><button class="btn primary" id="plplay"${songsHere ? '' : ' disabled title="Nothing to play yet"'}>${icon('play')} Play</button>${oneSong ? '' : `<button class="btn" id="plshuffle">${icon('shuffle')} Shuffle</button>`}<button class="btn hero-zone" id="plzone" aria-label="Play on…" title="Play on…">${icon('zone')}<span class="lbl"> Play on…</span></button><button class="btn sm" id="pltagai" data-empty="${songsHere ? '0' : '1'}"${aiReady() && songsHere && canTag() ? '' : ' hidden'}>${icon('tag')} Tag these</button>${sharingActions}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="plmore" title="More">${icon('more')}</button><button class="btn danger pldel" id="pldel">${icon('trash')} Delete</button></div><p class="muted small" id="plsyncnote" role="status">${sharingNote}</p><div class="pl-tags" id="pltags"><span class="pill ${pub ? 'ok' : ''}" id="plvis">${pub ? 'Public' : 'Private'}</span>${canTag() ? `<button class="chip" id="pltag">${icon('plus')} Tag…</button>` : ''}</div></div></div>`
+              <div class="actions" style="margin-top:12px"><button class="btn primary" id="plplay"${songsHere ? '' : ' disabled title="Nothing to play yet"'}>${icon('play')} Play</button>${oneSong ? '' : `<button class="btn" id="plshuffle">${icon('shuffle')} Shuffle</button>`}<button class="btn hero-zone" id="plzone" aria-label="Play on…" title="Play on…">${icon('zone')}<span class="lbl"> Play on…</span></button><button class="btn sm" id="pltagai" data-empty="${songsHere ? '0' : '1'}"${aiReady() && songsHere && canTag() ? '' : ' hidden'}>${icon('tag')} Tag these</button>${sharingActions}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="plmore" title="More">${icon('more')}</button></div><p class="muted small" id="plsyncnote" role="status">${sharingNote}</p><div class="pl-tags" id="pltags"><span class="pill ${pub ? 'ok' : ''}" id="plvis">${pub ? 'Public' : 'Private'}</span>${canTag() ? `<button class="chip" id="pltag">${icon('plus')} Tag…</button>` : ''}</div></div></div>`
             // (a collection whose songs are all on this node only lists them below: no Songs card
             // saying "This collection is empty" over them; it stays in the page, hidden, for its bindings).
             // An empty one leads to the songs, as empty Bookmarks do (favWayOn: Open Songs, or Add music
@@ -1272,8 +1274,68 @@
           }
           // (after a change's hold this read ended: the read again takes its focus on)
           if (pfReadAgain && !plHolds.has(plId)) { holdForReread(plSettle(heldFocus) || focusWas); heldFocus = null; }
+          // Multi-select Play / Add to queue waits for play-from when still loading, and expands selected library album cards
+          const playPlSelect = (pickedIdx, how, anchorEl, playOpts = {}) => {
+            const gen = playOpts.gen ?? navGen;
+            const add = how === 'next' || how === 'end';
+            const wait = !mine && pfPending;
+            const pickedEntries = pickedIdx.map((k) => d.entries && d.entries[k]).filter(Boolean);
+            const needAlbums = pickedEntries.some((e) => e.kind === 'album' && e.album && e.album.id != null);
+            const btnNow = () => (anchorEl && !anchorEl.isConnected && selBar && $(`[data-sel="${how === 'replace' ? 'play' : 'queue'}"]`, selBar)) || anchorEl;
+            const finish = (useSongs, albums, o) => {
+              let missingAlbums = 0;
+              const expanded = pickedIdx.flatMap((k) => {
+                const e = d.entries && d.entries[k];
+                if (e && e.kind === 'album' && e.album && e.album.id != null) {
+                  const ts = albums.get(e.album.id) || [];
+                  if (!ts.length) missingAlbums += 1;
+                  return ts.map(albumSongItem);
+                }
+                const t = useSongs[k];
+                return t && !t.card ? [t] : [];
+              });
+              if (!expanded.length) {
+                if (o.ref) o.ref.zoneRefused = true;
+                toast(missingAlbums ? 'None of its songs is in this library' : 'Nothing to play: links and posts open, they don’t play', missingAlbums ? 'error' : '');
+                return false;
+              }
+              const left = missingAlbums ? `${countOf(missingAlbums, 'albums')} not in this library` : '';
+              const nextOpts = left ? { ...o, leftOut: o.leftOut ? `${left}, ${o.leftOut}` : left } : o;
+              return playSongs(expanded, 0, how, null, btnNow(), undefined, nextOpts);
+            };
+            if (!wait && !needAlbums) return finish(songs, new Map(), playOpts);
+            return busy(anchorEl, () => takeTurn({ ...playOpts, how, gen }, async (o) => {
+              const cancelOnLeave = !onBrowser(o);
+              let useSongs = songs;
+              if (wait) {
+                let resolved;
+                try { resolved = await waitPf(o.turn && o.turn.signal, cancelOnLeave); }
+                catch (e) { if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) { if (o.ref) o.ref.zoneRefused = true; toast(e.message, 'error'); } return false; }
+                if ((cancelOnLeave && o.gen !== navGen) || (!add && overtaken(o.ask))) return false;
+                const usePf = resolved && (!resolved.items || fitsList(resolved) || pfAfterRead || pfReread) ? resolved : null;
+                useSongs = songsOf(usePf, false);
+              }
+              let albums = new Map();
+              if (needAlbums) {
+                if (!onBrowser(o) && !needZone(zoneOf(o), { play: true, gen: o.gen, ref: o.ref })) return false;
+                const ls = linkPageSignal(o.turn && o.turn.signal, cancelOnLeave);
+                const firstTitle = pickedIdx.length === 1 ? ((useSongs[pickedIdx[0]] && useSongs[pickedIdx[0]].title) || '') : (d.summary.name || '');
+                const rw = readWait(zoneOf(o), firstTitle, ls.signal, 20, add);
+                try {
+                  albums = await readCollectionAlbums(d, rw.signal, rw.read, dLibGen, pickedEntries);
+                  if ((cancelOnLeave && o.gen !== navGen) || (!add && overtaken(o.ask))) return false;
+                  rw.keep();
+                  return await finish(useSongs, albums, o);
+                } catch (e) {
+                  if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) { if (o.ref) o.ref.zoneRefused = true; toast(e.message, 'error'); }
+                  return false;
+                } finally { ls.stop(); rw.drop(); }
+              }
+              return finish(useSongs, albums, o);
+            }), playOpts.ev);
+          };
           // Playlist rows can also be removed together (highest index first, so positions hold)
-          enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), remove: (idx, tf, noun) => plWrite(plId, async (signal) => { try { for (const k of idx) await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal }); toast(`Removed ${countOf(idx.length, noun || 'songs')}`); } finally { clearPlPf(); } }, null, tf) });
+          enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), play: playPlSelect, remove: (idx, tf, noun) => plWrite(plId, async (signal) => { try { for (const k of idx) await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal }); toast(`Removed ${countOf(idx.length, noun || 'songs')}`); } finally { clearPlPf(); } }, null, tf) });
           // (a song on this node only that is identified joins the Songs card with the next read, so the songs
           // after it move up a place: no change by place until then, plWrite. The focus follows the song)
           const identifyLocal = async (k) => {
@@ -1319,7 +1381,7 @@
                   rw.keep();
                   return await playSongs(list, 0, how, null, anchorEl, undefined, add && left ? { ...o, leftOut: left } : o);
                 } catch (e) {
-                  if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) toast(e.message, 'error');
+                  if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) { if (o.ref) o.ref.zoneRefused = true; toast(e.message, 'error'); }
                   return false;
                 } finally { ls.stop(); rw.drop(); }
               });
@@ -1332,7 +1394,7 @@
               if (wait) {
                 let resolved;
                 try { resolved = await waitPf(o.turn && o.turn.signal, cancelOnLeave); }
-                catch (e) { if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) toast(e.message, 'error'); return false; }
+                catch (e) { if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) { if (o.ref) o.ref.zoneRefused = true; toast(e.message, 'error'); } return false; }
                 if ((cancelOnLeave && o.gen !== navGen) || (!add && overtaken(o.ask))) return false;
                 const usePf = resolved && (!resolved.items || fitsList(resolved) || pfAfterRead || pfReread) ? resolved : null;
                 useSongs = songsOf(usePf, false);
@@ -1447,9 +1509,8 @@
             onUndo: () => { if (state.view === 'playlist' && state.viewArg === plId) render(); },
           });
           const pm = $('#plmore');
-          const pmOpts = () => ({ kind: 'playlist', title: d.summary.name, songs, noPlay: !songsHere, path: `/playlist/${encodeURIComponent(d.summary.id)}`, dl: { kind: 'playlist', id: d.summary.id, online: songs.filter((t) => t.track_id == null && !t.card).length }, extra: [...(pub && sharer ? [{ label: 'Copy Pubky link', icon: 'copy', run: () => copyLink() }] : []), { label: 'Rename…', icon: 'notes', own: true, run: () => editField('name', 'Name', d.summary.name) }, { label: d.playlist.description ? 'Edit description…' : 'Add a description…', icon: 'notes', own: true, run: () => editField('description', 'Description', d.playlist.description) },
-            // Delete is beside Play only in a wide desktop window (CSS, so it follows a resize); else here
-            ...($('#pldel') && $('#pldel').getClientRects().length ? [] : [{ label: 'Delete collection…', icon: 'trash', own: true, out: true, run: async () => {
+          const pmOpts = () => ({ kind: 'playlist', title: d.summary.name, songs: [...songs, ...localSongs], noPlay: !songsHere, path: `/playlist/${encodeURIComponent(d.summary.id)}`, dl: { kind: 'playlist', id: d.summary.id, online: songs.filter((t) => t.track_id == null && !t.card).length }, extra: [...(pub && sharer ? [{ label: 'Copy Pubky link', icon: 'copy', run: () => copyLink() }] : []), { label: 'Rename…', icon: 'notes', own: true, run: () => editField('name', 'Name', d.summary.name) }, { label: d.playlist.description ? 'Edit description…' : 'Add a description…', icon: 'notes', own: true, run: () => editField('description', 'Description', d.playlist.description) },
+            { label: 'Delete collection…', icon: 'trash', own: true, out: true, run: async () => {
               if (plBusy.has('del:' + plId)) { toast('Still deleting this collection…', 'wait'); return; }
               let deleted = false; let closed = false;
               const ok = await choiceDialog({
@@ -1460,23 +1521,11 @@
               });
               closed = true;
               if (ok && deleted) finishDelete();
-            } }])],
+            } }],
             // (Play next / Add to queue: what Play plays, playAll)
             playNone: (how, b) => playAll(false, b, how) });
           pm._itemMenuOpts = pmOpts;
           pm.onclick = (e) => itemMenu(e.currentTarget, pmOpts());
-          // (a held Enter arms it once: its repeats don't say Really delete? yes)
-          const delBtn = $('#pldel');
-          if (delBtn) {
-            let delTimer = null;
-            const disarm = () => { clearTimeout(delTimer); delTimer = null; if (!delBtn.isConnected) return; delete delBtn.dataset.armed; delBtn.innerHTML = `${icon('trash')} Delete`; };
-            delBtn.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
-            delBtn.onclick = async () => {
-              if (!delBtn.dataset.armed) { delBtn.dataset.armed = '1'; delBtn.innerHTML = `${icon('trash')} Really delete?`; clearTimeout(delTimer); delTimer = setTimeout(disarm, 3000); return; }
-              clearTimeout(delTimer); delTimer = null;
-              if (await deleteCollection()) finishDelete(); else disarm();
-            };
-          }
           // (Remove chosen from the keyboard in the row's ⋯ menu, as phones offer it: the menu gave the
           // focus back to that ⋯, so it goes on to the next song's ⋯, a card's if that one is a card)
           const viaMenu = (b) => { const fa = document.activeElement; const row = b.closest('[data-srow]'); return keyedLast && fa && row && row.contains(fa) && fa.matches('button[data-smore], button[data-cmore]'); };

@@ -157,10 +157,30 @@
     const c = $('.selbox input', row); if (c && !c.checked) { c.checked = true; c.dispatchEvent(new Event('change', { bubbles: true })); }
     return !!c;
   };
+  // Android gesture haptics (`OdeionAndroid.haptic`, through `View.performHapticFeedback` so the
+  // phone's own setting decides). Plain browsers have no `OdeionAndroid` and do nothing.
+  const haptic = (kind) => {
+    if (window.OdeionAndroid && typeof window.OdeionAndroid.haptic === 'function') {
+      try { window.OdeionAndroid.haptic(kind); } catch {}
+    }
+  };
+  let touchDown = false; let touchUpTimer = null;
+  document.addEventListener('touchstart', () => { clearTimeout(touchUpTimer); touchDown = true; }, { capture: true, passive: true });
+  for (const ev of ['touchend', 'touchcancel']) {
+    document.addEventListener(ev, (e) => {
+      if (e.touches && e.touches.length === 0) touchUpTimer = setTimeout(() => { touchDown = false; }, 100);
+    }, { capture: true, passive: true });
+  }
+  const isTouchContext = (e) => e.pointerType === 'touch' || e.pointerType === 'pen' || (e.pointerType !== 'mouse' && touchDown);
+  const canOpenMore = (b) => !!(b && !b.disabled && b.getAttribute('aria-busy') !== 'true' && b.getAttribute('aria-disabled') !== 'true' && !BUSY.has(b));
+  const canSwipeMore = (more) => {
+    const supersede = !!(more && menuPick && menuPick.anchor !== more && liveMenuAnchor(menuPick.anchor) === more && BUSY.get(more)?.ev?.type === 'redrawn');
+    return { ok: !!(more && !more.disabled && (supersede || canOpenMore(more))), supersede };
+  };
   // (a song or album name in a row is a link for the keyboard and Ctrl+click; right-click or a long press there is still the row's menu)
   const moreOf = (row) => row.querySelector('[data-smore], [data-cmore], [data-act="more"]');
   const NOT_ROW_PRESS = 'input, textarea, a[href]:not([data-act="song"], [data-act="album"], [data-ssong], [data-salbum])';
-  document.addEventListener('contextmenu', (e) => { const row = e.target.closest && e.target.closest('.srow, .track, [data-srow]'); const more = row && moreOf(row); if (!more || e.target.closest(NOT_ROW_PRESS)) return; e.preventDefault(); if (longPressSelect(row)) return; more.click(); });
+  document.addEventListener('contextmenu', (e) => { const row = e.target.closest && e.target.closest('.srow, .track, [data-srow]'); const more = row && moreOf(row); if (!more || e.target.closest(NOT_ROW_PRESS)) return; e.preventDefault(); if (longPressSelect(row)) return; if (isTouchContext(e) && canOpenMore(more)) haptic('long_press'); more.click(); });
   // Song rows on touch screens (docs/ux/responsive.md, build step 3): swipe right to play next, left to
   // add to a playlist (the owner's choice); a long press opens the row's menu, also where the browser
   // sends no contextmenu (iOS). Each runs the row's own ⋯ menu, so every kind of song row behaves alike.
@@ -180,8 +200,8 @@
       if (!row || e.touches.length !== 1 || e.target.closest('input, textarea, [data-qgrip], [draggable="true"], :is([data-card], [data-search]) a[href]') || row.closest('.selecting') || !moreOf(row)) { sw = null; return; }
       // (a link's or a search's row has no Play next: it isn't swiped)
       const t = e.touches[0];
-      sw = { row, x: t.clientX, y: t.clientY, dx: 0, on: false, moved: false, noSwipe: row.hasAttribute('data-card') || row.hasAttribute('data-search') };
-      sw.timer = setTimeout(() => { const s2 = sw; if (s2 && s2.row === row && !s2.moved && Date.now() - lastCtx > 800) { s2.long = true; lastLong = Date.now(); if (!longPressSelect(row)) moreOf(row).click(); } }, 600);
+      sw = { row, x: t.clientX, y: t.clientY, dx: 0, on: false, moved: false, readyDir: 0, noSwipe: row.hasAttribute('data-card') || row.hasAttribute('data-search') };
+      sw.timer = setTimeout(() => { const s2 = sw; if (s2 && s2.row === row && !s2.moved && Date.now() - lastCtx > 800) { s2.long = true; lastLong = Date.now(); if (!longPressSelect(row)) { const more = moreOf(row); if (canOpenMore(more)) haptic('long_press'); if (more) more.click(); } } }, 600);
     }, { passive: true });
     document.addEventListener('touchmove', (e) => {
       if (!sw) return; const t = e.touches[0]; const dx = t.clientX - sw.x; const dy = t.clientY - sw.y;
@@ -191,7 +211,11 @@
       sw.dx = Math.max(-140, Math.min(140, dx));
       sw.row.style.transform = `translateX(${sw.dx}px)`;
       sw.row.dataset.swipeLabel = sw.dx > 0 ? 'Play next' : 'Add to collection';
-      sw.row.classList.toggle('swipe-ready', Math.abs(sw.dx) >= 80);
+      const ready = Math.abs(sw.dx) >= 80;
+      const readyDir = ready ? (sw.dx > 0 ? 1 : -1) : 0;
+      if (ready && readyDir !== sw.readyDir && canSwipeMore(moreOf(sw.row)).ok) haptic('threshold');
+      sw.readyDir = readyDir;
+      sw.row.classList.toggle('swipe-ready', ready);
     }, { passive: true });
     const end = () => {
       if (!sw) return; clearTimeout(sw.timer); const s2 = sw; sw = null;
@@ -202,8 +226,8 @@
         const more = moreOf(s2.row);
         // A swipe on a redrawn row supersedes the earlier swipe's in-flight menu read, while a
         // tap-opened menu's busy button still ignores swipes.
-        const supersede = !!(more && menuPick && menuPick.anchor !== more && liveMenuAnchor(menuPick.anchor) === more && BUSY.get(more)?.ev?.type === 'redrawn');
-        if (!more || more.disabled || (!supersede && (more.getAttribute('aria-busy') === 'true' || more.getAttribute('aria-disabled') === 'true' || BUSY.has(more)))) return;
+        const { ok, supersede } = canSwipeMore(more);
+        if (!ok) return;
         menuPick = { id: ++menuPickSeq, label: s2.dx > 0 ? 'Play next' : 'Add to collection', at: Date.now(), anchor: more };
         if (supersede) { const ev = new MouseEvent('click', { bubbles: true }); ev._supersede = true; more.dispatchEvent(ev); }
         else more.click();
@@ -413,12 +437,15 @@
   // the next row when it left the list. Not after a tap or click, nor when the focus went elsewhere meanwhile.
   // The action's own promise is returned: the ⋯ is busy, and its menu in the history, until the request is done,
   // not until a slow page is drawn again (so an action calls render() without waiting for it)
+  let menuFocusHold = 0;
   const keepMenuRowFocus = (anchor, opts, fn) => {
     const target = liveMenuAnchor(anchor);
     const gen = navGen; const view = state.view;
     const tid = opts && opts.tid != null ? String(opts.tid) : null;
     const qkey = opts && opts.qkey != null ? opts.qkey : null;
-    const listBox = target && target.closest ? target.closest('[data-list], #sresults, #favother, #plsongs, #pllocal, #isongs, #srcsongs, #smsongs, #shsongs, #mmlist, .src-tracks, #tagbody, #hsfull, #h-lb, .hbody, [data-svckind="tracks"]') : null;
+    const artId = opts && opts.artistId != null ? String(opts.artistId) : (target && target.matches && target.matches('[data-artist]') ? target.dataset.artist : null);
+    const albId = opts && opts.albumId != null ? String(opts.albumId) : (target && target.matches && target.matches('.tile[data-album]') ? target.dataset.album : null);
+    const listBox = target && target.closest ? target.closest('[data-list], #sresults, #favother, #favalbums, #favartists, #albumgrid, #artistlist, #plsongs, #pllocal, #isongs, #srcsongs, #smsongs, #shsongs, #mmlist, .src-tracks, #tagbody, #hsfull, #h-lb, .hbody, [data-svckind="tracks"]') : null;
     const listKey = listBox && listBox.dataset && listBox.dataset.list;
     const listId = listBox && listBox.id;
     const hSec = listBox && listBox.classList && listBox.classList.contains('hbody') ? listBox.closest('[id]') : null;
@@ -427,13 +454,17 @@
     const rowSel = '.track[data-i], .srow[data-srow], .list-row[data-ditem], .list-row.mrow';
     const row = target && target.closest ? target.closest(`${rowSel}, [data-qrow]`) : null;
     const visRowIdx = row && listBox ? $$(rowSel, listBox).filter(shown).indexOf(row) : -1;
+    const cardSel = artId != null ? '[data-artist]' : albId != null ? '.tile[data-album]' : null;
+    const visCardIdx = cardSel && listBox ? $$(cardSel, listBox).filter(shown).indexOf(target) : -1;
     const isQueue = !!(target && target.matches && target.matches('[data-qmore]'));
     const qIdx = isQueue ? Number(target.dataset.qmore) : -1;
     const isSearch = !!(target && target.matches && target.matches('[data-smore]') && (target.closest('#sresults') || view === 'search'));
     const sIdx = isSearch ? $$('#sresults [data-smore]', main).filter(shown).indexOf(target) : -1;
     const act = watchAct(true, 'dialog, .menu');
+    const hold = keyedLast;
+    if (hold) menuFocusHold++;
     let out;
-    try { out = fn(); } catch (e) { act.stop(); throw e; }
+    try { out = fn(); } catch (e) { if (hold) menuFocusHold--; act.stop(); throw e; }
     const place = async () => {
       try {
         if (!keyedLast) return;
@@ -444,7 +475,7 @@
           p = state.favOther; await p.catch(() => {});
         }
         while (view === 'library' && state.view === 'library' && state.mineSt && state.mineSt.loadP) { const p = state.mineSt.loadP; await p.catch(() => {}); if (!state.mineSt || state.mineSt.loadP === p) break; }
-      } finally { act.stop(); }
+      } finally { if (hold) menuFocusHold = Math.max(0, menuFocusHold - 1); act.stop(); }
       if (!keyedLast || act.acted() || navGen !== gen || !lostFocus()) return;
       const vis = (el) => !!el && !el.disabled && shown(el);
       const rowTarget = (r) => r && ['[data-act="more"]', '[data-smore]', '[data-cmore]', '[data-dmore]', '[data-mmore]', '[data-amore1]', '[data-mdel]', '[data-act="song"]', '[data-ssong]'].map((s) => $(s, r)).find(vis);
@@ -461,6 +492,16 @@
         const atIdx = visRowIdx >= 0 ? $$(rowSel, scope).filter(shown)[visRowIdx] : null;
         const same = (atIdx && atIdx.matches && atIdx.matches(tidSel) && atIdx) || $(tidSel, scope) || (!listSel ? $(tidSel, main) : null);
         if (same) to = rowTarget(same);
+      }
+      if (!to && cardSel) {
+        const scope = (listSel && $(listSel, main)) || main;
+        const idSel = artId != null ? `[data-artist="${CSS.escape(artId)}"]` : `.tile[data-album="${CSS.escape(albId)}"]`;
+        const same = $(idSel, scope);
+        if (vis(same)) to = same;
+        else {
+          const cards = $$(cardSel, scope).filter(vis);
+          if (visCardIdx >= 0 && cards.length) to = cards[Math.min(visCardIdx, cards.length - 1)];
+        }
       }
       if (!to && isQueue && state.view === 'queue') {
         const list = state.qDrawn || (isBrowser() ? state.browserQueue : state.queue) || [];
@@ -482,11 +523,15 @@
       if (!to && view === 'favourites' && state.view === 'favourites') {
         to = listId === 'favother'
           ? (findVisibleRow($('#favother', main)) || ['#favsongs [data-act="more"]', '#favartists [data-artist]', '#favalbums [data-album]', '.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown))
-          : (findVisibleRow($('#favsongs', main)) || ['#favother [data-dmore]', '#favartists [data-artist]', '#favalbums [data-album]', '.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown));
+          : listId === 'favartists'
+            ? (['#favsongs [data-act="more"]', '#favother [data-dmore]', '#favalbums [data-album]', '.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown))
+            : listId === 'favalbums'
+              ? (['#favartists [data-artist]', '#favsongs [data-act="more"]', '#favother [data-dmore]', '.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown))
+              : (findVisibleRow($('#favsongs', main)) || ['#favother [data-dmore]', '#favartists [data-artist]', '#favalbums [data-album]', '.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown));
       }
       if (!to && state.view === view) {
         const box = listSel ? $(listSel, main) : null;
-        to = findVisibleRow(box) || (target && target.id && vis($(`#${CSS.escape(target.id)}`, main)) ? $(`#${CSS.escape(target.id)}`, main) : null) || ['.empty > .btn', '[data-libup]', '.page-head h2', 'h1'].flatMap((s) => $$(s, main)).find(shown);
+        to = findVisibleRow(box) || (target && target.id && vis($(`#${CSS.escape(target.id)}`, main)) ? $(`#${CSS.escape(target.id)}`, main) : null) || ['.empty > .btn', '[data-libup]', '[data-lfav]', '.page-head h2', 'h1'].flatMap((s) => $$(s, main)).find(shown);
       }
       if (!to) { if (state.view === view) focusPage(); return; }
       if (to.tagName === 'H1' || to.tagName === 'H2') focusPage(to);
@@ -506,7 +551,7 @@
     if (!head) head = single ? [{ title: songTitle(single) }] : [];
     let menuTarget = anchor;
     const keepRowFocus = (fn) => keepMenuRowFocus(menuTarget, { tid: single && single.id, qkey }, fn);
-    const favItem = single && offers('bookmarks') ? [{ label: isFav(single) ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isFav(single) ? 'bookmark-fill' : 'bookmark', run: () => keepRowFocus(async () => { try { if (await setFavourite({ track_id: single.id }, !isFav(single))) { if (['favourites', 'item', 'smart'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : [];
+    const favItem = single && offers('bookmarks') ? [{ label: isFav(single) ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isFav(single) ? 'bookmark-fill' : 'bookmark', run: () => keepRowFocus(async () => { try { const on = isFav(single); const meta = trackFavMeta(single); const refs = on ? entryUriRefs(single) : null; const ok = refs ? await removeFavourites(refs, true, false, meta) : await setFavourite({ track_id: single.id }, !on, true, false, meta); if (ok) { if (['favourites', 'item', 'smart', 'tag'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : [];
     // Start radio: from the single track, or from a random track of a set (album page menu).
     // (the radio goes on for the zone whose queue the seed replaced, also when you switch zone while
     // the seed is sent: before, that queue was replaced and its radio silently left off; the toast
@@ -606,20 +651,64 @@
   };
   const albumGrid = (albums) => `<div class="grid">${albums.map(tile).join('')}</div>`;
   // An artist the same way wherever a list of them shows (Library › Artists, Bookmarks): initials, name and how
-  // much of them is here. A click opens the artist (the page's [data-artist] binding); a right click has Tag….
-  const artistRow = (a) => `<div class="list-row clickable" data-artist="${a.id}"><div class="avatar" style="background:hsl(${hue(a.name)} 35% 28%)">${esc(initials(a.name))}</div><div class="grow"><div class="name">${esc(a.name)}</div><div class="sub">${[a.albums ? countOf(a.albums, 'albums') : '', a.tracks != null ? countOf(a.tracks, 'songs') : ''].filter(Boolean).join(' · ')}</div></div>${icon('chevron', 'ic right')}</div>`;
+  // much of them is here. A click opens the artist (the page's [data-artist] binding); a right click has
+  // Bookmarks and Tag….
+  const artistRow = (a) => `<div class="list-row clickable" data-artist="${a.id}"${a.mbid ? ` data-mbid="${esc(a.mbid)}"` : ''}><div class="avatar" style="background:hsl(${hue(a.name)} 35% 28%)">${esc(initials(a.name))}</div><div class="grow"><div class="name">${esc(a.name)}</div><div class="sub">${[a.albums ? countOf(a.albums, 'albums') : '', a.tracks != null ? countOf(a.tracks, 'songs') : ''].filter(Boolean).join(' · ')}</div></div>${icon('chevron', 'ic right')}</div>`;
+  const artistElFav = (el) => !!el.closest('#favartists') || !!(state.favUris && (state.favUris.has(`artist:${el.dataset.artist}`) || (el.dataset.mbid && state.favUris.has(`https://musicbrainz.org/artist/${el.dataset.mbid}`))));
+  const albumElFav = (el) => !!el.closest('#favalbums') || albumFav({ id: Number(el.dataset.album), release_mbid: el.dataset.mbid || null, release_group_mbid: el.dataset.rgmbid || null });
+  let cardMenuSeq = 0;
+  const openCardMenu = async (el, kind, id, title, goItem) => {
+    const canBm = offers('bookmarks') && !signedOut() && !accountForgotten;
+    if (!canTag() && !canBm) return;
+    const gen = navGen; const seq = ++cardMenuSeq;
+    const fl = canBm ? ensureFavourites() : null;
+    if (fl) {
+      await fl;
+      if (seq !== cardMenuSeq || gen !== navGen || !el.isConnected || signedOut() || accountForgotten) return;
+    }
+    const faved = canBm && (kind === 'artist' ? artistElFav(el) : albumElFav(el));
+    const target = kind === 'artist' ? { artist_id: id } : { album_id: id };
+    const focusOpts = kind === 'artist' ? { artistId: id } : { albumId: id };
+    const toggleFav = async () => {
+      if (kind === 'album' && faved) {
+        const relUri = el.dataset.mbid ? `https://musicbrainz.org/release/${el.dataset.mbid}` : null;
+        const rgUri = el.dataset.rgmbid ? `https://musicbrainz.org/release-group/${el.dataset.rgmbid}` : null;
+        const hasRg = !!(rgUri && state.favUris && state.favUris.has(rgUri));
+        const hasLocalOrRel = !!(el.closest('#favalbums') || (state.favUris && (state.favUris.has(`album:${id}`) || (relUri && state.favUris.has(relUri)))));
+        if (hasRg && hasLocalOrRel) {
+          if (!(await setFavourite({ uri: rgUri }, false, true, true))) return false;
+          return setFavourite(target, false);
+        }
+        if (hasRg) return setFavourite({ uri: rgUri }, false);
+      }
+      return setFavourite(target, !faved);
+    };
+    showMenu(el, [
+      { title },
+      goItem,
+      ...(canBm ? [{
+        label: faved ? 'Remove from Bookmarks' : 'Add to Bookmarks',
+        icon: faved ? 'bookmark-fill' : 'bookmark',
+        run: () => keepMenuRowFocus(el, focusOpts, async () => {
+          try {
+            if (await toggleFav()) {
+              if (state.view === 'favourites' || (kind === 'album' && state.view === 'albums' && listPref('albums').fav)) await render();
+            }
+          } catch (er) { toast(er.message, 'error'); }
+        }),
+      }] : []),
+      ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepMenuRowFocus(el, focusOpts, () => openTagDialog(target, title)) }] : []),
+    ]);
+  };
   const bindArtistRows = (box) => $$('[data-artist]', box).forEach((el) => {
     el.onclick = () => setView('artist', Number(el.dataset.artist));
     el.oncontextmenu = (e) => {
-      if (!canTag()) return;
+      if (!canTag() && !(offers('bookmarks') && !signedOut() && !accountForgotten)) return;
       e.preventDefault();
+      if (isTouchContext(e)) haptic('long_press');
       const id = Number(el.dataset.artist);
       const title = $('.name', el)?.textContent || 'Artist';
-      showMenu(el, [
-        { title },
-        { label: 'Go to artist', icon: 'artist', run: () => setView('artist', id) },
-        { label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog({ artist_id: id }, title) },
-      ]);
+      openCardMenu(el, 'artist', id, title, { label: 'Go to artist', icon: 'artist', run: () => setView('artist', id) });
     };
   });
   const strip = (title, albums, more) => (!albums || !albums.length) ? '' : `<section class="section"><div class="section-head"><h3>${esc(title)}</h3>${more ? `<button class="link" data-more="${more}">See all</button>` : ''}</div><div class="strip">${albums.map(tile).join('')}</div></section>`;
@@ -634,15 +723,12 @@
     $$('.tile[data-album]', main).forEach((el) => {
       el.onclick = () => setView('album', Number(el.dataset.album));
       el.oncontextmenu = (e) => {
-        if (!canTag() || e.target.closest('[data-tileplay]')) return;
+        if ((!canTag() && !(offers('bookmarks') && !signedOut() && !accountForgotten)) || e.target.closest('[data-tileplay]')) return;
         e.preventDefault();
+        if (isTouchContext(e)) haptic('long_press');
         const id = Number(el.dataset.album);
         const title = el.getAttribute('title') || 'Album';
-        showMenu(el, [
-          { title },
-          { label: 'Go to album', icon: 'disc', run: () => setView('album', id) },
-          { label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog({ album_id: id }, title) },
-        ]);
+        openCardMenu(el, 'album', id, title, { label: 'Go to album', icon: 'disc', run: () => setView('album', id) });
       };
     });
     $$('[data-more]', main).forEach((b) => b.onclick = () => setView(b.dataset.more));
@@ -833,9 +919,10 @@
       const from = Number(g.dataset.ogrip);
       g.onkeydown = (e) => { if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); move(from, from + (e.key === 'ArrowUp' ? -1 : 1)); } };
       g.onpointerdown = (e) => {
-        if (e.button !== 0) return; e.preventDefault(); g.setPointerCapture(e.pointerId);
+        if (e.button !== 0) return; e.preventDefault(); try { g.setPointerCapture(e.pointerId); } catch {}
         const rows = $$('.porder-row', root); const row = rows[from]; let to = from; const startY = e.clientY;
         row.classList.add('dragging');
+        if (e.pointerType !== 'mouse') haptic('drag_start');
         g.onpointermove = (ev) => {
           row.style.transform = `translateY(${ev.clientY - startY}px)`;
           to = from; rows.forEach((r, k) => { if (k === from) return; const b = r.getBoundingClientRect(); const mid = b.top + b.height / 2; if (k < from && ev.clientY < mid) to = Math.min(to, k); if (k > from && ev.clientY > mid) to = Math.max(to, k); });

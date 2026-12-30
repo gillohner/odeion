@@ -6,9 +6,8 @@
 // into "On this node only". Now a repeat of Enter or Space on a song's × or ⋯ does nothing; a new
 // press still works (the next Enter removes the song the focus went on to).
 // The same held Enter on the collection's own ⋯ pressed the menu's first item (Play next) again and
-// again, on its Delete collection… pressed the dialog's Delete (it has the focus), and on the wide
-// window's Delete armed and then confirmed it: the collection was gone. Menus and the app's dialogs
-// now ignore a held key's repeats, and Delete arms once.
+// again, and on its Delete collection… pressed the dialog's Delete (it has the focus): the collection
+// was gone. Menus and the app's dialogs now ignore a held key's repeats.
 // At 360 (browser and the Android app), 412 and 1280 px.
 //   node tools/ui-playlist-held-enter.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -71,7 +70,7 @@ async function run(browser, width, android) {
   // to) and 10 more, so a slow redraw can't let the check pass without a repeat reaching it
   // (presses during it: on a menu's item, and on a song's ×, ⋯ or the collection's ⋯ / Delete)
   const hold = async (landed) => {
-    await page.evaluate(() => { window.heldPresses = { item: 0, ctl: 0 }; if (window.heldCount) return; window.heldCount = true; document.addEventListener('click', (e) => { const t = e.target instanceof Element ? e.target : null; if (!t) return; if (t.closest('.popover.menu .pop-item')) window.heldPresses.item++; if (t.closest('[data-rm], [data-lrm], [data-smore], [data-cmore], #plmore, #pldel')) window.heldPresses.ctl++; }, true); });
+    await page.evaluate(() => { window.heldPresses = { item: 0, ctl: 0 }; if (window.heldCount) return; window.heldCount = true; document.addEventListener('click', (e) => { const t = e.target instanceof Element ? e.target : null; if (!t) return; if (t.closest('.popover.menu .pop-item')) window.heldPresses.item++; if (t.closest('[data-rm], [data-lrm], [data-smore], [data-cmore], #plmore')) window.heldPresses.ctl++; }, true); });
     await page.keyboard.down('Enter');
     const end = Date.now() + 5000; let reached = false;
     while (Date.now() < end) { await sleep(60); await page.keyboard.down('Enter'); if (await landed()) { reached = true; break; } }
@@ -157,44 +156,36 @@ async function run(browser, width, android) {
     { const n = await presses(); check(n.item === 0 && n.ctl === 1, `${tag}: no item of it was pressed, the ⋯ once (menu items ${n.item}, ⋯ ${n.ctl})`); }
     check(others().length === hits0, `${tag}: nothing queued (${others().slice(hits0).join('; ') || 'nothing sent'})`);
     await page.keyboard.press('Escape'); await until(async () => !(await menuOpen()), 2000);
-    // 5. Delete: the wide window's button (arms with Really delete?), else the ⋯ menu's Delete
-    // collection…, whose dialog has the focus on Delete. Held, the collection stays
+    // 5. Delete: in the ⋯ menu everywhere (never beside Play), whose dialog has the focus on
+    // Delete. Held, the collection stays
     const del = page.locator('#pldel');
-    if (await del.isVisible().catch(() => false)) {
-      await del.focus();
-      check(await hold(async () => /Really delete/.test(await del.textContent())), `${tag}: Enter held on Delete arms it`);
-    } else {
-      await page.locator('#plmore').focus(); await page.keyboard.press('Enter');
-      check(await until(menuOpen, 3000), `${tag}: the collection's ⋯ opens`);
-      let found = false;
-      for (let i = 0; i < 30 && !found; i++) {
-        const at = await page.evaluate(() => (document.activeElement && document.activeElement.closest('.popover.menu') ? document.activeElement.textContent.trim() : ''));
-        if (at === 'Delete collection…') found = true; else await page.keyboard.press('ArrowDown');
-      }
-      check(found, `${tag}: its Delete collection…`);
-      const inDialog = () => page.evaluate(() => !!document.activeElement && !!document.activeElement.closest('dialog[open]'));
-      check(await hold(inDialog), `${tag}: Enter held on Delete collection…, the dialog takes the focus`);
-      check(await page.evaluate(() => !!document.querySelector('dialog[open]')), `${tag}: the dialog asking is still open`);
-      await page.keyboard.press('Escape');
+    check(!(await del.count()), `${tag}: no Delete button beside Play`);
+    await page.locator('#plmore').focus(); await page.keyboard.press('Enter');
+    check(await until(menuOpen, 3000), `${tag}: the collection's ⋯ opens`);
+    let found = false;
+    for (let i = 0; i < 30 && !found; i++) {
+      const at = await page.evaluate(() => (document.activeElement && document.activeElement.closest('.popover.menu') ? document.activeElement.textContent.trim() : ''));
+      if (at === 'Delete collection…') found = true; else await page.keyboard.press('ArrowDown');
     }
+    check(found, `${tag}: its Delete collection…`);
+    const inDialog = () => page.evaluate(() => !!document.activeElement && !!document.activeElement.closest('dialog[open]'));
+    check(await hold(inDialog), `${tag}: Enter held on Delete collection…, the dialog takes the focus`);
+    check(await page.evaluate(() => !!document.querySelector('dialog[open]')), `${tag}: the dialog asking is still open`);
+    await page.keyboard.press('Escape');
     check(!deletes('h4').length, `${tag}: the collection isn't deleted (${deletes('h4').join('; ') || 'nothing sent'})`);
     await page.screenshot({ path: path.join(SHOTS, `${tag}-delete-held.png`) });
 
-    // 6. Delete, for real: one that fails leaves the button as it was, at once; and a page opened
+    // 6. Delete, for real: a Delete that fails keeps the collection open, and a page opened
     // while it is on its way stays (it was taken back to Collections), where the collection isn't
     // offered any more in Add to collection…
     const toastSays = (t) => until(() => page.evaluate((x) => (document.querySelector('#toast')?.textContent || '').includes(x), t), 8000);
     // (a dialog just closed takes its history entry away first)
     const settledHistory = () => until(() => page.evaluate(() => !document.querySelector('dialog[open]') && !history.state?.transient));
     const goTo = async (v) => { await settledHistory(); await page.evaluate((x) => { const st = { v: x }; history.pushState(st, '', `/${x}`); dispatchEvent(new PopStateEvent('popstate', { state: st })); }, v); };
-    const wide = await del.isVisible().catch(() => false);
-    check(wide === !phone, `${tag}: Delete beside Play ${phone ? 'is in the ⋯ menu' : 'shows'}`);
     // (your collections known to the page, as after a visit there)
     await goTo('playlists'); await page.waitForSelector('#main [data-pl="h4"]');
     check(await open('h4', 'Alpha,Bravo'), `${tag}: the collection opens again`);
-    // (both presses in one go: on a slow machine more than the 3 s can pass between two calls)
     const askDelete = async () => {
-      if (wide) { await page.evaluate(async () => { const b = document.querySelector('#pldel'); b.click(); await new Promise((r) => setTimeout(r, 0)); b.click(); }); return; }
       if (await page.locator('dialog[open] .choice.primary').count()) { await page.locator('dialog[open] .choice.primary').click(); return; }
       await page.locator('#plmore').click();
       await page.locator('.popover.menu .pop-item', { hasText: 'Delete collection' }).click();
@@ -203,11 +194,6 @@ async function run(browser, width, android) {
     delFail = true; delCalls = 0;
     await askDelete();
     check(await toastSays('homeserver unreachable'), `${tag}: a Delete that fails says why`);
-    if (wide) {
-      // (read in the page as the error is said, so a slow machine can't let the button's 3 s pass)
-      const b = await page.evaluate(() => { const x = document.querySelector('#pldel'); return { armed: !!x.dataset.armed, text: x.textContent.trim(), ms: Math.round(performance.now()) }; });
-      check(!b.armed && b.text === 'Delete', `${tag}: and the button asks again from the start (${JSON.stringify(b)})`);
-    }
     check(delCalls === 1 && await page.evaluate(() => location.pathname) === '/playlist/h4', `${tag}: the collection stays open (${delCalls} sent)`);
     delFail = false; delCalls = 0;
     let releaseDel; delHold = new Promise((res) => { releaseDel = res; });

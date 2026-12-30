@@ -101,9 +101,14 @@
       // A song only known by its link: the resolver finds where it plays (with the mode asked for, and
       // where it was asked: next, at the end, or in place of the queue)
       const left = o.fromSelect ? slice.length - 1 : 0;
-      const ok = await discoverPlay({ uri: discTarget.page, page: discTarget.page, title: discTarget.title, artist: discTarget.artist, image: discTarget.image }, null, anchorEl, { ...o, how, left });
-      if (ok && left) {
-        toast(add ? `Added to queue (${countOf(left, 'songs')} left out)` : `${countOf(left, 'songs')} that can’t join this queue left out`);
+      const discLeft = [
+        ...(o.leftOut ? [o.leftOut] : []),
+        ...(left ? [add ? countOf(left, 'songs') : `${countOf(left, 'songs')} that can’t join this queue`] : []),
+      ];
+      const ok = await discoverPlay({ uri: discTarget.page, page: discTarget.page, title: discTarget.title, artist: discTarget.artist, image: discTarget.image }, null, anchorEl, { ...o, how, left, ...(add && discLeft.length ? { quiet: true } : {}) });
+      if (ok && discLeft.length && (add || !overtaken(o.ask))) {
+        const msg = `${discLeft.join(', ')} left out`;
+        toast(add ? `${how === 'next' ? 'Playing next' : 'Added to queue'} (${msg})` : msg);
       }
       return ok;
     }
@@ -468,8 +473,8 @@
     // before, those acted on that song under the album's name, beside the page's heart for the album
     const song = single && (!o.kind || o.kind === 'song') ? single : null;
     const singleFav = !!(song && songFav(song));
-    // A song page's own ⋯ leaves Bookmarks to the heart beside it, as an album or artist page does
-    // (and a collection's ⋯ leaves Delete to #pldel): one way to bookmark it. A song row's ⋯ keeps it.
+    // A song page's own ⋯ leaves Bookmarks to the heart beside it, as an album or artist page does:
+    // one way to bookmark it. A song row's ⋯ keeps it.
     const heartEl = anchorEl.id === 'imore' ? $('#ifav') : null;
     const pageHeart = !!(heartEl && !heartEl.disabled && heartEl.getClientRects().length);
     // The page you are on: no "Go to" it
@@ -502,7 +507,7 @@
       ...(canTag() && (tagTarget || tagRows.length) ? [{ label: tagCount ? `Tag ${tagCount}…` : 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || tagRows, tagCount ? (o.title ? `${tagCount} in ${o.title}` : tagCount) : o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres' || state.view === 'tag')) render(); } })) }] : []),
       ...(o.dl ? dlItem(o.dl.kind, o.dl.id, o.title, o.dl.sub, o.dl.online, o.dl.songs) : song && song.track_id != null ? dlItem('track', song.track_id, song.title, song.artist) : []),
       ...(o.svcDl ? svcDlItems(o.svcDl, o.title) : song ? svcDlItems(svcRefOf(song.uri), song.title) : []),
-      ...(song && !pageHeart && (song.track_id != null || songUri || favRefsOf(song).length) && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'bookmark-fill' : 'bookmark', run: () => keepItemFocus(async () => { try { const ok = singleFav ? await removeFavourites(removeFavRefsOf(song), true) : await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri || favRefsOf(song)[0].uri }, true, true, false, favMeta({ title: song.title || o.title, artist: song.artist || o.artistName, image: song.image, kind: 'track', site: serviceOfUrl(songUri || '') })); if (ok) { if (['favourites', 'item', 'smart', 'tag'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : []),
+      ...(song && !pageHeart && (song.track_id != null || songUri || favRefsOf(song).length) && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'bookmark-fill' : 'bookmark', run: () => keepItemFocus(async () => { try { const meta = favMeta({ title: song.title || o.title, artist: song.artist || o.artistName, image: song.image, kind: 'track', site: serviceOfUrl(songUri || '') }); const ok = singleFav ? await removeFavourites(removeFavRefsOf(song), true, false, meta) : await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri || favRefsOf(song)[0].uri }, true, true, false, meta); if (ok) { if (['favourites', 'item', 'smart', 'tag'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : []),
       // (as a song row's Start radio, trackMenu: the radio goes on for the zone whose queue the song
       // replaced, also when you switch zone while it is sent, and the toast then names that zone;
       // before, the zone switched to got the radio and the one playing the song had none)
@@ -812,7 +817,8 @@
     const sel = new Set();
     const draw = (refocusBar = null) => {
       if (!selBar) { selBar = document.createElement('div'); selBar.className = 'selbar'; selBar.setAttribute('role', 'toolbar'); selBar.setAttribute('aria-label', 'Selection'); selBar.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-sel="all"]')) e.preventDefault(); }; document.body.appendChild(selBar); placeSelbar(); const bar = selBar; bar.raf = 0; bar.ro = new ResizeObserver(() => { if (!bar.raf) bar.raf = requestAnimationFrame(() => { bar.raf = 0; if (bar.isConnected) { document.documentElement.style.setProperty('--selbar', `${bar.offsetHeight}px`); placeSelbar(); placeConnbar(); } }); }); bar.ro.observe(bar); ['.player', '#bottomnav', '#connbar'].forEach((q) => { const el = $(q); if (el) bar.ro.observe(el); }); bar.onResize = () => { placeSelbar(); placeConnbar(); }; window.addEventListener('resize', bar.onResize); if (window.visualViewport) { window.visualViewport.addEventListener('resize', bar.onResize); window.visualViewport.addEventListener('scroll', bar.onResize); } }
-      const picked = [...sel].sort((a, b) => a - b).map((k) => songs[k]);
+      const pickedIdx = [...sel].sort((a, b) => a - b);
+      const picked = pickedIdx.map((k) => songs[k]);
       // (the actions in a group of their own: on a phone they make the bar's second row, under the count,
       // All and Stop selecting, each an icon over a short word, as the tabs; the button's name stays
       // the whole label)
@@ -860,12 +866,21 @@
         const what = b.dataset.sel;
         if (what === 'cancel') return endSelect(false, true);
         if (what === 'all') { if (sel.size === shown().length) sel.clear(); else shown().forEach((k) => sel.add(k)); $$('.selbox input', section).forEach((c) => { c.checked = sel.has(Number(c.dataset.k)); }); return draw(); }
-        // Picked cards (web pages, posts) don't play: the songs among the picked ones do
+        // Picked cards (web pages, posts) don't play: the songs (and library albums, when opts.play expands them) do
+        const canPlayPicked = (t) => !t.card || (!!opts.play && t.kind === 'album' && t.albumId != null);
         const songsPicked = picked.filter((t) => !t.card);
-        if ((what === 'play' || what === 'queue') && !songsPicked.length) { toast('Nothing to play: links and posts open, they don’t play'); return; }
+        if ((what === 'play' || what === 'queue') && !(opts.play ? picked.some(canPlayPicked) : songsPicked.length)) { toast('Nothing to play: links and posts open, they don’t play'); return; }
         const toTag = canBeTagged(picked);
-        if (what === 'play') return runSel('play', e, (job) => { job.ref = { zoneRefused: false }; return playSongs(songsPicked, 0, 'replace', opts.plays_from, b, opts.fallback, { ref: job.ref, gen: navGen, selId: job.id, fromSelect: true, onTaken: () => { if (selOn() && selNow.id === job.id && selNow.page === job.page && selNow.where === job.where) endSelect(false, !!(job.tf && job.tf.ok())); } }); });
-        if (what === 'queue') return runSel('queue', e, (job) => { job.ref = { zoneRefused: false }; return playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback, { ref: job.ref, gen: navGen, selId: job.id, fromSelect: true }); });
+        if (what === 'play') return runSel('play', e, (job) => {
+          job.ref = { zoneRefused: false };
+          const playOpts = { ref: job.ref, gen: navGen, selId: job.id, fromSelect: true, onTaken: () => { if (selOn() && selNow.id === job.id && selNow.page === job.page && selNow.where === job.where) endSelect(false, !!(job.tf && job.tf.ok())); } };
+          return opts.play ? opts.play(pickedIdx, 'replace', b, { ...playOpts, ev: e }) : playSongs(songsPicked, 0, 'replace', opts.plays_from, b, opts.fallback, playOpts);
+        });
+        if (what === 'queue') return runSel('queue', e, (job) => {
+          job.ref = { zoneRefused: false };
+          const playOpts = { ref: job.ref, gen: navGen, selId: job.id, fromSelect: true };
+          return opts.play ? opts.play(pickedIdx, 'end', b, { ...playOpts, ev: e }) : playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback, playOpts);
+        });
         if (what === 'playlist') {
           return runSel('playlist', e, async (job) => {
             const col = collectionItems(picked);
@@ -1041,11 +1056,12 @@
       const ref = t.track_id != null ? { track_id: t.track_id } : (addr ? { uri: addr } : refs[0]);
       if (!refs.length && (!ref || (ref.uri == null && ref.track_id == null))) { toast('This song has no address to save yet'); return; }
       const on = !b.classList.contains('on');
+      const meta = favMeta({ title: t.title, artist: t.artist, image: t.image, kind: 'track', site: serviceOfUrl(t.page || '') });
       try {
         if (on) {
-          if (await setFavourite(ref, true, true, false, favMeta({ title: t.title, artist: t.artist, image: t.image, kind: 'track', site: serviceOfUrl(t.page || '') }))) setHeart(b, true, t.title);
+          if (await setFavourite(ref, true, true, false, meta)) setHeart(b, true, t.title);
         } else {
-          await removeFavourites(refs.length ? refs : [ref], true);
+          await removeFavourites(refs.length ? refs : [ref], true, false, meta);
           setHeart(b, songFav(t), t.title);
         }
       } catch (er) {

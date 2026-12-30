@@ -79,7 +79,26 @@ fn is_read_only(t: &data::StoredTag) -> bool {
         .is_some_and(|p| !p.starts_with("/pub/social/v1/tags/"))
 }
 
-fn entry_json(t: &data::StoredTag) -> Value {
+fn is_known_collection_post(p: &Phone, l: &data::Local, post_u: &str) -> bool {
+    if let Some(pid) = data::own_post_id(p, post_u) {
+        return l.playlists.get(&pid).is_some_and(|c| c.visibility == "public");
+    }
+    if l.not_collection_posts.contains(post_u) {
+        return false;
+    }
+    l.bookmarks
+        .keys()
+        .any(|k| data::bookmark_key(k).as_ref() == post_u)
+}
+
+fn is_bulk_editable_uri(p: &Phone, l: &data::Local, uri: &str) -> bool {
+    let Some(post_u) = pm_pubky::schemas::post_uri(uri) else {
+        return true;
+    };
+    is_known_collection_post(p, l, &post_u)
+}
+
+fn entry_json(p: &Phone, l: &data::Local, t: &data::StoredTag) -> Value {
     json!({
         "uri": t.uri,
         "label": t.label,
@@ -87,16 +106,22 @@ fn entry_json(t: &data::StoredTag) -> Value {
         "synced": t.synced,
         "pending": false,
         "read_only": is_read_only(t),
+        "stays": !is_bulk_editable_uri(p, l, &t.uri),
     })
 }
 
-fn entries_for(l: &data::Local, uri: &str) -> Vec<Value> {
-    let mut rows: Vec<_> = l.tags.values().filter(|t| t.uri == uri).map(entry_json).collect();
+fn entries_for(p: &Phone, l: &data::Local, uri: &str) -> Vec<Value> {
+    let mut rows: Vec<_> = l
+        .tags
+        .values()
+        .filter(|t| t.uri == uri)
+        .map(|t| entry_json(p, l, t))
+        .collect();
     rows.sort_by(|a, b| a["label"].as_str().cmp(&b["label"].as_str()));
     rows
 }
 
-fn entries_all(l: &data::Local) -> Vec<Value> {
+fn entries_all(p: &Phone, l: &data::Local) -> Vec<Value> {
     let mut rows: Vec<_> = l.tags.values().collect();
     rows.sort_by(|a, b| {
         b.created_at
@@ -104,7 +129,7 @@ fn entries_all(l: &data::Local) -> Vec<Value> {
             .then_with(|| a.label.cmp(&b.label))
             .then_with(|| a.uri.cmp(&b.uri))
     });
-    rows.into_iter().map(entry_json).collect()
+    rows.into_iter().map(|t| entry_json(p, l, t)).collect()
 }
 
 fn summaries_of(l: &data::Local) -> Vec<pm_pubky::tags_util::TagSummary> {
@@ -122,7 +147,7 @@ pub(crate) async fn list(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery>)
     };
     let has_target = q.track_id.is_some() || q.uri.as_deref().is_some_and(|u| !u.trim().is_empty());
     if !has_target {
-        return Json(json!({ "tags": entries_all(&l), "pending": 0 })).into_response();
+        return Json(json!({ "tags": entries_all(&p, &l), "pending": 0 })).into_response();
     }
     let uri = match data::item_url(&p, q.uri.as_deref(), q.track_id) {
         Ok(u) => u,
@@ -131,7 +156,7 @@ pub(crate) async fn list(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery>)
         }
         Err(e) => return source_err(e),
     };
-    Json(json!({ "uri": uri, "tags": entries_for(&l, &uri) })).into_response()
+    Json(json!({ "uri": uri, "tags": entries_for(&p, &l, &uri) })).into_response()
 }
 
 /// `PUT /v1/tags { uri?, track_id?, label }`.
@@ -146,8 +171,10 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -
             Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         };
         let col = l.playlists.get(&post_id);
-        let known_collection =
-            col.is_some() || l.bookmarks.keys().any(|k| data::bookmark_key(k).as_ref() == url);
+        let known_collection = col.is_some()
+            || (!l.priv_not_collections.contains_key(&post_id)
+                && !l.not_collection_posts.contains(&url)
+                && l.bookmarks.keys().any(|k| data::bookmark_key(k).as_ref() == url));
         if !known_collection {
             return err(
                 StatusCode::CONFLICT,
@@ -231,7 +258,9 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -
     if need_suggested {
         super::suggested::spawn_if_idle(&p);
     }
-    let tags = data::load(&p).map(|l| entries_for(&l, &url)).unwrap_or_default();
+    let tags = data::load(&p)
+        .map(|l| entries_for(&p, &l, &url))
+        .unwrap_or_default();
     Json(json!({ "uri": url, "tags": tags, "synced": false })).into_response()
 }
 
@@ -253,6 +282,7 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery
         return err(StatusCode::BAD_REQUEST, "label is required");
     };
     let mut deleted = 0usize;
+    let mut kept = 0usize;
     let mut only_legacy = false;
     let mut bad_label = None;
     if let Err(e) = data::change(&p, |l| {
@@ -263,24 +293,46 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery
             .collect();
         let editable_have = matched
             .iter()
+            .filter(|(_, t)| {
+                !is_read_only(t) && (target_url.is_some() || is_bulk_editable_uri(&p, l, &t.uri))
+            })
+            .map(|(_, t)| t.label.as_str());
+        let non_readonly_have = matched
+            .iter()
             .filter(|(_, t)| !is_read_only(t))
             .map(|(_, t)| t.label.as_str());
-        let label = match pm_pubky::tags_util::stored_label(editable_have, asked) {
+        let label = match pm_pubky::tags_util::stored_label(editable_have, asked)
+            .or_else(|_| pm_pubky::tags_util::stored_label(non_readonly_have, asked))
+        {
             Ok(lb) => lb,
             Err(msg) => {
                 bad_label = Some(msg);
                 return;
             }
         };
+        if target_url.is_none() {
+            kept = l
+                .tags
+                .values()
+                .filter(|t| t.label == label && !is_read_only(t) && !is_bulk_editable_uri(&p, l, &t.uri))
+                .map(|t| t.uri.as_str())
+                .collect::<HashSet<_>>()
+                .len();
+        }
         let remove_ids: Vec<(String, String, String)> = l
             .tags
             .iter()
             .filter(|(_, t)| {
-                !is_read_only(t) && target_url.as_deref().is_none_or(|u| t.uri == u) && t.label == label
+                !is_read_only(t)
+                    && target_url
+                        .as_deref()
+                        .map_or_else(|| is_bulk_editable_uri(&p, l, &t.uri), |u| t.uri == u)
+                    && t.label == label
             })
             .map(|(id, t)| (id.clone(), t.uri.clone(), t.label.clone()))
             .collect();
         if remove_ids.is_empty()
+            && kept == 0
             && matched.iter().any(|(_, t)| {
                 is_read_only(t)
                     && t.label
@@ -314,9 +366,13 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery
     }
     let tags = target_url
         .as_deref()
-        .and_then(|u| data::load(&p).ok().map(|l| entries_for(&l, u)))
+        .and_then(|u| data::load(&p).ok().map(|l| entries_for(&p, &l, u)))
         .unwrap_or_default();
-    Json(json!({ "deleted": deleted, "uri": target_url, "tags": tags })).into_response()
+    let mut resp = json!({ "deleted": deleted, "uri": target_url, "tags": tags, "kept": kept });
+    if target_url.is_none() {
+        resp["removed"] = json!(deleted);
+    }
+    Json(resp).into_response()
 }
 
 /// Apply an approved batch of proposed `(uri/track_id, label)` pairs via `put`.
@@ -514,6 +570,17 @@ pub(crate) async fn bulk(State(p): State<Arc<Phone>>, Json(body): Json<BulkTag>)
             if !seen.insert(url.clone()) {
                 continue;
             }
+            if let Some(post_id) = data::own_post_id(&p, &url) {
+                let ok = l
+                    .playlists
+                    .get(&post_id)
+                    .is_some_and(|c| c.visibility == "public" && c.pub_head.is_some());
+                if !ok {
+                    continue;
+                }
+            } else if pm_pubky::schemas::post_uri(&url).is_some_and(|u| l.not_collection_posts.contains(&u)) {
+                continue;
+            }
             if existing.contains(&url) {
                 already += 1;
                 continue;
@@ -561,7 +628,7 @@ fn run_rename_merge(p: &Phone, from: &[String], to: &str) -> Response {
         let snapshot: Vec<(String, String, String)> = l
             .tags
             .iter()
-            .filter(|(_, t)| !is_read_only(t))
+            .filter(|(_, t)| !is_read_only(t) && is_bulk_editable_uri(p, l, &t.uri))
             .map(|(id, t)| (id.clone(), t.uri.clone(), t.label.clone()))
             .collect();
         match plan_rename_or_merge(
@@ -1361,5 +1428,97 @@ mod phone_ranking_tests {
         let loaded = data::load(&p).unwrap();
         assert_eq!(loaded.tag_feedback.get("breakbeat").map(|x| x.taken), Some(1));
         assert!(loaded.tag_feedback.get("warm").is_some_and(|x| x.passed >= 1));
+    }
+
+    #[tokio::test]
+    async fn bookmarked_private_own_collection_and_non_collection_stay_protected() {
+        let dir = tempfile::tempdir().unwrap();
+        let own_key = "pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy";
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(own_key.into()),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+        let now = pm_pubky::ids::now_micros();
+        let priv_id = pm_pubky::ids::timestamp_id(now - 30_000);
+        let not_id = pm_pubky::ids::timestamp_id(now - 20_000);
+        let pub_id = pm_pubky::ids::timestamp_id(now - 10_000);
+        let priv_col = format!("pubky://{own_key}/pub/social/v1/posts/{priv_id}");
+        let own_non_col = format!("pubky://{own_key}/pub/social/v1/posts/{not_id}");
+        let pub_col = format!("pubky://{own_key}/pub/social/v1/posts/{pub_id}");
+        data::change(&p, |l| {
+            let pl = pm_pubky::schemas::Playlist::new("Mixed", None, None, vec![]);
+            l.playlists.insert(
+                priv_id.clone(),
+                data::StoredCollection {
+                    id: priv_id.clone(),
+                    playlist: pl.clone(),
+                    visibility: "private".into(),
+                    synced: false,
+                    priv_head: None,
+                    pub_head: None,
+                    base: None,
+                    pub_retry: false,
+                    local_sources: Default::default(),
+                },
+            );
+            l.playlists.insert(
+                pub_id.clone(),
+                data::StoredCollection {
+                    id: pub_id.clone(),
+                    playlist: pl,
+                    visibility: "public".into(),
+                    synced: true,
+                    priv_head: None,
+                    pub_head: Some("edit1".into()),
+                    base: None,
+                    pub_retry: false,
+                    local_sources: Default::default(),
+                },
+            );
+            l.priv_not_collections.insert(not_id.clone(), "edit1".into());
+            l.bookmarks.insert(priv_col.clone(), 1);
+            l.bookmarks.insert(own_non_col.clone(), 2);
+            for (idx, u) in [priv_col.as_str(), own_non_col.as_str(), pub_col.as_str()]
+                .iter()
+                .enumerate()
+            {
+                l.tags.insert(
+                    format!("t-{idx}"),
+                    data::StoredTag {
+                        uri: (*u).to_string(),
+                        label: "dub".into(),
+                        created_at: idx as i64 + 1,
+                        synced: false,
+                        path: None,
+                    },
+                );
+            }
+        })
+        .unwrap();
+
+        let remote_other_key = "bdcw5rdyfxswnpnxnmepn5com3xm83rfazphcfp9zkxxqsow6ycy";
+        let remote_not_id = pm_pubky::ids::timestamp_id(now - 5_000);
+        let remote_non_col = format!("pubky://{remote_other_key}/pub/social/v1/posts/{remote_not_id}");
+        data::change(&p, |l| {
+            l.not_collection_posts.insert(remote_non_col.clone());
+            l.bookmarks.insert(remote_non_col.clone(), 3);
+        })
+        .unwrap();
+
+        let l = data::load(&p).unwrap();
+        assert!(super::is_known_collection_post(&p, &l, &pub_col));
+        assert!(!super::is_known_collection_post(&p, &l, &priv_col));
+        assert!(!super::is_known_collection_post(&p, &l, &own_non_col));
+        assert!(!super::is_known_collection_post(&p, &l, &remote_non_col));
     }
 }

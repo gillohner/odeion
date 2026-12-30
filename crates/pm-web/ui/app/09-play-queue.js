@@ -829,9 +829,9 @@
     try { await zoneOp(zid, (t) => { startSending(wait, zid); return api('POST', '/radio/play', { zone: zid, station: st }, { signal: t.signal }); }); startSent(wait); toast(`Tuning to ${st.name}`); refreshQueue(); } catch (e) { startFail(e.message, true, wait); toast(e.message, 'error'); }
   };
   const albumSongItem = (t) => ({ track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album && t.album.title, album_id: libAlbumPage(t), duration_ms: t.duration_ms });
-  const readCollectionAlbums = async (d, signal, read = () => {}, libGen = state.libGen || 0) => {
+  const readCollectionAlbums = async (d, signal, read = () => {}, libGen = state.libGen || 0, entries = d && d.entries) => {
     const albums = new Map();
-    const ids = [...new Set((d.entries || []).filter((e) => e && e.kind === 'album' && e.album && e.album.id != null).map((e) => e.album.id))];
+    const ids = [...new Set((entries || []).filter((e) => e && e.kind === 'album' && e.album && e.album.id != null).map((e) => e.album.id))];
     const opts = signal ? { signal } : undefined;
     await Promise.all(ids.map(async (aid) => {
       try { albums.set(aid, (await api('GET', `/library/albums/${aid}/tracks`, undefined, opts)).tracks || []); }

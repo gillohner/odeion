@@ -124,6 +124,43 @@
   --play-hover: #000;
 }
 
+/* Stronger contrast when the system asks for it (prefers-contrast: more): 7:1 text, stronger outlines */
+@media (prefers-contrast: more) {
+  :root {
+    --line: rgba(255, 255, 255, 0.22);
+    --line-strong: rgba(255, 255, 255, 0.56);
+    --fg-2: #d0d3de;
+    --muted: #b2b6c4;
+    --accent: #9f92fb;
+    --accent-strong: #b6abff;
+    --bad: #ff8e8e;
+  }
+  :root[data-theme="light"] {
+    --line: rgba(20, 22, 32, 0.26);
+    --line-strong: rgba(20, 22, 32, 0.68);
+    --fg-2: #2b2e3a;
+    --muted: #404452;
+    --accent: #4d3bcf;
+    --accent-strong: #3b2ab5;
+    --ok: #0e5830;
+    --warn: #6d4508;
+    --bad: #991e1e;
+  }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --line: rgba(20, 22, 32, 0.26);
+    --line-strong: rgba(20, 22, 32, 0.68);
+    --fg-2: #2b2e3a;
+    --muted: #404452;
+    --accent: #4d3bcf;
+    --accent-strong: #3b2ab5;
+    --ok: #0e5830;
+    --warn: #6d4508;
+    --bad: #991e1e;
+  }
+}
+
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 @media (display-mode: standalone) { html, body { overscroll-behavior: none; } }
@@ -544,6 +581,7 @@ html[data-shell="phone"] .dialog:has(> #dfbox)[open] > #dfmsg:empty { margin-top
 .eyebrow { font-size: var(--fs-xs); font-weight: var(--fw-semibold); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
 .section { }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: var(--sp-3); }
+#hsongs:not(.hkind) > .section-head { justify-content: flex-end; }
 /* The count sits beside the title and a button (Select) at the end, all on one baseline (owner, 2026-11-04):
    a button's baseline is its words', not its icon's */
 .section-head > h3 + .muted { margin: 0 auto 0 var(--sp-3); }
@@ -2026,6 +2064,10 @@ html[data-shell="phone"] label.check { min-height: 44px; }
 html[data-shell="phone"] [data-roonstate]:has([data-roon-again]) { margin-block: var(--sp-4) var(--sp-3); }
 html[data-shell="phone"] [data-roon-again] { position: relative; text-decoration: underline; }
 html[data-shell="phone"] [data-roon-again]::before { content: ''; position: absolute; inset: -14px -6px; }
+.roonfile [data-roon-pl] { text-decoration: underline; white-space: nowrap; }
+html[data-shell="phone"] .roonfile p:has([data-roon-pl]) { margin-block: var(--sp-4); }
+html[data-shell="phone"] .roonfile [data-roon-pl] { position: relative; }
+html[data-shell="phone"] .roonfile [data-roon-pl]::before { content: ''; position: absolute; inset: -16px -6px; }
 .misses { padding-left: 18px; max-height: 240px; overflow: auto; }
 /* Thumb-sized player controls on touch screens (at least 44 px, WCAG target size) */
 @media (pointer: coarse) {
@@ -2490,6 +2532,7 @@ html[data-shell="phone"] .srow .q-actions { gap: var(--sp-2); }
 html[data-shell="phone"] .chips.win .chip { min-width: 40px; justify-content: center; }
 html[data-shell="phone"] .srow > .icon-btn { width: 40px; height: 40px; }
 html[data-shell="phone"] .btn.sm { min-height: 40px; }
+html[data-shell="phone"] .toast .toast-act { min-height: 44px; min-width: 44px; }
 html[data-shell="phone"] #upbox .btn.sm { min-height: 44px; }
 html[data-shell="phone"] :is(.comment, .comment-form) .btn.sm { min-height: 44px; min-width: 44px; }
 /* Phones: a page's other buttons (Settings › Library's Add folder and Scan now, Import's Check, a
@@ -3601,14 +3644,10 @@ html[data-shell="phone"] .pager .btn.sm { min-height: 44px; }
 .pageinfo { text-align: center; }
 .relsecs .art.skeleton { aspect-ratio: 1; }
 
-/* A playlist's Delete beside Play: a wide desktop window only (narrower, it is in ⋯), following a
-   resize */
-.pldel { display: none; }
 /* The Queue page's head on a phone: Radio and Shuffle, and the rest under one ⋯ (app.js, case 'queue') */
 #qmenu { display: none; }
 html[data-shell="phone"] .page-head .actions > #qmenu { display: inline-flex; }
 html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) { display: none; }
-@media (min-width: 1025px) { html[data-shell="desktop"] .pldel { display: inline-flex; } }
 
 /* Touch targets of 48 px (TASK-ui-motion-polish-1106 §4b): on a touch screen every small control's
    hit area grows past its box, without changing what is drawn */

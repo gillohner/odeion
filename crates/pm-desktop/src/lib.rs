@@ -97,6 +97,10 @@ struct AppState {
     /// Shared with the navigation guard, which runs outside commands.
     settings: Arc<Mutex<Option<Settings>>>,
     path: PathBuf,
+    /// Tracks whether settings changed since startup so the window's fixed init script never
+    /// overwrites a newer sign-in token or hands an old node's token to another node at the same
+    /// address.
+    token_sync: Arc<TokenSync>,
     #[cfg(any(desktop, target_os = "android"))]
     player: Option<Arc<player::Player>>,
     /// The iroh tunnel to the node, while the node is reached through it (ADR 0013).
@@ -130,7 +134,19 @@ impl AppState {
     /// Save `s` and make it the current settings, both under the settings lock: a registration's
     /// [`AppState::store_if_node`] can't write its file between this save and this set.
     fn store(&self, s: Option<Settings>) {
-        store_in(&self.settings, &self.path, s);
+        store_in(&self.settings, &self.path, s.clone());
+        self.token_sync.note(s.as_ref());
+    }
+
+    /// Save `s` and mark the webview window when settings changed from startup without an immediate
+    /// navigation (such as [`forget`]) so its init script drops the startup token next time.
+    fn store_and_mark(&self, app: &AppHandle, s: Option<Settings>) {
+        self.store(s);
+        if let Some(js) = self.token_sync.mark_script() {
+            if let Some(w) = app.get_webview_window(MAIN) {
+                let _ = w.eval(js);
+            }
+        }
     }
 
     /// Store `s` only while the current settings still name `node_url` and its person: the check and the store
@@ -182,16 +198,73 @@ fn store_if_node(
 /// would replace the app's own page, which the guard allows.
 const EXTERNAL_LINKS_JS: &str = "document.addEventListener('click',function(e){var a=e.target&&e.target.closest&&e.target.closest('a[target=_blank]');if(a&&a.href&&!e.defaultPrevented){e.preventDefault();location.assign(a.href);}});var wo=window.open;window.open=function(u){try{var x=new URL(u,location.href);if(x.protocol==='about:')return null;if(x.origin!==location.origin){location.assign(x.href);return null;}}catch(e){}return wo.apply(window,arguments);};";
 
+/// Tracks token generation across settings changes within a single app run.
+struct TokenSync {
+    boot_id: String,
+    last: Mutex<(Option<(String, String)>, u64)>,
+}
+
+fn next_boot_id() -> String {
+    let ns = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!("{}-{ns:x}", std::process::id())
+}
+
+impl TokenSync {
+    fn new(initial: Option<&Settings>) -> Self {
+        Self::with_id(initial, next_boot_id())
+    }
+
+    fn with_id(initial: Option<&Settings>, boot_id: impl Into<String>) -> Self {
+        let pair = initial.and_then(|s| Some((s.origin()?, s.token.clone())));
+        Self {
+            boot_id: boot_id.into(),
+            last: Mutex::new((pair, 0)),
+        }
+    }
+
+    fn note(&self, s: Option<&Settings>) -> u64 {
+        let now = s.and_then(|s| Some((s.origin()?, s.token.clone())));
+        let mut guard = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.0 != now {
+            guard.0 = now;
+            guard.1 += 1;
+        }
+        guard.1
+    }
+
+    fn current_gen(&self) -> u64 {
+        self.last.lock().unwrap_or_else(PoisonError::into_inner).1
+    }
+
+    fn mark_script(&self) -> Option<String> {
+        let gen = self.current_gen();
+        (gen > 0).then(|| window_mark_script(&self.boot_id, gen))
+    }
+
+    fn mark_and_navigate_script(&self, url: &str) -> Option<String> {
+        let gen = self.current_gen();
+        (gen > 0).then(|| mark_and_navigate_script(&self.boot_id, gen, url))
+    }
+
+    fn sync_script(&self, token: &str) -> String {
+        token_sync_script(token, &self.boot_id, self.current_gen())
+    }
+}
+
 /// Run before every page: the node's page gets the token in the
-/// localStorage key the web UI reads (only on the node's origin), and every
-/// page can see it runs inside the app, which build this is (`version`, the one an update
-/// is compared with) and its update channel. Apps from before `channel` gave the crate's own
-/// version there, never the build's: a page shows `version` only with a `channel` beside it.
-fn init_script(s: Option<&Settings>, version: &str) -> String {
+/// localStorage key the web UI reads (only on the node's origin, once per startup session while
+/// settings have not changed), and every page can see it runs inside the app, which build this is
+/// (`version`, the one an update is compared with) and its update channel. Apps from before
+/// `channel` gave the crate's own version there, never the build's: a page shows `version` only
+/// with a `channel` beside it.
+fn init_script(s: Option<&Settings>, version: &str, boot_id: &str) -> String {
     let (origin, token) = s
         .and_then(|s| Some((s.origin()?, s.token.clone())))
         .unwrap_or_default();
-    // Android: the page's two calls to the app (`window.OdeionAndroid`), its Media Session
+    // Android: the page's calls to the app (`window.OdeionAndroid`), its Media Session
     // mirrored to the system's media controls (`media::BRIDGE_JS`), and the playback log feature flag.
     #[cfg(target_os = "android")]
     let (bridge, extra) = (media::BRIDGE_JS, ",playbackLog:true");
@@ -205,9 +278,10 @@ fn init_script(s: Option<&Settings>, version: &str) -> String {
     #[cfg(not(any(desktop, target_os = "android")))]
     let (channel, button) = ("", false);
     format!(
-        "(function(){{var o={o},t={t};if(o&&location.origin===o){{try{{localStorage.setItem('pm.token',t);}}catch(e){{}}}}window.pmDesktop={{version:{v},channel:{c},platform:{p}{updates}{extra}}};{EXTERNAL_LINKS_JS}}})();{bridge}",
+        "(function(){{var o={o},t={t},b={b};try{{var ho=location.hostname,pr=location.protocol,ap=pr==='tauri:'||ho==='tauri.localhost'||pr==='about:',wn=window.name||'',kp='pm.token.gen:'+b+':',sk='pm.token.gen:'+b,sg=sessionStorage.getItem(sk);if(!ap){{if(wn.indexOf(kp)===0){{var gv=wn.slice(kp.length);if(sg!==gv){{localStorage.removeItem('pm.token');}}}}else if(o&&location.origin===o&&sg!=='0'){{localStorage.setItem('pm.token',t);sessionStorage.setItem(sk,'0');}}}}}}catch(e){{}}window.pmDesktop={{version:{v},channel:{c},platform:{p}{updates}{extra}}};{EXTERNAL_LINKS_JS}}})();{bridge}",
         o = serde_json::to_string(&origin).unwrap_or_default(),
         t = serde_json::to_string(&token).unwrap_or_default(),
+        b = serde_json::to_string(boot_id).unwrap_or_default(),
         v = serde_json::to_string(version).unwrap_or_default(),
         c = serde_json::to_string(channel).unwrap_or_default(),
         updates = if button { ",updates:true" } else { "" },
@@ -225,12 +299,32 @@ fn native_init_js() -> &'static str {
     ""
 }
 
-/// For a node connected after the window was built: the init script holds
-/// the old token, so put the new one in place once and reload.
-fn token_sync_script(token: &str) -> String {
+/// Marks the window without navigating so [`init_script`] clears any prior node's token on the
+/// next visit after settings changed from startup.
+fn window_mark_script(boot_id: &str, gen: u64) -> String {
     format!(
-        "(function(t){{try{{if(localStorage.getItem('pm.token')!==t){{localStorage.setItem('pm.token',t);location.reload();}}}}catch(e){{}}}})({});",
-        serde_json::to_string(token).unwrap_or_default()
+        "(function(b,g){{try{{window.name='pm.token.gen:'+b+':'+g;}}catch(e){{}}}})({},{gen});",
+        serde_json::to_string(boot_id).unwrap_or_default(),
+    )
+}
+
+/// Atomically marks the window and navigates to `url` in one JS call so [`init_script`] never
+/// sees an unmarked window when settings changed from startup.
+fn mark_and_navigate_script(boot_id: &str, gen: u64, url: &str) -> String {
+    format!(
+        "(function(b,g,u){{try{{window.name='pm.token.gen:'+b+':'+g;location.replace(u);}}catch(e){{}}}})({},{gen},{});",
+        serde_json::to_string(boot_id).unwrap_or_default(),
+        serde_json::to_string(url).unwrap_or_default(),
+    )
+}
+
+/// Syncs `token` at most once per settings generation on an origin so web-UI logouts, 401 session
+/// resets, and password rotations on the page are never overwritten back to the app's token.
+fn token_sync_script(token: &str, boot_id: &str, gen: u64) -> String {
+    format!(
+        "(function(t,b,g){{try{{var sk='pm.token.gen:'+b,gs=String(g);if(g>0){{window.name='pm.token.gen:'+b+':'+gs;}}if(sessionStorage.getItem(sk)!==gs){{sessionStorage.setItem(sk,gs);if(localStorage.getItem('pm.token')!==t){{localStorage.setItem('pm.token',t);location.reload();}}}}}}catch(e){{}}}})({},{},{gen});",
+        serde_json::to_string(token).unwrap_or_default(),
+        serde_json::to_string(boot_id).unwrap_or_default(),
     )
 }
 
@@ -340,12 +434,21 @@ fn open_external(app: &AppHandle, url: &str) {
     });
 }
 
-fn show_node(app: &AppHandle, s: &Settings) -> Result<(), String> {
+pub(crate) fn navigate_window(app: &AppHandle, state: &AppState, url: url::Url) -> Result<(), String> {
     let w = app
         .get_webview_window(MAIN)
         .ok_or_else(|| "the window is gone".to_string())?;
+    if let Some(js) = state.token_sync.mark_and_navigate_script(url.as_str()) {
+        if w.eval(js).is_ok() {
+            return Ok(());
+        }
+    }
+    w.navigate(url).map_err(|e| e.to_string())
+}
+
+fn show_node(app: &AppHandle, state: &AppState, s: &Settings) -> Result<(), String> {
     let u = url::Url::parse(&format!("{}/", s.base())).map_err(|e| format!("Not an address: {e}"))?;
-    w.navigate(u).map_err(|e| e.to_string())
+    navigate_window(app, state, u)
 }
 
 /// How the player service runs for a connection: its notification's text, and whether the phone
@@ -386,7 +489,7 @@ fn connected(app: &AppHandle, state: &AppState, mut s: Settings, info: &node::In
     // The node's page may use the app's own player (its origin: the node's, or the tunnel's)
     #[cfg(any(desktop, target_os = "android"))]
     native::allow_page(app, &s.origin().unwrap_or_default(), native::Page::Node);
-    show_node(app, &s)?;
+    show_node(app, state, &s)?;
     // Keep this device's downloads in step with the current node (read again at every round);
     // the offline page's server, if one ran, stops: the node's page is shown now
     if let Some(o) = &state.offline {
@@ -1617,15 +1720,13 @@ async fn open_ring(app: AppHandle, url: String) -> Result<(), String> {
 fn forget(app: AppHandle, state: State<'_, AppState>) {
     ring_wait::cancel();
     clear_pending_sign_in(&state);
-    state.store(None);
+    state.store_and_mark(&app, None);
     // No node: the player service ends (and isn't started again when the app comes back)
     #[cfg(target_os = "android")]
     {
         android::stop_player_service(&app);
         media_live::forget();
     }
-    #[cfg(not(target_os = "android"))]
-    let _ = app;
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1727,6 +1828,7 @@ pub fn run() {
                 native::start(app.handle(), p.endpoint());
             }
             let shared = Arc::new(Mutex::new(initial.clone()));
+            let token_sync = Arc::new(TokenSync::new(initial.as_ref()));
             let offline_origin: Arc<Mutex<Option<String>>> = Arc::default();
             let offline = app
                 .path()
@@ -1744,6 +1846,7 @@ pub fn run() {
             app.manage(AppState {
                 settings: shared.clone(),
                 path,
+                token_sync: token_sync.clone(),
                 #[cfg(any(desktop, target_os = "android"))]
                 player,
                 tunnel: Default::default(),
@@ -1756,6 +1859,7 @@ pub fn run() {
             let handle = app.handle().clone();
             let guard = shared.clone();
             let loads = shared;
+            let sync_loads = token_sync.clone();
             #[cfg(target_os = "android")]
             let media_origin = offline_origin.clone();
             #[allow(unused_mut)]
@@ -1763,6 +1867,7 @@ pub fn run() {
                 .initialization_script(init_script(
                     initial.as_ref(),
                     &app.package_info().version.to_string(),
+                    &token_sync.boot_id,
                 ))
                 .initialization_script(native_init_js())
                 .on_navigation(move |u| allow_navigation(&handle, &guard, &offline_origin, u))
@@ -1791,7 +1896,7 @@ pub fn run() {
                     #[cfg(target_os = "android")]
                     android::page_finished(&w, node_page);
                     if let Some(key) = phone_key {
-                        let _ = w.eval(token_sync_script(&key));
+                        let _ = w.eval(sync_loads.sync_script(&key));
                         #[cfg(target_os = "android")]
                         if let Some(m) = media_live::get() {
                             m.page_loaded();
@@ -1803,14 +1908,14 @@ pub fn run() {
                         .try_state::<AppState>()
                         .and_then(|st| st.offline.as_ref()?.key_for(&here));
                     if let Some(key) = offline_key {
-                        let _ = w.eval(token_sync_script(&key));
+                        let _ = w.eval(sync_loads.sync_script(&key));
                         return;
                     }
                     let Some(s) = s else {
                         return;
                     };
                     if node_page {
-                        let _ = w.eval(token_sync_script(&s.token));
+                        let _ = w.eval(sync_loads.sync_script(&s.token));
                         // Android's media volume, for the page's own player's slider
                         #[cfg(target_os = "android")]
                         if let Some(m) = media_live::get() {
@@ -2140,21 +2245,74 @@ mod tests {
     #[test]
     fn the_token_goes_only_to_the_node_origin() {
         let s = Settings::new("http://nas.local:7788", "se\"cret");
-        let js = init_script(Some(&s), "0.2.4-729");
+        let js = init_script(Some(&s), "0.2.4-729", "boot-1");
         assert!(
-            js.contains(r#"var o="http://nas.local:7788",t="se\"cret""#),
+            js.contains(r#"var o="http://nas.local:7788",t="se\"cret",b="boot-1""#),
             "{js}"
         );
         assert!(js.contains("location.origin===o"));
         // Nothing to hand over before the first connection.
-        assert!(init_script(None, "0.2.4-729").contains(r#"var o="",t="""#));
+        assert!(init_script(None, "0.2.4-729", "boot-1").contains(r#"var o="",t="",b="boot-1""#));
+    }
+
+    #[test]
+    fn token_sync_tracks_changes_without_reverting_to_startup_token() {
+        let initial = Settings::new("http://nas.local:7788", "old-token");
+        let sync = TokenSync::with_id(Some(&initial), "boot-1");
+        assert_eq!(sync.current_gen(), 0);
+        assert!(sync.mark_script().is_none());
+        assert!(sync.mark_and_navigate_script("http://nas.local:7788/").is_none());
+
+        // Same origin + same token keeps generation 0.
+        assert_eq!(sync.note(Some(&initial)), 0);
+        assert!(sync.mark_script().is_none());
+
+        // Startup init script only seeds the initial token once per session (`sg!=='0'`) and clears
+        // `pm.token` once `window.name` carries a newer generation not yet synced in sessionStorage.
+        let init_js = init_script(Some(&initial), "0.2.4-729", "boot-1");
+        assert!(init_js.contains("if(wn.indexOf(kp)===0)"), "{init_js}");
+        assert!(
+            init_js.contains("localStorage.removeItem('pm.token')"),
+            "{init_js}"
+        );
+        assert!(init_js.contains("sg!=='0'"), "{init_js}");
+        assert!(init_js.contains("sessionStorage.setItem(sk,'0')"), "{init_js}");
+
+        // New sign-in at the same address advances generation and emits atomic mark+navigate + once-per-gen sync.
+        let renewed = Settings::new("http://nas.local:7788", "new-token");
+        assert_eq!(sync.note(Some(&renewed)), 1);
+        let mark = sync.mark_script().expect("mark script emitted");
+        assert!(mark.contains("'pm.token.gen:'+b+':'+g"), "{mark}");
+        assert!(mark.contains(r#"("boot-1",1);"#), "{mark}");
+
+        let nav_js = sync
+            .mark_and_navigate_script("http://nas.local:7788/")
+            .expect("atomic mark and navigate script emitted");
+        assert!(
+            nav_js.contains("window.name='pm.token.gen:'+b+':'+g;location.replace(u);"),
+            "{nav_js}"
+        );
+        assert!(
+            nav_js.contains(r#"("boot-1",1,"http://nas.local:7788/");"#),
+            "{nav_js}"
+        );
+
+        let sync_js = sync.sync_script("new-token");
+        assert!(sync_js.contains("sessionStorage.getItem(sk)!==gs"), "{sync_js}");
+        assert!(sync_js.contains(r#"("new-token","boot-1",1);"#), "{sync_js}");
+
+        // Forgetting and connecting to another node at the same private address advances again,
+        // even if the token happens to match an earlier value, so init_script clears the prior node's token.
+        assert_eq!(sync.note(None), 2);
+        assert_eq!(sync.note(Some(&initial)), 3);
+        assert!(sync.mark_script().unwrap().contains(r#"("boot-1",3);"#));
     }
 
     /// Settings › This device names the build (0.2.4-729), not this crate's version, and offers the
     /// button only where the app updates itself.
     #[test]
     fn the_page_learns_the_builds_version_and_channel() {
-        let js = init_script(None, "0.2.4-729");
+        let js = init_script(None, "0.2.4-729", "boot-1");
         let channel = serde_json::to_string(update::channel().unwrap_or_default()).unwrap();
         assert!(
             js.contains(&format!(
@@ -2173,7 +2331,7 @@ mod tests {
     fn a_blank_window_does_not_replace_the_app_page() {
         // about:blank's origin is "null", never the page's: the override must stop it before the
         // cross-origin branch, whose navigation the guard would allow (an app page)
-        let js = init_script(None, "0.2.4-729");
+        let js = init_script(None, "0.2.4-729", "boot-1");
         let blank = js
             .find("x.protocol==='about:')return null;")
             .expect("about: is refused");

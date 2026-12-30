@@ -770,6 +770,9 @@ pub struct Updater {
 }
 
 impl Updater {
+    /// How long `Updater::get` waits for the Android UI thread to hand over the activity.
+    const GET_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
+
     /// The updater, or `None` when this build has none.
     pub async fn get(app: &tauri::AppHandle) -> Option<std::sync::Arc<Self>> {
         use tauri::Manager;
@@ -787,7 +790,12 @@ impl Updater {
                 });
             })
             .ok()?;
-        rx.await.ok().flatten().map(std::sync::Arc::new)
+        tokio::time::timeout(Self::GET_LIMIT, rx)
+            .await
+            .ok()?
+            .ok()
+            .flatten()
+            .map(std::sync::Arc::new)
     }
 
     fn call<T: Send + 'static>(
@@ -1676,6 +1684,19 @@ impl crate::media_live::Native for JniMedia {
                     jni021::objects::JValue::Bool(u8::from(want)),
                     jni021::objects::JValue::Bool(u8::from(ducks)),
                 ],
+            )?;
+            Ok(())
+        });
+    }
+
+    fn haptic(&self, kind: crate::media::HapticKind) {
+        self.call("haptic", |env, class| {
+            let k = env.new_string(kind.as_str())?;
+            env.call_static_method(
+                class,
+                "haptic",
+                "(Ljava/lang/String;)V",
+                &[jni021::objects::JValue::Object(&k)],
             )?;
             Ok(())
         });

@@ -450,22 +450,38 @@
             enableSelect($('#favsongs', main), trackSelectItems(favTracks), {
               remove: async (idx) => {
                 let n = 0;
+                const undone = [];
+                let firstErr = null;
                 try {
                   for (const k of idx) {
                     const t = favTracks[k]; if (!t) continue;
-                    if (Array.isArray(t.entry_uris) && t.entry_uris.length > 1) {
-                      const refs = t.entry_uris.map((u) => (/^track:(\d+)$/.test(u) ? { track_id: Number(u.slice(6)) } : { uri: u }));
-                      if (!(await removeFavourites(refs, true, true))) break;
+                    const meta = trackFavMeta(t);
+                    let refs = entryUriRefs(t);
+                    if (refs) {
+                      if (!(await removeFavourites(refs, true, true, meta))) break;
                     } else {
                       const ref = t.id != null ? { track_id: t.id } : (t.page ? { uri: t.page } : null);
                       if (!ref) continue;
-                      if (!(await setFavourite(ref, false, true, true))) break;
+                      refs = [ref];
+                      if (!(await setFavourite(ref, false, true, true, meta))) break;
                     }
+                    undone.push({ refs, meta, name: t.title, tid: t.id });
                     n++;
                   }
-                  if (n) toast(`Removed ${countOf(n, 'songs')} from Bookmarks`);
+                } catch (e) {
+                  firstErr = e;
                 } finally {
-                  if (n) { await loadFavourites().catch(() => {}); if (state.view === 'favourites') await render(); }
+                  if (n) {
+                    await loadFavourites().catch(() => {});
+                    if (state.view === 'favourites') await render();
+                    if (firstErr) {
+                      bookmarkUndoToast(undone, `Removed ${countOf(n, 'songs')} from Bookmarks; ${firstErr.message || 'couldn’t remove the rest'}`, { kind: 'error', noun: 'songs', fromView: 'favourites', deferFocus: true });
+                    } else {
+                      bookmarkUndoToast(undone, `Removed ${countOf(n, 'songs')} from Bookmarks`, { noun: 'songs', fromView: 'favourites', deferFocus: true });
+                    }
+                  } else if (firstErr) {
+                    throw firstErr;
+                  }
                 }
               },
               afterRemove: () => focusFavFallback(),
@@ -479,7 +495,7 @@
             place();
             if (oldFilter && fEl && fEl.value && document.activeElement === fEl) { try { fEl.setSelectionRange(oldFilter.selectionStart, oldFilter.selectionEnd, oldFilter.selectionDirection || 'none'); } catch { /* no caret */ } }
           }
-          if (hadFocus && lostFocus()) focusFavFallback();
+          if (hadFocus && lostFocus() && !menuFocusHold) focusFavFallback();
           // (an older draw's answer that comes after a newer draw's is not put in)
           // (the keyboard on one of those rows stays on it when the new ones come)
           // (not waited for: it can take long, and Remove holds the list and the selection's bar until the page is

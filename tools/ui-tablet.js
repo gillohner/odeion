@@ -236,8 +236,7 @@ const visible = (page, sel) => page.evaluate((s) => { const e = document.querySe
     check(vol && !b.overlaps.length && !b.outside.length, `offline at ${w}: the volume slider is in the bar and the bar fits${b.overlaps.length || b.outside.length ? ': ' + [...b.overlaps, ...b.outside].slice(0, 4).join('; ') : ''}`);
     await context.close();
   }
-  // A playlist's Delete follows the window (#269 review): beside Play in a wide desktop window, in
-  // ⋯ otherwise, also after a resize without reopening the page
+  // A collection's Delete is in ⋯ everywhere, also after a resize without reopening the page
   for (const widths of [[1280, 800, 1280], [800, 1280]]) {
     const { page, context, state } = await open(browser, widths[0], 800);
     await fx.go(page, '/playlist/c1'); await page.waitForSelector('#plplay'); await page.waitForTimeout(300);
@@ -250,8 +249,7 @@ const visible = (page, sel) => page.evaluate((s) => { const e = document.querySe
     for (const w of widths) {
       await page.setViewportSize({ width: w, height: 800 }); await page.waitForTimeout(300);
       const beside = await visible(page, '#pldel'); const inMenu = await menuHasDelete();
-      const wide = w > 1024;
-      check(beside === wide && inMenu === !wide, `collection opened at ${widths[0]}, at ${w}: Delete ${wide ? 'beside Play, not in ⋯' : 'in ⋯, not beside Play'} (beside ${beside}, in ⋯ ${inMenu})`);
+      check(!beside && inMenu, `collection opened at ${widths[0]}, at ${w}: Delete in ⋯, not beside Play (beside ${beside}, in ⋯ ${inMenu})`);
     }
     check(!state.errors.length, `collection resize: no page errors${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
     await context.close();

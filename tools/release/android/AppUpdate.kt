@@ -58,6 +58,7 @@ object AppUpdate {
     @JvmStatic
     fun ask(activity: Activity, title: String, message: String, yes: String, no: String): Int {
         val answer = AtomicInteger(NOT_SHOWN)
+        val timedOut = AtomicBoolean(false)
         val shown = AtomicReference<AlertDialog?>()
         val done = CountDownLatch(1)
         activity.runOnUiThread {
@@ -73,7 +74,7 @@ object AppUpdate {
                         .setPositiveButton(yes) { _, _ -> answer.set(YES) }
                         .setNegativeButton(no) { _, _ -> }
                         .setOnDismissListener {
-                            answer.compareAndSet(NOT_SHOWN, NO)
+                            if (!timedOut.get()) answer.compareAndSet(NOT_SHOWN, NO)
                             done.countDown()
                         }
                         .show()
@@ -83,12 +84,13 @@ object AppUpdate {
                 done.countDown()
             }
         }
-        // A dialog nobody answers within a day is a no; the thread does not wait forever. One whose
-        // activity is destroyed is never dismissed: Android only takes its window away.
+        // A dialog nobody answers within a day was not necessarily seen: NOT_SHOWN, not Later. One
+        // whose activity is destroyed is never dismissed: Android only takes its window away.
         val deadline = SystemClock.elapsedRealtime() + 24 * 60 * 60 * 1000L
         while (!done.await(5, TimeUnit.SECONDS)) {
             if (activity.isDestroyed) return NOT_SHOWN
             if (SystemClock.elapsedRealtime() > deadline) {
+                timedOut.set(true)
                 val open = shown.get() ?: return NOT_SHOWN
                 activity.runOnUiThread {
                     try {
@@ -96,7 +98,7 @@ object AppUpdate {
                     } catch (_: Exception) {
                     }
                 }
-                return NO
+                return NOT_SHOWN
             }
         }
         return answer.get()

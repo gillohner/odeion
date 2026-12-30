@@ -300,6 +300,7 @@ ui-search-note-place.js search-note-place-shots
 ui-discover-save.js discover-save-shots
 ui-search-failure-place.js search-failure-place-shots
 ui-phone-line-actions.js phone-line-actions-shots
+ui-phone-haptics.js phone-haptics-shots
 ui-np-links.js np-links-shots
 ui-phone-setup-targets.js phone-setup-targets-shots
 ui-collection-picker-first.js collection-picker-first-shots
@@ -444,3 +445,11 @@ ui-phone-webview-layers.js phone-webview-layers-shots
 ui-bookmarks-and-home-routes.js bookmarks-home-routes-shots
 ui-phone-server-sources.js phone-server-sources-shots
 ui-phone-youtube.js phone-youtube-shots
+ui-collection-select-and-shared-head.js collection-select-and-shared-head-shots
+ui-shared-hero-follow-and-discover-leftout.js shared-hero-follow-and-discover-leftout-shots
+ui-bookmarks-card-menu-and-tag-empty.js bookmarks-card-menu-and-tag-empty-shots
+ui-person-tag-select-and-local-tag.js person-tag-select-local-tag-shots
+ui-collection-delete-and-contrast.js collection-delete-contrast-shots
+ui-bookmarks-undo.js bookmarks-undo-shots
+ui-service-import-open.js service-import-open-shots
+ui-my-music-menu.js my-music-menu-shots
