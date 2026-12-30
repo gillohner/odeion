@@ -198,7 +198,7 @@
   // One-tap Tag dialog for a single song/album/artist target or several selected songs.
   // `match` ({ label, tracks }): a target that needs a MusicBrainz match (an unmatched album) gets one where
   // its page's Match goes; `tracks()` gives (or reads) its songs' ids
-  const openTagDialog = (targetOrList, title, { onChanged, onDone, match } = {}) => new Promise((resolve) => {
+  const openTagDialog = (targetOrList, title, { onChanged, onDone, onPending, match } = {}) => new Promise((resolve) => {
     if (!canTag()) { resolve(false); return; }
     const multi = Array.isArray(targetOrList);
     const items = multi ? targetOrList : null;
@@ -225,6 +225,7 @@
       if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); }
       d.remove();
       if (fromBack !== true) popTransient();
+      if (onPending && saving.size) onPending(Promise.allSettled([...saving.values()].map((j) => j.p)));
       if (onDone) onDone(changed);
       resolve(changed);
     };

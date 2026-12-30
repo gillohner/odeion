@@ -437,6 +437,63 @@ const barHeight = (page) => page.evaluate(() => document.querySelector('.selbar'
         check(state.errors.length === 0, `Add to collection… nav guard: no page errors${state.errors.length ? ` (${state.errors[0]})` : ''}`);
       } finally { await context.close(); }
     }
+    // Filtering a list down to 0 or 1 matches while selecting restores .selone when Select ends
+    {
+      const favTracks = Array.from({ length: 13 }, (_, i) => ({
+        ...fx.track,
+        id: i + 1,
+        title: i === 12 ? 'Sunset Echo' : `Track ${i + 1}`,
+        track_no: i + 1,
+        canonical_uri: `https://musicbrainz.org/recording/${String(i + 1).padStart(8, '0')}-0000-4000-8000-000000000000`,
+      }));
+      const favBody = { tracks: favTracks, albums: [], artists: [], other: [], uris: favTracks.map((t) => t.canonical_uri) };
+      const { context, page, state } = await fx.create(browser, 360, {
+        touch: true,
+        tracks: favTracks,
+        fixtures: {
+          '/me': { body: { role: 'owner', key: null, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] } },
+          '/favourites': { body: favBody },
+          '/bookmarks': { body: favBody },
+        },
+      });
+      await page.route(/\/v1\/(?:favourites|bookmarks)(?:\?.*)?$/, (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(favBody) }));
+      try {
+        await fx.go(page, '/bookmarks');
+        await page.waitForSelector('#favsongs [data-selstart]:not(.selone)');
+        await page.click('#favsongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        await page.fill('#filter', 'Sunset');
+        await page.waitForFunction(() => document.querySelectorAll('#favsongs .track:not(.filtered)').length === 1, null, { timeout: 5000 });
+        await page.focus('.selbar [data-sel="cancel"]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
+        const oneLeft = await page.evaluate(() => {
+          const b = document.querySelector('#favsongs [data-selstart]');
+          const a = document.activeElement;
+          return {
+            selone: !!b && b.classList.contains('selone'),
+            vis: b ? getComputedStyle(b).visibility : null,
+            focusMore: !!a && a.matches('#favsongs .track:not(.filtered) [data-act="more"]'),
+          };
+        });
+        check(oneLeft.selone && oneLeft.vis === 'hidden' && oneLeft.focusMore, `Bookmarks filtered to 1 + Stop selecting restores .selone and focuses row ⋯ (${JSON.stringify(oneLeft)})`);
+
+        await page.fill('#filter', '');
+        await page.waitForFunction(() => document.querySelectorAll('#favsongs .track:not(.filtered)').length === 13 && !!document.querySelector('#favsongs [data-selstart]:not(.selone)'), null, { timeout: 5000 });
+        await page.click('#favsongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        await page.fill('#filter', 'no-such-song-match');
+        await page.waitForFunction(() => document.querySelectorAll('#favsongs .track:not(.filtered)').length === 0, null, { timeout: 5000 });
+        await page.click('.selbar [data-sel="cancel"]');
+        await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
+        const zeroLeft = await page.evaluate(() => {
+          const b = document.querySelector('#favsongs [data-selstart]');
+          return { selone: !!b && b.classList.contains('selone') };
+        });
+        check(zeroLeft.selone, `Bookmarks filtered to 0 + Stop selecting restores .selone (${JSON.stringify(zeroLeft)})`);
+        check(state.errors.length === 0, `Bookmarks filtered Stop selecting: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`\n${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);
