@@ -2788,6 +2788,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             has_bg_remaining = true;
         }
         let batch_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
+        let orig_ids: HashMap<usize, super::song_ids::SongIdentity> = head.iter().cloned().collect();
         let resolved: Vec<(usize, super::song_ids::ResolvedSong)> =
             futures_util::stream::iter(head.iter().cloned())
                 .map(|(idx, id)| {
@@ -2812,16 +2813,24 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 .buffer_unordered(6)
                 .collect()
                 .await;
+        let fresh_local = super::data::load(p);
+        let snap_after = super::song_ids::LocalSnapshot::from_result(&fresh_local);
         for (idx, res) in resolved {
             let c = &mut kept[idx];
+            let orig_id = &orig_ids[&idx];
+            let refreshed_rec =
+                super::song_ids::SongIdentity::refresh_identity_in(p, snap_after, orig_id).recording;
+            let lost_derived_rec = refreshed_rec.is_none() && orig_id.recording.is_some();
+            c.recording = refreshed_rec;
             let lost_source =
                 c.sources.iter().any(|s| s.available) && res.sources.iter().all(|s| !s.available);
-            let became_ambig = res
-                .isrcs
-                .iter()
-                .any(|i| p.isrc_cache.is_ambiguous_isrc_in(snap, i))
+            let became_ambig = (snap_after.is_unreadable()
+                || res
+                    .isrcs
+                    .iter()
+                    .any(|i| p.isrc_cache.is_ambiguous_isrc_in(snap_after, i)))
                 && res.sources.is_empty();
-            if lost_source || became_ambig {
+            if lost_source || lost_derived_rec || became_ambig {
                 c.title = res.meta.title;
                 c.artist = res.meta.artist;
                 c.album = res.meta.album;
@@ -2845,6 +2854,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         res.searched_tidal,
                         res.searched_qobuz,
                     ));
+                } else if c.sources.is_empty() {
+                    c.reason = Some("No connected source has this song".into());
                 }
                 continue;
             }

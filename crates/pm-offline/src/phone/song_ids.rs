@@ -929,7 +929,6 @@ impl IsrcCache {
         let norm_i = isrc.and_then(pm_pubky::song_identity::validated_isrc);
         let norm_m = mbid.and_then(pm_pubky::song_identity::norm_mbid);
         let now = pm_sources::now_unix();
-        let is_rec_uri = matches!(MusicUri::parse(uri.trim()), Ok(MusicUri::Recording { .. }));
         let is_isrc_uri = matches!(MusicUri::parse(uri.trim()), Ok(MusicUri::Isrc { .. }));
         let changed = {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -946,7 +945,10 @@ impl IsrcCache {
             } else if checked_no_isrc && cur.isrc.is_none() {
                 cur.isrc_checked_at = Some(now);
             }
-            if !is_rec_uri && (ambiguous || multi) {
+            let is_rec_uri = matches!(MusicUri::parse(uri.trim()), Ok(MusicUri::Recording { .. }));
+            let is_isrc_uri = matches!(MusicUri::parse(uri.trim()), Ok(MusicUri::Isrc { .. }));
+            let keep_concrete_mbid = !is_rec_uri && !is_isrc_uri && cur.mbid.is_some() && !cur.ambiguous;
+            if !is_rec_uri && (ambiguous || multi) && !keep_concrete_mbid {
                 cur.ambiguous = true;
                 cur.mbid = None;
             } else if !cur.ambiguous {
@@ -1469,6 +1471,39 @@ pub(crate) struct SongIdentity {
 }
 
 impl SongIdentity {
+    /// Recompute derived `recording` from the current `local` snapshot while preserving explicit
+    /// `recording/<mbid>` URIs and concrete service-track per-link MBIDs.
+    pub(crate) fn refresh_identity_in(
+        p: &Phone,
+        local: LocalSnapshot<'_>,
+        id: &SongIdentity,
+    ) -> SongIdentity {
+        let mut out = id.clone();
+        if let Some(explicit) = id.uris.iter().find_map(|u| match MusicUri::parse(u.trim()) {
+            Ok(MusicUri::Recording { mbid }) => Some(mbid.to_string().to_lowercase()),
+            _ => None,
+        }) {
+            out.recording = Some(explicit);
+            return out;
+        }
+        let mut derived: Option<String> = None;
+        let mut conflict = false;
+        for u in &id.uris {
+            if let Some(r) = keys_for_uri(p, local, u, None).recording {
+                match &derived {
+                    Some(prev) if prev != &r => {
+                        conflict = true;
+                        break;
+                    }
+                    None => derived = Some(r),
+                    _ => {}
+                }
+            }
+        }
+        out.recording = if conflict { None } else { derived };
+        out
+    }
+
     pub(crate) fn from_uri(uri: &str) -> Self {
         Self {
             uris: vec![uri.to_string()],
@@ -1913,8 +1948,9 @@ pub(crate) async fn resolve_song_until(
     allow_pinakes: bool,
     deadline: tokio::time::Instant,
 ) -> ResolvedSong {
-    let want_rec = effective_recording(id);
-    let mut id_with_isrcs = id.clone();
+    let mut id_with_isrcs = SongIdentity::refresh_identity_in(p, local, id);
+    let mut want_rec = effective_recording(&id_with_isrcs);
+    let mut rec_extra_isrcs: Vec<String> = Vec::new();
     let mut extra_meta: Option<CachedLinkMeta> = None;
     if let Some(ref w) = want_rec {
         let rec_url = recording_uri(w);
@@ -1922,28 +1958,51 @@ pub(crate) async fn resolve_song_until(
             if let Some((rec_isrcs, rec_meta)) =
                 resolve_recording_info_until(p, &rec_url, allow_pinakes, deadline).await
             {
-                for i in rec_isrcs {
-                    if !id_with_isrcs.isrcs.contains(&i) {
-                        id_with_isrcs.isrcs.push(i);
-                    }
-                }
+                rec_extra_isrcs = rec_isrcs;
                 extra_meta = Some(rec_meta);
             }
         }
     }
 
-    let rebuild_cached =
-        |snap: LocalSnapshot<'_>, id_now: &SongIdentity, searched_t: bool, searched_q: bool| {
-            let mut r = resolve_song_cached(p, snap, id_now, play_order, *active);
-            if let Some(ref m) = extra_meta {
+    let make_cur_id = |snap: LocalSnapshot<'_>| {
+        let mut cur = SongIdentity::refresh_identity_in(p, snap, id);
+        if cur.recording.is_some() {
+            for i in &rec_extra_isrcs {
+                if !cur.isrcs.contains(i) {
+                    cur.isrcs.push(i.clone());
+                }
+            }
+        }
+        cur
+    };
+
+    let rebuild_cached = |snap: LocalSnapshot<'_>,
+                          id_now: &SongIdentity,
+                          rec_now: Option<&str>,
+                          extra: Option<&CachedLinkMeta>,
+                          searched_t: bool,
+                          searched_q: bool| {
+        let mut r = resolve_song_cached(p, snap, id_now, play_order, *active);
+        if rec_now.is_some() {
+            if let Some(m) = extra {
                 merge_cached_link_meta(&mut r.meta, m);
             }
-            r.searched_tidal = searched_t;
-            r.searched_qobuz = searched_q;
-            r
-        };
+        }
+        r.searched_tidal = searched_t;
+        r.searched_qobuz = searched_q;
+        r
+    };
 
-    let mut resolved = rebuild_cached(local, &id_with_isrcs, false, false);
+    id_with_isrcs = make_cur_id(local);
+    want_rec = effective_recording(&id_with_isrcs);
+    let mut resolved = rebuild_cached(
+        local,
+        &id_with_isrcs,
+        want_rec.as_deref(),
+        extra_meta.as_ref(),
+        false,
+        false,
+    );
 
     // Always look up missing MusicBrainz ISRC -> recordings mappings even when a cached stream
     // already matched, then rebuild `resolved` from scratch so newly learned ambiguity invalidates
@@ -1956,12 +2015,23 @@ pub(crate) async fn resolve_song_until(
         }
     }
     if looked_up_recs {
-        resolved = rebuild_cached(local, &id_with_isrcs, false, false);
+        id_with_isrcs = make_cur_id(local);
+        want_rec = effective_recording(&id_with_isrcs);
+        resolved = rebuild_cached(
+            local,
+            &id_with_isrcs,
+            want_rec.as_deref(),
+            extra_meta.as_ref(),
+            false,
+            false,
+        );
     }
 
     let mut searched_tidal = false;
     let mut searched_qobuz = false;
+    let mut saw_unreadable = local.is_unreadable();
     let mut local_now_res: Option<std::io::Result<data::Local>> = None;
+    let mut net_hits: Vec<(String, pm_model::SourceMeta)> = Vec::new();
     for svc in play_order {
         if !matches!(svc.as_str(), "tidal" | "qobuz")
             || !active.has(svc)
@@ -1969,11 +2039,19 @@ pub(crate) async fn resolve_song_until(
         {
             continue;
         }
-        for isrc in resolved.isrcs.clone().into_iter().take(3) {
-            let cur_snap = local_now_res
-                .as_ref()
-                .map(LocalSnapshot::from_result)
-                .unwrap_or(local);
+        let search_isrcs: Vec<String> = resolved.isrcs.iter().take(3).cloned().collect();
+        for isrc in search_isrcs {
+            if !resolved.isrcs.contains(&isrc) {
+                continue;
+            }
+            let cur_snap = if saw_unreadable {
+                LocalSnapshot::Unreadable
+            } else {
+                local_now_res
+                    .as_ref()
+                    .map(LocalSnapshot::from_result)
+                    .unwrap_or(local)
+            };
             if !p
                 .isrc_cache
                 .can_search_isrc_on_network(cur_snap, &isrc, want_rec.as_deref())
@@ -1983,33 +2061,62 @@ pub(crate) async fn resolve_song_until(
             let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
             let outcome = search_service_by_isrc_net(p, &isrc, svc, rem).await;
             local_now_res = Some(data::load(p));
-            let after_snap = local_now_res
+            let reloaded_snap = local_now_res
                 .as_ref()
                 .map(LocalSnapshot::from_result)
                 .unwrap_or(LocalSnapshot::Unreadable);
+            if reloaded_snap.is_unreadable() {
+                saw_unreadable = true;
+            }
+            let eff_snap = if saw_unreadable {
+                LocalSnapshot::Unreadable
+            } else {
+                reloaded_snap
+            };
+            id_with_isrcs = make_cur_id(eff_snap);
+            want_rec = effective_recording(&id_with_isrcs);
+
+            let mut found_here = false;
             match outcome {
                 IsrcSearchOutcome::Found(_, sm) => {
-                    if !p
-                        .isrc_cache
-                        .can_search_isrc_on_network(after_snap, &isrc, want_rec.as_deref())
+                    if p.isrc_cache
+                        .can_search_isrc_on_network(eff_snap, &isrc, want_rec.as_deref())
                     {
-                        resolved = rebuild_cached(after_snap, &id_with_isrcs, searched_tidal, searched_qobuz);
-                        break;
+                        net_hits.push((isrc.clone(), *sm));
+                        found_here = true;
                     }
-                    merge_cached_link_meta(&mut resolved.meta, &meta_from_source(&sm));
-                    merge_source_meta(&mut resolved.sources, *sm);
-                    break;
                 }
                 IsrcSearchOutcome::Empty => {
                     if svc == "tidal" {
                         searched_tidal = true;
-                        resolved.searched_tidal = true;
                     } else {
                         searched_qobuz = true;
-                        resolved.searched_qobuz = true;
                     }
                 }
                 IsrcSearchOutcome::Unfinished => {}
+            }
+
+            // Always rebuild from `eff_snap` after every network outcome (`Found`, `Empty`, or
+            // `Unfinished`) so newly arrived ambiguity or unreadable files revoke any pre-await
+            // cached or in-loop sources immediately.
+            resolved = rebuild_cached(
+                eff_snap,
+                &id_with_isrcs,
+                want_rec.as_deref(),
+                extra_meta.as_ref(),
+                searched_tidal,
+                searched_qobuz,
+            );
+            for (hit_isrc, hit_sm) in &net_hits {
+                if p.isrc_cache
+                    .can_search_isrc_on_network(eff_snap, hit_isrc, want_rec.as_deref())
+                {
+                    merge_cached_link_meta(&mut resolved.meta, &meta_from_source(hit_sm));
+                    merge_source_meta(&mut resolved.sources, hit_sm.clone());
+                }
+            }
+            if found_here && resolved.sources.iter().any(|s| s.service == *svc && s.available) {
+                break;
             }
         }
     }
@@ -2605,29 +2712,56 @@ pub(crate) fn keys_for_uri(
     }
     let recs_of = |i: &str| p.isrc_cache.recs_of_in(l, i);
     let (mut keys, multi) = pm_pubky::song_identity::card_keys(uri, card, &extra_isrcs, recs_of);
+    let parsed_uri = MusicUri::parse(uri.trim()).ok();
+    let is_isrc_uri = matches!(parsed_uri, Some(MusicUri::Isrc { .. }));
+    let is_concrete_svc = !matches!(
+        parsed_uri,
+        Some(MusicUri::Recording { .. } | MusicUri::Isrc { .. })
+    );
+    let isrc_uri_ambig = match &parsed_uri {
+        Some(MusicUri::Isrc { isrc }) => p.isrc_cache.is_ambiguous_isrc_in(l, isrc.as_str()),
+        _ => false,
+    };
     let card_multi = card.is_some_and(pm_pubky::song_identity::card_is_multi_recording);
     let cache_ambig = cached.as_ref().is_some_and(|e| e.ambiguous);
-    if !card_multi && !cache_ambig && !p.isrc_cache.is_unreadable() && keys.recording.is_none() {
-        if let Some(m) = cached
-            .and_then(|e| e.mbid)
-            .and_then(|s| pm_pubky::song_identity::norm_mbid(&s))
-        {
+    if keys.recording.is_none() && !cache_ambig && !p.isrc_cache.is_unreadable() {
+        let concrete_mbid = cached
+            .as_ref()
+            .filter(|_| is_concrete_svc)
+            .and_then(|e| e.mbid.as_deref())
+            .and_then(pm_pubky::song_identity::norm_mbid);
+        if let Some(m) = concrete_mbid {
             keys.recording = Some(m);
-        } else if !multi && !l.is_unreadable() {
-            let isrcs = keys.isrcs.clone();
-            for i in &isrcs {
-                let recs = p.isrc_cache.recs_of_in(l, i);
-                keys.set_unambiguous_recordings(&recs);
-                if keys.recording.is_some() {
-                    break;
-                }
+        } else if !is_isrc_uri && !card_multi && !multi {
+            if let Some(m) = cached
+                .and_then(|e| e.mbid)
+                .and_then(|s| pm_pubky::song_identity::norm_mbid(&s))
+            {
+                keys.recording = Some(m);
             }
-            if keys.recording.is_none() {
-                if let Some(loc) = l.ready() {
-                    let norm_u = IsrcCache::norm_key(uri);
-                    if let Some(ids) = ids_of(loc, uri).or_else(|| ids_of(loc, &norm_u)) {
-                        keys.set_unambiguous_recordings(&ids.recordings);
-                    }
+        }
+    }
+    if keys.recording.is_none()
+        && !isrc_uri_ambig
+        && !multi
+        && !card_multi
+        && !cache_ambig
+        && !l.is_unreadable()
+        && !p.isrc_cache.is_unreadable()
+    {
+        let isrcs = keys.isrcs.clone();
+        for i in &isrcs {
+            let recs = p.isrc_cache.recs_of_in(l, i);
+            keys.set_unambiguous_recordings(&recs);
+            if keys.recording.is_some() {
+                break;
+            }
+        }
+        if keys.recording.is_none() {
+            if let Some(loc) = l.ready() {
+                let norm_u = IsrcCache::norm_key(uri);
+                if let Some(ids) = ids_of(loc, uri).or_else(|| ids_of(loc, &norm_u)) {
+                    keys.set_unambiguous_recordings(&ids.recordings);
                 }
             }
         }

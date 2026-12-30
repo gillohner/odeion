@@ -1237,7 +1237,8 @@ async fn play_from_resolved(
 
     let mut resolved_isrc_map: HashMap<String, Vec<String>> = HashMap::new();
     let rem_resolve = deadline.saturating_duration_since(tokio::time::Instant::now());
-    if !to_resolve.is_empty() && !rem_resolve.is_zero() {
+    let did_resolve_await = !to_resolve.is_empty() && !rem_resolve.is_zero();
+    if did_resolve_await {
         if let Ok(results) = tokio::time::timeout(rem_resolve, async {
             futures_util::stream::iter(to_resolve.clone())
                 .map(|(uri, pin_uri)| resolve_uri_isrcs_pair(p.clone(), uri, pin_uri, allow_pinakes))
@@ -1394,31 +1395,83 @@ async fn play_from_resolved(
         if matches!(l, super::song_ids::OwnedLocalSnapshot::Ready(_)) {
             l = fresh_l;
         }
+        // Recompute derived identities and local song matches after awaiting so a singleton ISRC
+        // transitioning to `[A, B]` or an unreadable `data.json` never keeps pre-await identity.
+        for (idx, it) in items.iter().enumerate() {
+            item_recordings[idx] = super::song_ids::keys_for_uri(p, l.as_ref(), &it.uri, None).recording;
+            matched_songs[idx] = all_songs
+                .iter()
+                .find(|s| super::song_ids::local_song_matches_uri(p, l.as_ref(), s, &it.uri))
+                .cloned();
+            let mut fresh_isrcs = resolved_isrc_map.get(&it.uri).cloned().unwrap_or_default();
+            if fresh_isrcs.is_empty() {
+                if let Ok(pm_model::ids::MusicUri::Recording { .. }) =
+                    pm_model::MusicUri::parse(it.uri.trim())
+                {
+                    fresh_isrcs = p.isrc_cache.isrcs_for_recording(&it.uri);
+                } else if let Some(i) = p.isrc_cache.isrc_of(&it.uri) {
+                    fresh_isrcs = vec![i];
+                }
+            }
+            if fresh_isrcs.is_empty() {
+                if let Some(pin_uri) = it.source.as_ref().and_then(|s| s.uri.as_deref()) {
+                    if super::song_ids::uri_compatible_with_recording(
+                        p,
+                        l.as_ref(),
+                        pin_uri,
+                        item_recordings[idx].as_deref(),
+                    ) {
+                        if let Some(i) = p.isrc_cache.isrc_of(pin_uri) {
+                            fresh_isrcs = vec![i];
+                        }
+                    }
+                }
+            }
+            item_isrcs[idx] = fresh_isrcs;
+        }
         let mut map = completed.lock().unwrap_or_else(|e| e.into_inner());
-        for (isrc, svc_is_qobuz, rec) in search_pairs {
+        for (isrc, svc_is_qobuz, _) in search_pairs {
+            let fresh_rec = items
+                .iter()
+                .enumerate()
+                .filter(|(idx, _)| item_isrcs[*idx].iter().any(|i| i == &isrc))
+                .find_map(|(idx, _)| item_recordings[idx].clone());
             let pair = (isrc, svc_is_qobuz);
             match map.remove(&pair) {
                 Some(Some(IsrcSearchOutcome::Found(sid, sm))) => {
                     if p.isrc_cache
-                        .can_search_isrc_on_network(l.as_ref(), &pair.0, rec.as_deref())
+                        .can_search_isrc_on_network(l.as_ref(), &pair.0, fresh_rec.as_deref())
                     {
                         isrc_svc_cache.insert(pair, Some((sid, *sm)));
                     }
                 }
                 Some(Some(IsrcSearchOutcome::Empty)) => {
                     if p.isrc_cache
-                        .can_search_isrc_on_network(l.as_ref(), &pair.0, rec.as_deref())
+                        .can_search_isrc_on_network(l.as_ref(), &pair.0, fresh_rec.as_deref())
                     {
                         isrc_svc_cache.insert(pair, None);
                     }
                 }
                 Some(None) => {}
                 Some(Some(IsrcSearchOutcome::Unfinished)) | None => {
-                    unfinished_searches.push((pair.0, pair.1, rec));
+                    unfinished_searches.push((pair.0, pair.1, fresh_rec));
                 }
             }
         }
     } else {
+        if did_resolve_await {
+            let fresh_l = super::song_ids::OwnedLocalSnapshot::from_result(data::load(p));
+            if matches!(l, super::song_ids::OwnedLocalSnapshot::Ready(_)) {
+                l = fresh_l;
+            }
+            for (idx, it) in items.iter().enumerate() {
+                item_recordings[idx] = super::song_ids::keys_for_uri(p, l.as_ref(), &it.uri, None).recording;
+                matched_songs[idx] = all_songs
+                    .iter()
+                    .find(|s| super::song_ids::local_song_matches_uri(p, l.as_ref(), s, &it.uri))
+                    .cloned();
+            }
+        }
         unfinished_searches.extend(search_pairs);
     }
 
