@@ -208,6 +208,31 @@ fn norm_title(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
+/// Key for collapsing duplicate editions of the same release (same role, creator, and title).
+/// Releases without both a title and a creator never collapse by title alone.
+fn release_edition_key(
+    r: &pm_sources::types::ArtistRelease,
+    is_credited: bool,
+) -> Option<(bool, String, String)> {
+    let title = norm_title(&r.hit.title);
+    let creator = r
+        .hit
+        .creator
+        .as_deref()
+        .map(norm_title)
+        .filter(|c| !c.is_empty())?;
+    (!title.is_empty()).then_some((is_credited, creator, title))
+}
+
+/// Key for collapsing repeat appearances of the same recording across releases.
+/// Requires non-empty title, artist, and duration so distinct recordings sharing a title stay separate.
+fn song_dedup_key(h: &SourceHit) -> Option<(String, String, u64)> {
+    let title = norm_title(&h.title);
+    let artist = h.creator.as_deref().map(norm_title).filter(|a| !a.is_empty())?;
+    let secs = h.duration_ms.map(|ms| ms / 1000)?;
+    (!title.is_empty()).then_some((title, artist, secs))
+}
+
 fn build_page(
     page_id: &str,
     svc: &str,
@@ -233,8 +258,9 @@ fn build_page(
 }
 
 /// Songs from the artist's own releases, one release at a time, until there are enough, and whether
-/// every release answered. Duplicate editions (same normalized title) and repeat songs across
-/// releases are skipped. The error is the first one, when there are no songs.
+/// every release answered. Duplicate editions (same role, creator, and normalized title once a
+/// playable edition has been read) and repeat recordings across releases are skipped. The error is
+/// the first one, when there are no songs.
 async fn from_releases(
     p: &Arc<Phone>,
     svc: &str,
@@ -244,6 +270,7 @@ async fn from_releases(
     let mut failed = None;
     let mut credited_songs = false;
     let mut credited_failed = false;
+    let mut seen_ids = HashSet::new();
     let mut seen_releases = HashSet::new();
     let mut seen_songs = HashSet::new();
     let mut seen_uris = HashSet::new();
@@ -254,13 +281,11 @@ async fn from_releases(
         if !is_credited && (credited_songs || credited_failed) {
             break;
         }
-        let rel_key = norm_title(&r.hit.title);
-        let rel_key = if rel_key.is_empty() {
-            r.hit.id.clone()
-        } else {
-            rel_key
-        };
-        if !seen_releases.insert(rel_key) {
+        if !seen_ids.insert(r.hit.id.clone()) {
+            continue;
+        }
+        let rel_key = release_edition_key(r, is_credited);
+        if rel_key.as_ref().is_some_and(|k| seen_releases.contains(k)) {
             continue;
         }
         read += 1;
@@ -268,19 +293,26 @@ async fn from_releases(
         match tokio::time::timeout(RELEASE_FOR, item::read_item(p, svc, &r.hit.id)).await {
             Ok(Ok(it)) => {
                 for h in it.tracks.iter().filter_map(|t| hit_of(t, &it)) {
-                    let song_title = norm_title(&h.title);
-                    let song_key = if song_title.is_empty() {
-                        h.url.clone()
-                    } else {
-                        song_title
-                    };
-                    let uri_ok = h.uri.as_ref().is_none_or(|u| seen_uris.insert(u.clone()));
-                    if seen_songs.insert(song_key) && uri_ok {
-                        songs.push(row(&h, &a.name));
+                    if h.uri.as_deref().is_some_and(|u| seen_uris.contains(u)) {
+                        continue;
                     }
+                    if let Some(key) = song_dedup_key(&h) {
+                        if !seen_songs.insert(key) {
+                            continue;
+                        }
+                    }
+                    if let Some(u) = h.uri.as_deref() {
+                        seen_uris.insert(u.to_string());
+                    }
+                    songs.push(row(&h, &a.name));
                 }
-                if is_credited && songs.len() > before {
-                    credited_songs = true;
+                if songs.len() > before {
+                    if let Some(key) = rel_key {
+                        seen_releases.insert(key);
+                    }
+                    if is_credited {
+                        credited_songs = true;
+                    }
                 }
             }
             Ok(Err(e)) => {

@@ -54,6 +54,8 @@ struct Service {
     own_fails: std::sync::atomic::AtomicBool,
     /// Make the first appearance (`a22`) fail with 500.
     first_appearance_fails: std::sync::atomic::AtomicBool,
+    /// Same-title credited vs appearance releases, and distinct songs with identical titles.
+    same_title_distinct: std::sync::atomic::AtomicBool,
     go: tokio::sync::Notify,
     asked: Mutex<Vec<String>>,
     album_ids: Mutex<Vec<String>>,
@@ -139,6 +141,15 @@ async fn qobuz(
                            "release_date_original": format!("{year}-01-01"), "artist": {"id": 99, "name": "Band"}})
                 })
                 .collect()
+            } else if s.same_title_distinct.load(Ordering::SeqCst) {
+                vec![
+                    json!({"id": "a31", "title": "Greatest Hits", "product_type": "album",
+                           "release_date_original": "2025-01-01", "artist": {"id": 99, "name": "Band"}}),
+                    json!({"id": "a32", "title": "Greatest Hits", "product_type": "album",
+                           "release_date_original": "2024-01-01", "artist": {"id": 88, "name": "Someone Else"}}),
+                    json!({"id": "a33", "title": "Second Compilation", "product_type": "album",
+                           "release_date_original": "2023-01-01", "artist": {"id": 77, "name": "Third Artist"}}),
+                ]
             } else if s.with_appearances.load(Ordering::SeqCst) {
                 vec![
                     json!({"id": "a21", "title": "Own Release", "product_type": "album",
@@ -213,6 +224,23 @@ async fn qobuz(
                     _ => json!([]),
                 };
                 return Json(json!({"id": id, "title": "Release", "artist": {"name": "Band"}, "tracks": {"items": tracks}}))
+                    .into_response();
+            }
+            if s.same_title_distinct.load(Ordering::SeqCst) {
+                let tracks = match id.as_str() {
+                    "a31" => json!([
+                        {"id": 311, "title": "Off Track", "track_number": 1, "duration": 60, "streamable": false}
+                    ]),
+                    "a32" => json!([
+                        {"id": 321, "title": "Intro", "track_number": 1, "duration": 45, "performer": {"name": "Someone Else"}},
+                        {"id": 322, "title": "Intro", "track_number": 2, "duration": 130, "performer": {"name": "Someone Else"}}
+                    ]),
+                    "a33" => json!([
+                        {"id": 331, "title": "Intro", "track_number": 1, "duration": 45, "performer": {"name": "Third Artist"}}
+                    ]),
+                    _ => json!([]),
+                };
+                return Json(json!({"id": id, "title": "Greatest Hits", "tracks": {"items": tracks}}))
                     .into_response();
             }
             if id == "a21" && s.own_fails.load(Ordering::SeqCst) {
@@ -734,4 +762,20 @@ async fn appearances_play_only_when_credited_releases_have_no_playable_songs() {
     assert_eq!(status, 200, "{play}");
     assert_eq!(uris(&play), ["qobuz:track:231"]);
     assert_eq!(f.service.count("album/get"), 3);
+}
+
+#[tokio::test]
+async fn same_title_releases_and_distinct_recordings_stay_separate() {
+    let f = Fixture::new(Top::None).await;
+    f.service.same_title_distinct.store(true, Ordering::SeqCst);
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 200, "{play}");
+    assert_eq!(
+        uris(&play),
+        ["qobuz:track:321", "qobuz:track:322", "qobuz:track:331"]
+    );
+    assert_eq!(
+        f.service.album_ids.lock().unwrap().as_slice(),
+        ["a31", "a32", "a33"]
+    );
 }
