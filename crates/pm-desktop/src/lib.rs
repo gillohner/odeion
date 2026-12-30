@@ -185,7 +185,7 @@ fn init_script(s: Option<&Settings>, version: &str) -> String {
     let (origin, token) = s
         .and_then(|s| Some((s.origin()?, s.token.clone())))
         .unwrap_or_default();
-    // Android: the page's two calls to the app (`window.OdeionAndroid`), its Media Session
+    // Android: the page's calls to the app (`window.OdeionAndroid`), its Media Session
     // mirrored to the system's media controls (`media::BRIDGE_JS`), and the playback log feature flag.
     #[cfg(target_os = "android")]
     let (bridge, extra) = (media::BRIDGE_JS, ",playbackLog:true");

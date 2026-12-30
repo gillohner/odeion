@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-30
+
+- **In the Android app, a short touch vibration now marks when a gesture takes hold:** swiping a song row past the point where releasing acts, long-pressing to open a row, artist, or album menu, and picking up a row to reorder the queue or *Where songs play from* list. Android's own haptic setting decides whether it vibrates; plain browsers, Play, volume, and other controls stay unchanged. Tests: `crates/pm-desktop/src/media.rs` (`the_bridge_script_offers_only_its_frozen_methods`), `tools/ui-phone-haptics.js`.
+
 ### 2026-12-29
 
 - **On narrow or text-zoomed phones, failed-read notices and homeserver connection prompts wrap long addresses, keys, and action buttons cleanly inside the page instead of running off the side.** Long unbroken error details (such as homeserver URLs or keys) and wide notice buttons (*Connect your homeserver* on *Bookmarks* and *Your tags*) stay within the screen at 320–360 px and 200% text size. Test: `tools/ui-failed-reads.js` (and `tools/ui-phone-webview-layers.js` made deterministic on the `.view-in` transition check).

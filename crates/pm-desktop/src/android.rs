@@ -1680,6 +1680,19 @@ impl crate::media_live::Native for JniMedia {
             Ok(())
         });
     }
+
+    fn haptic(&self, kind: crate::media::HapticKind) {
+        self.call("haptic", |env, class| {
+            let k = env.new_string(kind.as_str())?;
+            env.call_static_method(
+                class,
+                "haptic",
+                "(Ljava/lang/String;)V",
+                &[jni021::objects::JValue::Object(&k)],
+            )?;
+            Ok(())
+        });
+    }
 }
 
 impl pm_out_local::media_volume::MediaVolumeBackend for JniMedia {
