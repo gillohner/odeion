@@ -540,3 +540,83 @@ async fn delete_removes_duplicate_listen_copies_across_both_roots() {
         "single cleared_before sync pass must remove BOTH roots: {ann_files:?}"
     );
 }
+
+#[tokio::test]
+async fn disconnected_and_older_grant_listener_can_delete_unsynced_local_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fake, ann, bo) = node(dir.path());
+    let app = router(s.clone());
+
+    // 1. Disconnected listener (never connected a homeserver) plays a song -> creates local pending listen
+    let (st, v) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/library/history",
+        Some(serde_json::json!({
+            "uri": "https://tidal.com/track/555111",
+            "title": "Disconnected Song",
+            "zone": "browser"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+
+    let (st, del) = call(&app, &ann, "DELETE", "/v1/me/listens?local=true", None).await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "disconnected listener must be able to delete local history even with unsynced listens: {del}"
+    );
+    assert_eq!(del["deleted"], 1, "{del}");
+    assert_eq!(del["plays_cleared"], 1, "{del}");
+
+    let (st, hist) = call(&app, &ann, "GET", "/v1/library/history", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(hist["plays"].as_array().unwrap().is_empty(), "{hist}");
+    let (st, listens) = call(&app, &ann, "GET", "/v1/me/listens", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(listens["listens"].as_array().unwrap().is_empty(), "{listens}");
+
+    // 2. Listener with an older grant (no LISTENS_CAPABILITY) plays a song and deletes local history
+    fake.connected.lock().unwrap().insert(BO.to_string());
+    fake.no_listens.lock().unwrap().insert(BO.to_string());
+    let (st, _) = call(
+        &app,
+        &bo,
+        "POST",
+        "/v1/library/history",
+        Some(serde_json::json!({
+            "uri": "https://tidal.com/track/555222",
+            "title": "Older Grant Song",
+            "zone": "browser"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, bo_del) = call(&app, &bo, "DELETE", "/v1/me/listens?local=true", None).await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "older-grant listener must be able to delete local history: {bo_del}"
+    );
+    assert_eq!(bo_del["deleted"], 1, "{bo_del}");
+    assert_eq!(bo_del["plays_cleared"], 1, "{bo_del}");
+
+    let (st, bo_hist) = call(&app, &bo, "GET", "/v1/library/history", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(bo_hist["plays"].as_array().unwrap().is_empty(), "{bo_hist}");
+    let (st, bo_listens) = call(&app, &bo, "GET", "/v1/me/listens", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        bo_listens["listens"].as_array().unwrap().is_empty(),
+        "{bo_listens}"
+    );
+
+    // Upgrading the grant afterward leaves Bo's cleared history empty (nothing resurrected).
+    fake.no_listens.lock().unwrap().remove(BO);
+    let (st, bo_after) = call(&app, &bo, "GET", "/v1/me/listens", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(bo_after["listens"].as_array().unwrap().is_empty(), "{bo_after}");
+}

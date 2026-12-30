@@ -1294,6 +1294,7 @@ pub(crate) async fn delete_all(
     let lock = person_lock(s, key);
     let _one = lock.lock().await;
 
+    require_access(s, key, started)?;
     let (mut copy, local_count) = {
         let lib = s.library.lock().expect("library poisoned");
         let c = load_listens(&lib, key)?;
@@ -1301,22 +1302,16 @@ pub(crate) async fn delete_all(
         (c, n)
     };
 
-    let only_local_offline = q.local == Some(true) && !b.connected(key) && copy.items.is_empty();
-    if !only_local_offline {
-        if let Some(resp) = ensure_listens_connected(s, key, started, b.as_ref()).await? {
-            return Ok(resp);
-        }
-    } else {
-        require_access(s, key, started)?;
-    }
-
     let now = pm_pubky::ids::now_micros();
     let deleted = copy.items.len();
     for (id, item) in std::mem::take(&mut copy.items) {
-        let paths = copy
-            .remote_versions
-            .remove(&id)
-            .unwrap_or_else(|| default_listen_paths(&id, root_of(&item.visibility)));
+        let paths = copy.remote_versions.remove(&id).unwrap_or_else(|| {
+            if item.synced {
+                default_listen_paths(&id, root_of(&item.visibility))
+            } else {
+                Vec::new()
+            }
+        });
         for p in paths {
             if !copy.pending_delete.contains(&p) {
                 copy.pending_delete.push(p);
@@ -1339,7 +1334,7 @@ pub(crate) async fn delete_all(
         0
     };
 
-    if !only_local_offline && !copy.pending_delete.is_empty() {
+    if has_listens_cap(b.as_ref(), key).await && !is_lost(s, key)? {
         let _ = sync_listens(s, key, started, b.as_ref(), &mut copy).await;
     }
 
