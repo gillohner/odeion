@@ -908,6 +908,21 @@
         }
         if (what === 'tag' || what === 'tag-ai') {
           if (!toTag.length) { toast('Nothing to tag: links and posts can’t be tagged'); return; }
+          const finishSelTag = async (job, onDone) => {
+            closeSame(job);
+            const p = onDone(true);
+            if (!p) return;
+            await p;
+            if (!job.tf || !job.tf.ok() || signedOut() || accountForgotten) return;
+            // If keepPlace unhid a .selone Select button across an in-place redraw (e.g. a smart
+            // collection shrinking to 1 song), restore .selone and hand focus to the remaining row.
+            const sec = lostFocus() ? null : selFind(job.where);
+            const oneBtn = sec && document.activeElement && sec.contains(document.activeElement)
+              && document.activeElement.matches('[data-selstart]')
+              && $$('.srow:not(.filtered), .track:not(.filtered)', sec).length < 2 ? document.activeElement : null;
+            if (oneBtn) oneBtn.classList.add('selone');
+            if (oneBtn || lostFocus()) focusSelReturn(sec, job.where, job.page);
+          };
           if (what === 'tag-ai') {
             return runSel('tag-ai', e, async (job) => {
               const view0 = state.view; const gen0 = navGen;
@@ -919,24 +934,13 @@
                   if (gen0 === navGen && state.view === view0 && ['item', 'playlist', 'smart', 'tags', 'tag', 'genres'].includes(state.view)) return render();
                 },
               });
-              if (didTag) {
-                closeSame(job);
-                const p = onDone(true);
-                if (p) await p;
-              }
+              if (didTag) await finishSelTag(job, onDone);
             }, false);
           }
           return runSel('tag', e, async (job) => {
             const onDone = redrawAfterTag();
             const didTag = await openTagDialog(toTag, countOf(toTag.length, rowsNoun(toTag)));
-            if (didTag) {
-              closeSame(job);
-              const p = onDone(true);
-              if (p) {
-                await p;
-                if (job.tf && job.tf.ok() && !signedOut() && !accountForgotten && lostFocus()) focusSelReturn(null, job.where, job.page);
-              }
-            }
+            if (didTag) await finishSelTag(job, onDone);
           }, false);
         }
         // (while the songs go, one by one, the bar waits and a redraw meanwhile ends Select rather
