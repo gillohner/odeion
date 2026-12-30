@@ -324,6 +324,8 @@
     fetchPage(entry.want != null ? entry.want : entry.offset);
   };
 
+  const smartGoneOrFailed = (e) => (e && e.status === 404 ? '<div class="notice" role="status" data-gone>This smart collection isn’t here any more.</div>' : failedHtml(e));
+
   const renderSmartPage = async (api) => {
     const sid = state.viewArg;
     const pageKey = `smart:${sid}`;
@@ -342,7 +344,7 @@
       const still = inPage();
       state.drawnPage = null;
       if (state.placeHold) state.placeHold();
-      main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e);
+      main.innerHTML = backBtn('playlists', 'Collections') + smartGoneOrFailed(e);
       if ((still || (had && !act.acted())) && lostFocus()) {
         const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main);
         if (to) to.focus({ preventScroll: true });
@@ -481,7 +483,7 @@
     if (sid && sid !== 'new') {
       loading();
       try { cur = await api('GET', `/smart/${encodeURIComponent(sid)}`); }
-      catch (e) { if (state.view !== 'smart-edit' || state.viewArg !== sid) return; main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); return; }
+      catch (e) { if (state.view !== 'smart-edit' || state.viewArg !== sid) return; main.innerHTML = backBtn('playlists', 'Collections') + smartGoneOrFailed(e); return; }
     }
     if (state.view !== 'smart-edit' || state.viewArg !== sid) return;
     // (`bookmark` is the API's name for the same rule)
@@ -539,6 +541,7 @@
         ...((phone || listener) && cur.exclude && cur.exclude.played_within_days ? ['recently-played exclusion'] : []),
       ];
       const tagDraft = $('#smtagq', main)?.value || '';
+      const seedDraft = $('#smseedq', main)?.value || '';
       main.innerHTML = backBtn('playlists', 'Collections') + pageHead(sid === 'new' ? 'New smart collection' : 'Edit smart collection')
         + `<div class="smartedit"><label class="field"><span>Name</span><input class="input" id="smname" value="${esc(cur.name)}" placeholder="Late-night ambient"></label>
           <div class="field"><span>Songs tagged</span>
@@ -568,7 +571,7 @@
           <details class="smmore" id="smmore"${openMore ? ' open' : ''}>
             <summary>More rules <span class="muted small">${phone ? '(artist, year, bookmark, sort, limit…)' : listener ? '(genre, artist, year, bookmark, sort, limit…)' : '(genre, year, plays, sort, limit…)'}</span></summary>
             <div class="smmore-body">
-              ${phone ? '' : `<div class="field"><span>Start from</span><div class="chips" id="smseeds">${(cur.seeds || []).map((sd, i) => `<span class="chip">${esc(sd.label || `${sd.kind} ${sd.id}`)} <button class="icon-btn" data-smseedrm="${i}" aria-label="Remove ${esc(sd.label || sd.kind)}" title="Remove">${icon('close')}</button></span>`).join('')}<input class="input sm" id="smseedq" placeholder="a song, artist, album or genre…" autocomplete="off" aria-label="Add a seed"></div><div id="smseedhits" class="list"></div><p class="muted small">With seeds, the collection grows from songs like these (same genres, then the same artists); the rules below then narrow it.</p></div>`}
+              ${phone ? '' : `<div class="field"><span>Start from</span><div class="chips" id="smseeds">${(cur.seeds || []).map((sd, i) => `<span class="chip">${esc(sd.label || `${sd.kind} ${sd.id}`)} <button class="icon-btn" data-smseedrm="${i}" aria-label="Remove ${esc(sd.label || sd.kind)}" title="Remove">${icon('close')}</button></span>`).join('')}<input class="input sm" id="smseedq" value="${esc(seedDraft)}" placeholder="a song, artist, album or genre…" autocomplete="off" aria-label="Add a seed"></div><div id="smseedhits" class="list"></div><p class="muted small">With seeds, the collection grows from songs like these (same genres, then the same artists); the rules below then narrow it.</p></div>`}
               <p class="small">Songs that match <select class="input sm" id="smmatch" aria-label="Match"><option value="all" ${cur.matches !== 'any' ? 'selected' : ''}>all</option><option value="any" ${cur.matches === 'any' ? 'selected' : ''}>any</option></select> of these rules:</p>
               <div id="smrules">${cur.rules.map((r, i) => smartRuleRow(r, i)).join('')}</div>
               <button class="btn sm ghost" id="smadd">${icon('plus')} Add a rule</button>
@@ -700,6 +703,14 @@
         tagBox.onkeydown = (e) => {
           if (e.isComposing || e.keyCode === 229) return; // (Enter ends a word of an input method)
           if (e.key === 'Enter' && e.repeat) { e.preventDefault(); return; }
+          if (escKey(e) && (tagBox.value || (tagHits && tagHits.innerHTML))) {
+            e.preventDefault(); e.stopPropagation();
+            clearTimeout(tagTimer);
+            tagBox.value = '';
+            if (tagHits) tagHits.innerHTML = '';
+            paintQuickTags();
+            return;
+          }
           if (e.key === 'Enter' || e.key === ',') {
             e.preventDefault();
             if (addTag(tagBox.value) === 'empty' && e.key === 'Enter') { toast('Enter a tag', 'error'); tagBox.focus({ preventScroll: true }); }
@@ -744,27 +755,46 @@
 
       let st = null;
       const seedBox = $('#smseedq', main);
-      if (seedBox) seedBox.oninput = () => {
-        clearTimeout(st);
-        const q = seedBox.value.trim();
-        const hits = $('#smseedhits');
-        if (q.length < 2) { hits.innerHTML = ''; return; }
-        st = setTimeout(async () => {
-          try {
-            const r = await api('GET', `/library/search?q=${encodeURIComponent(q)}&limit=5`);
-            const live = $('#smseedq', main);
-            if (!$('#smseedhits') || !live || live.value.trim() !== q) return;
-            const cands = [
-              ...(r.artists || []).map((a) => ({ kind: 'artist', id: a.id, label: `${a.name} (artist)` })),
-              ...(r.albums || []).map((a) => ({ kind: 'album', id: a.id, label: `${a.title} (album)` })),
-              ...(r.genres || []).map((g) => ({ kind: 'genre', id: g.id, label: `${g.name} (genre)` })),
-              ...(r.tracks || []).map((t) => ({ kind: 'track', id: t.id, label: `${t.title}${artists(t) ? ' · ' + artists(t) : ''}` })),
-            ].filter((c) => c.id != null).slice(0, 8);
-            hits.innerHTML = cands.map((c, k) => `<button class="list-row clickable" data-smseed="${k}"><div class="grow"><div class="name">${esc(c.label)}</div></div></button>`).join('');
-            $$('[data-smseed]', hits).forEach((b) => b.onclick = () => { sync(); cur.seeds = [...(cur.seeds || []), cands[Number(b.dataset.smseed)]]; draw(shellMode() === 'phone' && !keyedLast ? `[data-smseedrm="${cur.seeds.length - 1}"]` : '#smseedq'); preview(); });
-          } catch { hits.innerHTML = ''; }
-        }, 250);
-      };
+      if (seedBox) {
+        seedBox.onkeydown = (e) => {
+          if (!escKey(e)) return;
+          const hits = $('#smseedhits', main);
+          if (!seedBox.value && !(hits && hits.innerHTML)) return;
+          e.preventDefault(); e.stopPropagation();
+          clearTimeout(st);
+          seedBox.value = '';
+          if (hits) hits.innerHTML = '';
+        };
+        seedBox.oninput = () => {
+          clearTimeout(st);
+          const q = seedBox.value.trim();
+          const curHits = $('#smseedhits', main);
+          if (q.length < 2) { if (curHits) curHits.innerHTML = ''; return; }
+          st = setTimeout(async () => {
+            try {
+              const r = await api('GET', `/library/search?q=${encodeURIComponent(q)}&limit=5`);
+              const live = $('#smseedq', main);
+              const hits = $('#smseedhits', main);
+              if (!hits || !live || live.value.trim() !== q) return;
+              const cands = [
+                ...(r.artists || []).map((a) => ({ kind: 'artist', id: a.id, label: `${a.name} (artist)` })),
+                ...(r.albums || []).map((a) => ({ kind: 'album', id: a.id, label: `${a.title} (album)` })),
+                ...(r.genres || []).map((g) => ({ kind: 'genre', id: g.id, label: `${g.name} (genre)` })),
+                ...(r.tracks || []).map((t) => ({ kind: 'track', id: t.id, label: `${t.title}${artists(t) ? ' · ' + artists(t) : ''}` })),
+              ].filter((c) => c.id != null).slice(0, 8);
+              hits.innerHTML = cands.map((c, k) => `<button class="list-row clickable" data-smseed="${k}"><div class="grow"><div class="name">${esc(c.label)}</div></div></button>`).join('');
+              $$('[data-smseed]', hits).forEach((b) => b.onclick = () => {
+                clearTimeout(st);
+                sync();
+                cur.seeds = [...(cur.seeds || []), cands[Number(b.dataset.smseed)]];
+                const sb = $('#smseedq', main); if (sb) sb.value = '';
+                draw(shellMode() === 'phone' && !keyedLast ? `[data-smseedrm="${cur.seeds.length - 1}"]` : '#smseedq');
+                preview();
+              });
+            } catch { const hits = $('#smseedhits', main); if (hits) hits.innerHTML = ''; }
+          }, 250);
+        };
+      }
       $$('[data-smseedrm]', main).forEach((b) => b.onclick = () => { const i = Number(b.dataset.smseedrm); sync(); cur.seeds.splice(i, 1); draw(cur.seeds.length ? `[data-smseedrm="${Math.min(i, cur.seeds.length - 1)}"]` : '#smseedq'); preview(); });
 
       const runPreview = async (refocus = false) => {
