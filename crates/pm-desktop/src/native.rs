@@ -20,12 +20,13 @@ const DIAG_COMMANDS: &[&str] = &[
     "update_state",
     "update_check",
     "update_install",
+    "node_leave",
 ];
 
 /// The commands the node's page (and the offline page) may call: the player's, the playback log's,
-/// the app's own update's (src/update.rs) and the downloads' (src/offline.rs). build.rs lists them
-/// with the connect page's in the app's manifest; [`allow_page`] allows only these for the page's
-/// origin.
+/// the app's own update's (src/update.rs), leaving the node, and the downloads' (src/offline.rs).
+/// build.rs lists them with the connect page's in the app's manifest; [`allow_page`] allows only
+/// these for the page's origin.
 pub const PAGE_COMMANDS: &[&str] = &[
     "native_load",
     "native_ahead",
@@ -39,6 +40,7 @@ pub const PAGE_COMMANDS: &[&str] = &[
     "update_state",
     "update_check",
     "update_install",
+    "node_leave",
     "downloads_state",
     "downloads_keep",
     "downloads_remove_all",
@@ -360,10 +362,14 @@ pub(crate) fn check_page(webview: &tauri::Webview) -> Result<(), String> {
 /// The page at `origin` may use the player (the node's page, or the offline page, each in place
 /// of the one before): its own URLs may play, and its origin gets a capability for
 /// [`PAGE_COMMANDS`] (or [`DIAG_COMMANDS`] when the player is off) plus [`crate::phone::PHONE_COMMANDS`]
-/// for phone mode. Tauri keeps a capability once added; the commands check the origin.
-#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+/// for phone mode; desktop builds grant `node_leave` for the active node/offline page. Tauri keeps
+/// a capability once added; the commands check the origin.
 pub fn allow_page(app: &AppHandle, origin: &str, page: Page) {
-    if !cfg!(target_os = "android") || origin.is_empty() {
+    if origin.is_empty() {
+        return;
+    }
+    let cmds = commands_for_platform(page, on(), cfg!(target_os = "android"));
+    if cmds.is_empty() {
         return;
     }
     {
@@ -382,7 +388,7 @@ pub fn allow_page(app: &AppHandle, origin: &str, page: Page) {
     let mut cap = tauri::ipc::CapabilityBuilder::new(format!("page-player-{origin}"))
         .remote(remote_pattern(origin))
         .window(crate::MAIN);
-    for c in commands_for(page, on()) {
+    for c in cmds {
         cap = cap.permission(format!("allow-{}", c.replace('_', "-")));
     }
     if let Err(e) = app.add_capability(cap) {
@@ -390,13 +396,32 @@ pub fn allow_page(app: &AppHandle, origin: &str, page: Page) {
     }
 }
 
+fn commands_for_platform(page: Page, player_on: bool, android: bool) -> Vec<&'static str> {
+    if !android {
+        return match page {
+            Page::Node | Page::Offline => vec!["node_leave"],
+            Page::Phone => Vec::new(),
+        };
+    }
+    commands_for(page, player_on)
+}
+
 fn commands_for(page: Page, player_on: bool) -> Vec<&'static str> {
-    let base: &[&str] = if player_on { PAGE_COMMANDS } else { DIAG_COMMANDS };
+    let base: &[&str] = match (page, player_on) {
+        (Page::Phone, true) => PAGE_COMMANDS,
+        (Page::Phone, false) => DIAG_COMMANDS,
+        (_, true) => PAGE_COMMANDS,
+        (_, false) => DIAG_COMMANDS,
+    };
     let phone: &[&str] = match page {
         Page::Phone => crate::phone::PHONE_COMMANDS,
         _ => &[],
     };
-    base.iter().chain(phone).copied().collect()
+    base.iter()
+        .copied()
+        .filter(|c| !(matches!(page, Page::Phone) && *c == "node_leave"))
+        .chain(phone.iter().copied())
+        .collect()
 }
 
 /// Whether the page at `page` may play `url`: the URL is on the page's own origin, and that is
@@ -647,12 +672,19 @@ mod tests {
         assert!(cmds.contains(&"playback_share"));
         assert!(cmds.contains(&"update_check"), "updates don't need the player");
         assert!(cmds.contains(&"phone_leave"));
+        assert!(!cmds.contains(&"node_leave"));
         assert!(!cmds.contains(&"native_load"));
         let node_cmds = commands_for(Page::Node, false);
         assert!(!node_cmds.contains(&"phone_leave"));
+        assert!(node_cmds.contains(&"node_leave"));
+        let node_on = commands_for(Page::Node, true);
+        assert!(node_on.contains(&"node_leave"));
+        let desktop_node = commands_for_platform(Page::Node, false, false);
+        assert_eq!(desktop_node, ["node_leave"]);
         let phone_on = commands_for(Page::Phone, true);
         assert!(phone_on.contains(&"native_load"));
         assert!(phone_on.contains(&"phone_leave"));
+        assert!(!phone_on.contains(&"node_leave"));
     }
 
     #[test]

@@ -109,6 +109,28 @@ fn saved_path(app: &AppHandle) -> Option<PathBuf> {
     app.path().app_config_dir().ok().map(|d| d.join("phone.json"))
 }
 
+/// Persisted last-left account (`phone-account.json` beside `phone.json`, using the same `Saved`
+/// JSON layout without auto-opening phone mode) so **Connect to my node** and **Use on this
+/// phone** survive an app restart.
+pub fn load_left_in(config_dir: &std::path::Path) -> Option<String> {
+    load_saved(&config_dir.join("phone-account.json")).map(|s| s.pubky)
+}
+
+pub fn store_left_in(config_dir: &std::path::Path, pubky: Option<&str>) -> Result<(), String> {
+    let cleaned = pubky
+        .map(bare)
+        .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let saved = cleaned.map(|p| Saved { pubky: p.to_string() });
+    store_saved(&config_dir.join("phone-account.json"), saved.as_ref())
+}
+
+pub fn store_left(app: &AppHandle, pubky: Option<&str>) -> Result<(), String> {
+    let Some(dir) = app.path().app_config_dir().ok() else {
+        return Ok(());
+    };
+    store_left_in(&dir, pubky)
+}
+
 /// Phone mode's folder for one person (their Pubky): their sign-ins, vault records and Pubky
 /// session, apart from anyone else who used phone mode on this device.
 fn dir(app: &AppHandle, pubky: &str) -> Result<PathBuf, String> {
@@ -499,13 +521,16 @@ pub fn phone_leave(
     if origin().as_deref() != Some(here.as_str()) {
         return Err("only the phone page leaves phone mode".into());
     }
+    if let Some(p) = saved_path(&app) {
+        store_saved(&p, None)?;
+    }
     let pubky = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).take().map(|r| {
         let k = r.pubky.clone();
         r.stop();
         k
     });
-    if let Some(p) = saved_path(&app) {
-        store_saved(&p, None)?;
+    if let Err(e) = store_left(&app, pubky.as_deref()) {
+        tracing::warn!("could not remember kept phone account: {e}");
     }
     state.set_local_origin(None);
     state.set_left_phone(pubky);

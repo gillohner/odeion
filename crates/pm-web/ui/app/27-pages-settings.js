@@ -192,12 +192,13 @@
           if (isListener()) {
             const me = state.me; state.info = state.info || await api('GET', '/info');
             const profKeys = me.owner ? [me.key, me.owner] : [me.key];
-            const [[who, ownerProf], ms, hs] = await Promise.all([
+            const [profs, ms, hs] = await Promise.all([
               loadProfiles(profKeys),
               api('GET', '/me/sources').catch(() => null),
               api('GET', '/me/homeserver').catch(() => null),
-              !state.outputs && window.pmDesktop ? loadOutputs().catch(() => []) : Promise.resolve([]),
             ]);
+            const who = me.key ? profs.find((p) => p.id === me.key) || null : null;
+            const ownerProf = me.owner ? profs.find((p) => p.id === me.owner) || null : null;
             if (state.view !== 'settings') return;
             if (sDraw !== settingsDraw) { const newer = lastDrawing; return newer && newer.done; }
             const ownerLabel = me.owner_name || (ownerProf && ownerProf.name) || (me.owner ? shortKey(me.owner) : '');
@@ -224,8 +225,7 @@
               + group('Privacy', '<div id="usageme"></div>')
               + '</details>';
             const playPanel = group('', block('Where songs play from', 'Your personal source order applies to every collection.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:120px"></div></div></div>'));
-            const { myOut: listenerOut, html: listenerDac } = renderDac();
-            const devPanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + listenerDac + appGroup() + nodeLeaveGroup(true) + keyboardGroup();
+            const devPanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + appGroup() + nodeLeaveGroup(true) + keyboardGroup();
             const placed = put(tabs.page(`${panel('accounts', accPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playPanel)}${panel('device', devPanel)}`));
             tabs.wire(main, onTab);
             markConsumed(!(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services') && (!window.PM_USAGE || wantJump !== 'privacy')); placed();
@@ -246,7 +246,6 @@
             loadOrder();
             if (window.PM_USAGE) Promise.resolve(PM_USAGE.renderPersonal($('#usageme', main))).finally(() => { jumpPrivacy(); unbindMove(); if (sDraw === settingsDraw && wantJump === 'privacy') state.argJumpGen = navGen; });
             else unbindMove();
-            bindDac(listenerOut);
             wireLogOut($('#lsignout'));
             wireAppGroup(main);
             bindNodeLeave(main);

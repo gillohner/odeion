@@ -1,5 +1,5 @@
 // Connect screen, "whose node is this" line, leaving (reachable, unreachable, offline, old node),
-// and PR 3 listener parity gaps (Discover dedup, shared Duplicate, Now Playing Tag these, DAC &
+// and PR 3 listener parity gaps (Discover dedup, shared Duplicate, Now Playing Tag these, and
 // Keyboard in Settings › This device) at 412 px and 1280 px.
 // Fixture only: NODE_PATH=/scratch/tmp/pw/node_modules node tools/ui-connect-leave.js [repo] [shots]
 const assert = require('node:assert/strict');
@@ -177,7 +177,7 @@ async function openConnect(browser, width, answers) {
             '/zones/z1/queue': { body: zone.queue },
             '/outputs': { body: [out] },
             '/ai/status': { body: { available: true, enabled: true, configured: true, model: 'test-llm', running: false, disclosure: 'Local' } },
-            '/profiles': { body: { profiles: { [ANN]: { id: ANN, name: 'Anna' }, [OLGA]: { id: OLGA, name: 'Olga Marchetti' } }, source: 'nexus', partial: false } },
+            '/profiles': { body: [{ id: OLGA, name: 'Olga Marchetti' }] },
             '/me/homeserver': { body: { connected: true, owner: ANN, older_grant: false, counts: { bookmarks: 1, collections: 1, tags: 1 } } },
             '/me/sources': { body: { policy: 'choice', using: 'own', can_choose: true, owner_has: ['tidal'], sources: [] } },
             '/sources': {
@@ -292,19 +292,24 @@ async function openConnect(browser, width, answers) {
         await go(run.page, '/');
         await run.page.waitForSelector('#me', { timeout: 5000 });
 
-        // 4c. #me popover shows whose node it is + Leave this node -> node_leave
+        // 4c. #me popover keeps caller's role/name distinct when Ann's profile is missing and offers Leave this node
         await run.page.locator('#me').click();
         await run.page.waitForSelector('.popover.menu:not([hidden]) .pop-item', { timeout: 5000 });
         const meItems = await run.page.locator('.popover.menu:not([hidden])').textContent();
-        assert.ok(meItems.includes('Olga Marchetti’s node') && meItems.includes('your music stays yours') && meItems.includes('Leave this node'), `${width}: #me menu copy (${meItems})`);
+        assert.ok(meItems.includes('Listener · listening here') && meItems.includes('Olga Marchetti’s node') && meItems.includes('your music stays yours') && meItems.includes('Leave this node'), `${width}: #me menu copy (${meItems})`);
         await run.page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Leave this node' }).click();
         await run.page.waitForFunction(() => window.__inv.some((c) => c.cmd === 'node_leave' && c.args.usePhone === false), null, { timeout: 5000 });
 
-        // 4d. Settings › This device -> DAC, Keyboard, Use on this phone, Leave this node
-        await go(run.page, '/settings/device');
+        // 4d. Settings › This device (via in-app navigation once /me loaded) -> zero /outputs calls for listeners, Keyboard, Use on this phone, Leave this node
+        const outHitsBeforeDev = run.state.hits.filter((h) => h.v === '/outputs').length;
+        await run.page.locator('#me').click();
+        await run.page.waitForSelector('.popover.menu:not([hidden]) .pop-item', { timeout: 5000 });
+        await run.page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Settings' }).click();
+        await run.page.waitForSelector('[data-stab="device"]', { timeout: 5000 });
+        await run.page.locator('[data-stab="device"]').click();
         await run.page.waitForSelector('#nodedevleave', { timeout: 5000 });
         const devText = await run.page.locator('#main').textContent();
-        assert.ok(devText.includes('FiiO KA17'), `${width}: listener This device renders DAC`);
+        assert.equal(run.state.hits.filter((h) => h.v === '/outputs').length, outHitsBeforeDev, `${width}: listener Settings makes zero /outputs requests`);
         assert.ok(devText.includes('Keyboard'), `${width}: listener This device renders Keyboard`);
         assert.ok(await run.page.locator('#nodeusephone').isVisible(), `${width}: Use on this phone button visible`);
         assert.ok(await run.page.locator('#nodeleave').isVisible(), `${width}: Leave this node button visible`);

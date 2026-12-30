@@ -22,8 +22,8 @@
     const me = state.me || {};
     const keys = [me.key, isListener() ? me.owner : null].filter(Boolean);
     const profs = keys.length ? await loadProfiles(keys) : [];
-    const who = me.key ? profs[0] : null;
-    const ownerProf = isListener() && me.owner ? profs[me.key ? 1 : 0] : null;
+    const who = me.key ? profs.find((p) => p.id === me.key) || null : null;
+    const ownerProf = isListener() && me.owner ? profs.find((p) => p.id === me.owner) || null : null;
     const ownerLabel = isListener() ? (me.owner_name || (ownerProf && ownerProf.name) || (me.owner ? shortKey(me.owner) : '')) : '';
     const nodeName = (state.info && state.info.name) || 'This node';
     const name = (who && who.name) || (isListener() ? 'Listener' : 'Owner');

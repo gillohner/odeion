@@ -155,6 +155,14 @@ impl AppState {
         *self.left_phone.lock().unwrap_or_else(PoisonError::into_inner) = pubky.filter(|p| !p.is_empty());
     }
 
+    fn store_left_phone(&self, app: &AppHandle, pubky: Option<String>) {
+        let cleaned = pubky.filter(|p| !p.is_empty());
+        if let Err(e) = phone::store_left(app, cleaned.as_deref()) {
+            tracing::warn!("could not save kept account: {e}");
+        }
+        self.set_left_phone(cleaned);
+    }
+
     fn left_phone(&self) -> Option<String> {
         self.left_phone
             .lock()
@@ -1828,6 +1836,39 @@ fn phone_account(
     }))
 }
 
+const KEPT_RESTORE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+async fn restore_kept_with_stop<F, T, E>(
+    stop: &ring_wait::Stop,
+    limit: std::time::Duration,
+    fut: F,
+) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+{
+    match ring_wait::unless_stopped(stop, tokio::time::timeout(limit, fut)).await {
+        Ok(Ok(Ok(s))) => Ok(s),
+        Ok(Ok(Err(_))) => Err("Your kept sign-in couldn’t be reused; sign in with Pubky Ring.".into()),
+        Ok(Err(_)) => {
+            Err("Your homeserver didn’t answer in time; try again or sign in with Pubky Ring.".into())
+        }
+        Err(why) => Err(why),
+    }
+}
+
+/// Revoke `old`'s device token when reachable and only then run `close_tunnel` (e.g., an iroh
+/// tunnel whose local listener `old.via` uses to reach the node).
+async fn revoke_then_close_tunnel<F, Fut>(old: Option<Settings>, close_tunnel: F)
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    if let Some(old_s) = old {
+        node::revoke_token_best_effort(old_s).await;
+    }
+    close_tunnel().await;
+}
+
 /// Find and connect to the kept account's node using phone mode's saved homeserver session (no
 /// second Ring start for node lookup).
 #[tauri::command]
@@ -1846,10 +1887,7 @@ async fn connect_with_kept(
     clear_pending_sign_in(&state);
     let hs =
         pm_pubky::homeserver::NodeHomeserver::new(pm_pubky::Network::Mainnet).map_err(|e| e.to_string())?;
-    let session = match hs.restore_session(&secret).await {
-        Ok(s) => s,
-        Err(_) => return Err("Your kept sign-in couldn’t be reused; sign in with Pubky Ring.".into()),
-    };
+    let session = restore_kept_with_stop(&stop, KEPT_RESTORE_TIMEOUT, hs.restore_session(&secret)).await?;
     finish_after_session(&app, &state, &stop, hs, NodeSession::kept(session)).await
 }
 
@@ -1898,22 +1936,24 @@ async fn node_leave(
     clear_pending_sign_in(&state);
     state.store_and_mark(&app, None);
     state.set_local_origin(None);
-    if let Some(tunnel) = state.tunnel.lock().await.take() {
-        tunnel.close().await;
-    }
+    let tunnel = state.tunnel.lock().await.take();
     #[cfg(target_os = "android")]
     {
         android::stop_player_service(&app);
         media_live::forget();
     }
     let acct = old.as_ref().map(|s| s.account.clone()).filter(|a| !a.is_empty());
-    if let Some(ref a) = acct {
-        state.set_left_phone(Some(a.clone()));
+    if acct.is_some() {
+        state.store_left_phone(&app, acct.clone());
     }
-    if let Some(old_s) = old {
-        tauri::async_runtime::spawn(async move {
-            node::revoke_token_best_effort(old_s).await;
-        });
+    if old.is_some() {
+        tauri::async_runtime::spawn(revoke_then_close_tunnel(old, move || async move {
+            if let Some(tunnel) = tunnel {
+                tunnel.close().await;
+            }
+        }));
+    } else if let Some(tunnel) = tunnel {
+        tunnel.close().await;
     }
     if use_phone.unwrap_or(false) && phone::AVAILABLE {
         if let Some(ref a) = acct {
@@ -1935,7 +1975,7 @@ fn forget(app: AppHandle, state: State<'_, AppState>) {
     state.store_and_mark(&app, None);
     if let Some(old_s) = old {
         if !old_s.account.is_empty() {
-            state.set_left_phone(Some(old_s.account.clone()));
+            state.store_left_phone(&app, Some(old_s.account.clone()));
         }
         tauri::async_runtime::spawn(async move {
             node::revoke_token_best_effort(old_s).await;
@@ -2078,7 +2118,12 @@ pub fn run() {
                 moved: Mutex::new(None),
                 local_origin: offline_origin.clone(),
                 pending_sign_in: Mutex::new(None),
-                left_phone: Mutex::new(None),
+                left_phone: Mutex::new(
+                    app.path()
+                        .app_config_dir()
+                        .ok()
+                        .and_then(|d| phone::load_left_in(&d)),
+                ),
             });
 
             let handle = app.handle().clone();
@@ -3064,5 +3109,125 @@ mod tests {
         .await
         .expect("404 on older node /v1/me/token still finishes cleanly");
         assert_eq!(revokes.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn tauri_acl_lists_every_connect_and_leave_command() {
+        let build = include_str!("../build.rs");
+        for cmd in ["phone_account", "connect_with_kept", "resume_phone", "node_leave"] {
+            assert!(
+                build.contains(&format!("\"{cmd}\"")),
+                "build.rs COMMANDS must list {cmd}"
+            );
+        }
+        let default_cap: serde_json::Value =
+            serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();
+        let perms: Vec<&str> = default_cap["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        for perm in [
+            "allow-phone-account",
+            "allow-connect-with-kept",
+            "allow-resume-phone",
+            "allow-node-leave",
+        ] {
+            assert!(
+                perms.contains(&perm),
+                "capabilities/default.json must include {perm}"
+            );
+        }
+        assert!(native::PAGE_COMMANDS.contains(&"node_leave"));
+    }
+
+    #[tokio::test]
+    async fn leave_revokes_through_tunnel_before_closing() {
+        use std::io::{Read, Write};
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc,
+        };
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let via = format!("http://{}", l.local_addr().unwrap());
+        let closed = Arc::new(AtomicBool::new(false));
+        let closed_srv = closed.clone();
+        let revoked_while_open = Arc::new(AtomicUsize::new(0));
+        let rwo_srv = revoked_while_open.clone();
+
+        std::thread::spawn(move || {
+            if let Ok((mut c, _)) = l.accept() {
+                let mut buf = [0u8; 2048];
+                let n = c.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.starts_with("DELETE /v1/me/token ") && !closed_srv.load(Ordering::SeqCst) {
+                    rwo_srv.fetch_add(1, Ordering::SeqCst);
+                }
+                let _ = c.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}");
+            }
+        });
+
+        let s = Settings {
+            via,
+            token: "pml_tunneled".into(),
+            ..Default::default()
+        };
+        let closed_cb = closed.clone();
+        revoke_then_close_tunnel(Some(s), move || async move {
+            closed_cb.store(true, Ordering::SeqCst);
+        })
+        .await;
+        assert!(closed.load(Ordering::SeqCst));
+        assert_eq!(revoked_while_open.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn connect_with_kept_stalled_restore_times_out_and_cancels() {
+        let _one = ring_wait::tests::SERIAL.lock().await;
+        let stop = ring_wait::Stop::begin(std::time::Duration::from_secs(5));
+        let err = restore_kept_with_stop(
+            &stop,
+            std::time::Duration::from_millis(30),
+            std::future::pending::<Result<(), ()>>(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.contains("didn’t answer in time"),
+            "stalled restore must fail with retryable timeout message: {err}"
+        );
+
+        let stop2 = ring_wait::Stop::begin(std::time::Duration::from_secs(5));
+        let waiter = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            ring_wait::cancel();
+        });
+        let canceled = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            restore_kept_with_stop(
+                &stop2,
+                std::time::Duration::from_secs(30),
+                std::future::pending::<Result<(), ()>>(),
+            ),
+        )
+        .await
+        .expect("cancel must stop stalled restore promptly")
+        .unwrap_err();
+        let _ = waiter.await;
+        assert!(!canceled.is_empty());
+    }
+
+    #[test]
+    fn left_account_survives_restart_without_auto_opening_phone_mode() {
+        const ANN: &str = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        let dir = std::env::temp_dir().join(format!("pm-desktop-left-restart-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        phone::store_left_in(&dir, Some(ANN)).unwrap();
+        assert_eq!(phone::load_left_in(&dir).as_deref(), Some(ANN));
+        assert_eq!(phone::load_saved(&dir.join("phone.json")), None);
+        assert!(phone::store_left_in(&dir, Some("../bad")).is_ok());
+        assert_eq!(phone::load_left_in(&dir), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
