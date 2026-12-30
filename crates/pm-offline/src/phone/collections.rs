@@ -155,10 +155,11 @@ fn summary_json(col: &data::StoredCollection, song_map: &HashMap<String, &songs:
 type SvcTrackMeta = item::SvcTrackMeta;
 
 fn item_service_track(
+    p: &Phone,
     it: &PlaylistItem,
     local_sources: &std::collections::BTreeMap<String, String>,
 ) -> Option<(&'static str, &'static str, String)> {
-    if let Some(hit) = item::service_item_of_url(&it.uri) {
+    if let Some(hit) = item::service_item_for_phone_url(p, &it.uri) {
         return Some(hit);
     }
     let local = local_sources
@@ -177,7 +178,7 @@ fn hydrate_service_tracks_cached_only(
 ) -> HashMap<String, SvcTrackMeta> {
     let mut out = HashMap::new();
     for it in items {
-        if let Some((svc, "track", sid)) = item_service_track(it, local_sources) {
+        if let Some((svc, "track", sid)) = item_service_track(p, it, local_sources) {
             if !out.contains_key(&it.uri) {
                 if let Some(meta) = item::cached_service_track_now_for(p, svc, &sid) {
                     out.insert(it.uri.clone(), meta);
@@ -201,7 +202,7 @@ async fn hydrate_service_tracks_bounded(
     let unique: Vec<(String, String, String)> = items
         .iter()
         .filter_map(|it| {
-            let (svc, "track", sid) = item_service_track(it, local_sources)? else {
+            let (svc, "track", sid) = item_service_track(p, it, local_sources)? else {
                 return None;
             };
             (p.is_source_active(svc)
@@ -1228,7 +1229,7 @@ async fn play_from_resolved(
                 year: s.year,
             });
         }
-        if let Some((svc, "track", sid)) = item_service_track(it, local_sources) {
+        if let Some((svc, "track", sid)) = item_service_track(p, it, local_sources) {
             let on = active.has(svc);
             let cached_link = p.isrc_cache.entry(&it.uri);
             let meta = svc_meta.get(&it.uri);

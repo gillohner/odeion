@@ -40,6 +40,7 @@ pub mod segmented;
 pub mod tidal;
 pub mod types;
 pub mod vault_form;
+pub mod youtube;
 
 pub use reqwest::StatusCode;
 
