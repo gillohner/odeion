@@ -830,7 +830,8 @@
           const drawShTags = () => {
             const box = $('#shtags', main);
             if (!box || !live()) return;
-            box.innerHTML = `${shTags.map((t) => `<button class="chip" data-shtag-open="${esc(t.label)}">#${esc(t.label)}</button>`).join('')}${canTag() && sp.summary.link ? `<button class="chip" id="shtag">${icon('plus')} Tag…</button>` : ''}`;
+            const chips = dedupePostTags(shTags);
+            box.innerHTML = `${chips.map((t) => `<button class="chip" data-shtag-open="${esc(t.key)}">#${esc(t.text)}</button>`).join('')}${canTag() && sp.summary.link ? `<button class="chip" id="shtag">${icon('plus')} Tag…</button>` : ''}`;
             $$('[data-shtag-open]', box).forEach((b) => b.onclick = () => setView('tag', b.dataset.shtagOpen));
             const tb = $('#shtag', box);
             if (tb) tb.onclick = () => {
@@ -1777,10 +1778,10 @@
             const tagsGen = navGen;
             api('GET', `/tags?uri=${encodeURIComponent(postUri)}`).then((tr) => {
               if (tagsGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId || !tagsBox.isConnected) return;
-              const tags = (tr && tr.tags) || [];
+              const tags = dedupePostTags(tr && tr.tags);
               if (!tags.length) return;
               const hadFocus = tagsBox.contains(document.activeElement);
-              tagsBox.innerHTML = `<span class="pill ok" id="plvis">Public</span>${tags.map((t) => `<button class="chip" data-pltag-open="${esc(t.label)}">#${esc(t.label)}</button>`).join('')}${canTag() ? `<button class="chip" id="pltag">${icon('plus')} Tag…</button>` : ''}`;
+              tagsBox.innerHTML = `<span class="pill ok" id="plvis">Public</span>${tags.map((t) => `<button class="chip" data-pltag-open="${esc(t.key)}">#${esc(t.text)}</button>`).join('')}${canTag() ? `<button class="chip" id="pltag">${icon('plus')} Tag…</button>` : ''}`;
               $$('[data-pltag-open]', tagsBox).forEach((b) => b.onclick = () => setView('tag', b.dataset.pltagOpen));
               bindTagBtn();
               if (hadFocus) { const nb = $('#pltag', tagsBox); if (nb) nb.focus({ preventScroll: true }); }
