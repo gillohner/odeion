@@ -99,7 +99,13 @@
     if (b.textContent !== label) b.textContent = label;
     b.dataset.cmd = cmd; b.classList.toggle('primary', cmd === 'update_install');
   };
-  const appUpSet = (st) => { if (st && typeof st.state === 'string') { appUp = st; drawAppUpdate(); } };
+  const appUpSet = (st) => {
+    if (st && typeof st.state === 'string') {
+      appUp = st; drawAppUpdate();
+      const b = $('#appupdate');
+      if (b && b.isConnected && appUpBusy() && b.getAttribute('aria-busy') !== 'true') busy(b, appUpDone);
+    }
+  };
   window.addEventListener('pmdesktop:update', (e) => appUpSet(e.detail));
   const appUpAsk = async (cmd) => {
     try { appUpSet(await tauriInvoke()(cmd)); } catch {
@@ -125,7 +131,7 @@
     b.onclick = async () => { await appUpAsk(b.dataset.cmd); await appUpDone(); };
     drawAppUpdate();
     // What it does already (its own check at start, a download begun before the person left Settings)
-    appUpAsk('update_state').then(() => { if (appUpBusy() && b.isConnected) busy(b, appUpDone); });
+    appUpAsk('update_state').then(() => { if (appUpBusy() && b.isConnected && b.getAttribute('aria-busy') !== 'true') busy(b, appUpDone); });
   };
   // Add songs (phone mode): the app picks them; the library page shows them after
   const nativeOk = () => !!(window.pmDesktop && window.pmDesktop.nativePlayer && tauriInvoke());

@@ -94,6 +94,32 @@ pub enum Status {
     },
 }
 
+impl Status {
+    fn version(&self) -> Option<&str> {
+        match self {
+            Self::Available { version }
+            | Self::Allowing { version }
+            | Self::Downloading { version }
+            | Self::Installing { version }
+            | Self::Handed { version }
+            | Self::NoDownload { version }
+            | Self::NoInstall { version, .. }
+            | Self::WaitInstall { version } => Some(version),
+            Self::Idle | Self::Off | Self::Checking | Self::Newest | Self::NoCheck | Self::WaitCheck => None,
+        }
+    }
+}
+
+pub(crate) const RING_HOLD_WHY: &str = "finish signing in with Pubky Ring first";
+
+/// Which update phase to enter when no Pubky Ring sign-in is active (or once it finishes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterRing {
+    Allowing,
+    Downloading,
+    Installing,
+}
+
 /// The version the person said *Later* to, and when. Kept in a file: a start is a check too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Later {
@@ -396,12 +422,21 @@ impl Flow {
         pressed: bool,
         origin: Option<&str>,
     ) -> Result<String, Status> {
+        if self.ring_hold {
+            if let Some(version) = self.status.version() {
+                return Err(Status::NoInstall {
+                    version: version.to_string(),
+                    why: RING_HOLD_WHY.into(),
+                });
+            }
+            return Err(self.status(now));
+        }
         let version = match &self.status {
             Status::Available { version }
             | Status::Handed { version }
             | Status::NoDownload { version }
             | Status::NoInstall { version, .. }
-                if !self.asking && !self.ring_hold =>
+                if !self.asking =>
             {
                 version.clone()
             }
@@ -413,7 +448,6 @@ impl Flow {
                 why: "the app saw no press on the button; wait for the app\u{2019}s own update dialog".into(),
             });
         }
-        self.ask_paused = false;
         let key = origin.unwrap_or("").to_string();
         let code = self.code;
         let slot = self.slot_mut(&key);
@@ -426,6 +460,7 @@ impl Flow {
         }
         slot.tries.count += 1;
         slot.daily.push(now);
+        self.ask_paused = false;
         self.active_origin = Some(key);
         self.by_page = true;
         self.downloading(code, &version);
@@ -512,43 +547,39 @@ impl Flow {
         };
     }
 
-    /// Enter `Allowing` or `Installing` immediately when no Pubky Ring sign-in is active.
-    pub fn enter_install_prompt(&mut self, allowing: bool, version: &str) -> bool {
+    fn apply_after_ring(&mut self, after: AfterRing, version: &str) {
+        match after {
+            AfterRing::Allowing => self.allowing(version),
+            AfterRing::Downloading => self.allowed(version),
+            AfterRing::Installing => self.installing(version),
+        }
+    }
+
+    /// Enter `Allowing`, `Downloading`, or `Installing` immediately when no Pubky Ring sign-in is active.
+    pub fn enter_install_prompt(&mut self, after: AfterRing, version: &str) -> bool {
         if self.asking || self.ring_hold {
             return false;
         }
-        if allowing {
-            self.allowing(version);
-        } else {
-            self.installing(version);
-        }
+        self.apply_after_ring(after, version);
         true
     }
 
-    /// Resume into `Allowing` or `Installing` once a Pubky Ring sign-in finishes.
-    pub fn finish_ring_hold(&mut self, allowing: bool, version: &str) -> bool {
+    /// Resume into `Allowing`, `Downloading`, or `Installing` once a Pubky Ring sign-in finishes.
+    pub fn finish_ring_hold(&mut self, after: AfterRing, version: &str) -> bool {
         if !std::mem::take(&mut self.ring_hold)
             || self.asking
             || !matches!(self.status, Status::Available { .. })
         {
             return false;
         }
-        if allowing {
-            self.allowing(version);
-        } else {
-            self.installing(version);
-        }
+        self.apply_after_ring(after, version);
         true
     }
 
     /// End a held install when the Ring wait timed out while sign-in remained active.
     pub fn timeout_ring_hold(&mut self, now: u64, version: &str) {
         self.ring_hold = false;
-        self.handed(
-            now,
-            version,
-            Some("finish signing in with Pubky Ring first".into()),
-        );
+        self.handed(now, version, Some(RING_HOLD_WHY.into()));
     }
 
     fn install_ended(&mut self, now: u64) {
@@ -977,6 +1008,65 @@ mod tests {
         assert!(f.checked(day, Some((11, V))));
         f.answered(day, 11, Answer::Later);
         assert_eq!(f.page_install(day, true).as_deref(), Ok(V));
+    }
+
+    #[test]
+    fn hitting_try_or_daily_cap_while_ring_is_active_keeps_paused_prompt() {
+        let mut f = found();
+        let mut at = T;
+        for _ in 0..4 {
+            assert_eq!(f.page_install(at, true).as_deref(), Ok(V));
+            f.handed(at + 1, V, None);
+            at += 700;
+        }
+        assert_eq!(f.page_check(at), Ok(true));
+        assert!(!f.checked(at, Some((12, "0.3.0-12"))));
+        for _ in 0..4 {
+            assert_eq!(f.page_install(at, true).as_deref(), Ok("0.3.0-12"));
+            f.handed(at + 1, "0.3.0-12", None);
+            at += 700;
+        }
+        let check_at = T + 13 * HOUR;
+        assert!(f.begin_by_itself(check_at));
+        assert!(f.checked(check_at, Some((13, "0.3.0-13"))));
+        f.pause_ask();
+        assert_eq!(
+            f.page_install(check_at + 1, true),
+            Err(Status::WaitInstall {
+                version: "0.3.0-13".into()
+            })
+        );
+        assert!(
+            f.resume_ask(check_at + 2, 13),
+            "paused app update prompt stays armed after WaitInstall"
+        );
+    }
+
+    #[test]
+    fn page_install_for_during_ring_hold_returns_no_install_with_ring_message() {
+        let mut f = found();
+        assert_eq!(
+            f.page_install_for(T + 1, true, Some("https://a.example"))
+                .as_deref(),
+            Ok(V)
+        );
+        f.begin_ring_hold(V);
+        assert_eq!(
+            f.page_install_for(T + 2, true, Some("https://a.example")),
+            Err(Status::NoInstall {
+                version: V.into(),
+                why: "finish signing in with Pubky Ring first".into(),
+            })
+        );
+        assert_eq!(f.status(T + 2), Status::Available { version: V.into() });
+        assert!(f.finish_ring_hold(AfterRing::Downloading, V));
+        f.handed(T + 3, V, None);
+        // Repeat taps while held must not consume extra tries or block the retry right after.
+        assert_eq!(
+            f.page_install_for(T + 4, true, Some("https://a.example"))
+                .as_deref(),
+            Ok(V)
+        );
     }
 
     /// The review's hostile page: it asks for a check and an install every second for a day, whatever
