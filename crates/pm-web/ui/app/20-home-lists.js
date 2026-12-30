@@ -109,6 +109,17 @@
       eventGroups: by(events, (it) => (sharedOf(it) ? 'Collections' : it.kind === 'concert' ? 'Concerts' : 'Links')),
     };
   };
+  const dedupeTagCounts = (list) => {
+    const counts = new Map();
+    for (const entry of (list || [])) {
+      const raw = Array.isArray(entry) ? entry[0] : entry;
+      const c = Array.isArray(entry) ? (Number(entry[1]) || 0) : 0;
+      const l = cleanTag(raw);
+      if (!l) continue;
+      counts.set(l, Math.max(counts.get(l) || 0, c));
+    }
+    return [...counts.entries()];
+  };
   const homeBody = (sec, name, full) => {
     // (the reason is the Pinakes client's own words, a request URL or an HTTP body, the same on
     // every row when Pubky is down: it is the line's tooltip, so each row is one line with Try again;
@@ -120,7 +131,10 @@
     if (sec.needs === 'location') return `<div class="card small">${esc(sec.note)} <span class="row" style="gap:6px;display:inline-flex"><input class="input" data-city placeholder="Your city" style="width:180px"><button class="btn sm primary" data-city-save>Save</button></span></div>`;
     if (sec.needs === 'contact') return `<p class="muted small">${esc(sec.note)}</p>`;
     const partialLine = (s) => (s.partial ? '<p class="muted small hfail">Some of this could not be loaded. <button class="btn sm again" type="button" data-hretry>Try again</button></p>' : '');
-    if (name === 'tags') return (sec.tags.length ? `<div class="chips">${sec.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-open="${esc(l)}"`, title: `${l}: ${c} ${c === 1 ? 'person' : 'people'}` })).join('')}</div>` : `<p class="muted small">${esc(sec.note || '')}</p>`) + partialLine(sec);
+    if (name === 'tags') {
+      const tags = dedupeTagCounts(sec.tags);
+      return (tags.length ? `<div class="chips">${tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-open="${esc(l)}"`, title: `${l}: ${c} ${c === 1 ? 'person' : 'people'}` })).join('')}</div>` : `<p class="muted small">${esc(sec.note || '')}</p>`) + partialLine(sec);
+    }
     const cols = sec.collections || [];
     const people = sec.people || [];
     if (!sec.items.length && !cols.length && !people.length) return `<p class="muted small">${esc(sec.note || 'Nothing yet.')}</p>${partialLine(sec)}`;
@@ -611,6 +625,7 @@
       if (['trending-songs', 'new', 'following'].includes(name)) {
         sc = { ...sc, items: (sc.items || []).filter((it) => !isKnownOrBookmarkedTrack(it)) };
       }
+      if (name === 'tags') sc = { ...sc, tags: dedupeTagCounts(sc.tags) };
       const empty = !sc.needs && !sc.partial && !(sc.items || []).length && !(sc.tags || []).length && !(sc.collections || []).length && !(sc.people || []).length;
       if (empty && !(name.startsWith('trending') && win !== '7d')) {
         homeCount('f:ex:' + name, 1);

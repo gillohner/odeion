@@ -384,7 +384,15 @@
           // line, not three headings each over its own "none" (one with an error or a Try again stays)
           const NOTHING_HERE = 'Nothing shared or tagged on Pubky yet.';
           const noShared = (s) => !s.list.length && !s.err && !s.partial;
-          const noTags = (page) => !(page.tags || []).length && !page.tagged_error;
+          const personTagsHtml = (page) => {
+            const tags = dedupeTagCounts(page.tags);
+            return tags.length
+              ? `<div class="chips">${tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-ptag="${esc(l)}"`, title: `#${l} · ${c}` })).join('')}</div>`
+              : page.tagged_error
+                ? '<p class="muted small">Could not load their tags from Pubky.</p>'
+                : '<p class="muted small">No music tags from them on Pubky yet.</p>';
+          };
+          const noTags = (page) => !dedupeTagCounts(page.tags).length && !page.tagged_error;
           const noTagged = (page) => !(page.tagged || []).length && !page.tagged_error;
           // (a key with no profile already says so in the hero: no second line under it)
           const nothingHere = (s, page) => page.known !== false && noShared(s) && noTags(page) && noTagged(page);
@@ -456,7 +464,7 @@
               ${links ? `<div class="chips" style="margin-top:10px">${links}</div>` : ''}${pg.known === false ? '<p class="muted small">No Pubky profile found.</p>' : `<p class="muted small">${countOf(pg.followers || 0, 'followers')} · ${pg.following_count || 0} following</p>`}</div></div>`
             + (nothingHere(sh, pg) ? `<p class="muted" id="pnothing">${esc(NOTHING_HERE)}</p>` : '')
             + `<section class="section" id="pshared"${noShared(sh) ? ' hidden' : ''}>${sharedHtml(sh)}</section>`
-            + `<section class="section" id="ptags"${noTags(pg) ? ' hidden' : ''}><div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${(pg.tags || []).length ? `<div class="chips">${pg.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-ptag="${esc(l)}"`, title: `#${l} · ${c}` })).join('')}</div>` : pg.tagged_error ? '<p class="muted small">Could not load their tags from Pubky.</p>' : '<p class="muted small">No music tags from them on Pubky yet.</p>'}</section>`
+            + `<section class="section" id="ptags"${noTags(pg) ? ' hidden' : ''}><div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${personTagsHtml(pg)}</section>`
             + `<section class="section" id="ptaggedSec"${noTagged(pg) ? ' hidden' : ''}>${taggedHtml(pg)}</section>`;
           $('[data-back]', main).onclick = () => goBack(backView);
           const bindTagsAndTagged = (page) => {
@@ -507,7 +515,7 @@
             const showIf = (el, empty) => { if (el && el.hidden && !empty) el.hidden = false; };
             showIf(tagsSec, noTags(page)); showIf($('#ptaggedSec', main), noTagged(page));
             const none = $('#pnothing', main); if (none && !(noTags(page) && noTagged(page))) none.remove();
-            if (tagsSec) tagsSec.innerHTML = `<div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${(page.tags || []).length ? `<div class="chips">${page.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-ptag="${esc(l)}"`, title: `#${l} · ${c}` })).join('')}</div>` : page.tagged_error ? '<p class="muted small">Could not load their tags from Pubky.</p>' : '<p class="muted small">No music tags from them on Pubky yet.</p>'}`;
+            if (tagsSec) tagsSec.innerHTML = `<div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${personTagsHtml(page)}`;
             const sec = $('#ptaggedSec', main);
             if (sec) {
               sec.innerHTML = taggedHtml(page);
@@ -553,13 +561,16 @@
         case 'shared': {
           // Someone's shared playlists, or one of them: read-only here; "Duplicate" makes it yours
           // (shown to who may save one: can('owner_music'), as Follow on a person's page).
+          const had = main.contains(document.activeElement) && document.activeElement !== main;
+          const act = watchAct(had);
           loading();
           const gen = state.pageGen = (state.pageGen || 0) + 1;
           const a = state.viewArg || {}; const who = authorName(a.user);
           const live = () => gen === state.pageGen && state.view === 'shared' && state.viewArg && state.viewArg.user === a.user && (state.viewArg.id || null) === (a.id || null);
           if (!a.id) {
-            let list; let partial = false; try { list = await api('GET', `/shared/${a.user}/playlists`, undefined, { onHeaders: (h) => { partial = h.get('x-partial') === '1'; } }); } catch (e) { if (!live()) return; main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); break; }
-            if (!live()) return;
+            let list; let partial = false; try { list = await api('GET', `/shared/${a.user}/playlists`, undefined, { onHeaders: (h) => { partial = h.get('x-partial') === '1'; } }); } catch (e) { if (!live()) { act.stop(); return; } main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); act.stop(); break; }
+            if (!live()) { act.stop(); return; }
+            act.stop();
             state.itemTitle = `Shared by ${who}`;
             const headCount = list.length ? `<span class="count">${esc(fmtCount(list.length))}</span>` : '';
             // Their name opens their page (profile, tags, the same collections), as the shared collection's #shauthor does
@@ -576,7 +587,7 @@
           const canFollow = offers('bookmarks') && !signedOut() && !accountForgotten;
           const bmP = canFollow ? api('GET', '/bookmarks').catch((err) => ({ _err: err })) : Promise.resolve(null);
           let sp; try { sp = await api('GET', `/shared/${a.user}/playlists/${a.id}`); } catch (e) {
-            if (!live()) return;
+            if (!live()) { act.stop(); return; }
             // A link pasted into search that names a post but no playlist (a comment, an ordinary post,
             // or one in a form this node can't read: 422): searched as text, as any other text, in this
             // page's place (Back goes where search was opened from). A playlist gone or a homeserver that
@@ -591,7 +602,7 @@
                 const cur = history.state;
                 // (one opened in that search's place, here, takes its search in its own entry: that Back would leave a search behind it)
                 if (!a.here && navDepth > 0 && cur && cur.v === 'shared' && !cur.transient && typeof cur.fromPath === 'string' && cur.fromPath.startsWith('/search?')) {
-                  if (searchOver) return; // (another draw of this page already went Back)
+                  if (searchOver) { act.stop(); return; } // (another draw of this page already went Back)
                   // (this entry, left as Forward, keeps no search: Forward onto it says the post is no playlist, never Back again)
                   try { history.replaceState({ ...cur, arg: { user: a.user, id: a.id } }, '', location.pathname + location.search); } catch { /* sandboxed */ }
                   const over = { q: a.q, in: a.in || 'everywhere', depth: (cur.depth || 0) - 1 }; searchOver = over;
@@ -602,11 +613,12 @@
                     if (state.view !== 'shared' || state.viewArg !== a || !history.state || history.state.v !== 'shared') return;
                     overDecide(over);
                   }, 3000);
+                  act.stop();
                   return;
                 }
-                startSearch(a.q, a.in || 'everywhere'); setView('search', { q: a.q, in: a.in || 'everywhere' }, 'replace'); return;
+                startSearch(a.q, a.in || 'everywhere'); setView('search', { q: a.q, in: a.in || 'everywhere' }, 'replace'); act.stop(); return;
               }
-              if (!typed && shellMode() === 'phone') { setView('search', undefined, 'replace'); return; }
+              if (!typed && shellMode() === 'phone') { setView('search', undefined, 'replace'); act.stop(); return; }
             }
             // One its owner deleted or made private again (an old link or bookmark) says so in words, not
             // "no shared playlist with that id", and offers no Try again: asking again can't bring it
@@ -616,6 +628,11 @@
             const unfollowBox = canFollow && shLink ? '<div class="actions" id="shunfollowBox" style="margin-top:12px"></div>' : '';
             main.innerHTML = backBtn('playlists', 'Collections') + (e && e.status === 404 ? `<div class="notice" role="status" data-gone>${SHARED_GONE}${unfollowBox}</div>` : e && e.status === 422 ? `<div class="notice" role="status" data-gone>${SHARED_NONE}${unfollowBox}</div>` : failedHtml(e) + unfollowBox);
             $('[data-back]', main).onclick = () => goBack('playlists');
+            if (e && (e.status === 404 || e.status === 422) && had && !act.acted() && lostFocus()) {
+              const back = $('[data-back]', main);
+              if (back) back.focus({ preventScroll: true });
+            }
+            act.stop();
             const bindGoneBm = (p) => p.then((bm) => {
               if (!live()) return;
               const ubox = $('#shunfollowBox', main);
@@ -656,7 +673,8 @@
             if (canFollow && shLink) bindGoneBm(bmP);
             break;
           }
-          if (!live()) return;
+          if (!live()) { act.stop(); return; }
+          act.stop();
           state.itemTitle = sp.summary.name;
           let shCurSp = sp;
           const shHasSongs = (sp.entries || []).some((e) => !e || (e.kind !== 'link' && e.kind !== 'post'));
@@ -1794,6 +1812,8 @@
             if (onLock) onLock(true);
             try {
               const res = await api('PUT', `/playlists/${d.summary.id}/visibility`, { public: nextPub });
+              if (res && res.summary) editPlaylists((l) => l.map((p) => (p.id === d.summary.id ? { ...p, ...res.summary } : p)));
+              homeCache.clear();
               ok = true;
               return res;
             } finally {
