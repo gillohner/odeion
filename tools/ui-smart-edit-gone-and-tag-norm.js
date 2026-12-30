@@ -73,62 +73,139 @@ const VIEWPORTS = [
     }
 
     {
-      const editFx = {
-        '/me': BASE_ME,
-        '/playlists': { body: [fx.summary] },
-        '/smart': { body: [S2] },
-        '/smart/s2/tracks': { body: { playlist: S2, tracks: [fx.track], matched: 1 } },
-        '/smart/s2': { status: 404, body: { error: 'no smart collection s2' } },
-      };
-      const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track], fixtures: editFx });
-      await fx.go(page, '/smart/s2');
-      await until(page, () => !!document.querySelector('#smedit'));
-      await page.click('#smedit');
-      const gone = await until(page, () => !!document.querySelector('#main [data-gone]'));
-      const goneInfo = await page.evaluate(() => ({
-        text: document.querySelector('#main .notice')?.textContent?.replace(/\s+/g, ' ').trim() || null,
-        retry: !!document.querySelector('#main [data-retry]'),
-        del: !!document.querySelector('#smdel'),
-      }));
-      check(gone && goneInfo.text === 'This smart collection isn’t here any more.' && !goneInfo.retry && !goneInfo.del,
-        `1280 smart-edit 404: calm gone notice without Try again/Delete (${JSON.stringify(goneInfo)})`);
+      for (const [w, opts, at] of [
+        [1280, { mobile: false, touch: false }, '1280'],
+        [360, { mobile: true, touch: true }, '360'],
+        [412, { mobile: true, touch: true }, '412'],
+      ]) {
+        const editFx = {
+          '/me': BASE_ME,
+          '/playlists': { body: [fx.summary] },
+          '/smart': { body: [S2] },
+          '/smart/s2/tracks': { status: 500, body: { error: 'the node is busy' } },
+          '/smart/s2': { status: 404, body: { error: 'no smart collection s2' } },
+        };
+        const { context, page, state } = await fx.create(browser, w, { ...opts, tracks: [fx.track], fixtures: editFx });
+        if (w < 600) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
 
-      await fx.go(page, '/smart/s2');
-      await until(page, () => !!document.querySelector('#smedit'));
-      editFx['/smart/s2'] = { status: 500, body: { error: 'the node is busy' } };
-      await page.click('#smedit');
-      const hasRetry = await until(page, () => !!document.querySelector('#main [data-retry]'));
-      const noGone = await page.evaluate(() => !document.querySelector('#main [data-gone]'));
-      check(hasRetry && noGone, `1280 smart-edit 500: keeps Try again and no data-gone`);
-      editFx['/smart/s2'] = { status: 404, body: { error: 'no smart collection s2' } };
-      await page.focus('#main [data-retry]');
-      await page.keyboard.press('Enter');
-      const editRetryGone = await until(page, () => !!document.querySelector('#main [data-gone]'));
-      const editRetryBack = await page.evaluate(() => !!document.activeElement?.matches('#main [data-back]'));
-      check(editRetryGone && editRetryBack, `1280 smart-edit retry 404: focuses Back to Collections (${editRetryBack})`);
+        // Smart collection opened from Collections: 500 moves focus to Try again; Try again recovers
+        await fx.go(page, '/playlists');
+        await until(page, () => !!document.querySelector('[data-smart="s2"]'));
+        await page.focus('[data-smart="s2"]');
+        await page.keyboard.press('Enter');
+        const smart500 = await until(page, () => !!document.querySelector('#main [data-failed] [data-retry]'));
+        const smart500Focus = await page.evaluate(() => document.activeElement?.matches('#main [data-failed] [data-retry]') || false);
+        check(smart500 && smart500Focus, `${at} smart 500 from Collections: moves focus to Try again`);
 
-      editFx['/smart/s2/tracks'] = { status: 500, body: { error: 'the node is busy' } };
-      await fx.go(page, '/smart/s2');
-      const pageHasRetry = await until(page, () => !!document.querySelector('#main [data-retry]'));
-      editFx['/smart/s2/tracks'] = { status: 404, body: { error: 'no smart collection s2' } };
-      await page.focus('#main [data-retry]');
-      await page.keyboard.press('Enter');
-      const pageRetryGone = await until(page, () => !!document.querySelector('#main [data-gone]'));
-      const pageRetryBack = await page.evaluate(() => !!document.activeElement?.matches('#main [data-back]'));
-      check(pageHasRetry && pageRetryGone && pageRetryBack, `1280 smart retry 404: focuses Back to Collections (${pageRetryBack})`);
+        editFx['/smart/s2/tracks'] = { body: { playlist: S2, tracks: [fx.track], matched: 1 } };
+        await page.click('#main [data-failed] [data-retry]');
+        const smartRecovered = await until(page, () => !!document.querySelector('#smedit'));
+        check(smartRecovered, `${at} smart 500 retry: opens smart collection`);
 
-      editFx['/smart/s2/tracks'] = { body: { playlist: S2, tracks: [fx.track], matched: 1 } };
-      editFx['/smart/s2/suggestions'] = { body: { items: [{ uri: fx.SONG, title: fx.track.title, artist: fx.track.artist, track_id: fx.track.id, plays_from: 'library' }], has_more: false } };
-      editFx['/smart/s2/pin'] = { body: { ok: true } };
-      await fx.go(page, '/smart/s2');
-      const sgReady = await until(page, () => !!document.querySelector('#smsuggest [data-sgadd="0"]'));
-      editFx['/smart/s2/tracks'] = { status: 404, body: { error: 'no smart collection s2' } };
-      await page.focus('#smsuggest [data-sgadd="0"]');
+        // #smedit 404 moves focus to Back; 500 moves focus to Try again and Try again recovers to editor
+        await page.focus('#smedit');
+        await page.keyboard.press('Enter');
+        const gone = await until(page, () => !!document.querySelector('#main [data-gone]'));
+        const goneInfo = await page.evaluate(() => ({
+          text: document.querySelector('#main .notice')?.textContent?.replace(/\s+/g, ' ').trim() || null,
+          retry: !!document.querySelector('#main [data-retry]'),
+          del: !!document.querySelector('#smdel'),
+          focusBack: document.activeElement?.matches('#main [data-back]') || false,
+        }));
+        check(gone && goneInfo.text === 'This smart collection isn’t here any more.' && !goneInfo.retry && !goneInfo.del,
+          `${at} smart-edit 404: calm gone notice without Try again/Delete (${JSON.stringify(goneInfo)})`);
+        check(goneInfo.focusBack, `${at} smart-edit 404: moves focus to Back button`);
+
+        await fx.go(page, '/smart/s2');
+        await until(page, () => !!document.querySelector('#smedit'));
+        editFx['/smart/s2'] = { status: 500, body: { error: 'the node is busy' } };
+        await page.focus('#smedit');
+        await page.keyboard.press('Enter');
+        const hasRetry = await until(page, () => !!document.querySelector('#main [data-retry]'));
+        const edit500Focus = await page.evaluate(() => ({
+          noGone: !document.querySelector('#main [data-gone]'),
+          focusRetry: document.activeElement?.matches('#main [data-failed] [data-retry]') || false,
+        }));
+        check(hasRetry && edit500Focus.noGone, `${at} smart-edit 500: keeps Try again and no data-gone`);
+        check(edit500Focus.focusRetry, `${at} smart-edit 500: moves focus to Try again`);
+
+        editFx['/smart/s2'] = { body: S2 };
+        await page.click('#main [data-failed] [data-retry]');
+        const editRecovered = await until(page, () => !!document.querySelector('#smname'));
+        check(editRecovered, `${at} smart-edit 500 retry: recovers into editor`);
+
+        if (w === 1280) {
+          await fx.go(page, '/smart/s2');
+          await until(page, () => !!document.querySelector('#smedit'));
+          editFx['/smart/s2'] = { status: 500, body: { error: 'the node is busy' } };
+          await page.click('#smedit');
+          await until(page, () => !!document.querySelector('#main [data-retry]'));
+          editFx['/smart/s2'] = { status: 404, body: { error: 'no smart collection s2' } };
+          await page.focus('#main [data-retry]');
+          await page.keyboard.press('Enter');
+          const editRetryGone = await until(page, () => !!document.querySelector('#main [data-gone]'));
+          const editRetryBack = await page.evaluate(() => !!document.activeElement?.matches('#main [data-back]'));
+          check(editRetryGone && editRetryBack, `1280 smart-edit retry 404: focuses Back to Collections (${editRetryBack})`);
+
+          editFx['/smart/s2/tracks'] = { status: 500, body: { error: 'the node is busy' } };
+          await fx.go(page, '/smart/s2');
+          const pageHasRetry = await until(page, () => !!document.querySelector('#main [data-retry]'));
+          editFx['/smart/s2/tracks'] = { status: 404, body: { error: 'no smart collection s2' } };
+          await page.focus('#main [data-retry]');
+          await page.keyboard.press('Enter');
+          const pageRetryGone = await until(page, () => !!document.querySelector('#main [data-gone]'));
+          const pageRetryBack = await page.evaluate(() => !!document.activeElement?.matches('#main [data-back]'));
+          check(pageHasRetry && pageRetryGone && pageRetryBack, `1280 smart retry 404: focuses Back to Collections (${pageRetryBack})`);
+
+          editFx['/smart/s2/tracks'] = { body: { playlist: S2, tracks: [fx.track], matched: 1 } };
+          editFx['/smart/s2/suggestions'] = { body: { items: [{ uri: fx.SONG, title: fx.track.title, artist: fx.track.artist, track_id: fx.track.id, plays_from: 'library' }], has_more: false } };
+          editFx['/smart/s2/pin'] = { body: { ok: true } };
+          await fx.go(page, '/smart/s2');
+          const sgReady = await until(page, () => !!document.querySelector('#smsuggest [data-sgadd="0"]'));
+          editFx['/smart/s2/tracks'] = { status: 404, body: { error: 'no smart collection s2' } };
+          await page.focus('#smsuggest [data-sgadd="0"]');
+          await page.keyboard.press('Enter');
+          const inplaceGone = await until(page, () => !!document.querySelector('#main [data-gone]'));
+          const inplaceBack = await page.evaluate(() => !!document.activeElement?.matches('#main [data-back]'));
+          check(sgReady && inplaceGone && inplaceBack, `1280 smart in-place 404: focuses Back to Collections (${inplaceBack})`);
+        }
+
+        check(!state.errors.length, `${at} smart-edit error: zero page errors (${state.errors.join('; ') || 'none'})`);
+        await context.close();
+      }
+    }
+
+    // 1b. Preview match count grammar ("1 song matches" vs "2 songs match") across 360/412 phone and 1280 desktop
+    for (const [w, opts, at] of [
+      [1280, { mobile: false, touch: false }, '1280'],
+      [360, { mobile: true, touch: true }, '360'],
+    ]) {
+      let previewResp = { matched: 1, unchecked: 1, tracks: [fx.track], items: [{ uri: fx.SONG, title: fx.track.title, track: fx.track }] };
+      const { context, page, state } = await fx.create(browser, w, {
+        ...opts,
+        tracks: [fx.track, fx.track2],
+        fixtures: { '/me': BASE_ME, '/playlists': { body: [] }, '/smart': { body: [] } },
+      });
+      if (w < 600) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+      await page.route('**/v1/smart/preview', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(previewResp) }));
+      await fx.go(page, '/playlists');
+      await until(page, () => !!document.querySelector('#smartnew'));
+      await page.click('#smartnew');
+      await until(page, () => !!document.querySelector('#smtagq'));
+      await page.fill('#smtagq', 'chill');
       await page.keyboard.press('Enter');
-      const inplaceGone = await until(page, () => !!document.querySelector('#main [data-gone]'));
-      const inplaceBack = await page.evaluate(() => !!document.activeElement?.matches('#main [data-back]'));
-      check(sgReady && inplaceGone && inplaceBack, `1280 smart in-place 404: focuses Back to Collections (${inplaceBack})`);
-      check(!state.errors.length, `1280 smart-edit error: zero page errors`);
+      const oneReady = await until(page, () => /matches/.test(document.querySelector('#smcount')?.textContent || '') || /match/.test(document.querySelector('#smcount')?.textContent || ''));
+      const oneText = await page.evaluate(() => document.querySelector('#smcount')?.textContent?.trim() || '');
+      check(oneReady && oneText === '1 song matches · 1 song left out', `${at} smart-edit preview: 1 match reads "1 song matches · 1 song left out" (got "${oneText}")`);
+
+      previewResp = { matched: 2, unchecked: 0, tracks: [fx.track, fx.track2], items: [{ uri: fx.SONG, title: fx.track.title, track: fx.track }, { uri: fx.SONG2, title: fx.track2.title, track: fx.track2 }] };
+      await page.fill('#smtagq', 'ambient');
+      await page.keyboard.press('Enter');
+      const twoReady = await until(page, () => /^2 songs/.test(document.querySelector('#smcount')?.textContent || ''));
+      const twoText = await page.evaluate(() => document.querySelector('#smcount')?.textContent?.trim() || '');
+      check(twoReady && twoText === '2 songs match', `${at} smart-edit preview: 2 matches reads "2 songs match" (got "${twoText}")`);
+      if (w === 360) await page.screenshot({ path: path.join(SHOTS, 'smart-edit-preview-360.png') });
+      check(!state.errors.length, `${at} smart-edit preview: zero page errors`);
       await context.close();
     }
 

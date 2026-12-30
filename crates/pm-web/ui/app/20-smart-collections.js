@@ -351,6 +351,16 @@
   };
 
   const smartGoneOrFailed = (e) => (e && e.status === 404 ? '<div class="notice" role="status" data-gone>This smart collection isn’t here any more.</div>' : failedHtml(e));
+  const smartInPage = () => main.contains(document.activeElement) && document.activeElement !== main;
+  const showSmartLoadError = (e, had, act, still) => {
+    state.drawnPage = null;
+    if (state.placeHold) state.placeHold();
+    main.innerHTML = backBtn('playlists', 'Collections') + smartGoneOrFailed(e);
+    if ((still || (had && !act.acted())) && lostFocus()) {
+      const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main);
+      if (to) to.focus({ preventScroll: true });
+    }
+  };
 
   const renderSmartPage = async (api) => {
     const sid = state.viewArg;
@@ -358,24 +368,15 @@
     const again = redrawing(pageKey);
     const navAt = navGen;
     const libGen = state.libGen || 0;
-    const inPage = () => main.contains(document.activeElement) && document.activeElement !== main;
-    const retrying = !!$('[data-failed] [data-retry]', main)?.contains(document.activeElement);
-    const had = (again || retrying) && inPage();
-    if (!again) loading();
+    const had = smartInPage();
     const act = watchAct(had);
+    if (!again) loading();
     let d;
     try { d = await api('GET', `/smart/${encodeURIComponent(sid)}/tracks`); }
     catch (e) {
       act.stop();
       if (state.view !== 'smart' || state.viewArg !== sid || navGen !== navAt) return;
-      const still = inPage();
-      state.drawnPage = null;
-      if (state.placeHold) state.placeHold();
-      main.innerHTML = backBtn('playlists', 'Collections') + smartGoneOrFailed(e);
-      if ((still || (had && !act.acted())) && lostFocus()) {
-        const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main);
-        if (to) to.focus({ preventScroll: true });
-      }
+      showSmartLoadError(e, had, act, smartInPage());
       return;
     }
     act.stop();
@@ -505,29 +506,20 @@
     const pageKey = `smart-edit:${sid}`;
     const again = !!(sid && sid !== 'new' && redrawing(pageKey));
     const navAt = navGen;
-    const inPage = () => main.contains(document.activeElement) && document.activeElement !== main;
-    const retrying = !!$('[data-failed] [data-retry]', main)?.contains(document.activeElement);
-    const had = (again || retrying) && inPage();
     const draft = sid === 'new' && state.smartDraft ? state.smartDraft : null;
     if (sid === 'new') state.smartDraft = null;
     let cur = draft
       ? { name: draft.name || '', reach: draft.reach || 'all', tags: [...(draft.tags || [])], match: draft.match || 'any', tag_albums: draft.tag_albums !== undefined ? !!draft.tag_albums : true, tag_artists: !!draft.tag_artists, rules: [], matches: 'all', sort: 'random', limit: 100, seeds: [], minutes: null, exclude: {} }
       : { name: '', reach: 'me', tags: [], match: 'any', tag_albums: sid === 'new', tag_artists: false, rules: [], matches: 'all', sort: 'random', limit: 100, seeds: [], minutes: null, exclude: {} };
     if (sid && sid !== 'new') {
-      if (!again) loading();
+      const had = smartInPage();
       const act = watchAct(had);
+      if (!again) loading();
       try { cur = await api('GET', `/smart/${encodeURIComponent(sid)}`); }
       catch (e) {
         act.stop();
         if (state.view !== 'smart-edit' || state.viewArg !== sid || navGen !== navAt) return;
-        const still = inPage();
-        state.drawnPage = null;
-        if (state.placeHold) state.placeHold();
-        main.innerHTML = backBtn('playlists', 'Collections') + smartGoneOrFailed(e);
-        if ((still || (had && !act.acted())) && lostFocus()) {
-          const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main);
-          if (to) to.focus({ preventScroll: true });
-        }
+        showSmartLoadError(e, had, act, smartInPage());
         return;
       }
       act.stop();
@@ -912,7 +904,7 @@
           if (r.unchecked) noteBits.push(`<p class="muted small" id="smuncheck">${countOf(r.unchecked, 'songs')} left out because a rule cannot be checked on them.</p>`);
           if (r.network_note) noteBits.push(`<p class="muted small">${esc(r.network_note)}</p>`);
           if (notes) notes.innerHTML = noteBits.join('');
-          if (cnt) cnt.textContent = `${countOf(r.matched, 'songs')} match${r.unchecked ? ` · ${countOf(r.unchecked, 'songs')} left out` : ''}`;
+          if (cnt) cnt.textContent = `${countOf(r.matched, 'songs')} ${r.matched === 1 ? 'matches' : 'match'}${r.unchecked ? ` · ${countOf(r.unchecked, 'songs')} left out` : ''}`;
           const songs = smartSongsOf(r, libGen);
           box.innerHTML = songs.length ? songRows(songs, { numbers: 'index', badge: true, under: smartRowUnder(songs) }) : '<p class="muted small">No song matches yet.</p>';
           if (songs.length) bindSongRows(box, songs, {});
