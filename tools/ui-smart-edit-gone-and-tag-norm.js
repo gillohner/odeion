@@ -100,6 +100,34 @@ const VIEWPORTS = [
       const hasRetry = await until(page, () => !!document.querySelector('#main [data-retry]'));
       const noGone = await page.evaluate(() => !document.querySelector('#main [data-gone]'));
       check(hasRetry && noGone, `1280 smart-edit 500: keeps Try again and no data-gone`);
+      editFx['/smart/s2'] = { status: 404, body: { error: 'no smart collection s2' } };
+      await page.focus('#main [data-retry]');
+      await page.keyboard.press('Enter');
+      const editRetryGone = await until(page, () => !!document.querySelector('#main [data-gone]'));
+      const editRetryBack = await page.evaluate(() => !!document.activeElement?.matches('#main [data-back]'));
+      check(editRetryGone && editRetryBack, `1280 smart-edit retry 404: focuses Back to Collections (${editRetryBack})`);
+
+      editFx['/smart/s2/tracks'] = { status: 500, body: { error: 'the node is busy' } };
+      await fx.go(page, '/smart/s2');
+      const pageHasRetry = await until(page, () => !!document.querySelector('#main [data-retry]'));
+      editFx['/smart/s2/tracks'] = { status: 404, body: { error: 'no smart collection s2' } };
+      await page.focus('#main [data-retry]');
+      await page.keyboard.press('Enter');
+      const pageRetryGone = await until(page, () => !!document.querySelector('#main [data-gone]'));
+      const pageRetryBack = await page.evaluate(() => !!document.activeElement?.matches('#main [data-back]'));
+      check(pageHasRetry && pageRetryGone && pageRetryBack, `1280 smart retry 404: focuses Back to Collections (${pageRetryBack})`);
+
+      editFx['/smart/s2/tracks'] = { body: { playlist: S2, tracks: [fx.track], matched: 1 } };
+      editFx['/smart/s2/suggestions'] = { body: { items: [{ uri: fx.SONG, title: fx.track.title, artist: fx.track.artist, track_id: fx.track.id, plays_from: 'library' }], has_more: false } };
+      editFx['/smart/s2/pin'] = { body: { ok: true } };
+      await fx.go(page, '/smart/s2');
+      const sgReady = await until(page, () => !!document.querySelector('#smsuggest [data-sgadd="0"]'));
+      editFx['/smart/s2/tracks'] = { status: 404, body: { error: 'no smart collection s2' } };
+      await page.focus('#smsuggest [data-sgadd="0"]');
+      await page.keyboard.press('Enter');
+      const inplaceGone = await until(page, () => !!document.querySelector('#main [data-gone]'));
+      const inplaceBack = await page.evaluate(() => !!document.activeElement?.matches('#main [data-back]'));
+      check(sgReady && inplaceGone && inplaceBack, `1280 smart in-place 404: focuses Back to Collections (${inplaceBack})`);
       check(!state.errors.length, `1280 smart-edit error: zero page errors`);
       await context.close();
     }
@@ -138,6 +166,18 @@ const VIEWPORTS = [
       check(afterSeedEsc.val === '' && afterSeedEsc.hits === '' && afterSeedEsc.hasForm,
         `1280 smart-edit: Escape clears #smseedq and #smseedhits (${JSON.stringify(afterSeedEsc)})`);
 
+      // Completed seed search re-queries #smseedhits after draw() (e.g., toggling Tagged by)
+      await page.fill('#smseedq', 'miles');
+      const doneSeedHits = await until(page, () => document.querySelectorAll('#smseedhits [data-smseed]').length > 0);
+      await page.click('[data-smreach="friends"]');
+      const reachFriendsOn = await until(page, () => document.querySelector('[data-smreach="friends"]')?.classList.contains('on'));
+      const keptDoneSeed = await page.evaluate(() => document.querySelector('#smseedq')?.value || '');
+      const requerySeedHits = await until(page, () => document.querySelectorAll('#smseedhits [data-smseed]').length > 0);
+      check(doneSeedHits && reachFriendsOn && keptDoneSeed === 'miles' && requerySeedHits,
+        `1280 smart-edit: completed seed search re-queries #smseedhits after draw() (${JSON.stringify({ keptDoneSeed, requerySeedHits })})`);
+      await page.focus('#smseedq');
+      await page.keyboard.press('Escape');
+
       // Seed draft survives reach toggle redraw, pending search renders into fresh #smseedhits, and picking a seed clears #smseedq
       await page.fill('#smseedq', 'coltrane');
       await page.click('[data-smreach="all"]');
@@ -151,11 +191,15 @@ const VIEWPORTS = [
       const clearedAfterPick = await page.evaluate(() => document.querySelector('#smseedq')?.value || '');
       check(pickedSeed && clearedAfterPick === '', `1280 smart-edit: picking [data-smseed] adds seed chip and clears #smseedq (${JSON.stringify(clearedAfterPick)})`);
 
-      // Tag input suggestions + Escape clears input & hits and restores Your tags quick-picks
+      // Tag input suggestions survive draw() and Escape clears input & hits and restores Your tags quick-picks
       await page.fill('#smtagq', 'amb');
       const tagHitsShown = await until(page, () => document.querySelectorAll('#smtaghits [data-smtagpick]').length > 0);
       const mineHidden = await page.evaluate(() => document.querySelectorAll('#smtagmine [data-smtagquick]').length === 0);
       check(tagHitsShown && mineHidden, '1280 smart-edit: typing in #smtagq shows #smtaghits and hides #smtagmine');
+      await page.click('[data-smreach="me"]');
+      const reachMeOn = await until(page, () => document.querySelector('[data-smreach="me"]')?.classList.contains('on'));
+      const requeryTagHits = await until(page, () => document.querySelectorAll('#smtaghits [data-smtagpick]').length > 0);
+      check(reachMeOn && requeryTagHits, `1280 smart-edit: completed tag search re-queries #smtaghits after draw() (${requeryTagHits})`);
       await page.focus('#smtagq');
       await page.keyboard.press('Escape');
       const afterTagEsc = await page.evaluate(() => ({

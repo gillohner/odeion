@@ -356,11 +356,12 @@
     const sid = state.viewArg;
     const pageKey = `smart:${sid}`;
     const again = redrawing(pageKey);
-    if (!again) loading();
     const navAt = navGen;
     const libGen = state.libGen || 0;
     const inPage = () => main.contains(document.activeElement) && document.activeElement !== main;
-    const had = again && inPage();
+    const retrying = !!$('[data-failed] [data-retry]', main)?.contains(document.activeElement);
+    const had = (again || retrying) && inPage();
+    if (!again) loading();
     const act = watchAct(had);
     let d;
     try { d = await api('GET', `/smart/${encodeURIComponent(sid)}/tracks`); }
@@ -501,17 +502,37 @@
 
   const renderSmartEdit = async (api) => {
     const sid = state.viewArg;
+    const pageKey = `smart-edit:${sid}`;
+    const again = !!(sid && sid !== 'new' && redrawing(pageKey));
+    const navAt = navGen;
+    const inPage = () => main.contains(document.activeElement) && document.activeElement !== main;
+    const retrying = !!$('[data-failed] [data-retry]', main)?.contains(document.activeElement);
+    const had = (again || retrying) && inPage();
     const draft = sid === 'new' && state.smartDraft ? state.smartDraft : null;
     if (sid === 'new') state.smartDraft = null;
     let cur = draft
       ? { name: draft.name || '', reach: draft.reach || 'all', tags: [...(draft.tags || [])], match: draft.match || 'any', tag_albums: draft.tag_albums !== undefined ? !!draft.tag_albums : true, tag_artists: !!draft.tag_artists, rules: [], matches: 'all', sort: 'random', limit: 100, seeds: [], minutes: null, exclude: {} }
       : { name: '', reach: 'me', tags: [], match: 'any', tag_albums: sid === 'new', tag_artists: false, rules: [], matches: 'all', sort: 'random', limit: 100, seeds: [], minutes: null, exclude: {} };
     if (sid && sid !== 'new') {
-      loading();
+      if (!again) loading();
+      const act = watchAct(had);
       try { cur = await api('GET', `/smart/${encodeURIComponent(sid)}`); }
-      catch (e) { if (state.view !== 'smart-edit' || state.viewArg !== sid) return; main.innerHTML = backBtn('playlists', 'Collections') + smartGoneOrFailed(e); return; }
+      catch (e) {
+        act.stop();
+        if (state.view !== 'smart-edit' || state.viewArg !== sid || navGen !== navAt) return;
+        const still = inPage();
+        state.drawnPage = null;
+        if (state.placeHold) state.placeHold();
+        main.innerHTML = backBtn('playlists', 'Collections') + smartGoneOrFailed(e);
+        if ((still || (had && !act.acted())) && lostFocus()) {
+          const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main);
+          if (to) to.focus({ preventScroll: true });
+        }
+        return;
+      }
+      act.stop();
     }
-    if (state.view !== 'smart-edit' || state.viewArg !== sid) return;
+    if (state.view !== 'smart-edit' || state.viewArg !== sid || navGen !== navAt) return;
     // (`bookmark` is the API's name for the same rule)
     cur.rules = (Array.isArray(cur.rules) ? cur.rules : []).map((r) => (r.field === 'bookmark' ? { ...r, field: 'favourite' } : r));
     if (!Array.isArray(cur.tags)) cur.tags = [];
@@ -520,6 +541,62 @@
     cur.tag_albums = !!cur.tag_albums;
     cur.tag_artists = !!cur.tag_artists;
     let prevGen = 0; let t = null; let prevAbort = null; let busyEdit = null; let delTimer = null; let moreOpen = null; let drawn = false; const nav = navGen;
+    let tagTimer = null; let tagSeq = 0; let tagInFlight = '';
+    let seedTimer = null; let seedSeq = 0; let seedInFlight = '';
+    let onTagPick = () => {};
+    let onSeedPick = () => {};
+    if (navCtl) navCtl.signal.addEventListener('abort', () => { clearTimeout(tagTimer); clearTimeout(seedTimer); }, { once: true });
+    const runTagSearch = async (q) => {
+      if (nav !== navGen || state.view !== 'smart-edit' || state.viewArg !== sid) return;
+      const seq = ++tagSeq;
+      tagInFlight = q;
+      try {
+        const res = await api('GET', `/search/tags?prefix=${encodeURIComponent(q)}`);
+        if (tagInFlight === q && seq === tagSeq) tagInFlight = '';
+        if (seq !== tagSeq || nav !== navGen || state.view !== 'smart-edit' || state.viewArg !== sid) return;
+        const live = $('#smtagq', main);
+        const hits = $('#smtaghits', main);
+        if (!hits || !live || cleanTag(live.value) !== q) return;
+        const mine = (res.mine || []).map((x) => ({ label: x.label, note: `Your tag · ${x.count}`, own: true }));
+        const others = [...new Set(res.others || [])].filter((l) => !mine.some((m) => m.label === l)).map((l) => ({ label: l, note: 'On Pubky', own: false }));
+        const all = [...mine, ...others].filter((x) => !(cur.tags || []).includes(x.label)).slice(0, 10);
+        hits.innerHTML = all.length
+          ? `<div class="chips" style="margin-top:6px;margin-bottom:0">${all.map((x) => `<button type="button" class="chip ${x.own ? 'on' : ''}" data-smtagpick="${esc(x.label)}" title="${esc(x.note)}">#${esc(x.label)} <span class="count">${esc(x.note)}</span></button>`).join('')}</div>`
+          : '';
+        $$('[data-smtagpick]', hits).forEach((b) => b.onclick = () => onTagPick(b.dataset.smtagpick));
+      } catch {
+        if (tagInFlight === q && seq === tagSeq) tagInFlight = '';
+        if (seq !== tagSeq || nav !== navGen || state.view !== 'smart-edit' || state.viewArg !== sid) return;
+        const hits = $('#smtaghits', main);
+        if (hits) hits.innerHTML = '';
+      }
+    };
+    const runSeedSearch = async (q) => {
+      if (nav !== navGen || state.view !== 'smart-edit' || state.viewArg !== sid) return;
+      const seq = ++seedSeq;
+      seedInFlight = q;
+      try {
+        const r = await api('GET', `/library/search?q=${encodeURIComponent(q)}&limit=5`);
+        if (seedInFlight === q && seq === seedSeq) seedInFlight = '';
+        if (seq !== seedSeq || nav !== navGen || state.view !== 'smart-edit' || state.viewArg !== sid) return;
+        const live = $('#smseedq', main);
+        const hits = $('#smseedhits', main);
+        if (!hits || !live || live.value.trim() !== q) return;
+        const cands = [
+          ...(r.artists || []).map((a) => ({ kind: 'artist', id: a.id, label: `${a.name} (artist)` })),
+          ...(r.albums || []).map((a) => ({ kind: 'album', id: a.id, label: `${a.title} (album)` })),
+          ...(r.genres || []).map((g) => ({ kind: 'genre', id: g.id, label: `${g.name} (genre)` })),
+          ...(r.tracks || []).map((tr) => ({ kind: 'track', id: tr.id, label: `${tr.title}${artists(tr) ? ' · ' + artists(tr) : ''}` })),
+        ].filter((c) => c.id != null).slice(0, 8);
+        hits.innerHTML = cands.map((c, k) => `<button class="list-row clickable" data-smseed="${k}"><div class="grow"><div class="name">${esc(c.label)}</div></div></button>`).join('');
+        $$('[data-smseed]', hits).forEach((b) => b.onclick = () => onSeedPick(cands[Number(b.dataset.smseed)]));
+      } catch {
+        if (seedInFlight === q && seq === seedSeq) seedInFlight = '';
+        if (seq !== seedSeq || nav !== navGen || state.view !== 'smart-edit' || state.viewArg !== sid) return;
+        const hits = $('#smseedhits', main);
+        if (hits) hits.innerHTML = '';
+      }
+    };
     let myTags = [];
     let paintQuickTags = () => {};
     if (canTag()) {
@@ -552,7 +629,7 @@
 
     const draw = (focusSel = null) => {
       clearTimeout(delTimer); delTimer = null;
-      const keep = drawn ? keepPlace(true) : null;
+      const keep = (drawn || again) ? keepPlace(true) : null;
       drawn = true;
       const phone = phoneMode();
       const listener = isListener();
@@ -611,7 +688,18 @@
         <section class="section"><div class="section-head"><h3>Preview</h3><span class="muted small" id="smcount"></span></div><div id="smnotes"></div><div id="smprev"><p class="muted small">Add a tag, rule, or seed to see which songs match.</p></div></section>`;
       $('[data-back]', main).onclick = () => goBack('playlists');
       const det = $('#smmore', main);
-      if (det) det.ontoggle = () => { moreOpen = det.open; };
+      if (det) det.ontoggle = () => {
+        moreOpen = det.open;
+        if (det.open) {
+          const sb = $('#smseedq', main);
+          const sq = sb ? sb.value.trim() : '';
+          const hits = $('#smseedhits', main);
+          if (sq.length >= 2 && !(hits && hits.innerHTML) && seedInFlight !== sq) {
+            clearTimeout(seedTimer);
+            runSeedSearch(sq);
+          }
+        }
+      };
       const readRules = () => $$('[data-smrule]', main).map((row) => {
         const g = (k) => { const el = $(`[data-k="${k}"]`, row); return el ? el.value : undefined; };
         const field = g('field');
@@ -682,18 +770,21 @@
         sync();
         const fresh = [...new Set(some)].filter((x) => !(cur.tags || []).includes(x));
         if (!fresh.length) {
+          clearTimeout(tagTimer); tagSeq++; tagInFlight = '';
           const tb = $('#smtagq', main); if (tb) tb.value = '';
           const hits = $('#smtaghits', main); if (hits) hits.innerHTML = '';
           paintQuickTags();
           return undefined;
         }
         if (overTags(cur.tags.length + fresh.length)) return false;
+        clearTimeout(tagTimer); tagSeq++; tagInFlight = '';
         cur.tags = [...cur.tags, ...fresh];
         const tb = $('#smtagq', main); if (tb) tb.value = '';
         draw(focus || `[data-smtagrm="${cur.tags.length - 1}"]`);
         preview();
         return true;
       };
+      onTagPick = (lbl) => addTag(lbl, shellMode() === 'phone' && !keyedLast ? null : '#smtagq');
       paintQuickTags = () => {
         const box = $('#smtagmine', main);
         const tb = $('#smtagq', main);
@@ -721,7 +812,6 @@
         draw(cur.tags.length ? `[data-smtagrm="${Math.min(i, cur.tags.length - 1)}"]` : '#smtagq');
         preview();
       });
-      let tagTimer = null;
       const tagBox = $('#smtagq', main);
       const tagHits = $('#smtaghits', main);
       if (tagBox) {
@@ -731,7 +821,7 @@
           if (e.key === 'Enter' && e.repeat) { e.preventDefault(); return; }
           if (escKey(e) && (tagBox.value || (tagHits && tagHits.innerHTML))) {
             e.preventDefault(); e.stopPropagation();
-            clearTimeout(tagTimer);
+            clearTimeout(tagTimer); tagSeq++; tagInFlight = '';
             tagBox.value = '';
             if (tagHits) tagHits.innerHTML = '';
             paintQuickTags();
@@ -745,27 +835,13 @@
         tagBox.oninput = () => {
           clearTimeout(tagTimer);
           if (tagBox.value.includes(',')) {
-            if (addTag(tagBox.value) === 'empty') { tagBox.value = ''; if (tagHits) tagHits.innerHTML = ''; paintQuickTags(); }
+            if (addTag(tagBox.value) === 'empty') { tagSeq++; tagInFlight = ''; tagBox.value = ''; if (tagHits) tagHits.innerHTML = ''; paintQuickTags(); }
             return;
           }
           paintQuickTags();
           const q = cleanTag(tagBox.value);
-          if (!q) { tagHits.innerHTML = ''; return; }
-          tagTimer = setTimeout(async () => {
-            try {
-              const res = await api('GET', `/search/tags?prefix=${encodeURIComponent(q)}`);
-              const live = $('#smtagq', main);
-              const hits = $('#smtaghits', main); // (the page may have been drawn again meanwhile)
-              if (!hits || !live || cleanTag(live.value) !== q) return;
-              const mine = (res.mine || []).map((t) => ({ label: t.label, note: `Your tag · ${t.count}`, own: true }));
-              const others = [...new Set(res.others || [])].filter((l) => !mine.some((m) => m.label === l)).map((l) => ({ label: l, note: 'On Pubky', own: false }));
-              const all = [...mine, ...others].filter((x) => !(cur.tags || []).includes(x.label)).slice(0, 10);
-              hits.innerHTML = all.length
-                ? `<div class="chips" style="margin-top:6px;margin-bottom:0">${all.map((x, k) => `<button type="button" class="chip ${x.own ? 'on' : ''}" data-smtagpick="${esc(x.label)}" title="${esc(x.note)}">#${esc(x.label)} <span class="count">${esc(x.note)}</span></button>`).join('')}</div>`
-                : '';
-              $$('[data-smtagpick]', hits).forEach((b) => b.onclick = () => addTag(b.dataset.smtagpick, shellMode() === 'phone' && !keyedLast ? null : '#smtagq'));
-            } catch { if (tagHits) tagHits.innerHTML = ''; }
-          }, 180);
+          if (!q) { tagSeq++; tagInFlight = ''; tagHits.innerHTML = ''; return; }
+          tagTimer = setTimeout(() => runTagSearch(q), 180);
         };
       }
       $$('[data-smreach]', main).forEach((b, k, all) => {
@@ -779,7 +855,16 @@
         };
       });
 
-      let st = null;
+      onSeedPick = (cand) => {
+        clearTimeout(seedTimer);
+        seedSeq++;
+        seedInFlight = '';
+        sync();
+        cur.seeds = [...(cur.seeds || []), cand];
+        const sb = $('#smseedq', main); if (sb) sb.value = '';
+        draw(shellMode() === 'phone' && !keyedLast ? `[data-smseedrm="${cur.seeds.length - 1}"]` : '#smseedq');
+        preview();
+      };
       const seedBox = $('#smseedq', main);
       if (seedBox) {
         seedBox.onkeydown = (e) => {
@@ -787,38 +872,16 @@
           const hits = $('#smseedhits', main);
           if (!seedBox.value && !(hits && hits.innerHTML)) return;
           e.preventDefault(); e.stopPropagation();
-          clearTimeout(st);
+          clearTimeout(seedTimer); seedSeq++; seedInFlight = '';
           seedBox.value = '';
           if (hits) hits.innerHTML = '';
         };
         seedBox.oninput = () => {
-          clearTimeout(st);
+          clearTimeout(seedTimer);
           const q = seedBox.value.trim();
           const curHits = $('#smseedhits', main);
-          if (q.length < 2) { if (curHits) curHits.innerHTML = ''; return; }
-          st = setTimeout(async () => {
-            try {
-              const r = await api('GET', `/library/search?q=${encodeURIComponent(q)}&limit=5`);
-              const live = $('#smseedq', main);
-              const hits = $('#smseedhits', main);
-              if (!hits || !live || live.value.trim() !== q) return;
-              const cands = [
-                ...(r.artists || []).map((a) => ({ kind: 'artist', id: a.id, label: `${a.name} (artist)` })),
-                ...(r.albums || []).map((a) => ({ kind: 'album', id: a.id, label: `${a.title} (album)` })),
-                ...(r.genres || []).map((g) => ({ kind: 'genre', id: g.id, label: `${g.name} (genre)` })),
-                ...(r.tracks || []).map((t) => ({ kind: 'track', id: t.id, label: `${t.title}${artists(t) ? ' · ' + artists(t) : ''}` })),
-              ].filter((c) => c.id != null).slice(0, 8);
-              hits.innerHTML = cands.map((c, k) => `<button class="list-row clickable" data-smseed="${k}"><div class="grow"><div class="name">${esc(c.label)}</div></div></button>`).join('');
-              $$('[data-smseed]', hits).forEach((b) => b.onclick = () => {
-                clearTimeout(st);
-                sync();
-                cur.seeds = [...(cur.seeds || []), cands[Number(b.dataset.smseed)]];
-                const sb = $('#smseedq', main); if (sb) sb.value = '';
-                draw(shellMode() === 'phone' && !keyedLast ? `[data-smseedrm="${cur.seeds.length - 1}"]` : '#smseedq');
-                preview();
-              });
-            } catch { const hits = $('#smseedhits', main); if (hits) hits.innerHTML = ''; }
-          }, 250);
+          if (q.length < 2) { seedSeq++; seedInFlight = ''; if (curHits) curHits.innerHTML = ''; return; }
+          seedTimer = setTimeout(() => runSeedSearch(q), 250);
         };
       }
       $$('[data-smseedrm]', main).forEach((b) => b.onclick = () => { const i = Number(b.dataset.smseedrm); sync(); cur.seeds.splice(i, 1); draw(cur.seeds.length ? `[data-smseedrm="${Math.min(i, cur.seeds.length - 1)}"]` : '#smseedq'); preview(); });
@@ -933,7 +996,7 @@
         if ($('#smtagq').value.trim()) {
           const added = addTag($('#smtagq').value, null);
           if (added === false) { $('#smtagq').focus(); return; }
-          if (added !== true) { $('#smtagq').value = ''; const hits = $('#smtaghits', main); if (hits) hits.innerHTML = ''; }
+          if (added !== true) { clearTimeout(tagTimer); tagSeq++; tagInFlight = ''; $('#smtagq').value = ''; const hits = $('#smtaghits', main); if (hits) hits.innerHTML = ''; }
           $('#smsave').focus({ preventScroll: true });
         }
         sync();
@@ -995,7 +1058,12 @@
         };
       }
       paintQuickTags();
+      const tq = tagBox ? cleanTag(tagBox.value) : '';
+      if (tq && tagInFlight !== tq) { clearTimeout(tagTimer); runTagSearch(tq); }
+      const sq = seedBox && openMore ? seedBox.value.trim() : '';
+      if (sq.length >= 2 && seedInFlight !== sq) { clearTimeout(seedTimer); runSeedSearch(sq); }
       preview();
+      if (sid && sid !== 'new') state.drawnPage = pageKey;
       if (keep) keep();
       if (focusSel) { const to = $(focusSel, main); if (to) to.focus({ preventScroll: true }); }
     };
