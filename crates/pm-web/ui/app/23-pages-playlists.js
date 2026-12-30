@@ -89,7 +89,8 @@
                 if (!text) { focusField(); return false; }
                 made = await api('POST', '/playlists', { name: text });
                 keepMade(made && made.summary);
-                toast(`Created “${made && made.summary && made.summary.name ? made.summary.name : text}”`);
+                const staysPut = closed || gen !== navGen || state.view !== 'playlists';
+                toast(`Created “${made && made.summary && made.summary.name ? made.summary.name : text}”`, '', staysPut ? openCollectionAct(made && made.summary) : null);
                 if (closed && gen === navGen && state.view === 'playlists') render();
               },
             });
@@ -100,7 +101,12 @@
           };
           const createFromQueue = async () => {
             const gen = navGen;
-            const summary = await saveQueueNamed(state.zone, { verb: 'Created', refresh: false, saved: (made, closed) => { if (closed && gen === navGen && state.view === 'playlists') render(); } });
+            const summary = await saveQueueNamed(state.zone, {
+              verb: 'Created',
+              refresh: false,
+              open: (closedNow) => closedNow || gen !== navGen || state.view !== 'playlists',
+              saved: (made, closedNow) => { if (closedNow && gen === navGen && state.view === 'playlists') render(); },
+            });
             if (!summary || gen !== navGen || state.view !== 'playlists') return;
             if (summary.id) setView('playlist', summary.id);
             else render();
@@ -358,12 +364,18 @@
           const place = again ? keepPlace() : null;
           // known: false: the node found no profile for this key (not on Nexus, none read from their
           // homeserver, or neither answered); its counts are the node's zeros, so it says so instead
+          const taggedThumb = (h) => {
+            if (h.image) return `<span class="thumbwrap">${rowMono(h.title, false, h.kind === 'artist')}<img class="thumb${h.kind === 'artist' ? ' round' : ''}" src="${esc(imgSrc(h.image))}" alt="" loading="lazy" data-err="remove"></span>`;
+            if (h.kind === 'playlist' || h.kind === 'Collection') return `<div class="avatar" style="background:hsl(${hue(h.title || '')} 35% 28%)">${icon('playlist')}</div>`;
+            if (h.kind === 'other') return `<div class="avatar" style="background:hsl(${hue(h.title || h.page || h.uri || '')} 35% 28%)">${icon('compass')}</div>`;
+            return `<span class="thumbwrap">${rowMono(h.title || 'M', false, h.kind === 'artist')}</span>`;
+          };
           const taggedHtml = (page) => {
             const list = page.tagged || [];
             if (list.length) {
               const songs = list.map(taggedSong).filter(Boolean);
               const rest = list.map((h, k) => [h, k]).filter(([h]) => !taggedSong(h));
-              return `<div class="section-head"><h3>Recently tagged</h3></div>${songs.length ? songRows(songs, { showAlbum: true, numbers: 'index' }) : ''}${rest.length ? `<div class="list">${rest.map(([h, k]) => { const t = taggedTarget(h); const ext = !t.view; return `<div class="list-row clickable" data-ptagged="${k}" tabindex="0" role="${ext && webUrl(t.url) ? 'link' : 'button'}">${h.image ? `<span class="thumbwrap">${rowMono(h.title, false, h.kind === 'artist')}<img class="thumb${h.kind === 'artist' ? ' round' : ''}" src="${esc(imgSrc(h.image))}" alt="" loading="lazy" data-err="remove"></span>` : svcBadge('pubky')}<div class="grow"><div class="name">${esc(h.title)}</div><div class="sub">${esc([{ song: 'Song', track: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', Collection: 'Collection', podcast: 'Podcast', concert: 'Concert', other: 'Link' }[h.kind] || h.kind, h.subtitle].filter(Boolean).join(' · '))}</div></div>${ext && webUrl(t.url) ? icon('external') : ''}</div>`; }).join('')}</div>` : ''}`;
+              return `<div class="section-head"><h3>Recently tagged</h3></div>${songs.length ? songRows(songs, { showAlbum: true, numbers: 'index' }) : ''}${rest.length ? `<div class="list">${rest.map(([h, k]) => { const t = taggedTarget(h); const ext = !t.view; return `<div class="list-row clickable" data-ptagged="${k}" tabindex="0" role="${ext && webUrl(t.url) ? 'link' : 'button'}">${taggedThumb(h)}<div class="grow"><div class="name">${esc(h.title)}</div><div class="sub">${esc([{ song: 'Song', track: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', Collection: 'Collection', podcast: 'Podcast', concert: 'Concert', other: 'Link' }[h.kind] || h.kind, h.subtitle].filter(Boolean).join(' · '))}</div></div>${ext && webUrl(t.url) ? icon('external') : ''}</div>`; }).join('')}</div>` : ''}`;
             }
             if (page.tagged_error) {
               const noContact = /contact|settings/i.test(page.tagged_error);

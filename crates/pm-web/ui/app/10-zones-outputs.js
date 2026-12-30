@@ -220,10 +220,11 @@
       else keepMade(summary);
       const skipped = (r.skipped && r.skipped.length) || 0;
       const savedName = (summary && summary.name) || name || 'Queue';
-      // (saved from Queue, the page stays: the message has the way to the new collection, as an import's does)
+      const showOpen = typeof open === 'function' ? open() : open;
+      // (saved from Queue, or when a Collections dialog closed while saving: the page stays, so the message has the way to the new collection)
       toast(skipped
         ? `Saved “${savedName}”; ${countOf(skipped, 'songs')} left out: not matched to a song yet`
-        : `${verb} “${savedName}”`, '', open && summary && summary.id ? { label: 'Open collection', run: () => setView('playlist', summary.id) } : null);
+        : `${verb} “${savedName}”`, '', showOpen && summary && summary.id ? openCollectionAct(summary) : null);
       return summary || null;
     } catch (e) { if (rethrow) throw e; toast(e.message, 'error'); return null; } finally { queueSaving = false; }
   };
@@ -245,7 +246,8 @@
       choices: [{ label: 'Create', value: 'create', primary: true }],
       onPick: async ({ text, focusField }) => {
         if (!text) { focusField(); return false; }
-        summary = await saveQueueCollection(zid, { name: text, verb, refresh, rethrow: true, open });
+        const openArg = typeof open === 'function' ? () => open(closed) : open;
+        summary = await saveQueueCollection(zid, { name: text, verb, refresh, rethrow: true, open: openArg });
         if (!summary) return false;
         if (saved) saved(summary, closed);
       },

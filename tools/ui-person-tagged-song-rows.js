@@ -32,6 +32,8 @@ const tagged = [
   { kind: 'album', id: 'lib-7', title: 'Journey', subtitle: 'Sefa' },
   { kind: 'song', title: 'MB Recording', subtitle: 'Someone', uri: MB },
   { kind: 'other', title: 'Liner Notes', page: LINK },
+  { kind: 'artist', id: 'lib-11', title: 'Sefa', subtitle: 'Hardcore' },
+  { kind: 'Collection', title: 'Night Mix', page: `pubky://${'b'.repeat(52)}/pub/social/v1/posts/0035WKVKQDHSC` },
 ];
 const person = { id: PK, name: 'Alice', known: true, you: false, following: false, followed_by: false, follow_known: true, followers: 3, following_count: 5, bio: 'Synth and classical.', profile_url: `https://pubky.app/profile/${PK}`, links: [], tags: [['ambient', 4]], tagged };
 const ME = { role: 'owner', key: null, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] };
@@ -42,7 +44,15 @@ const rows = (page) => page.evaluate(() => {
   const vis = (el) => !!el && el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden';
   return {
     songs: all('[data-srow]').map((r) => ({ name: r.querySelector('.name')?.textContent.trim(), play: vis(r.querySelector('[data-splay]')), more: vis(r.querySelector('[data-smore]')), link: r.querySelector('[data-ssong]')?.getAttribute('href') || null })),
-    others: all('[data-ptagged]').map((r) => ({ k: r.dataset.ptagged, name: r.querySelector('.name')?.textContent.trim(), ext: !!r.querySelector('svg') && r.lastElementChild?.tagName.toLowerCase() === 'svg' })),
+    others: all('[data-ptagged]').map((r) => ({
+      k: r.dataset.ptagged,
+      name: r.querySelector('.name')?.textContent.trim(),
+      ext: !!r.querySelector('svg') && r.lastElementChild?.tagName.toLowerCase() === 'svg',
+      pubkyBadge: !!r.querySelector('.src-badge, [title="pubky"]'),
+      mono: !!r.querySelector('.thumb.mono'),
+      roundMono: !!r.querySelector('.thumb.mono.round'),
+      avatarSvg: !!r.querySelector('.avatar svg'),
+    })),
     gap: (() => { const l = sec ? [...sec.querySelectorAll(':scope > .list')] : []; return l.length === 2 ? Math.round(l[1].getBoundingClientRect().top - l[0].getBoundingClientRect().bottom) : null; })(),
     songsFirst: (() => { const s = all('[data-srow]').pop(); const o = all('[data-ptagged]')[0]; return !s || !o || !!(s.compareDocumentPosition(o) & Node.DOCUMENT_POSITION_FOLLOWING); })(),
     wide: Math.max(document.documentElement.scrollWidth - innerWidth, (document.querySelector('#main')?.scrollWidth || 0) - (document.querySelector('#main')?.clientWidth || 0)),
@@ -72,8 +82,10 @@ const rows = (page) => page.evaluate(() => {
         check(r.songs.every((s) => s.more), `${at}: every tagged song row has ⋯`);
         if (!mobile) check(r.songs.every((s) => s.play), `${at}: every tagged song row has ▶`);
         check(r.songs[0].link === '/song/lib-1' && /^\/song\/mb-33333333/.test(r.songs[1].link || ''), `${at}: song titles link to their pages (${r.songs.map((s) => s.link)})`);
-        check(JSON.stringify(r.others.map((o) => [o.k, o.name])) === JSON.stringify([['1', 'Journey'], ['3', 'Liner Notes']]), `${at}: album and link stay rows with their own numbers (${JSON.stringify(r.others)})`);
-        check(r.others[1] && r.others[1].ext && !r.others[0].ext, `${at}: only the link has the external mark`);
+        check(JSON.stringify(r.others.map((o) => [o.k, o.name])) === JSON.stringify([['1', 'Journey'], ['3', 'Liner Notes'], ['4', 'Sefa'], ['5', 'Night Mix']]), `${at}: album, link, artist, and collection stay rows with their own numbers (${JSON.stringify(r.others)})`);
+        check(r.others[1] && r.others[1].ext && !r.others[0].ext && !r.others[2].ext && !r.others[3].ext, `${at}: only the link has the external mark`);
+        check(r.others.every((o) => !o.pubkyBadge), `${at}: non-song tagged rows without art do not show a stray music-note pubky badge (${JSON.stringify(r.others)})`);
+        check(r.others[0].mono && !r.others[0].roundMono && r.others[2].roundMono && r.others[3].avatarSvg && r.others[1].avatarSvg, `${at}: album/artist/collection/link rows without art show kind-appropriate thumbs/avatars (${JSON.stringify(r.others)})`);
         check(r.songsFirst, `${at}: the songs come first, the other rows under them`);
         check(r.gap === 12, `${at}: 12 px between the songs and the rows under them (${r.gap})`);
         check(r.wide <= 0, `${at}: nothing wider than the screen (${r.wide})`);
