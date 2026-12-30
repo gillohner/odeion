@@ -446,6 +446,8 @@ struct StoredIsrcCache {
     isrc_empty_at: std::collections::BTreeMap<String, i64>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     mbid_isrcs: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    mbid_full: std::collections::BTreeSet<String>,
 }
 
 /// Unbounded per-account cache of discovered link ISRCs, album metadata, local-song ISRCs, and
@@ -761,9 +763,18 @@ impl IsrcCache {
                 .map(pm_pubky::song_identity::isrcs_from_raw)
                 .unwrap_or_default();
             if !card_isrcs.is_empty() {
-                self.save_recording_isrcs(uri, &rec_id.to_string(), &card_isrcs, meta);
+                self.save_recording_isrcs(uri, &rec_id.to_string(), &card_isrcs, meta, false);
             }
         }
+    }
+
+    pub(crate) fn has_full_recording_isrcs(&self, uri: &str) -> bool {
+        let Ok(MusicUri::Recording { mbid }) = MusicUri::parse(uri.trim()) else {
+            return false;
+        };
+        let mid = mbid.to_string().to_lowercase();
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.mbid_full.contains(&mid)
     }
 
     pub(crate) fn isrcs_for_recording(&self, uri: &str) -> Vec<String> {
@@ -793,6 +804,7 @@ impl IsrcCache {
         mbid: &str,
         isrcs: &[String],
         meta: Option<&CachedLinkMeta>,
+        full: bool,
     ) {
         let Some(norm_m) = pm_pubky::song_identity::norm_mbid(mbid) else {
             return;
@@ -808,13 +820,20 @@ impl IsrcCache {
         let first_isrc = clean.first().cloned();
         let changed = {
             let mut st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-            let prev = st.mbid_isrcs.get(&norm_m).cloned();
+            let mut changed = false;
             if !clean.is_empty() {
-                st.mbid_isrcs.insert(norm_m.clone(), clean);
-                prev.as_deref() != st.mbid_isrcs.get(&norm_m).map(Vec::as_slice)
-            } else {
-                false
+                let entry = st.mbid_isrcs.entry(norm_m.clone()).or_default();
+                for i in &clean {
+                    if !entry.contains(i) {
+                        entry.push(i.clone());
+                        changed = true;
+                    }
+                }
             }
+            if full && st.mbid_full.insert(norm_m.clone()) {
+                changed = true;
+            }
+            changed
         };
         self.save_link_with(
             uri,
@@ -1341,15 +1360,18 @@ pub(crate) async fn resolve_recording_info_bounded(
         };
         if !isrcs.is_empty() {
             p.isrc_cache
-                .save_recording_isrcs(&rec_url, &mbid_str, &isrcs, Some(&meta));
+                .save_recording_isrcs(&rec_url, &mbid_str, &isrcs, Some(&meta), false);
             return Some((isrcs, meta));
         }
     }
 
-    // 2. Persisted cache
+    // 2. Persisted cache (only skip MusicBrainz if full recording ISRCs were already fetched)
     let cached_isrcs = p.isrc_cache.isrcs_for_recording(&rec_url);
     let cached_entry = p.isrc_cache.entry(&rec_url);
-    if !cached_isrcs.is_empty() && cached_entry.as_ref().is_some_and(|e| e.meta.title.is_some()) {
+    if p.isrc_cache.has_full_recording_isrcs(&rec_url)
+        && !cached_isrcs.is_empty()
+        && cached_entry.as_ref().is_some_and(|e| e.meta.title.is_some())
+    {
         return Some((cached_isrcs, cached_entry.unwrap().meta));
     }
     if p.isrc_cache.is_no_isrc_checked(&rec_url) {
@@ -1413,7 +1435,7 @@ pub(crate) async fn resolve_recording_info_bounded(
                         duration_ms: rec.length_ms.filter(|&d| d > 0),
                     };
                     p.isrc_cache
-                        .save_recording_isrcs(&rec_url, &mbid_str, &isrcs, Some(&meta));
+                        .save_recording_isrcs(&rec_url, &mbid_str, &isrcs, Some(&meta), true);
                     return Some((isrcs, meta));
                 }
                 Ok(None) => {
@@ -1548,11 +1570,54 @@ pub(crate) struct ResolvedSaveTarget {
     pub pin: Option<pm_pubky::ItemSource>,
 }
 
+/// Resolve unique URIs concurrently within a shared batch deadline (`batch_budget`), keeping order.
+pub(crate) async fn resolve_save_targets_bounded(
+    p: &Arc<Phone>,
+    uris: &[String],
+    batch_budget: Duration,
+) -> Vec<ResolvedSaveTarget> {
+    use futures_util::StreamExt;
+    const SAVE_WAIT: Duration = Duration::from_millis(1500);
+    let batch_deadline = tokio::time::Instant::now() + batch_budget;
+    let mut unique: Vec<String> = Vec::new();
+    let mut index_of: HashMap<String, usize> = HashMap::new();
+    let mut keys: Vec<String> = Vec::with_capacity(uris.len());
+    for raw in uris {
+        let t = raw.trim().to_string();
+        if !index_of.contains_key(&t) {
+            index_of.insert(t.clone(), unique.len());
+            unique.push(t.clone());
+        }
+        keys.push(t);
+    }
+    let resolved_unique: Vec<ResolvedSaveTarget> = futures_util::stream::iter(unique)
+        .map(|u| {
+            let p = p.clone();
+            async move {
+                let d = (tokio::time::Instant::now() + SAVE_WAIT).min(batch_deadline);
+                resolve_save_target_until(&p, &u, d).await
+            }
+        })
+        .buffered(6)
+        .collect()
+        .await;
+    keys.into_iter()
+        .map(|k| resolved_unique[index_of[&k]].clone())
+        .collect()
+}
+
 /// Resolve a song link to its ADR 0001 address (`recording/<mbid>`, else `isrc/<ISRC>`, else
 /// normalized link) within a short wait (`SAVE_WAIT`), keeping ISRC next to MBID and preserving the
 /// picked service track as a collection pin.
 pub(crate) async fn resolve_save_target(p: &Arc<Phone>, raw: &str) -> ResolvedSaveTarget {
-    const SAVE_WAIT: Duration = Duration::from_millis(1500);
+    resolve_save_target_until(p, raw, tokio::time::Instant::now() + Duration::from_millis(1500)).await
+}
+
+pub(crate) async fn resolve_save_target_until(
+    p: &Arc<Phone>,
+    raw: &str,
+    deadline: tokio::time::Instant,
+) -> ResolvedSaveTarget {
     let trimmed = raw.trim();
     if trimmed.is_empty() || pm_pubky::schemas::post_uri(trimmed).is_some() {
         return ResolvedSaveTarget {
@@ -1568,7 +1633,6 @@ pub(crate) async fn resolve_save_target(p: &Arc<Phone>, raw: &str) -> ResolvedSa
         };
     };
 
-    let deadline = tokio::time::Instant::now() + SAVE_WAIT;
     match mu {
         MusicUri::Recording { .. } => {
             let rec_url = mu.to_url();
@@ -1608,8 +1672,13 @@ pub(crate) async fn resolve_save_target(p: &Arc<Phone>, raw: &str) -> ResolvedSa
             if recs.len() == 1 && !pm_pubky::song_identity::is_multi_recording(&recs) {
                 let mbid = &recs[0];
                 let rec_url = recording_uri(mbid);
-                p.isrc_cache
-                    .save_recording_isrcs(&rec_url, mbid, std::slice::from_ref(&code_str), None);
+                p.isrc_cache.save_recording_isrcs(
+                    &rec_url,
+                    mbid,
+                    std::slice::from_ref(&code_str),
+                    None,
+                    false,
+                );
                 ResolvedSaveTarget {
                     url: rec_url,
                     pin: None,
@@ -1676,6 +1745,7 @@ pub(crate) async fn resolve_save_target(p: &Arc<Phone>, raw: &str) -> ResolvedSa
                                 mbid,
                                 std::slice::from_ref(i),
                                 Some(&entry.meta),
+                                false,
                             );
                         }
                         return ResolvedSaveTarget {
@@ -1719,6 +1789,7 @@ pub(crate) async fn resolve_save_target(p: &Arc<Phone>, raw: &str) -> ResolvedSa
                             mbid,
                             std::slice::from_ref(&isrc),
                             Some(&entry.meta),
+                            false,
                         );
                         p.isrc_cache.save_link(&svc_url, Some(&isrc), Some(mbid), None);
                         rec_url

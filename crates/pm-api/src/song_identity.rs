@@ -151,7 +151,7 @@ pub(crate) fn save_recording_isrcs(lib: &Library, mbid: &str, isrcs: &[String]) 
     let Some(norm_m) = norm_mbid(mbid) else {
         return;
     };
-    let mut clean = Vec::new();
+    let mut clean = cached_recording_isrcs(lib, &norm_m);
     for raw in isrcs {
         if let Some(i) = validated_isrc(raw) {
             if !clean.contains(&i) {
@@ -179,10 +179,54 @@ pub(crate) struct ResolvedSaveTarget {
     pub pin: Option<pm_pubky::ItemSource>,
 }
 
+pub(crate) async fn resolve_save_targets_bounded(
+    s: &Arc<NodeState>,
+    uris: &[String],
+    batch_budget: Duration,
+) -> Vec<ResolvedSaveTarget> {
+    use futures_util::StreamExt;
+    let batch_deadline = Instant::now() + batch_budget;
+    let mut unique: Vec<String> = Vec::new();
+    let mut index_of: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut keys: Vec<String> = Vec::with_capacity(uris.len());
+    for raw in uris {
+        let t = raw.trim().to_string();
+        if !index_of.contains_key(&t) {
+            index_of.insert(t.clone(), unique.len());
+            unique.push(t.clone());
+        }
+        keys.push(t);
+    }
+    let unique_len = unique.len();
+    let resolved_unique: Vec<ResolvedSaveTarget> = futures_util::stream::iter(unique)
+        .map(|u| {
+            let s = s.clone();
+            async move {
+                let d = (Instant::now() + SAVE_WAIT).min(batch_deadline);
+                resolve_save_target_until(&s, &u, d).await
+            }
+        })
+        .buffered(6)
+        .collect()
+        .await;
+    debug_assert_eq!(resolved_unique.len(), unique_len);
+    keys.into_iter()
+        .map(|k| resolved_unique[index_of[&k]].clone())
+        .collect()
+}
+
 /// Resolve a link to its ADR 0001 song address (`recording/<mbid>`, else `isrc/<ISRC>`, else
 /// normalized link) within a short wait (`SAVE_WAIT`), keeping ISRC beside any saved MBID and
 /// returning the picked service track as a collection pin when promoted.
 pub(crate) async fn resolve_save_target(s: &Arc<NodeState>, raw: &str) -> ResolvedSaveTarget {
+    resolve_save_target_until(s, raw, Instant::now() + SAVE_WAIT).await
+}
+
+pub(crate) async fn resolve_save_target_until(
+    s: &Arc<NodeState>,
+    raw: &str,
+    deadline: Instant,
+) -> ResolvedSaveTarget {
     let trimmed = raw.trim();
     if trimmed.is_empty() || pm_pubky::schemas::post_uri(trimmed).is_some() {
         return ResolvedSaveTarget {
@@ -198,7 +242,6 @@ pub(crate) async fn resolve_save_target(s: &Arc<NodeState>, raw: &str) -> Resolv
         };
     };
 
-    let deadline = Instant::now() + SAVE_WAIT;
     match mu {
         MusicUri::Recording { mbid } => {
             let rec_url = format!(

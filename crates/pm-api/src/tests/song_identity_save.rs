@@ -429,4 +429,60 @@ async fn node_saves_under_adr_0001_with_pin_short_wait_and_preserves_old_data() 
         "legacy raw bookmark deleted cleanly: {listed:?}"
     );
     assert!(listed.contains(&expected_rec1.as_str()), "{listed:?}");
+
+    // 6. AUTO source opt-out, playlists/add_items, tags/batch, and save_recording_isrcs non-destructive merge.
+    let (st, auto_col) = as_who(
+        &app,
+        "POST",
+        "/v1/collections".into(),
+        "s3cret",
+        Some(json!({
+            "name": "Auto OptOut",
+            "uris": [qobuz_album],
+            "sources": [{ "service": "AUTO" }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{auto_col}");
+    assert_eq!(auto_col["playlist"]["items"][0]["uri"], expected_rec1);
+    assert!(
+        auto_col["playlist"]["items"][0]["source"].is_null(),
+        "case-insensitive AUTO must clear pin: {auto_col}"
+    );
+
+    let (st, added_item) = as_who(
+        &app,
+        "POST",
+        format!("/v1/playlists/{pid}/items"),
+        "s3cret",
+        Some(json!({ "uris": [qobuz_album] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{added_item}");
+    assert_eq!(added_item["playlist"]["items"][1]["uri"], expected_rec1);
+    assert_eq!(added_item["playlist"]["items"][1]["source"]["service"], "qobuz");
+
+    let (st, batch_r) = as_who(
+        &app,
+        "POST",
+        "/v1/ai/tags/apply".into(),
+        "s3cret",
+        Some(json!({
+            "pairs": [{ "uri": qobuz_album, "label": "batchcanon" }]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{batch_r}");
+    assert_eq!(batch_r["added"][0]["uri"], expected_rec1, "{batch_r}");
+
+    {
+        let lib = s.library.lock().unwrap();
+        crate::song_identity::save_recording_isrcs(&lib, REC_1, &["GBEXT0000099".to_string()]);
+        crate::song_identity::save_recording_isrcs(&lib, REC_1, &[ISRC_SHARED.to_string()]);
+        let merged = crate::song_identity::cached_recording_isrcs(&lib, REC_1);
+        assert!(
+            merged.contains(&ISRC_SHARED.to_string()) && merged.contains(&"GBEXT0000099".to_string()),
+            "save_recording_isrcs must merge without losing existing ISRCs: {merged:?}"
+        );
+    }
 }

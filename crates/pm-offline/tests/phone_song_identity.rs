@@ -1926,15 +1926,74 @@ async fn phone_saves_under_adr_0001_with_pin_short_wait_and_preserves_old_data()
         "promoted bookmark kept separately: {uris_after:?}"
     );
 
-    // 4. Verify ISRC stays saved alongside MBID in isrc-cache.json!
+    // 4. Verify ISRC stays saved alongside MBID and phone AI tags/apply + undo use promoted URI.
+    let batch_resp = hc2
+        .post(format!("{base2}/v1/ai/tags/apply"))
+        .bearer_auth(reopened.key())
+        .json(&json!({
+            "pairs": [{ "uri": "https://tidal.com/track/101", "label": "phonebatch" }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(batch_resp.status(), 200);
+    let batch_json: Value = batch_resp.json().await.unwrap();
+    assert_eq!(
+        batch_json["added"][0]["uri"],
+        format!("https://musicbrainz.org/recording/{REC_1}"),
+        "phone ai/tags/apply must return promoted ADR 0001 URL so Undo removes it cleanly: {batch_json}"
+    );
+    let undo_resp = hc2
+        .post(format!("{base2}/v1/ai/tags/undo"))
+        .bearer_auth(reopened.key())
+        .json(&json!({ "pairs": batch_json["added"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(undo_resp.status(), 200);
+
     reopened.close();
-    let cache_json: Value =
-        serde_json::from_slice(&std::fs::read(dir_path.join("isrc-cache.json")).unwrap()).unwrap();
+    let cache_path = dir_path.join("isrc-cache.json");
+    let mut cache_json: Value = serde_json::from_slice(&std::fs::read(&cache_path).unwrap()).unwrap();
     let mbid_isrcs = cache_json["mbid_isrcs"][REC_1]
         .as_array()
         .expect("ISRC saved next to MBID");
     assert!(
         mbid_isrcs.iter().any(|v| v == ISRC_SHARED),
         "ISRC must stay persisted next to MBID: {cache_json}"
+    );
+
+    // Pre-seed a second ISRC on REC_1, save again via track/101, and verify the second ISRC is preserved.
+    cache_json["mbid_isrcs"][REC_1] = json!([ISRC_SHARED, "GBALT0000099"]);
+    std::fs::write(&cache_path, serde_json::to_vec(&cache_json).unwrap()).unwrap();
+    let reopened2 = Phone::open(Config {
+        dir: dir_path.clone(),
+        cache: dir_path.join("streams"),
+        version: "0.0.0-test".into(),
+        pubky: Some(OWNER.into()),
+        tidal: TidalConf {
+            auth_base: fx.mock_base.clone(),
+            login_base: format!("{}/tidal", fx.mock_base),
+            v1_base: format!("{}/tidal", fx.mock_base),
+            browser: None,
+            device: None,
+        },
+    })
+    .unwrap();
+    let (addr3, _t3) = phone::serve(reopened2.clone()).await.unwrap();
+    let res3 = reqwest::Client::new()
+        .put(format!("http://127.0.0.1:{}/v1/favourites", addr3.port()))
+        .bearer_auth(reopened2.key())
+        .json(&json!({ "uri": "https://tidal.com/track/101" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res3.status(), 200);
+    reopened2.close();
+    let merged_json: Value = serde_json::from_slice(&std::fs::read(&cache_path).unwrap()).unwrap();
+    let merged_list = merged_json["mbid_isrcs"][REC_1].as_array().unwrap();
+    assert!(
+        merged_list.iter().any(|v| v == ISRC_SHARED) && merged_list.iter().any(|v| v == "GBALT0000099"),
+        "phone save_recording_isrcs must merge without overwriting pre-existing ISRCs: {merged_json}"
     );
 }

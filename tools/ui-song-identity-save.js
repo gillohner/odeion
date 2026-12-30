@@ -15,8 +15,11 @@ fs.mkdirSync(shots, { recursive: true });
 
 const REC_OK = '11111111-1111-4111-8111-111111111101';
 const REC_MISS = '11111111-1111-4111-8111-111111111199';
+const REC_2 = '11111111-1111-4111-8111-111111111102';
 const U_REC = `https://musicbrainz.org/recording/${REC_OK}`;
+const U_REC_2 = `https://musicbrainz.org/recording/${REC_2}`;
 const U_TIDAL = 'https://tidal.com/track/101';
+const U_TIDAL_2 = 'https://tidal.com/track/102';
 const U_QOBUZ = 'https://open.qobuz.com/track/201';
 const SH_USER = 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o';
 
@@ -44,7 +47,7 @@ async function runAt(browser, width, opts = {}) {
     }
     if ((p === '/favourites' || p === '/bookmarks') && req.method() === 'PUT') {
       const body = JSON.parse(req.postData() || '{}');
-      const promoted = body.uri === U_TIDAL ? U_REC : body.uri;
+      const promoted = body.uri === U_TIDAL ? U_REC : body.uri === U_TIDAL_2 ? U_REC_2 : body.uri;
       favSet.add(promoted);
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
         uri: promoted, bookmarked: true, favourite: true,
@@ -74,6 +77,34 @@ async function runAt(browser, width, opts = {}) {
         songs: [{ no: 1, title: 'Dawn Song', artist: 'Same Artist', duration_ms: 200000, uri: 'tidal:track:101', page: U_TIDAL, id: 'tidal-101', album: 'Dawn Single' }],
         also_on: [{ source: 'qobuz', id: 'qobuz:track:201', label: 'Qobuz', url: U_QOBUZ, available: true }],
         open_on: [{ source: 'tidal', id: 'track:101', label: 'TIDAL', url: U_TIDAL }],
+        connect: [],
+        reading: false,
+        pending: false,
+        albums: [],
+        versions: [],
+        related: [],
+        concerts: [],
+        about: [],
+        section: 'tracks',
+        suggested_tags: [],
+      }) });
+    }
+    if (p === '/item/song/tidal-102' && req.method() === 'GET') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({
+        kind: 'song',
+        id: 'tidal-102',
+        uri: U_TIDAL_2,
+        song_uri: null,
+        target: { uri: U_TIDAL_2 },
+        title: 'Unmatched Song Page',
+        artist: { name: 'Same Artist' },
+        album: { id: 'tidal-5102', title: 'Other Single' },
+        source: 'TIDAL',
+        source_id: 'tidal',
+        plays_from: { service: 'tidal', kind: 'track', id: 'track:102', label: 'TIDAL', url: U_TIDAL_2, mode: 'full' },
+        songs: [{ no: 1, title: 'Unmatched Song Page', artist: 'Same Artist', duration_ms: 195000, uri: 'tidal:track:102', page: U_TIDAL_2, id: 'tidal-102', album: 'Other Single' }],
+        also_on: [],
+        open_on: [{ source: 'tidal', id: 'track:102', label: 'TIDAL', url: U_TIDAL_2 }],
         connect: [],
         reading: false,
         pending: false,
@@ -193,7 +224,7 @@ async function runAt(browser, width, opts = {}) {
     if (p === '/tags' && req.method() === 'GET') {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: u.searchParams.get('uri'), tags: [] }) });
     }
-    if (p === '/tags/suggested' || p === '/tags/suggestions' || p === '/item/song/tidal-101/extras' || p.startsWith('/item/song/mb-')) {
+    if (p === '/tags/suggested' || p === '/tags/suggestions' || p === '/item/song/tidal-101/extras' || p === '/item/song/tidal-102/extras' || p.startsWith('/item/song/mb-')) {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: [], related: [], concerts: [], similar: [], collections: [] }) });
     }
     return route.fallback();
@@ -217,6 +248,22 @@ async function runAt(browser, width, opts = {}) {
       return !!b && b.getAttribute('aria-pressed') === 'false';
     }, null, { timeout: 2500 });
     assert.ok(favDeleted.includes(U_REC), `un-bookmark deleted promoted ADR 0001 URL: ${JSON.stringify(favDeleted)}`);
+
+    // 1b. Even when pg.song_uri is absent (e.g. phone mode), savedCanonOf updates #ifav dynamically and un-bookmarks U_REC_2.
+    await fx.go(page, '/song/tidal-102');
+    await page.waitForSelector('#ifav');
+    await page.click('#ifav');
+    await page.waitForFunction(() => {
+      const b = document.querySelector('#ifav');
+      return !!b && b.getAttribute('aria-pressed') === 'true';
+    }, null, { timeout: 2500 });
+    assert.equal(favSet.has(U_REC_2), true, 'phone-like song page without song_uri stored under ADR 0001 URL');
+    await page.click('#ifav');
+    await page.waitForFunction(() => {
+      const b = document.querySelector('#ifav');
+      return !!b && b.getAttribute('aria-pressed') === 'false';
+    }, null, { timeout: 2500 });
+    assert.ok(favDeleted.includes(U_REC_2), `un-bookmark deleted promoted URL without song_uri: ${JSON.stringify(favDeleted)}`);
 
     // 2. Global MBID song page plays on Qobuz; missing MBID shows honest unavailability message.
     await fx.go(page, `/song/mb-${REC_OK}`);

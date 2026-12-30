@@ -3527,8 +3527,10 @@ async fn adr_0001_saves_reads_back_and_removes_tag_bookmark_and_collection_song(
         .get_bytes(&z32, &bm_path, Visibility::Private, Some(sync_a.session()))
         .await
         .unwrap();
-    let bm_hs: serde_json::Value = serde_json::from_slice(&bm_bytes).unwrap();
-    assert_eq!(bm_hs["uri"], rec_url);
+    assert_eq!(
+        v1::music_bookmark(&bm_path, &bm_bytes).map(|(u, _)| u).as_deref(),
+        Some(rec_url.as_str())
+    );
 
     let public = homeserver
         .v1_heads(

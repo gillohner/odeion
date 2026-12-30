@@ -1733,15 +1733,55 @@ pub(crate) async fn create(
     // Where a song plays from (pins) is the owner's to set: explicit `body.sources` are left out,
     // while saving a service track under its ADR 0001 address keeps its picked service pin.
     let resolved_items = playlists::resolve_uris_for_save(&s, &body.uris, &[]).await?;
-    change(&s, &key, None, |lib, _| {
+    create_with_resolved(
+        &s,
+        &key,
+        body.name,
+        body.description,
+        body.image,
+        resolved_items,
+        body.track_ids,
+        body.public,
+        body.layout,
+        body.original,
+    )
+    .await
+}
+
+/// Create a listener collection from already-resolved queue items (keeping auto-picked service
+/// pins without letting external callers pass `sources`).
+pub(crate) async fn create_with_items(
+    s: &Arc<NodeState>,
+    key: &str,
+    name: String,
+    items: Vec<pm_pubky::PlaylistItem>,
+    track_ids: Vec<i64>,
+) -> Result<Response, ApiError> {
+    create_with_resolved(s, key, name, None, None, items, track_ids, None, None, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn create_with_resolved(
+    s: &Arc<NodeState>,
+    key: &str,
+    name: String,
+    description: Option<String>,
+    image: Option<String>,
+    resolved_items: Vec<pm_pubky::PlaylistItem>,
+    track_ids: Vec<i64>,
+    public: Option<bool>,
+    layout: Option<String>,
+    original: Option<String>,
+) -> Result<Response, ApiError> {
+    change(s, key, None, |lib, _| {
         let mut items = resolved_items.clone();
-        items.extend(identified_tracks(lib, &body.track_ids)?);
-        let mut p = Playlist::new(body.name, body.description, body.image, items);
-        p.layout = match &body.layout {
+        items.extend(identified_tracks(lib, &track_ids)?);
+        let mut p = Playlist::new(name, description, image, items);
+        p.layout = match &layout {
             Some(l) => playlists::checked_layout(l)?,
             None => None,
         };
-        p.original = match &body.original {
+        p.original = match &original {
             Some(o) => Some(
                 pm_pubky::schemas::post_uri(o)
                     .ok_or_else(|| ApiError::bad_request(format!("{o}: not a public Pubky post")))?,
@@ -1752,7 +1792,7 @@ pub(crate) async fn create(
         Ok(Kept {
             playlist: checked(&id, p)?,
             id,
-            public: body.public == Some(true),
+            public: public == Some(true),
             head: String::new(),
             versions: Vec::new(),
             pending: true,

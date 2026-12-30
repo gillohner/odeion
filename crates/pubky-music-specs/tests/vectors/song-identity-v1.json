@@ -13,6 +13,20 @@
       }
     },
     {
+      "about": "duplicate copies of the same recording MBID deduplicate to recording/<mbid>",
+      "recordings": [
+        "11111111-1111-4111-8111-111111111101",
+        "11111111-1111-4111-8111-111111111101"
+      ],
+      "isrc": "GBSIN0000001",
+      "input_uri": "https://tidal.com/track/101",
+      "expected_uri": "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111101",
+      "expected_source": {
+        "service": "tidal",
+        "uri": "https://tidal.com/track/101"
+      }
+    },
+    {
       "about": "album track on Qobuz sharing the same ISRC + recording MBID resolves to the exact same canonical URL",
       "recordings": ["11111111-1111-4111-8111-111111111101"],
       "isrc": "gb-sin-00-00001",

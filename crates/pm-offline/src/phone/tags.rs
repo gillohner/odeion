@@ -340,7 +340,8 @@ pub(crate) async fn batch_apply(p: &Arc<Phone>, pairs: &[pm_pubky::ai::TagBatchP
         );
     }
 
-    let mut normalized = Vec::with_capacity(pairs.len());
+    let mut parsed_pairs = Vec::with_capacity(pairs.len());
+    let mut raw_urls = Vec::with_capacity(pairs.len());
     for pair in pairs {
         let (uri, track_id) = pm_pubky::ai::parse_synthetic_track_uri(pair.uri.as_deref(), pair.track_id);
         let url = match data::item_url(p, uri.as_deref(), track_id) {
@@ -351,8 +352,16 @@ pub(crate) async fn batch_apply(p: &Arc<Phone>, pairs: &[pm_pubky::ai::TagBatchP
             Ok(l) => l,
             Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
         };
-        normalized.push((url, label));
+        raw_urls.push(url);
+        parsed_pairs.push(label);
     }
+    let resolved_urls =
+        super::song_ids::resolve_save_targets_bounded(p, &raw_urls, std::time::Duration::from_secs(4)).await;
+    let normalized: Vec<(String, String)> = resolved_urls
+        .into_iter()
+        .zip(parsed_pairs)
+        .map(|(res, label)| (res.url, label))
+        .collect();
 
     let local = match data::load(p) {
         Ok(l) => l,

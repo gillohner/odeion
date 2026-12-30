@@ -472,34 +472,22 @@ async fn resolve_inputs_for_save(
     track_ids: &[i64],
     sources: &[Option<pm_pubky::ItemSource>],
 ) -> Result<Vec<PlaylistItem>, Box<Response>> {
-    use futures_util::StreamExt;
     let normalized: Vec<String> = uris
         .iter()
         .map(|u| item::song_page(u.trim()).unwrap_or_else(|| data::normalize_collection_uri(u)))
         .collect();
     // Validate syntax up-front so bad URIs still fail 400 immediately before any network lookup.
     let _ = parse_item_uris(&normalized).map_err(|e| Box::new(err(StatusCode::BAD_REQUEST, &e)))?;
-    let resolved: Vec<super::song_ids::ResolvedSaveTarget> = futures_util::stream::iter(normalized)
-        .map(|u| {
-            let p = p.clone();
-            async move {
-                if pm_pubky::schemas::post_uri(&u).is_some() {
-                    super::song_ids::ResolvedSaveTarget { url: u, pin: None }
-                } else {
-                    super::song_ids::resolve_save_target(&p, &u).await
-                }
-            }
-        })
-        .buffered(6)
-        .collect()
-        .await;
+    let resolved =
+        super::song_ids::resolve_save_targets_bounded(p, &normalized, std::time::Duration::from_secs(4))
+            .await;
     let mut items = Vec::with_capacity(resolved.len() + track_ids.len());
     for (idx, res) in resolved.into_iter().enumerate() {
         let mut parsed = parse_item_uris(std::slice::from_ref(&res.url))
             .map_err(|e| Box::new(err(StatusCode::BAD_REQUEST, &e)))?;
         if let Some(mut it) = parsed.pop() {
             it.source = match sources.get(idx).and_then(Clone::clone) {
-                Some(s) if s.service == "auto" => None,
+                Some(s) if s.service.trim().eq_ignore_ascii_case("auto") => None,
                 Some(s) => Some(s),
                 None => res.pin,
             };
@@ -558,14 +546,15 @@ pub(crate) async fn from_queue(State(p): State<Arc<Phone>>, Json(b): Json<FromQu
         Ok(n) => n,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e),
     };
-    let mut items = Vec::new();
-    let mut skipped = Vec::new();
-    for raw in b.uris {
+    let mut indexed_local = Vec::new();
+    let mut pending_remote: Vec<(usize, String, String)> = Vec::new();
+    let mut skipped_by_idx: Vec<(usize, String)> = Vec::new();
+    for (idx, raw) in b.uris.into_iter().enumerate() {
         let track_id = raw.strip_prefix("track:").and_then(|s| s.parse::<i64>().ok());
         if let Some(tid) = track_id {
             if let Ok(url) = data::item_url(&p, None, Some(tid)) {
                 if let Ok(mu) = pm_model::MusicUri::parse(&url) {
-                    items.push(PlaylistItem::new(&mu));
+                    indexed_local.push((idx, PlaylistItem::new(&mu)));
                     continue;
                 }
             }
@@ -573,16 +562,29 @@ pub(crate) async fn from_queue(State(p): State<Arc<Phone>>, Json(b): Json<FromQu
             .ok()
             .filter(|u| !u.starts_with("pubky://"))
         {
-            let res = super::song_ids::resolve_save_target(&p, &url).await;
+            pending_remote.push((idx, raw, url));
+            continue;
+        }
+        skipped_by_idx.push((idx, raw));
+    }
+    if !pending_remote.is_empty() {
+        let urls: Vec<String> = pending_remote.iter().map(|(_, _, u)| u.clone()).collect();
+        let resolved =
+            super::song_ids::resolve_save_targets_bounded(&p, &urls, std::time::Duration::from_secs(4)).await;
+        for ((idx, raw, _), res) in pending_remote.into_iter().zip(resolved) {
             if let Ok(mu) = pm_model::MusicUri::parse(&res.url) {
                 let mut it = PlaylistItem::new(&mu);
                 it.source = res.pin;
-                items.push(it);
-                continue;
+                indexed_local.push((idx, it));
+            } else {
+                skipped_by_idx.push((idx, raw));
             }
         }
-        skipped.push(raw);
     }
+    indexed_local.sort_by_key(|(idx, _)| *idx);
+    skipped_by_idx.sort_by_key(|(idx, _)| *idx);
+    let items: Vec<PlaylistItem> = indexed_local.into_iter().map(|(_, it)| it).collect();
+    let skipped: Vec<String> = skipped_by_idx.into_iter().map(|(_, r)| r).collect();
     if items.is_empty() {
         return err(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -804,6 +806,7 @@ pub(crate) async fn add_items(
         let mut next = existing.playlist.clone();
         next.items.extend(items);
         next.updated_at = pm_pubky::ids::now_micros();
+        next = next.sanitize();
         if let Err(msg) = next.validate(Some(&id)) {
             bad_playlist = Some(msg.to_string());
             return Err(());
@@ -981,7 +984,8 @@ async fn play_from_resolved(
 
     let mut matched_songs: Vec<Option<super::songs::Song>> = Vec::with_capacity(items.len());
     let mut to_resolve: Vec<(String, Option<String>)> = Vec::new();
-    let mut resolve_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut resolve_seen: std::collections::HashSet<(String, Option<String>)> =
+        std::collections::HashSet::new();
     let mut deferred_uris: Vec<String> = Vec::new();
 
     for it in items {
@@ -1004,22 +1008,24 @@ async fn play_from_resolved(
                 pm_model::ids::MusicUri::parse(it.uri.trim()),
                 Ok(pm_model::ids::MusicUri::Isrc { .. })
             );
+            let is_rec = matches!(
+                pm_model::ids::MusicUri::parse(it.uri.trim()),
+                Ok(pm_model::ids::MusicUri::Recording { .. })
+            );
             let has_cached_isrcs = is_direct_isrc
-                || if matches!(
-                    pm_model::ids::MusicUri::parse(it.uri.trim()),
-                    Ok(pm_model::ids::MusicUri::Recording { .. })
-                ) {
-                    !p.isrc_cache.isrcs_for_recording(&it.uri).is_empty()
+                || if is_rec {
+                    p.isrc_cache.has_full_recording_isrcs(&it.uri)
+                        && !p.isrc_cache.isrcs_for_recording(&it.uri).is_empty()
                 } else {
                     p.isrc_cache.isrc_of(&it.uri).is_some()
                 };
+            let pin_uri = it.source.as_ref().and_then(|s| s.uri.clone());
             if (need_q || need_t)
                 && !has_cached_isrcs
                 && !p.isrc_cache.is_no_isrc_checked(&it.uri)
-                && resolve_seen.insert(it.uri.clone())
+                && resolve_seen.insert((it.uri.clone(), pin_uri.clone()))
             {
                 if to_resolve.len() < MAX_ISRC_LOOKUPS {
-                    let pin_uri = it.source.as_ref().and_then(|s| s.uri.clone());
                     to_resolve.push((it.uri.clone(), pin_uri));
                 } else {
                     deferred_uris.push(it.uri.clone());
@@ -1042,7 +1048,12 @@ async fn play_from_resolved(
         .await
         {
             for (u, res) in results {
-                resolved_isrc_map.insert(u, res);
+                let entry = resolved_isrc_map.entry(u).or_default();
+                for i in res {
+                    if !entry.contains(&i) {
+                        entry.push(i);
+                    }
+                }
             }
         }
         for (u, _) in to_resolve {

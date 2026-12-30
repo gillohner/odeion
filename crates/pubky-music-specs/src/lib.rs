@@ -97,10 +97,14 @@ fn norm_isrc(raw: &str) -> Option<String> {
 /// 3. Otherwise `fallback_uri` (the normalized service link; music without any identifier such as
 ///    SoundCloud uploads, YouTube videos, DJ sets, or podcasts keeps its own link).
 pub fn canonical_song_uri<S: AsRef<str>>(recordings: &[S], isrc: Option<&str>, fallback_uri: &str) -> String {
-    let clean_recs: Vec<String> = recordings
-        .iter()
-        .filter_map(|r| norm_recording_mbid(r.as_ref()))
-        .collect();
+    let mut clean_recs: Vec<String> = Vec::new();
+    for r in recordings {
+        if let Some(m) = norm_recording_mbid(r.as_ref()) {
+            if !clean_recs.contains(&m) {
+                clean_recs.push(m);
+            }
+        }
+    }
     if clean_recs.len() == 1 {
         return format!("https://musicbrainz.org/recording/{}", clean_recs[0]);
     }
