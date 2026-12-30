@@ -2983,6 +2983,103 @@ pub(crate) fn existing_track_ids_for_items(
     ids
 }
 
+/// A library song as a Discover row that plays from the library.
+fn library_song_item(tid: i64, t: pm_model::Track) -> DiscoverItem {
+    let uri = t
+        .publishable_uri()
+        .map(|u| u.to_url())
+        .unwrap_or_else(|| format!("track:{tid}"));
+    let artist = (!t.artists.is_empty()).then(|| {
+        t.artists
+            .iter()
+            .map(|a| a.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    });
+    let image = t
+        .album
+        .as_ref()
+        .and_then(|a| a.id)
+        .map(|aid| format!("/v1/library/albums/{aid}/cover"));
+    DiscoverItem {
+        uri,
+        title: Some(t.title.clone()),
+        artist,
+        image,
+        in_library: Some(t),
+        kind: "track".into(),
+        site: Some("Your library".into()),
+        plays_from: Some(PlaysFrom {
+            service: "library".into(),
+            kind: "track".into(),
+            id: tid.to_string(),
+            label: "Your library".into(),
+            url: None,
+            mode: "full".into(),
+        }),
+        ..Default::default()
+    }
+}
+
+/// Library songs the owner tagged with every one of `labels`, the last tagged first: tags kept on
+/// the node and the ones that wait for a match. A tag page shows a song a moment after it is
+/// tagged, without Pubky search or a sync.
+pub(crate) fn own_tagged_discover_items(s: &NodeState, labels: &[String], limit: usize) -> Vec<DiscoverItem> {
+    if labels.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let lib = s.library.lock().expect("library poisoned");
+    // {song: (its labels, when it was last tagged)}
+    let mut songs: std::collections::HashMap<i64, (Vec<String>, i64)> = std::collections::HashMap::new();
+    let mut by_uri: std::collections::HashMap<String, (Vec<String>, i64)> = std::collections::HashMap::new();
+    for row in lib.list_tags(None).unwrap_or_default() {
+        let e = by_uri.entry(row.uri).or_default();
+        e.0.push(row.label.trim().to_lowercase());
+        e.1 = e.1.max(row.created_at);
+    }
+    for (uri, (got, at)) in by_uri {
+        if !labels.iter().all(|l| got.contains(l)) {
+            continue;
+        }
+        let Ok(m) = pm_model::MusicUri::parse(&uri) else {
+            continue;
+        };
+        let Some(tid) = lib
+            .tracks_by_canonical(&m)
+            .ok()
+            .and_then(|ts| ts.into_iter().next())
+            .and_then(|t| t.id)
+        else {
+            continue;
+        };
+        songs.entry(tid.0).or_insert((got, at));
+    }
+    for (tid, list) in crate::tags::all_pending(&lib) {
+        let got: Vec<String> = list.iter().map(|(l, _)| l.trim().to_lowercase()).collect();
+        if labels.iter().all(|l| got.contains(l)) {
+            let at = list.iter().map(|(_, at)| *at).max().unwrap_or(0);
+            songs.entry(tid).or_insert((got, at));
+        }
+    }
+    let mut songs: Vec<(i64, Vec<String>, i64)> =
+        songs.into_iter().map(|(tid, (got, at))| (tid, got, at)).collect();
+    songs.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+    let mut out = Vec::new();
+    for (tid, got, _) in songs {
+        let Ok(Some(t)) = lib.get_track(pm_model::TrackId(tid)) else {
+            continue;
+        };
+        out.push(DiscoverItem {
+            tags: got,
+            ..library_song_item(tid, t)
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
+    out
+}
+
 /// Local library songs carrying all `labels` as Pinakes suggested tags (excluding tracks already
 /// returned as human-tagged items).
 pub(crate) fn suggested_discover_items(
@@ -3014,40 +3111,9 @@ pub(crate) fn suggested_discover_items(
         let Ok(Some(t)) = lib.get_track(pm_model::TrackId(tid)) else {
             continue;
         };
-        let uri = t
-            .publishable_uri()
-            .map(|u| u.to_url())
-            .unwrap_or_else(|| format!("track:{tid}"));
-        let artist = (!t.artists.is_empty()).then(|| {
-            t.artists
-                .iter()
-                .map(|a| a.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        });
-        let image = t
-            .album
-            .as_ref()
-            .and_then(|a| a.id)
-            .map(|aid| format!("/v1/library/albums/{aid}/cover"));
         out.push(DiscoverItem {
-            uri,
-            title: Some(t.title.clone()),
-            artist,
-            image,
-            in_library: Some(t),
-            kind: "track".into(),
-            site: Some("Your library".into()),
-            plays_from: Some(PlaysFrom {
-                service: "library".into(),
-                kind: "track".into(),
-                id: tid.to_string(),
-                label: "Your library".into(),
-                url: None,
-                mode: "full".into(),
-            }),
             suggested: Some(shown.clone()),
-            ..Default::default()
+            ..library_song_item(tid, t)
         });
         if out.len() >= limit {
             break;

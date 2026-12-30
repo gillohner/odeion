@@ -600,6 +600,52 @@ pub(crate) fn filter_owned_or_bookmarked_songs(
     });
 }
 
+/// A tag page's `items` with the owner's own library songs carrying all `labels` put first, the
+/// last tagged first, at most `limit` in all. Where Pinakes lists one of them too, its row (with the
+/// song's other sources) takes that place.
+async fn own_tagged(
+    s: &Arc<NodeState>,
+    caller: &crate::accounts::Caller,
+    labels: &[String],
+    limit: usize,
+    items: Vec<DiscoverItem>,
+) -> Vec<DiscoverItem> {
+    if caller.role != crate::accounts::Role::Owner || labels.is_empty() {
+        return items;
+    }
+    let st = s.clone();
+    let labels = labels.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let own = crate::discover::own_tagged_discover_items(&st, &labels, limit);
+        if own.is_empty() {
+            return items;
+        }
+        let lib = st.library.lock().expect("library poisoned");
+        let mut rest: Vec<Option<(HashSet<i64>, DiscoverItem)>> = items
+            .into_iter()
+            .map(|it| {
+                let ids = crate::discover::existing_track_ids_for_items(&lib, std::slice::from_ref(&it));
+                Some((ids, it))
+            })
+            .collect();
+        let mut out = Vec::new();
+        for mine in own {
+            let tid = mine.in_library.as_ref().and_then(|t| t.id).map(|i| i.0);
+            let listed = tid.and_then(|tid| {
+                rest.iter_mut()
+                    .find(|r| r.as_ref().is_some_and(|(ids, _)| ids.contains(&tid)))
+                    .and_then(Option::take)
+            });
+            out.push(listed.map_or(mine, |(_, it)| it));
+        }
+        out.extend(rest.into_iter().flatten().map(|(_, it)| it));
+        out.truncate(limit);
+        out
+    })
+    .await
+    .unwrap_or_default()
+}
+
 async fn build_for(
     s: &Arc<NodeState>,
     caller: &crate::accounts::Caller,
@@ -607,6 +653,14 @@ async fn build_for(
     q: &HomeQuery,
 ) -> HomeSection {
     let limit = q.limit.unwrap_or(12).clamp(1, 60);
+    let tag_labels: Vec<String> = q
+        .labels
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .map(|l| l.trim().trim_start_matches('#').to_lowercase())
+        .filter(|l| !l.is_empty())
+        .collect();
     if name == "tag" && s.discovery().is_none() {
         let lib_lock = s.library.clone();
         let suggested_on = tokio::task::spawn_blocking(move || {
@@ -615,22 +669,21 @@ async fn build_for(
         })
         .await
         .unwrap_or(false);
+        let own = own_tagged(s, caller, &tag_labels, limit, Vec::new()).await;
         if q.suggested == Some(false) || !suggested_on {
+            if !own.is_empty() {
+                return HomeSection {
+                    items: own,
+                    ..Default::default()
+                };
+            }
             return HomeSection {
                 needs: Some("contact".into()),
                 note: Some("Set the upstream contact in Settings to see what Pubky knows.".into()),
                 ..Default::default()
             };
         }
-        let labels: Vec<String> = q
-            .labels
-            .as_deref()
-            .unwrap_or("")
-            .split(',')
-            .map(|l| l.trim().trim_start_matches('#').to_lowercase())
-            .filter(|l| !l.is_empty())
-            .collect();
-        let items = crate::discover::append_suggested_discover_items(s, Vec::new(), labels, limit).await;
+        let items = crate::discover::append_suggested_discover_items(s, own, tag_labels, limit).await;
         return HomeSection {
             note: items
                 .is_empty()
@@ -935,16 +988,11 @@ async fn build_for(
                 && it.kind == "playlist"
                 && crate::discover::post_author_of(None, it).is_some()
         });
+    if name == "tag" {
+        items = own_tagged(s, caller, &tag_labels, limit, items).await;
+    }
     if name == "tag" && q.suggested != Some(false) {
-        let labels: Vec<String> = q
-            .labels
-            .as_deref()
-            .unwrap_or("")
-            .split(',')
-            .map(|l| l.trim().trim_start_matches('#').to_lowercase())
-            .filter(|l| !l.is_empty())
-            .collect();
-        items = crate::discover::append_suggested_discover_items(s, items, labels, limit).await;
+        items = crate::discover::append_suggested_discover_items(s, items, tag_labels, limit).await;
     }
     HomeSection {
         note: items.is_empty().then(|| empty_line.to_string()),

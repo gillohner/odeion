@@ -418,7 +418,7 @@ async fn put_resolved(s: Arc<NodeState>, c: Caller, r: TagRef) -> Result<Respons
             store_pending(&lib, &p)?;
             drop(lib);
             record_picker_feedback(&s, None, &format!("track:{id}"), &label);
-            crate::home::invalidate_caller(&s, None, &["similar-people", "yours"]);
+            crate::home::invalidate_caller(&s, None, &["similar-people", "yours", "tag"]);
             s.notify_library();
             return Ok(Json(TagChanged {
                 uri: format!("track:{id}"),
@@ -492,7 +492,7 @@ async fn put_resolved(s: Arc<NodeState>, c: Caller, r: TagRef) -> Result<Respons
         })?;
         (tag.uri, tag.label)
     };
-    crate::home::invalidate_caller(&s, None, &["similar-people", "yours"]);
+    crate::home::invalidate_caller(&s, None, &["similar-people", "yours", "tag"]);
     record_picker_feedback(&s, None, &url, &label);
     if let Some(tid) = r.track_id {
         crate::suggested_tags::mark_wanted_track_id(&s, tid, "", "tag");
@@ -627,7 +627,7 @@ async fn tag_tracks(
         }
     }
     if out.tagged + out.waiting_match > 0 {
-        crate::home::invalidate_caller(s, None, &["similar-people", "yours"]);
+        crate::home::invalidate_caller(s, None, &["similar-people", "yours", "tag"]);
         s.notify_library();
     }
     Ok(Json(out).into_response())
@@ -705,7 +705,7 @@ pub(crate) async fn delete(
             (url, label, None, 0)
         }
     };
-    crate::home::invalidate_caller(&s, None, &["similar-people", "yours"]);
+    crate::home::invalidate_caller(&s, None, &["similar-people", "yours", "tag"]);
     s.notify_library();
     Ok(Json(TagChanged {
         uri,
@@ -1089,7 +1089,7 @@ fn owner_rename_or_merge(s: &NodeState, sources: &[String], to: &str) -> ApiResu
         change_genres_off(&lib, |off| off.labels.extend(from))?;
     }
     if out.updated > 0 {
-        crate::home::invalidate_caller(s, None, &["similar-people", "yours"]);
+        crate::home::invalidate_caller(s, None, &["similar-people", "yours", "tag"]);
         s.notify_library();
     }
     Ok(Json(out))
