@@ -1113,10 +1113,16 @@
   const cacheFavouritesMeta = (f) => {
     if (!f) return;
     favEntryUrisCache.clear();
+    if (f.groups && typeof f.groups === 'object') {
+      for (const [k, uris] of Object.entries(f.groups)) {
+        if (/^track:\d+$/.test(k) && Array.isArray(uris) && uris.length > 1) favEntryUrisCache.set(k, uris);
+      }
+    }
     for (const t of (f.tracks || [])) {
       if (t && t.id != null) {
         rememberFavMeta({ track_id: t.id }, trackFavMeta(t));
-        if (Array.isArray(t.entry_uris) && t.entry_uris.length > 1) favEntryUrisCache.set(`track:${t.id}`, t.entry_uris);
+        const grp = (f.groups && Array.isArray(f.groups[`track:${t.id}`]) && f.groups[`track:${t.id}`]) || (Array.isArray(t.entry_uris) ? t.entry_uris : null);
+        if (grp && grp.length > 1) favEntryUrisCache.set(`track:${t.id}`, grp);
       }
     }
     for (const a of (f.albums || [])) {

@@ -335,16 +335,16 @@ const PK1 = 'pk' + 'a'.repeat(50);
       }
     }
 
-    // 11. Merged bookmark removal in My music deletes all aliases and Undo restores them
+    // 11. Merged bookmark removal in My music deletes all aliases (from real f.groups response, no fake entry_uris) and Undo restores them
     {
       const TIDAL_URI = 'https://tidal.com/track/7777';
-      const mergedTrack = { ...fx.track, canonical: { kind: 'recording', mbid: fx.track.mbid }, entry_uris: ['track:1', TIDAL_URI] };
+      const plainTrack = { ...fx.track, canonical: { kind: 'recording', mbid: fx.track.mbid } };
       let favEntries = ['track:1', TIDAL_URI];
       const favDeletes = [];
       const favPuts = [];
       const { context, page, state } = await fx.create(browser, 1280, {
         role: 'owner',
-        tracks: [mergedTrack],
+        tracks: [plainTrack],
         fixtures: {
           '/me': { body: { role: 'owner', key: null, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] } },
           '/pubky': { body: { user: PK1, sync: { running: false } } },
@@ -363,7 +363,7 @@ const PK1 = 'pk' + 'a'.repeat(50);
             contentType: 'application/json',
             body: JSON.stringify({
               uris: [...favEntries],
-              tracks: favEntries.length ? [{ ...mergedTrack, entry_uris: [...favEntries] }] : [],
+              tracks: favEntries.length ? [plainTrack] : [],
               albums: [],
               artists: [],
               posts: [],
@@ -420,8 +420,9 @@ const PK1 = 'pk' + 'a'.repeat(50);
         tracks: [fx.track],
         delay: (v, m) => (v === '/library/tracks/1' && m === 'GET' ? trackHold.wait : 0),
         fixtures: {
+          // Omit 'bookmarks' from capabilities and can so opening ⋯ skips track prefetch and Play next hits the delayed GET /library/tracks/1.
           '/info': { body: { name: 'Fixture node', offline: false, capabilities: ['library', 'zones'], library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } } },
-          '/me': { body: { role: 'owner', key: null, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] } },
+          '/me': { body: { role: 'owner', key: null, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'collections'] } },
           '/pubky': { body: { user: PK1, sync: { running: false } } },
           '/storage': { body: { homeserver: { mode: 'external', user: PK1, quota_mb: 'unlimited' }, saving: { state: 'saved', pending: 0 } } },
           '/zones': { body: [z1, z2] },
