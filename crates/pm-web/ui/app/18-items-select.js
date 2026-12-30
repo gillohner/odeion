@@ -967,16 +967,42 @@
     };
     // (a song's key: opts.keys, else its library id, page or address, so the same list drawn again
     // with its sources found still has the same keys)
-    const keys = songs.map((t, k) => (opts.keys && opts.keys[k]) ?? t.track_id ?? t.page ?? t.uri ?? t.id ?? t.title);
+    const keyOf = (t, k) => (opts.keys && opts.keys[k]) ?? t.track_id ?? t.page ?? t.uri ?? t.id ?? t.title;
+    const keys = songs.map(keyOf);
     let lastVis = new Set(shown());
+    const addBox = (row, ticks) => {
+      const k = Number(row.dataset.srow ?? row.dataset.i);
+      row.insertAdjacentHTML('afterbegin', `<label class="selbox" title="Select"><input type="checkbox" data-k="${k}" aria-label="Select ${esc(songs[k] ? songs[k].title : '')}"></label>`);
+      const c = $('.selbox input', row);
+      if (ticks && ticks.has(k) && !row.classList.contains('filtered')) { c.checked = true; sel.add(k); }
+      c.onclick = (ev) => ev.stopPropagation(); c.onchange = () => { if (c.checked) sel.add(k); else sel.delete(k); draw(); };
+    };
     // Select starts with nothing ticked (or with the ticks a redraw carries over)
     const start = (btn, ticks, refocusBar = null, keepBusy = false) => {
       endSelect(keepBusy); sel.clear(); lastVis = new Set(shown()); section.classList.add('selecting'); btn.classList.remove('selone'); btn.setAttribute('aria-pressed', 'true');
       selNow = { id: selSession, section, page: selPage(), where: selWhere(section), keys, sel };
       // (a carried tick on a row the filter hides is dropped: Remove would take it unseen)
-      $$('.srow[data-srow], .track[data-i]', section).forEach((row) => { const k = Number(row.dataset.srow ?? row.dataset.i); row.insertAdjacentHTML('afterbegin', `<label class="selbox" title="Select"><input type="checkbox" data-k="${k}" aria-label="Select ${esc(songs[k] ? songs[k].title : '')}"></label>`); const c = $('.selbox input', row); if (ticks && ticks.has(k) && !row.classList.contains('filtered')) { c.checked = true; sel.add(k); } c.onclick = (ev) => ev.stopPropagation(); c.onchange = () => { if (c.checked) sel.add(k); else sel.delete(k); draw(); }; });
+      $$('.srow[data-srow], .track[data-i]', section).forEach((row) => addBox(row, ticks));
       draw(refocusBar);
     };
+    // A list that grows as it scrolls, or whose rows a filter's matches replace (Songs), says so
+    // after it put rows in, with `songs` kept up to date: its new rows get their boxes while
+    // selecting, and each tick stays with its song, found by its key; a ticked song the
+    // filter's matches leave out is dropped, as a filter that hides rows does (sel-filter)
+    section.addEventListener('sel-rows', () => {
+      const ticked = new Set([...sel].map((k) => keys[k]));
+      keys.length = 0; songs.forEach((t, k) => { keys.push(keyOf(t, k)); });
+      lastVis = new Set(shown());
+      const b = $('[data-selstart]', head); if (!b) return;
+      if (!section.classList.contains('selecting')) { b.classList.toggle('selone', lastVis.size < 2); return; }
+      sel.clear(); const ticks = new Set(); keys.forEach((x, k) => { if (ticked.has(x)) ticks.add(k); });
+      $$('.srow[data-srow], .track[data-i]', section).forEach((row) => {
+        const c = $('.selbox input', row);
+        if (!c) { addBox(row, ticks); return; }
+        const k = Number(c.dataset.k); c.checked = ticks.has(k) && !row.classList.contains('filtered'); if (c.checked) sel.add(k);
+      });
+      draw();
+    });
     section.addEventListener('sel-filter', () => {
       const b = $('[data-selstart]', head); if (!b) return;
       const vis = new Set(shown());

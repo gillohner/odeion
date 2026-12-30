@@ -1377,13 +1377,23 @@
           const nowTyped = oldFilter ? oldFilter.value.trim() : '';
           // (a count with no songs in the answer is nothing to list or play: the empty state)
           const total = first.tracks.length ? Math.max(stats ? stats.tracks : 0, first.tracks.length) : 0;
-          main.innerHTML = pageHead('Songs', total, (total > 12 ? filterBox('Filter songs') : '') + (total ? `<button class="btn primary" id="shuffle">${icon('play')} Play all</button>` : '') + (total > 1 ? `<button class="btn" id="allshuffle" aria-label="Shuffle" title="Shuffle">${icon('shuffle')}<span class="lbl"> Shuffle</span></button>` : '') + headAddMusic(total)) + (total ? '<div class="tracks" data-list="all" id="tracklist"></div><p class="muted small" id="tracknote" hidden></p>' : emptyState('notes', 'No songs yet', ...noMusicYet('Songs')));
+          main.innerHTML = pageHead('Songs', total, (total > 12 ? filterBox('Filter songs') : '') + (total ? `<button class="btn primary" id="shuffle">${icon('play')} Play all</button>` : '') + (total > 1 ? `<button class="btn" id="allshuffle" aria-label="Shuffle" title="Shuffle">${icon('shuffle')}<span class="lbl"> Shuffle</span></button>` : '') + headAddMusic(total)) + (total ? '<section class="section" id="allsongs"><div class="tracks" data-list="all" id="tracklist"></div></section><p class="muted small" id="tracknote" hidden></p>' : emptyState('notes', 'No songs yet', ...noMusicYet('Songs')));
           const box = $('#tracklist');
           if (box) {
             const shown = []; lists.all = shown;
             let stop = () => {}; let run = 0;
-            const reset = () => { stop(); stop = () => {}; box.innerHTML = ''; shown.length = 0; };
-            const append = (rows, libGen) => { box.insertAdjacentHTML('beforeend', trackRows(rows, { key: 'all', start: shown.length, bare: true, libGen })); shown.push(...rows); };
+            // Select, as every other list of songs has it (and a long press on a phone): the rows
+            // loaded as the list scrolls, and a filter's matches, get their boxes while selecting
+            // (Select on the title's line, which the filter's row leaves free on a phone: the list
+            // stays straight under that row, the page head in the list's section for a long press)
+            const songsSec = $('#allsongs', main); const picks = [];
+            const ph = $('.page-head', main); songsSec.prepend(ph); $('h2', ph).insertAdjacentHTML('afterend', '<div class="section-head"></div>');
+            const reset = () => { stop(); stop = () => {}; box.innerHTML = ''; shown.length = 0; picks.length = 0; };
+            const append = (rows, libGen) => {
+              box.insertAdjacentHTML('beforeend', trackRows(rows, { key: 'all', start: shown.length, bare: true, libGen })); shown.push(...rows);
+              picks.push(...trackSelectItems(rows));
+              if ($('[data-selstart]', songsSec)) songsSec.dispatchEvent(new Event('sel-rows')); else enableSelect(songsSec, picks);
+            };
             const browse = () => {
               reset(); append(first.tracks, first.libGen); $('#tracknote').hidden = true;
               if (first.more) {

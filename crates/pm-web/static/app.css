@@ -582,6 +582,16 @@ html[data-shell="phone"] .dialog:has(> #dfbox)[open] > #dfmsg:empty { margin-top
 .section { }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: var(--sp-3); }
 #hsongs:not(.hkind) > .section-head { justify-content: flex-end; }
+/* Songs: Select at the end of the title's line. On a phone the title keeps Play all and + beside it
+   (a short list, a wide phone): Select goes under them, on the right; where the filter's row takes a
+   line of its own anyway, Select goes up beside the title, so the list stays straight under that row */
+#allsongs > .page-head > .section-head { margin: 0 0 0 auto; align-self: center; }
+#allsongs > .page-head + * { margin-top: 28px; } /* (as between the main's own blocks: the head is in the list's section) */
+html[data-shell="phone"] #allsongs > .page-head > .section-head { order: 1; }
+@container songshead (width < 480px) {
+  html[data-shell="phone"] #allsongs > .page-head > .section-head:has(+ .actions > #filter) { order: 0; }
+  html[data-shell="phone"] #allsongs > .page-head > .section-head + .actions:has(> #filter) { flex-basis: 100%; }
+}
 /* The count sits beside the title and a button (Select) at the end, all on one baseline (owner, 2026-11-04):
    a button's baseline is its words', not its icon's */
 .section-head > h3 + .muted { margin: 0 auto 0 var(--sp-3); }
