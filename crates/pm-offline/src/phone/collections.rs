@@ -1046,7 +1046,7 @@ fn schedule_isrc_searches(p: &Arc<Phone>, unfinished: Vec<(String, bool, Option<
     const BG_SEARCH_LIMIT: usize = 16;
     const BG_SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
-    let mut work: Vec<(String, bool)> = Vec::new();
+    let mut work: Vec<(String, bool, Option<String>)> = Vec::new();
     let mut seen: std::collections::HashSet<(String, bool)> = std::collections::HashSet::new();
     let mut any_inflight = false;
     let l_res = data::load(p);
