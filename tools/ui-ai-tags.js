@@ -102,6 +102,7 @@ function installAiTagRoutes(page, opts = {}) {
   let configured = opts.configured !== false;
   let holdProposal = opts.holdProposal || null;
   let failProposal = opts.failProposal || null;
+  let failApply = opts.failApply || null;
   let holdUndo = opts.holdUndo || null;
   let failUndo = opts.failUndo || null;
 
@@ -190,6 +191,9 @@ function installAiTagRoutes(page, opts = {}) {
     if (url.pathname === '/v1/ai/tags/apply' && m === 'POST') {
       const body = JSON.parse(req.postData() || '{}');
       applyCalls.push(body);
+      if (failApply) {
+        return route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: failApply }) });
+      }
       const added = [];
       let skipped_existing = 0;
       for (const pair of (body.pairs || [])) {
@@ -245,6 +249,7 @@ function installAiTagRoutes(page, opts = {}) {
     stopCalls,
     tagGetCalls,
     setFailProposal: (v) => { failProposal = v; },
+    setFailApply: (v) => { failApply = v; },
     setHoldUndo: (v) => { holdUndo = v; },
     setFailUndo: (v) => { failUndo = v; },
   }));
@@ -436,6 +441,38 @@ function installAiTagRoutes(page, opts = {}) {
       await p.locator('#qtagundo').waitFor({ state: 'hidden' });
       check(tracker.undoCalls.length === 1, `${tag} Undo clicked calls /v1/ai/tags/undo`);
       check(songTags.get(fx.SONG).has('dub') && !songTags.get(fx.SONG).has('roots-dub'), `${tag} Undo removes newly added #roots-dub while keeping pre-existing #dub`);
+
+      // Failed Publish keeps .aitag-dialog open with selections intact and shows error inline & in view in #aitagerr
+      await p.locator('#qtag').click();
+      await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+      const checkedBeforeFail = await p.locator('.aitag-dialog .ai-tag-chk:checked').count();
+      tracker.setFailApply('homeserver unavailable during publish');
+      await p.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+      await p.locator('.aitag-dialog #aitagpub').scrollIntoViewIfNeeded();
+      await p.locator('.aitag-dialog #aitagpub').click();
+      await p.locator('.aitag-dialog #aitagerr').waitFor({ state: 'visible', timeout: 2000 }).catch(() => {});
+      const applyErrState = await p.evaluate(() => {
+        const err = document.querySelector('.aitag-dialog #aitagerr');
+        const dlg = document.querySelector('dialog[open].aitag-dialog');
+        const er = err ? err.getBoundingClientRect() : null;
+        const dr = dlg ? dlg.getBoundingClientRect() : null;
+        return {
+          open: !!dlg,
+          errHidden: !err || !!err.hidden,
+          errText: err?.textContent?.trim() || '',
+          inView: !!(er && dr && er.top >= Math.max(0, dr.top - 1) && er.bottom <= Math.min(innerHeight, dr.bottom) + 1),
+          checkedCount: document.querySelectorAll('.aitag-dialog .ai-tag-chk:checked').length,
+          toast: document.querySelector('#toast')?.textContent?.trim() || '',
+        };
+      });
+      check(
+        applyErrState.open && !applyErrState.errHidden && /homeserver unavailable during publish/.test(applyErrState.errText)
+          && applyErrState.inView && applyErrState.checkedCount === checkedBeforeFail && !applyErrState.toast,
+        `${tag} failed Publish shows error in view in #aitagerr and preserves selections (${JSON.stringify(applyErrState)})`,
+      );
+      tracker.setFailApply(null);
+      await p.locator('.aitag-dialog [data-close]').first().click();
+      await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
 
       // Smart collection detail
       await fx.go(p, '/smart/s1');

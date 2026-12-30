@@ -389,53 +389,61 @@
         return from ? saving.get(key).p : false;
       }
       const out = trackBusyJob(saving, key, sel, ev, async () => {
-      const label = clean;
-      if (!label) return;
-      if (!closed) say('');
-      if (multi) {
-        const res = await sendBulkOrSingle(items, label);
-        if (res.added > 0) {
+        try {
+          const label = clean;
+          if (!label) return false;
+          if (!closed) say('');
+          if (multi) {
+            const res = await sendBulkOrSingle(items, label);
+            if (res.added > 0) {
+              markTagNoticeSeen();
+              const rest = [
+                res.later ? `${res.later} published once they are matched` : '',
+                res.refused ? `${res.refused} refused by your homeserver` : '',
+                res.waiting ? `${res.waiting} still on the way to your homeserver` : '',
+                res.unmatched ? `${res.unmatched} not matched yet` : '',
+                res.failed ? `${res.failed} failed: ${res.err ? res.err.message : 'try again'}` : '',
+              ].filter(Boolean).join(', ');
+              toast(`Tagged ${countOf(res.added, itemNoun)} #${label}${rest ? ` (${rest})` : ''}`, res.failed ? 'error' : undefined);
+              landed();
+              finish();
+              return true;
+            }
+            // (one song: "Not tagged", and "needs" agrees with it)
+            const none = items.length === 1 ? 'Not tagged' : `No ${itemNoun} tagged`;
+            say(res.refused ? `${none}: your homeserver refused this tag.` : items.length === 1 ? `${none}: it needs a MusicBrainz match first.` : `${none} (${res.unmatched} need a MusicBrainz match first).`, true);
+            return false;
+          }
+          const matchSugg = (x) => x === raw || (clean && cleanTag(x) === clean);
+          const btnsBefore = $$('[data-tsugg]', d);
+          const allBefore = btnsBefore.map((b) => b.dataset.tsugg);
+          const atBefore = from ? btnsBefore.indexOf(from) : -1;
+          const r = await api('PUT', '/tags', { ...target, label });
+          // (a suggestion pressed: on to the next one, unless you have gone to something else in the dialog)
+          const btnsNow = $$('[data-tsugg]', d);
+          const allNow = btnsNow.map((b) => b.dataset.tsugg);
+          const exactNow = raw ? allNow.indexOf(raw) : -1;
+          const atNow = !from ? -1 : (from.isConnected ? btnsNow.indexOf(from) : (exactNow >= 0 ? exactNow : allNow.findIndex(matchSugg)));
+          const all = atNow >= 0 ? allNow : allBefore;
+          const at = atNow >= 0 ? atNow : atBefore;
+          const cur = document.activeElement; const onIt = !!from && (cur === from || !d.contains(cur) || (!from.isConnected && matchSugg(cur.dataset?.tsugg)));
+          dlgGen++; // (a read from before this hasn't got the tag)
           markTagNoticeSeen();
-          const rest = [
-            res.later ? `${res.later} published once they are matched` : '',
-            res.refused ? `${res.refused} refused by your homeserver` : '',
-            res.waiting ? `${res.waiting} still on the way to your homeserver` : '',
-            res.unmatched ? `${res.unmatched} not matched yet` : '',
-            res.failed ? `${res.failed} failed: ${res.err ? res.err.message : 'try again'}` : '',
-          ].filter(Boolean).join(', ');
-          toast(`Tagged ${countOf(res.added, itemNoun)} #${label}${rest ? ` (${rest})` : ''}`, res.failed ? 'error' : undefined);
+          if (applied && !applied.some((x) => cleanTag(x.label) === label)) applied.push({ label, uri: r.uri || '', pending: !!r.pending });
+          if (!tagBuckets.has(label)) tagBuckets.set(label, [target]);
+          sugg = newTagsOnly(sugg, [label]);
+          say(`Tagged #${label}`);
+          const nextSugg = at < 0 ? '' : all.slice(at + 1).concat(all.slice(0, at).reverse()).find((x) => (clean ? cleanTag(x) !== label : x !== raw)) || '';
+          paint(onIt ? nextSugg : null);
+          if (!closed && (!applied || (hsState && (!hsState.connected || hsState.lost)))) loadDlg(); // (connected on the way: the note goes)
           landed();
-          finish();
-        } else {
-          // (one song: "Not tagged", and "needs" agrees with it)
-          const none = items.length === 1 ? 'Not tagged' : `No ${itemNoun} tagged`;
-          say(res.refused ? `${none}: your homeserver refused this tag.` : items.length === 1 ? `${none}: it needs a MusicBrainz match first.` : `${none} (${res.unmatched} need a MusicBrainz match first).`, true);
+          return true;
+        } catch (er) {
+          // Keep errors inside #tdmsg while open instead of showing a temporary floating toast over the dialog.
+          say((er && er.message) || 'Could not save tag', true);
+          if (!closed && !multi && er && er.body && er.body.needs_connect) loadDlg();
+          return false;
         }
-        return;
-      }
-      const matchSugg = (x) => x === raw || (clean && cleanTag(x) === clean);
-      const btnsBefore = $$('[data-tsugg]', d);
-      const allBefore = btnsBefore.map((b) => b.dataset.tsugg);
-      const atBefore = from ? btnsBefore.indexOf(from) : -1;
-      const r = await api('PUT', '/tags', { ...target, label });
-      // (a suggestion pressed: on to the next one, unless you have gone to something else in the dialog)
-      const btnsNow = $$('[data-tsugg]', d);
-      const allNow = btnsNow.map((b) => b.dataset.tsugg);
-      const exactNow = raw ? allNow.indexOf(raw) : -1;
-      const atNow = !from ? -1 : (from.isConnected ? btnsNow.indexOf(from) : (exactNow >= 0 ? exactNow : allNow.findIndex(matchSugg)));
-      const all = atNow >= 0 ? allNow : allBefore;
-      const at = atNow >= 0 ? atNow : atBefore;
-      const cur = document.activeElement; const onIt = !!from && (cur === from || !d.contains(cur) || (!from.isConnected && matchSugg(cur.dataset?.tsugg)));
-      dlgGen++; // (a read from before this hasn't got the tag)
-      markTagNoticeSeen();
-      if (applied && !applied.some((x) => cleanTag(x.label) === label)) applied.push({ label, uri: r.uri || '', pending: !!r.pending });
-      if (!tagBuckets.has(label)) tagBuckets.set(label, [target]);
-      sugg = newTagsOnly(sugg, [label]);
-      say(`Tagged #${label}`);
-      const nextSugg = at < 0 ? '' : all.slice(at + 1).concat(all.slice(0, at).reverse()).find((x) => (clean ? cleanTag(x) !== label : x !== raw)) || '';
-      paint(onIt ? nextSugg : null);
-      if (!closed && (!applied || (hsState && (!hsState.connected || hsState.lost)))) loadDlg(); // (connected on the way: the note goes)
-      landed();
       });
       reapplyBusyJobs(d, saving);
       return out;
@@ -704,8 +712,8 @@
       toast(`${what} (${countOf(n, 'items')})${rep.waiting ? ' · the rest goes to your homeserver as soon as it answers' : ''}${kept ? ` · ${countOf(kept, 'items')} keep the old tag: your homeserver refused the new one` : ''}`, kept ? 'error' : undefined);
     };
 
-    const requireTagPick = ({ text, focusField }) => {
-      if (!cleanTag(text)) { toast('Enter a tag', 'error'); focusField(); return false; }
+    const requireTagPick = ({ text, focusField, setText }) => {
+      if (!cleanTag(text)) { setText('Enter a tag', true); focusField(); return false; }
     };
     const hsDisconnected = !phoneMode() && !!(data.homeserver && !data.homeserver.connected);
     const drawList = () => {
@@ -908,16 +916,18 @@
     if (fKey && lostFocus()) {
       const [kind, k] = fKey;
       const escK = k ? CSS.escape(k) : '';
+      const filterFallback = () => (f && entries.length && !$('#yourtags [data-ytrename]', main) ? f : null);
       const to = kind === 'filter' ? $('#filter', main)
         : kind === 'again' ? ($('#ytagain', main) || $('[data-ytrename]', main))
           : kind === 'syncretry' ? ($('#ytsyncretry', main) || $('#ytagain', main) || $('[data-ytrename]', main) || $('[data-ytopen]', main))
             : kind === 'merge' ? $('#ytmerge', main)
             : kind === 'back' ? $('[data-back]', main)
               : kind === 'hsconnect' ? $('[data-hsconnect]', main)
-                : kind === 'rename' ? $(`[data-ytrename="${escK}"]`, main) || $('[data-ytrename]', main)
-                  : kind === 'del' ? $(`[data-ytdel="${escK}"]`, main) || $('[data-ytdel]', main)
+                : kind === 'rename' ? $(`[data-ytrename="${escK}"]`, main) || $('[data-ytrename]', main) || filterFallback()
+                  : kind === 'del' ? $(`[data-ytdel="${escK}"]`, main) || $('[data-ytdel]', main) || filterFallback()
                     : kind === 'pick' ? $(`[data-ytpick="${escK}"]`, main) || $('[data-ytpick]', main)
                       : kind === 'open' ? $(`[data-ytopen="${escK}"]`, main) || $('[data-ytopen]', main)
+                        : kind === 'empty' ? ($('#yourtags .empty > .btn', main) || filterFallback() || $('[data-ytdel]', main))
                         : kind === 'emptyBtn' ? $('#yourtags .empty > .btn', main)
                         : null;
       if (to && !to.disabled) {

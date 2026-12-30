@@ -990,6 +990,26 @@ const PICKS_CROSSOVER = [
       });
       check(activeAfterUndo.inDlg && activeAfterUndo.id !== '', `${ktag} Undo keeps focus inside dialog (${activeAfterUndo.id})`);
 
+      // On 360x740 phone after scrolling to bottom action, a failed Save as collection scrolls #aierr into view
+      const failSaveRoute = (route) => route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'phone save failed' }) });
+      await p.route('**/v1/playlists/from-queue', failSaveRoute);
+      await p.locator('#aisavecol').scrollIntoViewIfNeeded();
+      await p.click('#aisavecol');
+      await p.waitForSelector('#aierr:not([hidden])', { timeout: 2000 }).catch(() => {});
+      const phoneErrView = await p.evaluate(() => {
+        const err = document.querySelector('#aierr');
+        const dlg = document.querySelector('dialog[open].ai-dialog');
+        const er = err ? err.getBoundingClientRect() : null;
+        const dr = dlg ? dlg.getBoundingClientRect() : null;
+        return {
+          hidden: !err || !!err.hidden,
+          text: err?.textContent?.trim() || '',
+          inView: !!(er && dr && er.top >= Math.max(0, dr.top - 1) && er.bottom <= Math.min(innerHeight, dr.bottom) + 1),
+        };
+      });
+      check(!phoneErrView.hidden && /phone save failed/.test(phoneErrView.text) && phoneErrView.inView, `${ktag} failed Save as collection scrolls #aierr into view (${JSON.stringify(phoneErrView)})`);
+      await p.unroute('**/v1/playlists/from-queue', failSaveRoute);
+
       // Phone touch tap on Stop must NOT focus #aiinput (would raise soft keyboard)
       askDelayMode = 'wait_stop';
       await p.fill('#aiinput', 'slow ask');
@@ -1022,6 +1042,8 @@ const PICKS_CROSSOVER = [
       let smartList = [];
       let playlistsList = [{ ...fx.summary, items: 4 }];
       let releaseHoldSave = null;
+      let failSaveSmart = false;
+      let failSaveCol = false;
       const run = await fx.create(browser, 1280, {
         realAudio: true,
         tracks: [SEED_TRACK_A, SEED_TRACK_B, SEED_TRACK_C],
@@ -1074,6 +1096,9 @@ const PICKS_CROSSOVER = [
           return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(smartList) });
         }
         if (route.request().method() === 'POST') {
+          if (failSaveSmart) {
+            return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'smart save failed' }) });
+          }
           smartList = [{ id: 's-ai-6', name: 'Midnight Dub', tags: ['dub'], reach: 'me', items: 1, covers: [] }];
           return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 's-ai-6', name: 'Midnight Dub' }) });
         }
@@ -1087,6 +1112,9 @@ const PICKS_CROSSOVER = [
       });
       await p.route('**/v1/playlists/from-queue', async (route) => {
         if (releaseHoldSave) await new Promise((res) => { const old = releaseHoldSave; releaseHoldSave = () => { old(); res(); }; });
+        if (failSaveCol) {
+          return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'collection save failed' }) });
+        }
         const summary = { id: 'p-ai-6', name: 'Midnight Dub', visibility: 'private', items: 2, count: 2 };
         playlistsList = [summary, ...playlistsList.filter((x) => x.id !== summary.id)];
         return route.fulfill({
@@ -1119,6 +1147,29 @@ const PICKS_CROSSOVER = [
 
       await p.click('#askopen');
       await p.waitForSelector('#aisavecol', { timeout: 4000 });
+      failSaveCol = true;
+      await p.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+      await p.click('#aisavecol');
+      await p.waitForSelector('#aierr:not([hidden])', { timeout: 2000 }).catch(() => {});
+      const saveColErr = await p.evaluate(() => ({
+        errHidden: !!document.querySelector('#aierr')?.hidden,
+        errText: document.querySelector('#aierr')?.textContent?.trim() || '',
+        toast: document.querySelector('#toast')?.textContent?.trim() || '',
+      }));
+      check(!saveColErr.errHidden && /collection save failed/.test(saveColErr.errText) && !saveColErr.toast, `${otag} failed Save as collection shows error inline in #aierr (${JSON.stringify(saveColErr)})`);
+      failSaveCol = false;
+
+      failSaveSmart = true;
+      await p.click('#aisavesmart');
+      await p.waitForSelector('#aierr:not([hidden])', { timeout: 2000 }).catch(() => {});
+      const saveSmartErr = await p.evaluate(() => ({
+        errHidden: !!document.querySelector('#aierr')?.hidden,
+        errText: document.querySelector('#aierr')?.textContent?.trim() || '',
+        toast: document.querySelector('#toast')?.textContent?.trim() || '',
+      }));
+      check(!saveSmartErr.errHidden && /smart save failed/.test(saveSmartErr.errText) && !saveSmartErr.toast, `${otag} failed Keep it fresh shows error inline in #aierr (${JSON.stringify(saveSmartErr)})`);
+      failSaveSmart = false;
+
       releaseHoldSave = () => {};
       await p.click('#aisavecol');
       await p.click('.ai-dialog [data-close]');
