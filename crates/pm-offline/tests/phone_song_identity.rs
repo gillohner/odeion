@@ -27,6 +27,7 @@ const REC_1: &str = "11111111-1111-4111-8111-111111111101";
 const REC_2: &str = "11111111-1111-4111-8111-111111111102";
 const REC_3: &str = "11111111-1111-4111-8111-111111111103";
 const REC_4: &str = "11111111-1111-4111-8111-111111111104";
+const REC_MB_STALL: &str = "11111111-1111-4111-8111-111111111105";
 const REC_MISS: &str = "11111111-1111-4111-8111-111111111199";
 const ISRC_MISS: &str = "GBNON9999999";
 
@@ -44,6 +45,10 @@ struct StandIn {
     pause_qobuz_search: AtomicBool,
     qobuz_search_started: tokio::sync::Notify,
     qobuz_search_release: tokio::sync::Notify,
+    pause_mb_recording: AtomicBool,
+    mb_recording_started: tokio::sync::Notify,
+    mb_recording_release: tokio::sync::Notify,
+    mb_recording_calls: AtomicUsize,
     tidal_isrc_calls: AtomicUsize,
     tidal_103_calls: AtomicUsize,
     tidal_search_calls: AtomicUsize,
@@ -297,11 +302,17 @@ async fn qobuz(
     (StatusCode::NOT_FOUND, Json(json!({}))).into_response()
 }
 
-async fn mb(Path(rest): Path<String>) -> Response {
+async fn mb(State(s): State<Arc<StandIn>>, Path(rest): Path<String>) -> Response {
     if let Some(mbid) = rest.strip_prefix("recording/") {
+        s.mb_recording_calls.fetch_add(1, Ordering::SeqCst);
+        if s.pause_mb_recording.load(Ordering::SeqCst) {
+            s.mb_recording_started.notify_one();
+            s.mb_recording_release.notified().await;
+        }
         let (title, isrcs): (&str, Vec<&str>) = match mbid {
             REC_1 => ("Dawn Song", vec![ISRC_SHARED]),
             REC_2 => ("Dawn Song (Remix)", vec![ISRC_REMIX]),
+            REC_MB_STALL => ("Stalled MB Song", vec!["GBMBS0000073"]),
             REC_MISS => ("Missing Track", vec![ISRC_MISS]),
             _ => return (StatusCode::NOT_FOUND, Json(json!({}))).into_response(),
         };
@@ -3678,4 +3689,149 @@ async fn phone_unreadable_data_or_isrc_cache_fails_closed_for_isrc_playback() {
         "corrupt isrc-cache.json must stay untouched"
     );
     fx_b.phone.close();
+}
+
+#[tokio::test]
+async fn phone_stalled_recording_lookup_invalidates_when_data_changes_without_service_search() {
+    let mb_isrc = "GBMBS0000073";
+    let mb_uri = format!("https://musicbrainz.org/isrc/{mb_isrc}");
+    for check in ["item", "describe"] {
+        for corrupt_during_wait in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let dir_path = dir.path().to_path_buf();
+            let fx = Fx::new(dir).await;
+            let (st, _) = fx
+                .req(
+                    "PUT",
+                    "/v1/tags",
+                    Some(json!({ "uri": "https://tidal.com/track/101", "label": "warm" })),
+                )
+                .await;
+            assert_eq!(st, 200);
+            fx.phone.close();
+
+            let dir2 = tempfile::tempdir().unwrap();
+            for ent in std::fs::read_dir(&dir_path).unwrap().flatten() {
+                if ent.path().is_file() {
+                    std::fs::copy(ent.path(), dir2.path().join(ent.file_name())).unwrap();
+                }
+            }
+            drop(fx);
+
+            let now = pm_sources::now_unix();
+            let dp = dir2.path().join("data.json");
+            let mut disk: Value = serde_json::from_slice(&std::fs::read(&dp).unwrap()).unwrap();
+            disk["suggested_isrc_ids"][mb_isrc] = json!({
+                "recordings": [REC_MB_STALL],
+                "artists": [],
+                "artist_names": [],
+                "next_retry_at": now + 86400
+            });
+            std::fs::write(&dp, serde_json::to_vec_pretty(&disk).unwrap()).unwrap();
+
+            let cache_json = json!({
+                "links": {
+                    "https://tidal.com/track/701": {
+                        "isrc": mb_isrc,
+                        "mbid": REC_MB_STALL,
+                        "title": "Stalled MB Song",
+                        "artist": "Stalled MB Artist",
+                        "album": "Stalled MB Album"
+                    }
+                },
+                "isrc_recs": {
+                    mb_isrc: [REC_MB_STALL]
+                }
+            });
+            std::fs::write(
+                dir2.path().join("isrc-cache.json"),
+                serde_json::to_vec_pretty(&cache_json).unwrap(),
+            )
+            .unwrap();
+
+            let fx2 = Fx::new(dir2).await;
+            // Only TIDAL active and cached; Qobuz disabled so no service search runs after MB await.
+            fx2.phone.store().put(pm_sources::qobuz::STATE_KEY, None).unwrap();
+            let dp2 = fx2._dir.path().join("data.json");
+            fx2.stand.pause_mb_recording.store(true, Ordering::SeqCst);
+
+            let inj_fut = async {
+                tokio::time::timeout(Duration::from_secs(10), fx2.stand.mb_recording_started.notified())
+                    .await
+                    .expect("MusicBrainz recording lookup should start");
+                let tmp = dp2.with_extension("json.tmp");
+                if corrupt_during_wait {
+                    std::fs::write(&tmp, b"{corrupt mb stall data").unwrap();
+                } else {
+                    let now = pm_sources::now_unix();
+                    let mut disk: Value = serde_json::from_slice(&std::fs::read(&dp2).unwrap()).unwrap();
+                    disk["suggested_isrc_ids"][mb_isrc] = json!({
+                        "recordings": [REC_MB_STALL, REC_2],
+                        "artists": [],
+                        "artist_names": [],
+                        "next_retry_at": now + 86400
+                    });
+                    std::fs::write(&tmp, serde_json::to_vec_pretty(&disk).unwrap()).unwrap();
+                }
+                std::fs::rename(&tmp, &dp2).unwrap();
+                fx2.stand.pause_mb_recording.store(false, Ordering::SeqCst);
+                fx2.stand.mb_recording_release.notify_one();
+            };
+
+            if check == "item" {
+                let item_path = format!("/v1/item/song/isrc-{mb_isrc}");
+                let req_fut = fx2.req("GET", &item_path, None);
+                let ((st, pg), ()) = tokio::join!(req_fut, inj_fut);
+                assert_eq!(st, 200, "{pg}");
+                assert!(
+                    fx2.stand.mb_recording_calls.load(Ordering::SeqCst) >= 1,
+                    "expected MB recording lookup to run"
+                );
+                assert_eq!(
+                    fx2.stand.tidal_search_calls.load(Ordering::SeqCst),
+                    0,
+                    "expected no TIDAL search after MB lookup"
+                );
+                assert_eq!(
+                    fx2.stand.qobuz_search_calls.load(Ordering::SeqCst),
+                    0,
+                    "expected no Qobuz search after MB lookup"
+                );
+                assert!(
+                    pg["plays_from"].is_null()
+                        && pg["songs"][0]["uri"].is_null()
+                        && pg["also_on"].as_array().is_some_and(|s| s.is_empty()),
+                    "stalled MB recording lookup in item (corrupt={corrupt_during_wait}) must invalidate cached TIDAL A: {pg}"
+                );
+            } else {
+                let req_fut = fx2.req(
+                    "POST",
+                    "/v1/discover/describe",
+                    Some(json!({ "uris": [&mb_uri], "cached_only": false })),
+                );
+                let ((st, desc), ()) = tokio::join!(req_fut, inj_fut);
+                assert_eq!(st, 200, "{desc}");
+                assert!(
+                    fx2.stand.mb_recording_calls.load(Ordering::SeqCst) >= 1,
+                    "expected MB recording lookup to run"
+                );
+                assert_eq!(
+                    fx2.stand.tidal_search_calls.load(Ordering::SeqCst),
+                    0,
+                    "expected no TIDAL search after MB lookup"
+                );
+                assert_eq!(
+                    fx2.stand.qobuz_search_calls.load(Ordering::SeqCst),
+                    0,
+                    "expected no Qobuz search after MB lookup"
+                );
+                let it = &desc[0];
+                assert!(
+                    it["playable"].is_null() && it["plays_from"].is_null() && it["title"].is_null(),
+                    "stalled MB recording lookup in describe (corrupt={corrupt_during_wait}) must invalidate cached TIDAL A: {it}"
+                );
+            }
+            fx2.phone.close();
+        }
+    }
 }

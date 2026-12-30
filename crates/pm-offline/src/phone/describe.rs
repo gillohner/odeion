@@ -1156,8 +1156,7 @@ pub(crate) async fn describe(
                 let stored_ref = stored.clone();
                 async move {
                     let item =
-                        describe_mb_or_isrc(&p_ref, &u, &key, &stored_ref, active, yt_ok, batch_deadline)
-                            .await;
+                        describe_mb_or_isrc(&p_ref, &u, &key, &stored_ref, yt_ok, batch_deadline).await;
                     (idx, item)
                 }
             })
@@ -1182,16 +1181,16 @@ async fn describe_mb_or_isrc(
     uri: &str,
     key: &str,
     stored: &[String],
-    active: ActiveSources,
     yt_ok: bool,
     batch_deadline: tokio::time::Instant,
 ) -> DiscoverItem {
     let deadline = (tokio::time::Instant::now() + Duration::from_secs(3)).min(batch_deadline);
     let Some(resolved) =
-        super::song_ids::resolve_global_song_sources_until(p, key, stored, &active, false, deadline).await
+        super::song_ids::resolve_global_song_sources_until(p, key, stored, false, deadline).await
     else {
-        return base_item(uri, active, yt_ok);
+        return base_item(uri, p.active_sources(), yt_ok);
     };
+    let active = p.active_sources();
     let win = resolved.winner().cloned();
     let plays_from = win.as_ref().map(|w| PlaysFrom {
         service: w.service.clone(),

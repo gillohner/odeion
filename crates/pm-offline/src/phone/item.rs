@@ -983,17 +983,16 @@ fn own_page(p: &Phone, kind: &str, id: &str) -> Option<Value> {
 
 async fn global_song_page(p: &Arc<Phone>, id: &str) -> Option<Value> {
     let url = url_of_page("song", id)?;
-    let active = p.active_sources();
     let stored = super::visible_play_order(p, super::stored_play_order(p.store.as_ref()));
     let resolved = super::song_ids::resolve_global_song_sources(
         p,
         &url,
         &stored,
-        &active,
         true,
         std::time::Duration::from_secs(3),
     )
     .await?;
+    let active = p.active_sources();
 
     let win = resolved.winner().cloned();
     let also_on: Vec<Value> = resolved

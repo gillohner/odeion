@@ -1798,7 +1798,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     .map(|t| t.label)
                     .collect()
             };
-            let snap = super::song_ids::LocalSnapshot::Ready(l);
+            let l_pre_global = data::load(p);
+            let snap = super::song_ids::LocalSnapshot::from_result(&l_pre_global);
             let keys = super::song_ids::keys_for_uri(p, snap, &orig_uri, None);
             if let Some((svc, kind, sid)) = item::service_item_of_url(&orig_uri) {
                 if kind != "track" {
@@ -2140,7 +2141,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                     duration_ms: pm_pubky::song_identity::card_duration_ms(&card),
                                 }),
                             );
-                            let snap = super::song_ids::LocalSnapshot::Ready(l);
+                            let l_pre_global = data::load(p);
+                            let snap = super::song_ids::LocalSnapshot::from_result(&l_pre_global);
                             let keys = super::song_ids::keys_for_uri(p, snap, &card.uri, Some(&card));
                             let card_multi = pm_pubky::song_identity::card_is_multi_recording(&card)
                                 || keys
@@ -2428,7 +2430,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     false,
                 );
             } else if u.starts_with("http") {
-                let snap = super::song_ids::LocalSnapshot::Ready(l);
+                let l_pre_global = data::load(p);
+                let snap = super::song_ids::LocalSnapshot::from_result(&l_pre_global);
                 let keys = super::song_ids::keys_for_uri(p, snap, u, None);
                 let resolved = super::song_ids::resolve_song_cached(
                     p,
@@ -2466,6 +2469,20 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                             tokio::time::timeout(std::time::Duration::from_secs(2), d.resource_for(u)).await
                         {
                             let card = res.card;
+                            let fresh_l = super::data::load(p);
+                            let snap = super::song_ids::LocalSnapshot::from_result(&fresh_l);
+                            p.isrc_cache.save_card(
+                                u,
+                                &card,
+                                Some(&super::song_ids::CachedLinkMeta {
+                                    title: card.name.clone(),
+                                    artist: card.artist_hint(),
+                                    album: card.album.clone(),
+                                    album_id: None,
+                                    image: card.image.clone(),
+                                    duration_ms: pm_pubky::song_identity::card_duration_ms(&card),
+                                }),
+                            );
                             let card_keys = super::song_ids::keys_for_uri(p, snap, u, Some(&card));
                             let card_multi = pm_pubky::song_identity::card_is_multi_recording(&card)
                                 || card_keys
@@ -2733,7 +2750,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         });
     }
 
-    let snap = super::song_ids::LocalSnapshot::Ready(l);
+    let l_pre_global = data::load(p);
+    let snap = super::song_ids::LocalSnapshot::from_result(&l_pre_global);
     let global_indices: Vec<(usize, super::song_ids::SongIdentity)> = kept
         .iter()
         .enumerate()
@@ -2766,18 +2784,16 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     uris.push(u.clone());
                 }
             }
-            let isrcs = super::song_ids::keys_for_uri(p, snap, &c.uri, None).isrcs;
             (
                 idx,
                 super::song_ids::SongIdentity {
-                    recording: c.recording.clone(),
-                    isrcs,
                     uris,
                     ..Default::default()
                 },
             )
         })
         .collect();
+    let mut global_results: HashMap<usize, super::song_ids::ResolvedSong> = HashMap::new();
     if !global_indices.is_empty() {
         let (head, tail) = if global_indices.len() > 16 {
             global_indices.split_at(16)
@@ -2788,7 +2804,6 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             has_bg_remaining = true;
         }
         let batch_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
-        let orig_ids: HashMap<usize, super::song_ids::SongIdentity> = head.iter().cloned().collect();
         let resolved: Vec<(usize, super::song_ids::ResolvedSong)> =
             futures_util::stream::iter(head.iter().cloned())
                 .map(|(idx, id)| {
@@ -2797,99 +2812,102 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     async move {
                         let deadline = (tokio::time::Instant::now() + std::time::Duration::from_secs(2))
                             .min(batch_deadline);
-                        let r = super::song_ids::resolve_song_until(
-                            &p_ref,
-                            super::song_ids::LocalSnapshot::Ready(l),
-                            &id,
-                            &order_ref,
-                            &active,
-                            false,
-                            deadline,
-                        )
-                        .await;
+                        let r = super::song_ids::resolve_song_until(&p_ref, &id, &order_ref, false, deadline)
+                            .await;
                         (idx, r)
                     }
                 })
                 .buffer_unordered(6)
                 .collect()
                 .await;
-        let fresh_local = super::data::load(p);
-        let snap_after = super::song_ids::LocalSnapshot::from_result(&fresh_local);
-        for (idx, res) in resolved {
-            let c = &mut kept[idx];
-            let orig_id = &orig_ids[&idx];
-            let refreshed_rec =
-                super::song_ids::SongIdentity::refresh_identity_in(p, snap_after, orig_id).recording;
-            let lost_derived_rec = refreshed_rec.is_none() && orig_id.recording.is_some();
-            c.recording = refreshed_rec;
-            let lost_source =
-                c.sources.iter().any(|s| s.available) && res.sources.iter().all(|s| !s.available);
-            let became_ambig = (snap_after.is_unreadable()
-                || res
-                    .isrcs
-                    .iter()
-                    .any(|i| p.isrc_cache.is_ambiguous_isrc_in(snap_after, i)))
-                && res.sources.is_empty();
-            if lost_source || lost_derived_rec || became_ambig {
-                c.title = res.meta.title;
-                c.artist = res.meta.artist;
-                c.album = res.meta.album;
-                c.album_id = res.meta.album_id;
-                c.image = res.meta.image;
-                c.duration_ms = res.meta.duration_ms;
-                c.sources = res.sources;
-                c.sites = c.sources.iter().map(|s| s.label.clone()).collect();
-                c.stream_uri = c
-                    .sources
-                    .iter()
-                    .find(|s| s.available)
-                    .and_then(|s| s.stream_uri.clone());
-                c.plays_from = c
-                    .sources
-                    .iter()
-                    .find(|s| s.available)
-                    .map(|w| json!({ "service": w.service, "label": w.label }));
-                if c.sources.is_empty() && (res.searched_tidal || res.searched_qobuz) {
-                    c.reason = Some(super::song_ids::not_found_on_services_reason(
-                        res.searched_tidal,
-                        res.searched_qobuz,
-                    ));
-                } else if c.sources.is_empty() {
-                    c.reason = Some("No connected source has this song".into());
-                }
-                continue;
-            }
-            if c.title.is_none() {
-                c.title = res.meta.title;
-            }
-            if c.artist.is_none() {
-                c.artist = res.meta.artist;
-            }
-            if c.album.is_none() {
-                c.album = res.meta.album;
-            }
-            if c.album_id.is_none() {
-                c.album_id = res.meta.album_id;
-            }
-            if c.image.is_none() {
-                c.image = res.meta.image;
-            }
-            if c.duration_ms.is_none() {
-                c.duration_ms = res.meta.duration_ms;
-            }
-            for sm in res.sources {
-                if !c.sites.iter().any(|s| s == &sm.label) {
-                    c.sites.push(sm.label.clone());
-                }
-                push_cand_source(&mut c.sources, sm);
-            }
-            if c.sources.is_empty() && (res.searched_tidal || res.searched_qobuz) {
-                c.reason = Some(super::song_ids::not_found_on_services_reason(
-                    res.searched_tidal,
-                    res.searched_qobuz,
-                ));
+        global_results = resolved.into_iter().collect();
+    }
+
+    // Re-read fresh `data.json` + `active_sources()` after all async waits before building output.
+    let l_final = data::load(p);
+    let final_snap = super::song_ids::LocalSnapshot::from_result(&l_final);
+    let active = p.active_sources();
+    for (idx, c) in kept.iter_mut().enumerate() {
+        if c.song.is_some() {
+            continue;
+        }
+        let mut uris = Vec::with_capacity(1 + c.entry_uris.len());
+        if !c.uri.is_empty() {
+            uris.push(c.uri.clone());
+        }
+        for u in &c.entry_uris {
+            if !u.is_empty() && !uris.contains(u) {
+                uris.push(u.clone());
             }
         }
+        let id = super::song_ids::SongIdentity {
+            recording: c.recording.clone(),
+            uris,
+            ..Default::default()
+        };
+        let res = match global_results.remove(&idx) {
+            Some(prev) => super::song_ids::recheck_resolved_song(p, final_snap, &id, &order, active, &prev),
+            None => super::song_ids::resolve_song_cached(p, final_snap, &id, &order, active),
+        };
+        let is_ambig = final_snap.is_unreadable()
+            || p.isrc_cache.is_unreadable()
+            || res
+                .isrcs
+                .iter()
+                .any(|i| p.isrc_cache.is_ambiguous_isrc_in(final_snap, i));
+        let is_isrc_uri = matches!(
+            pm_model::MusicUri::parse(c.uri.trim()),
+            Ok(pm_model::MusicUri::Isrc { .. })
+        );
+        c.recording = res.recording;
+        c.title = if is_isrc_uri && is_ambig {
+            res.meta.title
+        } else {
+            res.meta.title.or_else(|| c.title.take())
+        };
+        c.artist = if is_ambig {
+            res.meta.artist
+        } else {
+            res.meta.artist.or_else(|| c.artist.take())
+        };
+        c.album = if is_isrc_uri && is_ambig {
+            res.meta.album
+        } else {
+            res.meta.album.or_else(|| c.album.take())
+        };
+        c.album_id = res.meta.album_id.or_else(|| c.album_id.take());
+        c.image = if is_isrc_uri && is_ambig {
+            res.meta.image
+        } else {
+            res.meta.image.or_else(|| c.image.take())
+        };
+        c.duration_ms = res.meta.duration_ms.or(c.duration_ms);
+        c.sources = res.sources;
+        c.sites = c.sources.iter().map(|s| s.label.clone()).collect();
+        c.stream_uri = c
+            .sources
+            .iter()
+            .find(|s| s.available)
+            .and_then(|s| s.stream_uri.clone());
+        c.plays_from = c
+            .sources
+            .iter()
+            .find(|s| s.available)
+            .map(|w| json!({ "service": w.service, "label": w.label }));
+        c.reason = if c.sources.iter().any(|s| s.available) {
+            None
+        } else if let Some(unconn) = c.sources.iter().find(|s| !s.available) {
+            Some(item::unplayable_reason(p, &unconn.service))
+        } else if res.searched_tidal || res.searched_qobuz {
+            Some(super::song_ids::not_found_on_services_reason(
+                res.searched_tidal,
+                res.searched_qobuz,
+            ))
+        } else {
+            c.reason
+                .take()
+                .or_else(|| Some("No connected source has this song".into()))
+        };
     }
 
     let public_norms: HashSet<String> = sched_public.iter().map(|u| norm_url(u)).collect();
@@ -2965,7 +2983,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         "mode": w.mode,
                     })
                 })
-                .or_else(|| c.plays_from.clone());
+                .or_else(|| c.song.is_some().then(|| c.plays_from.clone()).flatten());
             let win_url = win
                 .as_ref()
                 .and_then(|w| w.url.clone())
@@ -2973,7 +2991,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             let win_stream = win
                 .as_ref()
                 .and_then(|w| w.stream_uri.clone())
-                .or_else(|| c.stream_uri.clone());
+                .or_else(|| c.song.is_some().then(|| c.stream_uri.clone()).flatten());
             let win_title = win
                 .as_ref()
                 .and_then(|w| w.title.clone())

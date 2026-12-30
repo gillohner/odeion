@@ -1041,62 +1041,16 @@ pub(crate) async fn restore_items(
 
 use super::song_ids::IsrcSearchOutcome;
 
-async fn resolve_uri_isrcs_pair(
-    p: Arc<Phone>,
-    uri: String,
-    pin_uri: Option<String>,
-    allow_pinakes: bool,
-) -> (String, Vec<String>) {
-    let mut isrcs =
-        super::song_ids::resolve_uri_isrcs(&p, &uri, allow_pinakes, std::time::Duration::from_secs(3)).await;
-    if isrcs.is_empty() {
-        if let Some(pu) = pin_uri.as_deref() {
-            isrcs =
-                super::song_ids::resolve_uri_isrcs(&p, pu, allow_pinakes, std::time::Duration::from_secs(2))
-                    .await;
-        }
-    }
-    (uri, isrcs)
-}
-
-async fn search_isrc_pair(
-    p: Arc<Phone>,
-    local: super::song_ids::OwnedLocalSnapshot,
-    isrc: String,
-    svc_is_qobuz: bool,
-    rec: Option<String>,
-    timeout: std::time::Duration,
-) -> ((String, bool), Option<IsrcSearchOutcome>) {
-    let mb_deadline = tokio::time::Instant::now() + timeout.min(std::time::Duration::from_secs(2));
-    if !p.isrc_cache.is_ambiguous_isrc_in(local.as_ref(), &isrc) {
-        super::song_ids::ensure_isrc_recs_until(&p, local.as_ref(), &isrc, mb_deadline).await;
-    }
-    if !p
-        .isrc_cache
-        .can_search_isrc_on_network(local.as_ref(), &isrc, rec.as_deref())
-    {
-        return ((isrc, svc_is_qobuz), None);
-    }
-    let outcome = if svc_is_qobuz {
-        super::song_ids::search_qobuz_by_isrc(&p, &isrc, timeout).await
-    } else {
-        super::song_ids::search_tidal_by_isrc(&p, &isrc, timeout).await
-    };
-    ((isrc, svc_is_qobuz), Some(outcome))
-}
-
-fn schedule_isrc_searches(
-    p: &Arc<Phone>,
-    local: super::song_ids::OwnedLocalSnapshot,
-    unfinished: Vec<(String, bool, Option<String>)>,
-) -> bool {
+fn schedule_isrc_searches(p: &Arc<Phone>, unfinished: Vec<(String, bool, Option<String>)>) -> bool {
     use futures_util::StreamExt;
     const BG_SEARCH_LIMIT: usize = 16;
     const BG_SEARCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
 
-    let mut work: Vec<(String, bool, Option<String>)> = Vec::new();
+    let mut work: Vec<(String, bool)> = Vec::new();
     let mut seen: std::collections::HashSet<(String, bool)> = std::collections::HashSet::new();
     let mut any_inflight = false;
+    let l_res = data::load(p);
+    let local = super::song_ids::LocalSnapshot::from_result(&l_res);
 
     for (raw_i, svc_is_qobuz, rec) in unfinished {
         let Some(norm_i) = pm_pubky::song_identity::validated_isrc(&raw_i) else {
@@ -1106,9 +1060,9 @@ fn schedule_isrc_searches(
         if !p.is_source_active(svc)
             || !p
                 .isrc_cache
-                .can_search_isrc_on_network(local.as_ref(), &norm_i, rec.as_deref())
+                .can_search_isrc_on_network(local, &norm_i, rec.as_deref())
             || p.isrc_cache
-                .cached_service_hit_for_song(local.as_ref(), &norm_i, svc, rec.as_deref())
+                .cached_service_hit_for_song(local, &norm_i, svc, rec.as_deref())
                 .is_some()
             || p.isrc_cache.is_isrc_search_empty(&norm_i, svc)
         {
@@ -1136,21 +1090,32 @@ fn schedule_isrc_searches(
     let p = p.clone();
     tokio::spawn(async move {
         let p_ref = &p;
-        let local_ref = &local;
         futures_util::stream::iter(work)
             .for_each_concurrent(4, |(isrc, svc_is_qobuz, rec)| async move {
                 let svc = if svc_is_qobuz { "qobuz" } else { "tidal" };
-                let out = search_isrc_pair(
-                    p_ref.clone(),
-                    local_ref.clone(),
-                    isrc.clone(),
-                    svc_is_qobuz,
-                    rec,
-                    BG_SEARCH_TIMEOUT,
-                )
-                .await
-                .1;
-                let ok = !matches!(out, Some(IsrcSearchOutcome::Unfinished));
+                let mb_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+                let pre_l = data::load(p_ref);
+                if !p_ref
+                    .isrc_cache
+                    .is_ambiguous_isrc_in(super::song_ids::LocalSnapshot::from_result(&pre_l), &isrc)
+                {
+                    super::song_ids::fetch_isrc_recs_until(p_ref, &isrc, mb_deadline).await;
+                }
+                let post_l = data::load(p_ref);
+                let ok = if p_ref.isrc_cache.can_search_isrc_on_network(
+                    super::song_ids::LocalSnapshot::from_result(&post_l),
+                    &isrc,
+                    rec.as_deref(),
+                ) {
+                    let out = if svc_is_qobuz {
+                        super::song_ids::search_qobuz_by_isrc(p_ref, &isrc, BG_SEARCH_TIMEOUT).await
+                    } else {
+                        super::song_ids::search_tidal_by_isrc(p_ref, &isrc, BG_SEARCH_TIMEOUT).await
+                    };
+                    !matches!(out, IsrcSearchOutcome::Unfinished)
+                } else {
+                    true
+                };
                 p_ref.isrc_cache.finish_isrc_search(&isrc, svc, ok);
             })
             .await;
@@ -1163,14 +1128,17 @@ async fn play_from_resolved(
     items: &[PlaylistItem],
     local_sources: &std::collections::BTreeMap<String, String>,
     allow_pinakes: bool,
-    initial_local: super::song_ids::OwnedLocalSnapshot,
 ) -> Value {
     use futures_util::StreamExt;
     const PLAY_FROM_BUDGET: std::time::Duration = std::time::Duration::from_secs(4);
     const MAX_ISRC_LOOKUPS: usize = 16;
 
     let deadline = tokio::time::Instant::now() + PLAY_FROM_BUDGET;
-    let active = p.active_sources();
+    let hyd_budget = deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .min(std::time::Duration::from_secs(2));
+    let svc_meta = hydrate_service_tracks_bounded(p, items, local_sources, 50, hyd_budget).await;
+    let all_songs = p.songs.list();
     let stored = super::visible_play_order(p, super::stored_play_order(p.store.as_ref()));
     let mut full_order = vec!["library".to_string()];
     for o in &stored {
@@ -1178,320 +1146,106 @@ async fn play_from_resolved(
             full_order.push(o.clone());
         }
     }
-    let hyd_budget = deadline
-        .saturating_duration_since(tokio::time::Instant::now())
-        .min(std::time::Duration::from_secs(2));
-    let svc_meta = hydrate_service_tracks_bounded(p, items, local_sources, 50, hyd_budget).await;
-    let all_songs = p.songs.list();
     let mut pending = super::song_ids::schedule_song_probes(p, all_songs.clone());
-    let mut l = initial_local;
 
-    let mut matched_songs: Vec<Option<super::songs::Song>> = Vec::with_capacity(items.len());
-    let mut item_recordings: Vec<Option<String>> = Vec::with_capacity(items.len());
-    let mut to_resolve: Vec<(String, Option<String>)> = Vec::new();
-    let mut resolve_seen: std::collections::HashSet<(String, Option<String>)> =
-        std::collections::HashSet::new();
-    let mut deferred_uris: Vec<String> = Vec::new();
-
-    for it in items {
-        let item_keys = super::song_ids::keys_for_uri(p, l.as_ref(), &it.uri, None);
-        item_recordings.push(item_keys.recording.clone());
-        let matched_song = all_songs
-            .iter()
-            .find(|s| super::song_ids::local_song_matches_uri(p, l.as_ref(), s, &it.uri))
-            .cloned();
-        if matched_song.is_none() {
-            let item_svc = item_service_track(p, it, local_sources).map(|(svc, _, _)| svc);
-            let need_q = active.qobuz && item_svc != Some("qobuz");
-            let need_t = active.tidal && item_svc != Some("tidal");
-            let is_direct_isrc = matches!(
-                pm_model::ids::MusicUri::parse(it.uri.trim()),
-                Ok(pm_model::ids::MusicUri::Isrc { .. })
-            );
-            let is_rec = matches!(
-                pm_model::ids::MusicUri::parse(it.uri.trim()),
-                Ok(pm_model::ids::MusicUri::Recording { .. })
-            );
-            let has_cached_isrcs = is_direct_isrc
-                || if is_rec {
-                    p.isrc_cache.has_full_recording_isrcs(&it.uri)
-                        && !p.isrc_cache.isrcs_for_recording(&it.uri).is_empty()
-                } else {
-                    p.isrc_cache.isrc_of(&it.uri).is_some()
-                };
-            let pin_uri = it.source.as_ref().and_then(|s| s.uri.clone());
-            if (need_q || need_t)
-                && !has_cached_isrcs
-                && !p.isrc_cache.is_no_isrc_checked(&it.uri)
-                && resolve_seen.insert((it.uri.clone(), pin_uri.clone()))
-            {
-                if to_resolve.len() < MAX_ISRC_LOOKUPS {
-                    to_resolve.push((it.uri.clone(), pin_uri));
-                } else {
-                    deferred_uris.push(it.uri.clone());
-                }
-            }
-        }
-        matched_songs.push(matched_song);
-    }
-
-    let mut resolved_isrc_map: HashMap<String, Vec<String>> = HashMap::new();
-    let rem_resolve = deadline.saturating_duration_since(tokio::time::Instant::now());
-    let did_resolve_await = !to_resolve.is_empty() && !rem_resolve.is_zero();
-    if did_resolve_await {
-        if let Ok(results) = tokio::time::timeout(rem_resolve, async {
-            futures_util::stream::iter(to_resolve.clone())
-                .map(|(uri, pin_uri)| resolve_uri_isrcs_pair(p.clone(), uri, pin_uri, allow_pinakes))
-                .buffer_unordered(6)
-                .collect::<Vec<_>>()
-                .await
-        })
-        .await
-        {
-            for (u, res) in results {
-                let entry = resolved_isrc_map.entry(u).or_default();
-                for i in res {
-                    if !entry.contains(&i) {
-                        entry.push(i);
-                    }
-                }
-            }
-        }
-        for (u, _) in to_resolve {
-            let found_any = resolved_isrc_map.get(&u).is_some_and(|v| !v.is_empty())
-                || p.isrc_cache.isrc_of(&u).is_some()
-                || !p.isrc_cache.isrcs_for_recording(&u).is_empty();
-            if !found_any && !p.isrc_cache.is_no_isrc_checked(&u) {
-                deferred_uris.push(u);
-            }
-        }
-    } else {
-        deferred_uris.extend(to_resolve.into_iter().map(|(u, _)| u));
-    }
-
-    let mut isrc_svc_cache: HashMap<(String, bool), Option<(String, pm_model::SourceMeta)>> = HashMap::new();
-    let mut search_pairs: Vec<(String, bool, Option<String>)> = Vec::new();
-    let mut search_seen: std::collections::HashSet<(String, bool)> = std::collections::HashSet::new();
-    let mut unfinished_searches: Vec<(String, bool, Option<String>)> = Vec::new();
-    let mut item_isrcs: Vec<Vec<String>> = Vec::with_capacity(items.len());
-    let make_item_id = |it: &PlaylistItem, rec: &Option<String>, isrcs: &[String]| {
+    let make_item_id = |it: &PlaylistItem| {
         let pinned_track = item_service_track(p, it, local_sources)
             .and_then(|(svc, kind, sid)| (kind == "track").then(|| (svc, sid, item_service_url(p, it, svc))));
         super::song_ids::SongIdentity {
-            recording: rec.clone(),
-            isrcs: isrcs.to_vec(),
             uris: vec![it.uri.clone()],
             pinned_track,
+            pin_uri: it.source.as_ref().and_then(|s| s.uri.clone()),
+            resolve_link_isrcs: true,
+            respect_search_cooldown: true,
             ..Default::default()
         }
     };
+
+    let l0_res = data::load(p);
+    let l0 = super::song_ids::LocalSnapshot::from_result(&l0_res);
+    let mut to_resolve: Vec<(usize, super::song_ids::SongIdentity)> = Vec::new();
+    let mut deferred_uris: Vec<String> = Vec::new();
     for (idx, it) in items.iter().enumerate() {
-        let mut isrcs = resolved_isrc_map.get(&it.uri).cloned().unwrap_or_default();
-        if isrcs.is_empty() {
-            if let Ok(pm_model::ids::MusicUri::Recording { .. }) =
-                pm_model::ids::MusicUri::parse(it.uri.trim())
-            {
-                isrcs = p.isrc_cache.isrcs_for_recording(&it.uri);
-            } else if let Some(i) = p.isrc_cache.isrc_of(&it.uri) {
-                isrcs = vec![i];
-            }
+        if all_songs
+            .iter()
+            .any(|s| super::song_ids::local_song_matches_uri(p, l0, s, &it.uri))
+        {
+            continue;
         }
-        if isrcs.is_empty() {
-            if let Some(pin_uri) = it.source.as_ref().and_then(|s| s.uri.as_deref()) {
-                if super::song_ids::uri_compatible_with_recording(
-                    p,
-                    l.as_ref(),
-                    pin_uri,
-                    item_recordings[idx].as_deref(),
-                ) {
-                    if let Some(i) = p.isrc_cache.isrc_of(pin_uri) {
-                        isrcs = vec![i];
-                    }
-                }
-            }
+        if to_resolve.len() < MAX_ISRC_LOOKUPS {
+            to_resolve.push((idx, make_item_id(it)));
+        } else {
+            deferred_uris.push(it.uri.clone());
         }
-        if matched_songs[idx].is_none() {
-            let item_id = make_item_id(it, &item_recordings[idx], &isrcs);
-            let cached_res = super::song_ids::resolve_song_cached(p, l.as_ref(), &item_id, &stored, active);
-            let rec = item_recordings[idx].as_deref();
-            for i in cached_res.isrcs.iter().take(3) {
-                for svc_name in &stored {
-                    let target: Option<bool> = match svc_name.as_str() {
-                        "qobuz"
-                            if active.qobuz
-                                && !cached_res
-                                    .sources
-                                    .iter()
-                                    .any(|s| s.service == "qobuz" && s.available) =>
-                        {
-                            Some(true)
-                        }
-                        "tidal"
-                            if active.tidal
-                                && !cached_res
-                                    .sources
-                                    .iter()
-                                    .any(|s| s.service == "tidal" && s.available) =>
-                        {
-                            Some(false)
-                        }
-                        _ => None,
-                    };
-                    if let Some(t_qobuz) = target {
-                        if !p.isrc_cache.can_search_isrc_on_network(l.as_ref(), i, rec) {
-                            continue;
-                        }
-                        if search_seen.insert((i.clone(), t_qobuz)) {
-                            if p.isrc_cache.is_isrc_search_empty(i, svc_name) {
-                                isrc_svc_cache.insert((i.clone(), t_qobuz), None);
-                            } else if p.isrc_cache.is_isrc_search_inflight(i, svc_name) {
-                                unfinished_searches.push((i.clone(), t_qobuz, item_recordings[idx].clone()));
-                            } else if p.isrc_cache.is_isrc_search_in_cooldown(i, svc_name) {
-                                isrc_svc_cache.insert((i.clone(), t_qobuz), None);
-                            } else if search_pairs.len() < MAX_ISRC_LOOKUPS {
-                                search_pairs.push((i.clone(), t_qobuz, item_recordings[idx].clone()));
-                            } else {
-                                unfinished_searches.push((i.clone(), t_qobuz, item_recordings[idx].clone()));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        item_isrcs.push(isrcs);
     }
 
-    let rem_search = deadline.saturating_duration_since(tokio::time::Instant::now());
-    if !search_pairs.is_empty() && !rem_search.is_zero() {
-        type CompletedMap = std::sync::Mutex<HashMap<(String, bool), Option<IsrcSearchOutcome>>>;
-        let completed: Arc<CompletedMap> = Arc::new(std::sync::Mutex::new(HashMap::new()));
-        let per_call_timeout = std::time::Duration::from_secs(3);
-        let l_clone = l.clone();
-        let _ = tokio::time::timeout(rem_search, async {
-            let completed_ref = &completed;
-            let l_ref = &l_clone;
-            futures_util::stream::iter(search_pairs.clone())
-                .map(|(isrc, svc_is_qobuz, rec)| {
-                    search_isrc_pair(
-                        p.clone(),
-                        l_ref.clone(),
-                        isrc,
-                        svc_is_qobuz,
-                        rec,
-                        per_call_timeout,
+    let mut resolved_map: HashMap<usize, super::song_ids::ResolvedSong> = HashMap::new();
+    let mut unfinished_links = deferred_uris;
+    let mut unfinished_searches: Vec<(String, bool, Option<String>)> = Vec::new();
+    if !to_resolve.is_empty() {
+        let results: Vec<(usize, super::song_ids::ResolvedSong)> = futures_util::stream::iter(to_resolve)
+            .map(|(idx, id)| {
+                let p_ref = p.clone();
+                let stored_ref = stored.clone();
+                async move {
+                    let item_deadline =
+                        (tokio::time::Instant::now() + std::time::Duration::from_secs(3)).min(deadline);
+                    let r = super::song_ids::resolve_song_until(
+                        &p_ref,
+                        &id,
+                        &stored_ref,
+                        allow_pinakes,
+                        item_deadline,
                     )
-                })
-                .buffer_unordered(6)
-                .for_each(|(k, v)| async move {
-                    completed_ref
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .insert(k, v);
-                })
-                .await;
-        })
-        .await;
-        let fresh_l = super::song_ids::OwnedLocalSnapshot::from_result(data::load(p));
-        if matches!(l, super::song_ids::OwnedLocalSnapshot::Ready(_)) {
-            l = fresh_l;
+                    .await;
+                    (idx, r)
+                }
+            })
+            .buffer_unordered(6)
+            .collect()
+            .await;
+        for (idx, res) in results {
+            for u in &res.unfinished_links {
+                if !unfinished_links.contains(u) {
+                    unfinished_links.push(u.clone());
+                }
+            }
+            for s in &res.unfinished_svcs {
+                unfinished_searches.push(s.clone());
+            }
+            resolved_map.insert(idx, res);
         }
-        // Recompute derived identities and local song matches after awaiting so a singleton ISRC
-        // transitioning to `[A, B]` or an unreadable `data.json` never keeps pre-await identity.
-        for (idx, it) in items.iter().enumerate() {
-            item_recordings[idx] = super::song_ids::keys_for_uri(p, l.as_ref(), &it.uri, None).recording;
-            matched_songs[idx] = all_songs
-                .iter()
-                .find(|s| super::song_ids::local_song_matches_uri(p, l.as_ref(), s, &it.uri))
-                .cloned();
-            let mut fresh_isrcs = resolved_isrc_map.get(&it.uri).cloned().unwrap_or_default();
-            if fresh_isrcs.is_empty() {
-                if let Ok(pm_model::ids::MusicUri::Recording { .. }) =
-                    pm_model::MusicUri::parse(it.uri.trim())
-                {
-                    fresh_isrcs = p.isrc_cache.isrcs_for_recording(&it.uri);
-                } else if let Some(i) = p.isrc_cache.isrc_of(&it.uri) {
-                    fresh_isrcs = vec![i];
-                }
-            }
-            if fresh_isrcs.is_empty() {
-                if let Some(pin_uri) = it.source.as_ref().and_then(|s| s.uri.as_deref()) {
-                    if super::song_ids::uri_compatible_with_recording(
-                        p,
-                        l.as_ref(),
-                        pin_uri,
-                        item_recordings[idx].as_deref(),
-                    ) {
-                        if let Some(i) = p.isrc_cache.isrc_of(pin_uri) {
-                            fresh_isrcs = vec![i];
-                        }
-                    }
-                }
-            }
-            item_isrcs[idx] = fresh_isrcs;
-        }
-        let mut map = completed.lock().unwrap_or_else(|e| e.into_inner());
-        for (isrc, svc_is_qobuz, _) in search_pairs {
-            let fresh_rec = items
-                .iter()
-                .enumerate()
-                .filter(|(idx, _)| item_isrcs[*idx].iter().any(|i| i == &isrc))
-                .find_map(|(idx, _)| item_recordings[idx].clone());
-            let pair = (isrc, svc_is_qobuz);
-            match map.remove(&pair) {
-                Some(Some(IsrcSearchOutcome::Found(sid, sm))) => {
-                    if p.isrc_cache
-                        .can_search_isrc_on_network(l.as_ref(), &pair.0, fresh_rec.as_deref())
-                    {
-                        isrc_svc_cache.insert(pair, Some((sid, *sm)));
-                    }
-                }
-                Some(Some(IsrcSearchOutcome::Empty)) => {
-                    if p.isrc_cache
-                        .can_search_isrc_on_network(l.as_ref(), &pair.0, fresh_rec.as_deref())
-                    {
-                        isrc_svc_cache.insert(pair, None);
-                    }
-                }
-                Some(None) => {}
-                Some(Some(IsrcSearchOutcome::Unfinished)) | None => {
-                    unfinished_searches.push((pair.0, pair.1, fresh_rec));
-                }
-            }
-        }
-    } else {
-        if did_resolve_await {
-            let fresh_l = super::song_ids::OwnedLocalSnapshot::from_result(data::load(p));
-            if matches!(l, super::song_ids::OwnedLocalSnapshot::Ready(_)) {
-                l = fresh_l;
-            }
-            for (idx, it) in items.iter().enumerate() {
-                item_recordings[idx] = super::song_ids::keys_for_uri(p, l.as_ref(), &it.uri, None).recording;
-                matched_songs[idx] = all_songs
-                    .iter()
-                    .find(|s| super::song_ids::local_song_matches_uri(p, l.as_ref(), s, &it.uri))
-                    .cloned();
-            }
-        }
-        unfinished_searches.extend(search_pairs);
     }
 
-    if super::song_ids::schedule_links(p, deferred_uris, allow_pinakes) {
+    if super::song_ids::schedule_links(p, unfinished_links, allow_pinakes) {
         pending = true;
     }
-    if schedule_isrc_searches(p, l.clone(), unfinished_searches) {
+    if schedule_isrc_searches(p, unfinished_searches) {
         pending = true;
     }
 
-    // Refresh active sources after async hydration/ISRC waits so a source switched off
-    // mid-request is never returned as playable in `sources` or `plays_from`.
+    // Refresh active sources and `data.json` after async hydration/resolution so no stale
+    // snapshot or switched-off source is ever emitted.
     let active = p.active_sources();
+    let local_res = data::load(p);
+    let local_snap = super::song_ids::LocalSnapshot::from_result(&local_res);
 
     let mut out = Vec::with_capacity(items.len());
     for (index, it) in items.iter().enumerate() {
-        let matched_song = matched_songs[index].as_ref();
-        let item_id = make_item_id(it, &item_recordings[index], &item_isrcs[index]);
-        let resolved = super::song_ids::resolve_song_cached(p, l.as_ref(), &item_id, &stored, active);
+        let matched_song = all_songs
+            .iter()
+            .find(|s| super::song_ids::local_song_matches_uri(p, local_snap, s, &it.uri));
+        let item_id = make_item_id(it);
+        let resolved = resolved_map
+            .remove(&index)
+            .map(|prev| {
+                super::song_ids::recheck_resolved_song(p, local_snap, &item_id, &stored, active, &prev)
+            })
+            .unwrap_or_else(|| {
+                super::song_ids::resolve_song_cached(p, local_snap, &item_id, &stored, active)
+            });
         let mut sources: Vec<pm_model::SourceMeta> = Vec::new();
+
         if let Some(s) = matched_song {
             sources.push(pm_model::SourceMeta {
                 service: "library".into(),
@@ -1515,7 +1269,7 @@ async fn play_from_resolved(
                 year: s.year,
             });
         }
-        for sm in resolved.sources {
+        for sm in resolved.sources.iter().cloned() {
             super::song_ids::merge_source_meta(&mut sources, sm);
         }
         if let Some((svc, "track", sid)) = item_service_track(p, it, local_sources) {
@@ -1544,45 +1298,6 @@ async fn play_from_resolved(
                     if cur.duration_ms.is_none() {
                         cur.duration_ms = meta.duration_ms;
                     }
-                }
-            }
-        }
-
-        let rec = item_recordings[index].as_deref();
-        for target_svc in &stored {
-            if target_svc == "qobuz"
-                && active.qobuz
-                && !sources.iter().any(|s| s.service == "qobuz" && s.available)
-            {
-                if let Some(sm) = item_isrcs[index].iter().take(3).find_map(|isrc| {
-                    p.isrc_cache
-                        .can_search_isrc_on_network(l.as_ref(), isrc, rec)
-                        .then(|| {
-                            isrc_svc_cache
-                                .get(&(isrc.clone(), true))
-                                .and_then(|v| v.as_ref())
-                                .map(|(_, sm)| sm.clone())
-                        })
-                        .flatten()
-                }) {
-                    super::song_ids::merge_source_meta(&mut sources, sm);
-                }
-            } else if target_svc == "tidal"
-                && active.tidal
-                && !sources.iter().any(|s| s.service == "tidal" && s.available)
-            {
-                if let Some(sm) = item_isrcs[index].iter().take(3).find_map(|isrc| {
-                    p.isrc_cache
-                        .can_search_isrc_on_network(l.as_ref(), isrc, rec)
-                        .then(|| {
-                            isrc_svc_cache
-                                .get(&(isrc.clone(), false))
-                                .and_then(|v| v.as_ref())
-                                .map(|(_, sm)| sm.clone())
-                        })
-                        .flatten()
-                }) {
-                    super::song_ids::merge_source_meta(&mut sources, sm);
                 }
             }
         }
@@ -1628,21 +1343,13 @@ async fn play_from_resolved(
                 item::unplayable_reason(p, &pin.service)
             } else if let Some(first_unconn) = sources.iter().find(|s| !s.available) {
                 item::unplayable_reason(p, &first_unconn.service)
+            } else if resolved.searched_tidal || resolved.searched_qobuz {
+                super::song_ids::not_found_on_services_reason(
+                    resolved.searched_tidal,
+                    resolved.searched_qobuz,
+                )
             } else {
-                let checked_empty = |is_q: bool| {
-                    !item_isrcs[index].is_empty()
-                        && item_isrcs[index]
-                            .iter()
-                            .take(3)
-                            .all(|isrc| matches!(isrc_svc_cache.get(&(isrc.clone(), is_q)), Some(None)))
-                };
-                let searched_tidal = active.tidal && checked_empty(false);
-                let searched_qobuz = active.qobuz && checked_empty(true);
-                if searched_tidal || searched_qobuz {
-                    super::song_ids::not_found_on_services_reason(searched_tidal, searched_qobuz)
-                } else {
-                    "No connected source has this song".to_string()
-                }
+                "No connected source has this song".to_string()
             }
         });
         let sources_json: Vec<Value> = sources
@@ -1703,17 +1410,7 @@ pub(crate) async fn play_from(State(p): State<Arc<Phone>>, Path(id): Path<String
     let Some(col) = l.playlists.get(&id).cloned() else {
         return err(StatusCode::NOT_FOUND, &format!("no collection {id}"));
     };
-    Json(
-        play_from_resolved(
-            &p,
-            &col.playlist.items,
-            &col.local_sources,
-            false,
-            super::song_ids::OwnedLocalSnapshot::Ready(Arc::new(l)),
-        )
-        .await,
-    )
-    .into_response()
+    Json(play_from_resolved(&p, &col.playlist.items, &col.local_sources, false).await).into_response()
 }
 
 /// `GET /v1/shared/resolve?link=...`.
@@ -1952,8 +1649,7 @@ pub(crate) async fn get_shared(
         Err(e) => return read_err_resp(e),
     };
     let no_local = std::collections::BTreeMap::new();
-    let local_snap = super::song_ids::OwnedLocalSnapshot::from_result(data::load(&p));
-    let play_from = play_from_resolved(&p, &pl.items, &no_local, true, local_snap).await;
+    let play_from = play_from_resolved(&p, &pl.items, &no_local, true).await;
     let entries: Vec<Value> = pl
         .items
         .iter()
@@ -2010,8 +1706,7 @@ pub(crate) async fn shared_play_from(
         Err(e) => return read_err_resp(e),
     };
     let no_local = std::collections::BTreeMap::new();
-    let local_snap = super::song_ids::OwnedLocalSnapshot::from_result(data::load(&p));
-    Json(play_from_resolved(&p, &pl.items, &no_local, true, local_snap).await).into_response()
+    Json(play_from_resolved(&p, &pl.items, &no_local, true).await).into_response()
 }
 
 /// `POST /v1/shared/{user}/collections/{id}/duplicate`.

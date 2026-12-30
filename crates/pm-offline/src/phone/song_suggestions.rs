@@ -523,8 +523,11 @@ async fn gather_and_rank_phone(
             let view_by_uri: HashMap<&str, &pm_pubky::nexus::ResourceView> =
                 views.iter().map(|v| (v.resource.uri.as_str(), v)).collect();
 
+            let fresh_l = super::data::load(p);
+            let snap = super::song_ids::LocalSnapshot::from_result(&fresh_l);
+            let active_now = p.active_sources();
+            let (tidal_on, qobuz_on) = (active_now.tidal, active_now.qobuz);
             for (lbl, card) in per_tag_cards {
-                let snap = super::song_ids::LocalSnapshot::Ready(l);
                 let card_keys = super::song_ids::keys_for_uri(p, snap, &card.uri, Some(&card));
                 let card_multi = pm_pubky::song_identity::card_is_multi_recording(&card)
                     || card_keys

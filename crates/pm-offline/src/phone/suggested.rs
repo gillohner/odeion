@@ -187,6 +187,7 @@ impl MergedPhoneSong {
             uris,
             pinned_track: None,
             fallback_artists: self.artist_names.clone(),
+            ..Default::default()
         }
     }
 }
