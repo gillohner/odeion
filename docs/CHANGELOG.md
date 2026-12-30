@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-30
+
+- **In the Android app, update install tries are counted separately per node and reset after 24 hours, cap installs across multiple builds per day, re-ask if a 24-hour update prompt went unanswered, stop *Install* from hanging when the screen is busy, hold install prompts while signing in with Pubky Ring, and tell people whose button press wasn't seen to wait for the app's own update dialog.** Tests: `crates/pm-desktop` (`update_flow`, `update`).
+
 ### 2026-12-29
 
 - **On narrow or text-zoomed phones, failed-read notices and homeserver connection prompts wrap long addresses, keys, and action buttons cleanly inside the page instead of running off the side.** Long unbroken error details (such as homeserver URLs or keys) and wide notice buttons (*Connect your homeserver* on *Bookmarks* and *Your tags*) stay within the screen at 320–360 px and 200% text size. Test: `tools/ui-failed-reads.js` (and `tools/ui-phone-webview-layers.js` made deterministic on the `.view-in` transition check).
