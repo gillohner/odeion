@@ -804,6 +804,9 @@ pub(crate) async fn update(
     let Some(col) = updated else {
         return err(StatusCode::NOT_FOUND, &format!("no collection {id}"));
     };
+    if col.visibility == "public" {
+        super::home::clear_cache();
+    }
     p.data_soon();
     Json(detail_json(&p, &col)).into_response()
 }
@@ -826,6 +829,7 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Path(id): Path<String>) 
     if !removed {
         return err(StatusCode::NOT_FOUND, &format!("no collection {id}"));
     }
+    super::home::clear_cache();
     p.data_soon();
     let mut resp = StatusCode::NO_CONTENT.into_response();
     if public_kept {
@@ -869,6 +873,7 @@ pub(crate) async fn visibility(
     let Some(col) = updated else {
         return err(StatusCode::NOT_FOUND, &format!("no collection {id}"));
     };
+    super::home::clear_cache();
     p.data_soon();
     Json(detail_json(&p, &col)).into_response()
 }

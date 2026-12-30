@@ -1467,9 +1467,9 @@ fn apply_private_written(
     expected_vis: &str,
     edit_id: &str,
     pub_outcome: Option<(Option<String>, bool)>,
-) {
+) -> bool {
     let Some(c) = l.playlists.get_mut(id) else {
-        return;
+        return false;
     };
     c.priv_head = Some(edit_id.to_string());
     c.base = Some(written_playlist.clone());
@@ -1479,6 +1479,7 @@ fn apply_private_written(
     } else {
         c.playlist = merge_playlists(Some(started_playlist), &c.playlist, written_playlist);
     }
+    let mut closed_tags = false;
     match pub_outcome {
         Some((pub_head, effective_public)) => {
             c.pub_head = pub_head;
@@ -1493,7 +1494,7 @@ fn apply_private_written(
                 l.pending
                     .retain(|op| !matches!(op, Pending::Collection { id: x, .. } if x == id));
                 if !effective_public {
-                    queue_close_collection_tags(l, own_uri, pm_pubky::ids::now_micros());
+                    closed_tags = queue_close_collection_tags(l, own_uri, pm_pubky::ids::now_micros());
                 }
             } else {
                 c.synced = false;
@@ -1519,6 +1520,7 @@ fn apply_private_written(
             }
         }
     }
+    closed_tags
 }
 
 async fn write_collection(
@@ -1570,13 +1572,17 @@ async fn write_collection(
         delete_collection_dir(acct, v1::Root::Priv, Visibility::Private, true, id).await?;
         let own_uri = own_collection_uri(p, id);
         let at = pm_pubky::ids::now_micros();
+        let mut closed_tags = false;
         change(p, |l| {
             l.playlists.remove(id);
             l.pending
                 .retain(|op| !matches!(op, Pending::Collection { id: x, .. } if x == id));
-            queue_close_collection_tags(l, own_uri.as_deref(), at);
+            closed_tags = queue_close_collection_tags(l, own_uri.as_deref(), at);
         })
         .map_err(|e| WriteFailure::permanent(e.to_string()))?;
+        if closed_tags {
+            super::home::clear_cache();
+        }
         return Ok(WriteOutcome::AlreadyHandled);
     }
 
@@ -1630,6 +1636,7 @@ async fn write_collection(
         delete_collection_dir(acct, v1::Root::Pub, Visibility::Public, false, id).await?;
         let own_uri = own_collection_uri(p, id);
         let at = pm_pubky::ids::now_micros();
+        let mut closed_tags = false;
         let _ = change(p, |l| {
             if let Some(c) = l.playlists.get_mut(id) {
                 c.pub_head = None;
@@ -1644,9 +1651,12 @@ async fn write_collection(
                 )
             });
             if !re_shared && (col.visibility == "public" || col.pub_head.is_some()) {
-                queue_close_collection_tags(l, own_uri.as_deref(), at);
+                closed_tags = queue_close_collection_tags(l, own_uri.as_deref(), at);
             }
         });
+        if closed_tags {
+            super::home::clear_cache();
+        }
     }
 
     let reuse_priv = effective_public
@@ -1707,8 +1717,9 @@ async fn write_collection(
     }
 
     let written_playlist = col.playlist;
+    let mut closed_tags = false;
     change(p, |l| {
-        apply_private_written(
+        closed_tags = apply_private_written(
             l,
             id,
             own_uri.as_deref(),
@@ -1721,6 +1732,9 @@ async fn write_collection(
         );
     })
     .map_err(|e| WriteFailure::permanent(e.to_string()))?;
+    if closed_tags {
+        super::home::clear_cache();
+    }
     Ok(WriteOutcome::AlreadyHandled)
 }
 
@@ -2432,8 +2446,10 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
     if let Some(col) = sync_collections_step(p, acct).await {
         if col.closed_tags {
             requeue = true;
+            super::home::clear_cache();
         }
         if col.complete {
+            let mut tags_changed = false;
             let _ = change(p, |l| {
                 for del_id in &col.deleted_ids {
                     l.playlists.remove(del_id);
@@ -2443,6 +2459,7 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                     let own_uri = own_collection_uri(p, del_id);
                     if queue_close_collection_tags(l, own_uri.as_deref(), at) {
                         requeue = true;
+                        tags_changed = true;
                     }
                 }
                 let missing_ids: Vec<String> = l
@@ -2475,7 +2492,9 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                         c.pub_retry = false;
                         if was_pub {
                             let own_uri = own_collection_uri(p, &mid);
-                            queue_close_collection_tags(l, own_uri.as_deref(), at);
+                            if queue_close_collection_tags(l, own_uri.as_deref(), at) {
+                                tags_changed = true;
+                            }
                         }
                         l.pending.retain(|op| {
                             !matches!(
@@ -2492,6 +2511,9 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                 }
                 l.priv_not_collections.retain(|id, _| col.live_ids.contains(id));
             });
+            if tags_changed {
+                super::home::clear_cache();
+            }
         }
     }
 
@@ -2550,6 +2572,7 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
     let mut tags_listing_complete = false;
     if let Some(tags) = sync_tags_step(p, acct).await {
         if tags.listing_complete {
+            let mut tags_changed = false;
             let applied = change(p, |l| {
                 let pending_tag_ids: HashSet<String> = l
                     .pending
@@ -2565,6 +2588,7 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                 match &home_check {
                     HomeCheck::Known { require_bm_for_tags } if !*require_bm_for_tags || bm_complete => {
                         l.tag_remote.retain(|id| tags.v1_ids.contains(id));
+                        let before = l.tags.len();
                         l.tags.retain(|id, t| {
                             if !t.synced || pending_tag_ids.contains(id) {
                                 return true;
@@ -2577,6 +2601,9 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                             }
                             true
                         });
+                        if l.tags.len() != before {
+                            tags_changed = true;
+                        }
                         l.tag_known
                             .retain(|id| tags.v1_ids.contains(id) || tags.all_ids.contains(id));
                         l.tag_known_posts.retain(|id, _| tags.v1_ids.contains(id));
@@ -2614,7 +2641,9 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                                             )
                                         });
                                     if !still_public {
-                                        l.tags.remove(&id);
+                                        if l.tags.remove(&id).is_some() {
+                                            tags_changed = true;
+                                        }
                                         continue;
                                     }
                                 }
@@ -2629,8 +2658,13 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                     }
                     HomeCheck::Known { .. } | HomeCheck::CantTell => {}
                 }
-                apply_pending_tag_ops(l);
+                if apply_pending_tag_ops(l) {
+                    tags_changed = true;
+                }
             });
+            if tags_changed {
+                super::home::clear_cache();
+            }
             tags_listing_complete = applied.is_ok();
         }
     }
@@ -2660,7 +2694,8 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
     r
 }
 
-fn apply_pending_tag_ops(l: &mut Local) {
+fn apply_pending_tag_ops(l: &mut Local) -> bool {
+    let mut changed = false;
     let ops = l.pending.clone();
     for op in &ops {
         if let Pending::Tag {
@@ -2673,21 +2708,23 @@ fn apply_pending_tag_ops(l: &mut Local) {
         } = op
         {
             if *on {
-                l.tags.insert(
-                    id.clone(),
-                    StoredTag {
-                        uri: uri.clone(),
-                        label: label.clone(),
-                        created_at: *at,
-                        synced: false,
-                        path: None,
-                    },
-                );
-            } else {
-                l.tags.remove(id);
+                let next = StoredTag {
+                    uri: uri.clone(),
+                    label: label.clone(),
+                    created_at: *at,
+                    synced: false,
+                    path: None,
+                };
+                if l.tags.get(id) != Some(&next) {
+                    l.tags.insert(id.clone(), next);
+                    changed = true;
+                }
+            } else if l.tags.remove(id).is_some() {
+                changed = true;
             }
         }
     }
+    changed
 }
 
 async fn gather_known_posts(acct: &Account, l: &Local) -> HashSet<String> {
@@ -2868,6 +2905,7 @@ async fn sync_tags_step(p: &Phone, acct: &Account) -> Option<TagSyncSnapshot> {
             }
         }
         let is_last = end == total;
+        let mut tags_changed = false;
         let _ = change(p, |l| {
             for id in not_music {
                 l.tag_known.insert(id.clone());
@@ -2884,6 +2922,7 @@ async fn sync_tags_step(p: &Phone, acct: &Account) -> Option<TagSyncSnapshot> {
                 if from_v1 {
                     l.tag_remote.insert(id.clone());
                 }
+                let before = l.tags.len();
                 let entry = l.tags.entry(id).or_insert(StoredTag {
                     uri,
                     label,
@@ -2894,18 +2933,32 @@ async fn sync_tags_step(p: &Phone, acct: &Account) -> Option<TagSyncSnapshot> {
                 if entry.path.is_none() {
                     entry.path = Some(path);
                 }
+                if l.tags.len() != before {
+                    tags_changed = true;
+                }
             }
             l.tag_sync_cursor = if is_last { None } else { last_path };
-            apply_pending_tag_ops(l);
+            if apply_pending_tag_ops(l) {
+                tags_changed = true;
+            }
         });
+        if tags_changed {
+            super::home::clear_cache();
+        }
         offset = end;
     }
 
     if !incomplete {
+        let mut tags_changed = false;
         let _ = change(p, |l| {
             l.tag_sync_cursor = None;
-            apply_pending_tag_ops(l);
+            if apply_pending_tag_ops(l) {
+                tags_changed = true;
+            }
         });
+        if tags_changed {
+            super::home::clear_cache();
+        }
     }
     Some(TagSyncSnapshot {
         listing_complete: v1_listing.complete,
@@ -3110,6 +3163,9 @@ async fn sync_collections_step(p: &Phone, acct: &Account) -> Option<ColSyncSnaps
         }
     }
 
+    if closed_tags {
+        super::home::clear_cache();
+    }
     Some(ColSyncSnapshot {
         complete: priv_complete,
         closed_tags,
