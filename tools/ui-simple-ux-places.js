@@ -111,7 +111,7 @@ const visibleNav = (page, width) => page.evaluate((w) => {
           await fx.go(page, '/library');
           await page.waitForSelector('.libnav');
           const libChips = await page.$$eval('#main .libnav button', (bs) => bs.filter((b) => b.getClientRects().length > 0).map((b) => b.textContent.trim()));
-          check(libChips.includes('My music') && libChips.includes('Albums') && !libChips.includes('Sources') && !libChips.includes('Collections'), `${at} library bar visible with My music and without Sources or Collections (${libChips.join(', ')})`);
+          check(libChips.includes('Your library') && !libChips.includes('My music') && libChips.includes('Albums') && !libChips.includes('Sources') && !libChips.includes('Collections'), `${at} library bar visible with Your library (not My music, its tab) and without Sources or Collections (${libChips.join(', ')})`);
 
           // Settings 5 tabs + closed Advanced
           await fx.go(page, '/settings/accounts');

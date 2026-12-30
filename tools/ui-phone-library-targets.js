@@ -50,6 +50,17 @@ async function tapEdge(page, selector) {
   await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height - 2);
 }
 
+// The library's chip row names the page its first chip opens (Your library), and no word is chosen
+// twice: "My music" chosen in the chip row and again in the tabs right under it said one thing twice.
+async function namedOnce(page, at) {
+  const r = await page.evaluate(() => ({
+    top: [...document.querySelectorAll('#main .libnav .chip.on')].map((b) => b.textContent.trim()),
+    tabs: [...document.querySelectorAll('#main .libtabs .chip.on')].map((b) => b.textContent.trim()),
+    h2: document.querySelector('#main .page-head h2')?.textContent.trim(),
+  }));
+  check(r.top.length === 1 && r.top[0] === 'Your library' && r.h2 === 'Your library' && !r.tabs.includes(r.top[0]), `${at}: the chip row's Your library opens Your library, no label chosen twice (${JSON.stringify(r)})`);
+}
+
 async function chosen(page, tab) {
   await page.waitForSelector(`#libtab-${tab}[aria-selected="true"]`);
   await page.waitForSelector(`#libpanel[aria-labelledby="libtab-${tab}"]`);
@@ -139,6 +150,7 @@ async function azStrip(browser, width, android) {
         }, { android, theme });
         await fx.go(page, '/library');
         await chosen(page, 'mine');
+        await namedOnce(page, at);
         await measure(page, `${at} My music`);
         await page.screenshot({ path: path.join(SHOTS, `library-${at}.png`) });
         for (const tab of ['node', 'import', 'mine']) {
@@ -185,14 +197,24 @@ async function azStrip(browser, width, android) {
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
-    // The listener's sole section gets the same target without exposing owner actions.
+    // A listener has My music alone: no row of one tab that switches to nothing, no owner actions,
+    // and the page's content is a plain box (not a tab panel named by a tab that isn't there).
     for (const width of [360, 412]) {
       const { page, context } = await fx.create(browser, width, { mobile: true, role: 'listener', fixtures });
       try {
         await fx.go(page, '/library');
-        await chosen(page, 'mine');
-        await measure(page, `listener ${width}`);
-        check(await page.locator('.libtabs .chip').count() === 1 && await page.locator('#libadd').count() === 0, `listener ${width}: only My music, no owner actions`);
+        await page.waitForSelector('#libpanel .card', { timeout: 15000 });
+        const r = await page.evaluate(() => ({
+          tabs: document.querySelectorAll('#main [role="tablist"], #main [data-libtab]').length,
+          panel: [document.querySelector('#libpanel').getAttribute('role'), document.querySelector('#libpanel').getAttribute('aria-labelledby')],
+          top: [...document.querySelectorAll('#main .libnav .chip.on')].map((b) => b.textContent.trim()),
+          h2: document.querySelector('#main .page-head h2')?.textContent.trim(),
+        }));
+        check(r.tabs === 0 && r.panel[0] === null && r.panel[1] === null, `listener ${width}: no tabs, the content is not a tab panel (${JSON.stringify(r)})`);
+        check(r.top.join() === 'Your library' && r.h2 === 'Your library', `listener ${width}: Your library chosen in the chip row, as the page's title`);
+        check(await page.locator('#libadd').count() === 0, `listener ${width}: no owner actions`);
+        await fits(page, `listener ${width}`);
+        await page.screenshot({ path: path.join(SHOTS, `library-listener-${width}.png`) });
       } finally { await context.close(); }
     }
     // These rules belong to the chosen phone layout, including a forced wide phone layout.

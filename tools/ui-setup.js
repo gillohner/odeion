@@ -863,8 +863,9 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
     // (the node's own answer is the owner's, `can` included: a person's list goes with the role)
     c = await ctx(); p = await c.newPage();
     await p.route(/\/v1\/me$/, async (r) => { const res = await r.fetch(); const j = await res.json(); return r.fulfill({ json: { ...j, role: 'listener', zones: null, can: ['artwork', 'session', 'library', 'zone_list', 'zone_use', 'collections', 'own', 'own_play', 'own_sign_in_state', 'own_sign_in'] } }); });
-    await p.goto(BASE + '/library'); await p.waitForSelector('#main [data-libtab]');
-    check(JSON.stringify(await p.$$eval('#main [data-libtab]', (els) => els.map((e) => e.textContent.trim()))) === '["My music"]' && !(await p.$('#libadd')), 'a listener gets My music only, without Add music');
+    // (one section, so no tabs: a row of one tab switches to nothing)
+    await p.goto(BASE + '/library'); await p.waitForSelector('#libpanel');
+    check(await p.locator('#main [data-libtab]').count() === 0 && !(await p.$('#libadd')), 'a listener gets My music only (no tabs), without Add music');
     await p.goto(BASE + '/tracks'); await p.waitForSelector('.track'); await p.hover('.track'); await p.click('.track [data-act="more"]');
     await p.waitForSelector('.popover.menu:not([hidden]) .pop-item');
     const lItems = await p.$$eval('.popover.menu:not([hidden]) .pop-item', (els) => els.map((e) => e.textContent.trim()));
