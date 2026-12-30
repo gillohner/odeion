@@ -663,18 +663,23 @@ const PICKS_CROSSOVER = [
       await p.click('#aisavecol');
       await p.waitForFunction(() => /Saved private collection/.test(document.querySelector('.ai-queue-status')?.textContent || ''), null, { timeout: 3000 });
       const undoAfterSave = await p.evaluate(() => (document.querySelector('#aiundo')?.textContent || '').trim());
+      const openColAfterSave = await p.evaluate(() => (document.querySelector('#aiopencol')?.textContent || '').trim());
       check(undoAfterSave === 'Undo last queue change', `${tag} After Save as collection, button says Undo last queue change (${undoAfterSave})`);
+      check(openColAfterSave === 'Open collection', `${tag} After Save as collection, Open collection button shows (${openColAfterSave})`);
       await p.click('#aisavesmart');
       await p.waitForFunction(() => /Saved “Midnight Dub”\. It stays up to date\./.test(document.querySelector('.ai-queue-status')?.textContent || ''), null, { timeout: 3000 });
       const undoAfterSmart = await p.evaluate(() => (document.querySelector('#aiundo')?.textContent || '').trim());
+      const openSmartAfterSave = await p.evaluate(() => (document.querySelector('#aiopensmart')?.textContent || '').trim());
       check(undoAfterSmart === 'Undo last queue change', `${tag} After Keep it fresh, button says Undo last queue change (${undoAfterSmart})`);
+      check(openSmartAfterSave === 'Open collection', `${tag} After Keep it fresh, Open collection button shows (${openSmartAfterSave})`);
       const toastDuringSaves = await p.evaluate(() => document.querySelectorAll('.toast').length);
       check(savedColCalls === 1 && savedSmartCalls === 1 && toastDuringSaves === 0, `${tag} Save as collection (${savedColCalls}) and Keep it fresh (${savedSmartCalls}) show in-dialog status with no toast (${toastDuringSaves})`);
 
-      // Follow-up tweak on non-empty queue shows Play now / Add to end
+      // Follow-up tweak on non-empty queue shows Play now / Add to end and clears saved Open button
       await p.fill('#aiinput', 'more upbeat melodic');
       await p.click('#aisubmit');
       await p.waitForFunction(() => /Kiasmos/.test(document.querySelector('#airesult')?.textContent || ''), null, { timeout: 4000 });
+      check(!(await p.$('#aiopencol')) && !(await p.$('#aiopensmart')), `${tag} Follow-up clears previous Open collection button`);
       await p.waitForSelector('#aiplaynow', { timeout: 4000 });
       await p.click('#aiplaynow');
       await p.waitForFunction(() => /Queued 8 songs/.test(document.querySelector('.ai-queue-status')?.textContent || ''), null, { timeout: 3000 });
@@ -890,6 +895,22 @@ const PICKS_CROSSOVER = [
         const h = metrics.rects[id]?.h || 0;
         check(h >= 44, `${ztag} #${id} touch height >= 44px (${h}px)`);
       }
+      await p.click('#aisavesmart');
+      await p.waitForFunction(() => /It stays up to date/.test(document.querySelector('.ai-queue-status')?.textContent || ''), null, { timeout: 3000 });
+      const savedSmartBtnMetrics = await p.evaluate(() => {
+        const b = document.getElementById('aiopensmart');
+        const dlg = document.querySelector('dialog[open].ai-dialog');
+        if (!b || !dlg) return null;
+        b.scrollIntoView({ block: 'center', inline: 'center' });
+        const r = b.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return {
+          h: Math.round(r.height),
+          uncovered: !!hit && (hit === b || b.contains(hit)),
+          overflow: dlg.scrollWidth > dlg.clientWidth || document.documentElement.scrollWidth > window.innerWidth,
+        };
+      });
+      check(!!savedSmartBtnMetrics && savedSmartBtnMetrics.h >= 44 && savedSmartBtnMetrics.uncovered && !savedSmartBtnMetrics.overflow, `${ztag} #aiopensmart is >= 44px, uncovered, and fits width (${JSON.stringify(savedSmartBtnMetrics)})`);
       await p.screenshot({ path: path.join(SHOTS, `after-${vw}x${vh}-z${zoom}-ai-ask.png`) });
       check(errors.length === 0, `${ztag} no page errors (${errors.join('; ')})`);
       await run.context.close();
@@ -991,6 +1012,126 @@ const PICKS_CROSSOVER = [
       check(activeAfterKeyStop === 'aiinput', `${ktag} keyboard press on Stop focuses prompt input (${activeAfterKeyStop})`);
 
       check(errors.length === 0, `${ktag} no page errors (${errors.join('; ')})`);
+      await run.context.close();
+    }
+
+    // 6. Clicking Open collection from Ask navigates directly to the new collection / smart collection,
+    //    Keep it fresh refreshes /collections behind the dialog, and closing while saving shows a toast action.
+    {
+      const otag = '[open-saved 1280]';
+      let smartList = [];
+      let playlistsList = [{ ...fx.summary, items: 4 }];
+      let releaseHoldSave = null;
+      const run = await fx.create(browser, 1280, {
+        realAudio: true,
+        tracks: [SEED_TRACK_A, SEED_TRACK_B, SEED_TRACK_C],
+        fixtures: {
+          '/ai/status': { body: AI_READY },
+          '/playlists/p-ai-6': {
+            body: {
+              summary: { id: 'p-ai-6', name: 'Midnight Dub', items: 1, tracks_only: true, visibility: 'private', synced: true },
+              entries: [{ kind: 'track', uri: SEED_TRACK_A.canonical_uri }],
+              local_tracks: [],
+            },
+          },
+          '/playlists/p-ai-6/play-from': {
+            body: { order: { order: ['library'], services: [] }, items: [{ index: 0, uri: SEED_TRACK_A.canonical_uri, title: SEED_TRACK_A.title, artist: 'Augustus Pablo', track_id: 1, plays_from: { service: 'library', label: 'Your library' } }] },
+          },
+          '/smart/s-ai-6': { body: { id: 's-ai-6', name: 'Midnight Dub', tags: ['dub'], reach: 'me', match: 'any', items: 1 } },
+          '/smart/s-ai-6/tracks': {
+            body: {
+              playlist: { id: 's-ai-6', name: 'Midnight Dub', tags: ['dub'], reach: 'me', match: 'any', items: 1 },
+              items: [{ uri: SEED_TRACK_A.canonical_uri, title: SEED_TRACK_A.title, artist: 'Augustus Pablo', track_id: 1, plays_from: { service: 'library', label: 'Your library' } }],
+              matched: 1,
+              partial: false,
+            },
+          },
+        },
+      });
+      const { page: p } = run;
+      const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+      await p.route(/\/v1\/library\/tracks\/(\d+)\/file/, (route) => route.fulfill({ status: 200, contentType: 'audio/wav', body: WAV_198 }));
+      await p.route('**/v1/art/**', (route) => route.fulfill({ status: 200, contentType: 'image/svg+xml', body: COVERS['1'] }));
+      await p.route('**/v1/ai/**', async (route) => {
+        const url = new URL(route.request().url());
+        if (url.pathname === '/v1/ai/ask') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              reply: 'Deep late-night dub.',
+              title_suggestion: 'Midnight Dub',
+              picks: PICKS_DUB.slice(0, 2),
+              dropped_count: 0,
+              suggested_rules: { tags: ['dub'], reach: 'me', match: 'any', limit: 25 },
+            }),
+          });
+        }
+        return route.fallback();
+      });
+      await p.route('**/v1/smart', async (route) => {
+        if (route.request().method() === 'GET') {
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(smartList) });
+        }
+        if (route.request().method() === 'POST') {
+          smartList = [{ id: 's-ai-6', name: 'Midnight Dub', tags: ['dub'], reach: 'me', items: 1, covers: [] }];
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 's-ai-6', name: 'Midnight Dub' }) });
+        }
+        return route.fallback();
+      });
+      await p.route('**/v1/playlists', async (route) => {
+        if (route.request().method() === 'GET') {
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(playlistsList) });
+        }
+        return route.fallback();
+      });
+      await p.route('**/v1/playlists/from-queue', async (route) => {
+        if (releaseHoldSave) await new Promise((res) => { const old = releaseHoldSave; releaseHoldSave = () => { old(); res(); }; });
+        const summary = { id: 'p-ai-6', name: 'Midnight Dub', visibility: 'private', items: 2, count: 2 };
+        playlistsList = [summary, ...playlistsList.filter((x) => x.id !== summary.id)];
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ playlist: { summary, items: [] }, skipped: [] }),
+        });
+      });
+
+      await fx.go(p, '/collections');
+      await p.waitForSelector('#plnew', { timeout: 4000 });
+      await p.click('#askopen');
+      await p.waitForSelector('#aiinput', { timeout: 4000 });
+      await p.fill('#aiinput', 'rainy midnight dub');
+      await p.click('#aisubmit');
+      await p.waitForSelector('#aisavecol', { timeout: 4000 });
+      await p.click('#aisavecol');
+      await p.waitForSelector('#aiopencol', { timeout: 3000 });
+      await p.waitForFunction(() => /Midnight Dub/.test(document.querySelector('#pllist')?.textContent || ''), null, { timeout: 3000 }).catch(() => {});
+      const refreshedColCollections = await p.evaluate(() => /Midnight Dub/.test(document.querySelector('#pllist')?.textContent || ''));
+      check(refreshedColCollections, `${otag} Save as collection refreshes Collections behind the open Ask dialog`);
+      await p.click('#aisavesmart');
+      await p.waitForSelector('#aiopensmart', { timeout: 3000 });
+      await p.waitForFunction(() => /Midnight Dub/.test(document.querySelector('#plsmart')?.textContent || ''), null, { timeout: 3000 }).catch(() => {});
+      const refreshedCollections = await p.evaluate(() => /Midnight Dub/.test(document.querySelector('#plsmart')?.textContent || ''));
+      check(refreshedCollections, `${otag} Keep it fresh refreshes Collections behind the open Ask dialog`);
+      await p.click('#aiopensmart');
+      await p.waitForFunction(() => location.pathname === '/smart/s-ai-6' && !document.querySelector('dialog[open].ai-dialog'), null, { timeout: 3000 }).catch(() => {});
+      check(await p.evaluate(() => location.pathname === '/smart/s-ai-6' && !document.querySelector('dialog[open].ai-dialog')), `${otag} Open collection from Keep it fresh closes dialog and opens /smart/s-ai-6`);
+
+      await p.click('#askopen');
+      await p.waitForSelector('#aisavecol', { timeout: 4000 });
+      releaseHoldSave = () => {};
+      await p.click('#aisavecol');
+      await p.click('.ai-dialog [data-close]');
+      await p.locator('dialog[open].ai-dialog').waitFor({ state: 'detached' });
+      releaseHoldSave();
+      await p.waitForSelector('.toast .toast-act', { timeout: 3000 });
+      const toastActText = await p.locator('.toast .toast-act').textContent();
+      check(toastActText?.trim() === 'Open collection', `${otag} closing Ask while Save as collection is in flight shows Open collection toast (${toastActText})`);
+      await p.locator('.toast .toast-act').click();
+      await p.waitForFunction(() => location.pathname === '/playlist/p-ai-6', null, { timeout: 3000 }).catch(() => {});
+      check(await p.evaluate(() => location.pathname === '/playlist/p-ai-6'), `${otag} toast Open collection navigates to /playlist/p-ai-6`);
+
+      check(errors.length === 0, `${otag} no page errors (${errors.join('; ')})`);
       await run.context.close();
     }
   } finally {

@@ -41,7 +41,7 @@
         return;
       }
       if (!batch.openerInNp && typeof batch.restoreFocus === 'function' && batch.restoreFocus()) return;
-      for (const sel of ['#qtag', '#pltagai', '#smtagai', '#ideas-ai-run']) {
+      for (const sel of [...(aiTagUndoAvailable() ? ['#qtagundo', '#ideas-tag-undo'] : []), '#qtag', '#pltagai', '#smtagai', '#ideas-ai-run']) {
         if (focusLive($(sel))) return;
       }
       focusPage();
@@ -52,9 +52,10 @@
       invalidateTagCaches();
       syncAiTagControls();
       // Restore before async onUndo so keepPlace() captures the target, and again after in case
-      // onUndo replaces #main synchronously (e.g. Library ideas).
+      // onUndo replaces #main synchronously (e.g. Library ideas or Smart collection loading()).
       restoreAfterUndo();
       if (typeof batch.onUndo === 'function') await batch.onUndo(res);
+      while (lastDrawing && lastDrawing.on && gen === navGen) await lastDrawing.done.catch(() => {});
       restoreAfterUndo();
       toast(`Removed ${countOf(res.removed, 'tags')}`);
       return res;
@@ -352,7 +353,8 @@
         return;
       }
       const onRefresh = opts.onUndo || opts.onApplied || (() => {
-        if (['item', 'playlist', 'smart', 'tags', 'tag'].includes(state.view)) render();
+        if (['item', 'playlist', 'smart', 'tags', 'tag'].includes(state.view)) return render();
+        return undefined;
       });
       const batch = {
         pairs: added,
