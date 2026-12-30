@@ -908,14 +908,16 @@ impl NodeState {
                                 {
                                     crate::personal_listens::record_zone_play(&n, &listener, &id.0, item);
                                 } else if item.by.is_none()
-                                    && !n
-                                        .zones_in_listeners_hands
-                                        .lock()
-                                        .expect("zone hands")
-                                        .contains(&id.0)
+                                    && (crate::party::open_on(&n, &id.0)
+                                        || !n
+                                            .zones_in_listeners_hands
+                                            .lock()
+                                            .expect("zone hands")
+                                            .contains(&id.0))
                                 {
                                     // Preserve base SQLite play-count recording for unmarked party
-                                    // plays while keeping owner listen posts and scrobbles suppressed.
+                                    // plays (even after a listener controlled the zone) while
+                                    // keeping owner listen posts and scrobbles suppressed.
                                     record_play(&library, &id, &item.uri);
                                 }
                                 if crate::listens::play_is_the_owners(&n, &id.0, item) {

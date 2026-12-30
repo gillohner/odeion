@@ -626,13 +626,70 @@ async fn party_plays_keep_owner_history_and_isolate_listener_plays() {
     let dir = tempfile::tempdir().unwrap();
     let (s, fake, ann_tok, _bo_tok, tid) = node_with_zone(dir.path()).await;
     fake.connected.lock().unwrap().insert(ANN.to_string());
+
+    // Add a 5-second WAV track so it stays playing while the listener presses Next.
+    let long_wav = dir.path().join("music/party_a.wav");
+    {
+        let mut w = hound::WavWriter::create(
+            &long_wav,
+            hound::WavSpec {
+                channels: 2,
+                sample_rate: 44_100,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )
+        .unwrap();
+        for i in 0..(5 * 44_100) {
+            w.write_sample((i % 50) as i16).unwrap();
+            w.write_sample(-((i % 50) as i16)).unwrap();
+        }
+        w.finalize().unwrap();
+        let mut tag = id3::Tag::new();
+        use id3::TagLike;
+        tag.set_title("Party A");
+        tag.set_artist("Tester");
+        tag.set_album("Lists");
+        tag.write_to_path(&long_wav, id3::Version::Id3v24).unwrap();
+    }
+
     let app = router(s.clone());
+    let (st, v) = call(
+        &app,
+        OWNER,
+        "POST",
+        "/v1/library/scan",
+        Some(serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "rescan: {v}");
+    for _ in 0..500 {
+        if !s.is_scanning() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (_, tracks) = call(&app, OWNER, "GET", "/v1/library/tracks?limit=10", None).await;
+    let tid_a = tracks["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| {
+            t["file"]["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("party_a.wav"))
+        })
+        .unwrap_or_else(|| panic!("no party_a.wav track: {tracks}"))["id"]
+        .as_i64()
+        .unwrap();
 
-    let (st, z) = call(&app, OWNER, "GET", "/v1/zones", None).await;
-    assert_eq!(st, StatusCode::OK, "zones: {z}");
-    let zid = z[0]["id"].as_str().unwrap().to_string();
+    let zone = s.create_zone(
+        "Party Paced",
+        std::sync::Arc::new(pm_zones::outputs::NullOutput::realtime()),
+    );
+    let zid = zone.id().to_string();
 
-    // 1. Owner starts a party on the zone and plays their own library track
+    // 1. Owner starts a party on the zone and queues two unmarked library tracks (A and B)
     let (st, party) = call(
         &app,
         OWNER,
@@ -642,6 +699,7 @@ async fn party_plays_keep_owner_history_and_isolate_listener_plays() {
     )
     .await;
     assert_eq!(st, StatusCode::OK, "start party: {party}");
+    let party_id = party["id"].as_str().unwrap().to_string();
 
     let (st, _) = call(
         &app,
@@ -649,7 +707,10 @@ async fn party_plays_keep_owner_history_and_isolate_listener_plays() {
         "POST",
         &format!("/v1/zones/{zid}/queue"),
         Some(serde_json::json!({
-            "items": [{"uri": format!("track:{tid}"), "title": "Song"}],
+            "items": [
+                {"uri": format!("track:{tid_a}"), "title": "Party Track A"},
+                {"uri": format!("track:{tid}"), "title": "Song"}
+            ],
             "replace": true,
             "play": true
         })),
@@ -657,7 +718,7 @@ async fn party_plays_keep_owner_history_and_isolate_listener_plays() {
     .await;
     assert_eq!(st, StatusCode::OK);
 
-    // Owner's SQLite play history & Home Recently played MUST record the party play
+    // Owner's SQLite play history & Home Recently played MUST record the first party play
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let n = s.library.lock().unwrap().history(10).unwrap().len();
@@ -688,7 +749,53 @@ async fn party_plays_keep_owner_history_and_isolate_listener_plays() {
         "party play must not create an owner Pubky listen post"
     );
 
-    // 2. A listener queues their own track during the party -> goes to listener's history ONLY, NOT owner's
+    // 2. Listener presses Next onto the second unmarked library track -> zone is listener-held,
+    //    yet the unmarked party play MUST still enter owner's SQLite plays (not listener's, no owner listen post)
+    let (st, next_resp) = call(
+        &app,
+        &ann_tok,
+        "POST",
+        &format!("/v1/zones/{zid}/transport"),
+        Some(serde_json::json!({"action": "next"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "listener Next: {next_resp}");
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let n = s.library.lock().unwrap().history(10).unwrap().len();
+            if n >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("unmarked party track after listener Next must enter owner's SQLite plays");
+
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(
+        s.library.lock().unwrap().history(10).unwrap().len(),
+        2,
+        "expected exactly one more owner SQLite play after listener Next"
+    );
+    let (st, ann_hist_mid) = call(&app, &ann_tok, "GET", "/v1/library/history", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        ann_hist_mid["plays"].as_array().unwrap().is_empty(),
+        "unmarked party track after listener Next must not enter listener history: {ann_hist_mid}"
+    );
+    assert!(
+        s.library
+            .lock()
+            .unwrap()
+            .music_posts_page("activity", None, 10)
+            .unwrap()
+            .is_empty(),
+        "unmarked party track after listener Next must not create an owner Pubky listen post"
+    );
+
+    // 3. A listener queues their own track during the party -> goes to listener's history ONLY, NOT owner's
     let (st, _) = call(
         &app,
         &ann_tok,
@@ -715,11 +822,23 @@ async fn party_plays_keep_owner_history_and_isolate_listener_plays() {
     .await
     .expect("listener party play should enter listener history");
 
-    // Give any stray owner write a moment, then assert owner's SQLite plays stayed at 1
+    // Give any stray owner write a moment, then assert owner's SQLite plays stayed at 2
     tokio::time::sleep(Duration::from_millis(60)).await;
     assert_eq!(
         s.library.lock().unwrap().history(10).unwrap().len(),
-        1,
+        2,
         "listener's party play must never increment owner's SQLite plays"
+    );
+
+    // 4. Outside a party, zones_in_listeners_hands still suppresses owner SQLite record_play for unmarked items
+    let (st, _) = call(&app, OWNER, "DELETE", &format!("/v1/party/{party_id}"), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    zone.replace(vec![pm_zones::QueueItem::new(format!("track:{tid}"))]);
+    zone.play();
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    assert_eq!(
+        s.library.lock().unwrap().history(10).unwrap().len(),
+        2,
+        "outside a party, listener-held zone must still suppress owner SQLite plays for unmarked items"
     );
 }
