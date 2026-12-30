@@ -378,7 +378,8 @@
       if (late()) return false;
       if (!pg.songs || !pg.songs.length) { toast(artist ? `Nothing by ${pg.title || it.title || 'this artist'} plays on ${pg.source || 'your services'} here` : `Nothing in “${pg.title || it.title || 'this'}” plays here`, 'error'); return false; }
       if (!passedOver(o)) rw.keep();
-      return await playSongs(pg.songs, 0, o.how || 'replace', pg.plays_from, anchor, artist ? { artist: pg.title, image: pg.image } : { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, o);
+      const { fromSelect: _fromSelect, leftOut: _leftOut, row: _row, ...subOpt } = o;
+      return await playSongs(pg.songs, 0, o.how || 'replace', pg.plays_from, anchor, artist ? { artist: pg.title, image: pg.image } : { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, subOpt);
     } catch (e) {
       if ((!e || e.name !== 'AbortError') && !late()) toast(e.message, 'error');
       return false;

@@ -101,12 +101,13 @@
       // A song only known by its link: the resolver finds where it plays (with the mode asked for, and
       // where it was asked: next, at the end, or in place of the queue)
       const left = o.fromSelect ? slice.length - 1 : 0;
-      const discLeft = [
+      const ownDiscLeft = !o.discLeft;
+      const discLeft = o.discLeft || [
         ...(o.leftOut ? [o.leftOut] : []),
         ...(left ? [add ? countOf(left, 'songs') : `${countOf(left, 'songs')} that can’t join this queue`] : []),
       ];
-      const ok = await discoverPlay({ uri: discTarget.page, page: discTarget.page, title: discTarget.title, artist: discTarget.artist, image: discTarget.image }, null, anchorEl, { ...o, how, left, ...(add && discLeft.length ? { quiet: true } : {}) });
-      if (ok && discLeft.length && (add || !overtaken(o.ask))) {
+      const ok = await discoverPlay({ uri: discTarget.page, page: discTarget.page, title: discTarget.title, artist: discTarget.artist, image: discTarget.image }, null, anchorEl, { ...o, how, left, discLeft, ...(add && discLeft.length ? { quiet: true } : {}) });
+      if (ownDiscLeft && ok && discLeft.length && (add || !overtaken(o.ask))) {
         const msg = `${discLeft.join(', ')} left out`;
         toast(add ? `${how === 'next' ? 'Playing next' : 'Added to queue'} (${msg})` : msg);
       }
@@ -114,7 +115,7 @@
     }
     // (o.leftOut: what the caller left out before, said in the same toast as what was added)
     const leftParts = [
-      ...(o.leftOut ? [o.leftOut] : []),
+      ...(!o.discLeft && o.leftOut ? [o.leftOut] : []),
       ...(spOnly ? [`${countOf(spOnly, 'songs')} only on Spotify`] : []),
       ...(skipped ? [`${countOf(skipped, 'songs')} that can’t join this queue`] : []),
     ];
@@ -166,7 +167,10 @@
       }
     } catch (e) { if (add || !overtaken(o.ask)) toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
     const leftMsg = leftParts.length ? `${leftParts.join(', ')} left out` : '';
-    if (ok && leftMsg && (add || !overtaken(o.ask))) toast(add ? `${addedCount === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(addedCount, 'songs')} added`} (${leftMsg})` : leftMsg);
+    if (ok && leftParts.length) {
+      if (o.discLeft) o.discLeft.push(...leftParts);
+      else if (!o.quiet && (add || !overtaken(o.ask))) toast(add ? `${addedCount === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(addedCount, 'songs')} added`} (${leftMsg})` : leftMsg);
+    }
     return ok;
   };
   const copyLink = (path) => copyWithToast(location.origin + path);
