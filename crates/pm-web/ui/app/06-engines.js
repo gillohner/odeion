@@ -55,12 +55,12 @@
   const tauriInvoke = () => (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) || (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) || null;
   // A phone-mode command to the app (Add songs, Connect to a node): busy at once, sent once (keep:
   // still busy after it went, as the app is leaving this page)
-  const phoneCmd = (b, cmd, keep = false) => {
+  const phoneCmd = (b, cmd, keep = false, args = {}) => {
     if (!b || b.disabled || b.getAttribute('aria-busy') === 'true') return Promise.resolve(false);
     const f = tauriInvoke(); if (!f) { toast('That needs the Odeion app', 'error'); return Promise.resolve(false); }
     b.disabled = true; b.setAttribute('aria-busy', 'true'); b.classList.add('is-busy', 'is-spinning');
     const done = () => { b.disabled = false; b.removeAttribute('aria-busy'); b.classList.remove('is-busy', 'is-spinning'); };
-    return Promise.resolve().then(() => f(cmd, {})).then(() => { if (!keep) done(); return true; }, (e) => { done(); toast(String((e && e.message) || e || 'That didn’t work; try again.'), 'error'); return false; });
+    return Promise.resolve().then(() => f(cmd, args)).then(() => { if (!keep) done(); return true; }, (e) => { done(); toast(String((e && e.message) || e || 'That didn’t work; try again.'), 'error'); return false; });
   };
   // The Odeion app itself (Settings › This device): which build it is, and its updates where it
   // installs them (the Android APK: `pmDesktop.updates`). The app finds, checks and installs a version by

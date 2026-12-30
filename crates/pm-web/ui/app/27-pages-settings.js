@@ -80,6 +80,16 @@
           const bindDac = (myOut) => {
             const dva = $('#dvallow', main); if (dva && myOut) dva.onclick = async () => { dva.disabled = true; try { await api('PUT', `/outputs/${encodeURIComponent(myOut.id)}/device`, { mode: 'exclusive' }); toast('Allow the DAC when Android asks: Exclusive USB from the next song'); refreshOutputs(); } catch (e) { dva.disabled = false; toast(e.message, 'error'); } };
           };
+          const nodeLeaveGroup = (listener) => {
+            if (!window.pmDesktop || !tauriInvoke()) return '';
+            const why = listener ? 'Disconnect from this node. Your bookmarks, collections, tags and music services stay yours.' : 'Disconnect this device from this node. Your node and library stay untouched.';
+            const usePhoneBtn = window.pmDesktop.phoneAvailable ? '<button class="btn" id="nodeusephone">Use on this phone</button> ' : '';
+            return group('This node', row('Leave this node', why, `${usePhoneBtn}<button class="btn" id="nodeleave">Leave this node</button>`), 'nodedevleave');
+          };
+          const bindNodeLeave = (root) => {
+            const leave = $('#nodeleave', root); if (leave) leave.onclick = (e) => phoneCmd(e.currentTarget, 'node_leave', true, { usePhone: false });
+            const phone = $('#nodeusephone', root); if (phone) phone.onclick = (e) => phoneCmd(e.currentTarget, 'node_leave', true, { usePhone: true });
+          };
           if (isOffline()) {
             let d = null; try { d = await api('GET', '/offline'); } catch { d = null; }
             if (state.view !== 'settings') return;
@@ -87,10 +97,11 @@
             main.innerHTML = pageHead('Settings', null)
               + group('This device', row('Offline', `Your node is out of reach, so this app plays what it keeps. It reconnects by itself.${d && d.synced_at ? ` Last synced ${esc(ago(d.synced_at))}.` : ''}`, '')
                 + (d ? row('Kept here', `${countOf(d.tracks.length, 'songs')} · ${esc(fileSize(d.bytes))}${d.queued ? ` · ${countOf(d.queued, 'plays and bookmarks', 'play or heart')} waiting to be sent` : ''}`, '<button class="btn" data-view-go="downloads">Downloads</button>') : ''))
-              + themeGroup() + appGroup();
+              + themeGroup() + appGroup() + nodeLeaveGroup(false);
             $$('[data-theme-pick]', main).forEach((b) => b.onclick = () => { setTheme(b.dataset.themePick); $$('[data-theme-pick]', main).forEach((x) => { const on = x === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', String(on)); }); });
             $$('[data-view-go]', main).forEach((b) => b.onclick = () => setView(b.dataset.viewGo));
             wireAppGroup(main);
+            bindNodeLeave(main);
             break;
           }
           if (phoneMode()) {
@@ -179,11 +190,17 @@
           }
           if (isListener()) {
             const me = state.me; state.info = state.info || await api('GET', '/info');
-            const [who] = await loadProfiles([me.key]);
+            const profKeys = me.owner ? [me.key, me.owner] : [me.key];
+            const [who, ownerProf] = await loadProfiles(profKeys);
             const ms = await api('GET', '/me/sources').catch(() => null);
             const hs = await api('GET', '/me/homeserver').catch(() => null);
             if (state.view !== 'settings') return;
             if (sDraw !== settingsDraw) { const newer = lastDrawing; return newer && newer.done; }
+            const ownerLabel = me.owner_name || (ownerProf && ownerProf.name) || (me.owner ? shortKey(me.owner) : '');
+            const nodeLabel = (state.info && state.info.name) || 'This node';
+            const whoseText = ownerLabel
+              ? `${nodeLabel} belongs to ${ownerLabel} — your collections, bookmarks, tags and music services stay yours.`
+              : 'This node belongs to someone else — your collections, bookmarks, tags and music services stay yours.';
             const noZones = Array.isArray(me.zones) && (!me.zones.length || noZoneList(me.zones));
             const zonesText = me.zones && me.zones.length ? `Use ${me.zones.length === 1 ? 'this zone' : 'these zones'}: ${listWords(me.zones.map((z) => (state.zones[z] ? state.zones[z].name : z)))}` : 'Use every zone of this node';
             const canDo = canLists({ has: (cap) => (cap === 'zone_use' && noZones ? false : cap === 'own_sign_in' && !Array.isArray(me.can) && ms ? ms.policy !== 'node' : can(cap)), their: 'your', owners: 'the owner’s', zones: zonesText, noZone: 'Play on a zone: none is open to you right now, ask the node’s owner', canTitle: 'You can', cantTitle: 'You can’t' });
@@ -196,14 +213,14 @@
             const panel = (k, html) => tabs.panel(k, html);
             const wantJump = argJump();
             const accOpenAdv = (active === 'accounts' && askedAdv()) || openAdvs.has('accounts');
-            const accPanel = group('You', row(esc((who && who.name) || 'Signed in with Pubky Ring'), keyHtml(me.key), `<button class="btn" id="lsignout">${icon('logout')} Log out</button>`) + hsRow)
+            const accPanel = group('You', row('Whose node this is', `<span id="lwhose">${esc(whoseText)}</span>`, '') + row(esc((who && who.name) || 'Signed in with Pubky Ring'), keyHtml(me.key), `<button class="btn" id="lsignout">${icon('logout')} Log out</button>`) + hsRow)
               + group('Your sign-ins on this node', '<div id="mysignins" class="pa-rows"></div>')
               + `<details class="set-adv" data-adv="accounts" ${accOpenAdv ? 'open' : ''}><summary>Advanced</summary>`
               + group('What you can do here', `<div class="set-row set-block" id="lcando">${canDo}</div>`)
               + group('Privacy', '<div id="usageme"></div>')
               + '</details>';
             const playPanel = group('', block('Where songs play from', 'Your personal source order applies to every collection.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:120px"></div></div></div>'));
-            const devPanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + appGroup();
+            const devPanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + appGroup() + nodeLeaveGroup(true);
             const placed = put(tabs.page(`${panel('accounts', accPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playPanel)}${panel('device', devPanel)}`));
             tabs.wire(main, onTab);
             markConsumed(!(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services') && (!window.PM_USAGE || wantJump !== 'privacy')); placed();
@@ -226,6 +243,7 @@
             else unbindMove();
             wireLogOut($('#lsignout'));
             wireAppGroup(main);
+            bindNodeLeave(main);
             mountSignIns($('#mysignins', main), { kept: keptSignIns() });
             mountMusicServices($('#servicesbox', main), { api, listener: true, askedSource: askedSource(), sameSettings, onDrawn: (listOk) => markConsumed(listOk, !!(viewArgObj && viewArgObj.tab === 'services')) });
             const hon = $('#hson'); if (hon) hon.onclick = async () => { if (await homeserverDialog(!!(hs && hs.lost))) { loadFavourites().catch(() => {}); render(); } };
@@ -305,7 +323,7 @@
             + homeTab
             + group('Privacy', '<div id="usageme"></div>')
             + '</details>';
-          const devicePanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + ownerDac + appGroup()
+          const devicePanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + ownerDac + appGroup() + nodeLeaveGroup(false)
             + group('Keyboard', block('', '', '<p class="muted small">Shortcuts: <kbd>/</kbd> search · <kbd>Space</kbd> play/pause · <kbd>←</kbd> <kbd>→</kbd> previous/next · <kbd>N</kbd> now playing · <kbd>Esc</kbd> close</p>'));
           const unreadWhy = ns.unread ? String(ns.unread).trim().replace(/\.$/, '').replace(/^[A-Z](?=[a-z])/, (c) => c.toLowerCase()) : '';
           const typedContact = (() => { const i = $('#contact'); return i && i.value.trim() && i.value !== i.defaultValue && i.value.trim() !== (ns.contact || '').trim() ? i.value : null; })();
@@ -401,6 +419,7 @@
           });
           bindDac(myOut);
           wireAppGroup(main);
+          bindNodeLeave(main);
           $$('[data-view-go]', main).forEach((b) => b.onclick = () => setView(b.dataset.viewGo, b.dataset.viewArg || null));
           const he = $('#sethomeedit'); if (he) he.onclick = () => { state.homeEdit = true; setView('home'); };
           const de = $('#setdiscedit'); if (de) de.onclick = () => { state.discoverEdit = true; setView('search'); };

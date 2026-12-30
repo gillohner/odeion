@@ -191,6 +191,34 @@ fn keep_session_secret(dir: &std::path::Path, secret: &str) -> Result<(), String
     f.write_all(secret.as_bytes()).map_err(|e| e.to_string())
 }
 
+/// Whether phone mode already holds a saved homeserver session for `pubky` on this device.
+pub fn has_session_in(base: &std::path::Path, pubky: &str) -> bool {
+    person_dir(base, pubky)
+        .ok()
+        .and_then(|d| std::fs::read_to_string(d.join("pubky-session")).ok())
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+pub fn has_session(app: &AppHandle, pubky: &str) -> bool {
+    app.path()
+        .app_local_data_dir()
+        .ok()
+        .is_some_and(|base| has_session_in(&base, pubky))
+}
+
+/// Read phone mode's kept homeserver session secret for `pubky` without touching its files.
+pub fn load_session_secret_in(base: &std::path::Path, pubky: &str) -> Option<String> {
+    let d = person_dir(base, pubky).ok()?;
+    let secret = std::fs::read_to_string(d.join("pubky-session")).ok()?;
+    let trimmed = secret.trim().to_string();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+pub fn load_session_secret(app: &AppHandle, pubky: &str) -> Option<String> {
+    let base = app.path().app_local_data_dir().ok()?;
+    load_session_secret_in(&base, pubky)
+}
+
 /// The key of the phone page at `origin`, if that is the running backend's.
 pub fn key_for(origin: &str) -> Option<String> {
     RUNNING
@@ -264,6 +292,23 @@ pub async fn keep_session(
     store_saved(&path, Some(&saved))?;
     tracing::info!("phone mode: signed in with Pubky Ring");
     Ok(saved)
+}
+
+/// Opens phone mode for `pubky` using its kept session secret (when already kept on disk)
+/// without restarting Pubky Ring.
+pub async fn open_account(app: &AppHandle, state: &AppState, pubky: &str) -> Result<Option<String>, String> {
+    if !AVAILABLE {
+        return Err("Phone mode is in the Android app".into());
+    }
+    if !has_session(app, pubky) {
+        return Err("Sign in with Pubky Ring to use this phone".into());
+    }
+    let saved = Saved {
+        pubky: bare(pubky).to_string(),
+    };
+    let path = saved_path(app).ok_or("no folder for the app's settings")?;
+    store_saved(&path, Some(&saved))?;
+    open(app, state, &saved, false).await
 }
 
 /// Opens phone mode for the session [`keep_session`] kept.
@@ -454,13 +499,20 @@ pub fn phone_leave(
     if origin().as_deref() != Some(here.as_str()) {
         return Err("only the phone page leaves phone mode".into());
     }
+    let pubky = RUNNING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+        .map(|r| {
+            let k = r.pubky.clone();
+            r.stop();
+            k
+        });
     if let Some(p) = saved_path(&app) {
         store_saved(&p, None)?;
     }
-    if let Some(r) = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        r.stop();
-    }
     state.set_local_origin(None);
+    state.set_left_phone(pubky);
     #[cfg(target_os = "android")]
     let _ = crate::native::native_stop();
     app.get_webview_window(crate::MAIN)

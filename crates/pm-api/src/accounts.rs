@@ -1341,6 +1341,11 @@ pub struct Me {
     /// by it instead of guessing from the role.
     #[serde(default)]
     pub can: Vec<crate::access::Capability>,
+    /// For a listener: whose node this is (z32 key and cached name when known).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_name: Option<String>,
 }
 
 /// `GET /v1/me`: who this token is.
@@ -1348,6 +1353,25 @@ pub(crate) async fn me(
     State(s): State<Arc<NodeState>>,
     axum::Extension(c): axum::Extension<Caller>,
 ) -> ApiResult<Me> {
+    let owner = (c.role == Role::Listener)
+        .then(|| {
+            s.sync_handle()
+                .map(|h| h.z32().to_string())
+                .or_else(|| s.test_owner_z32())
+        })
+        .flatten();
+    let owner_name = owner.as_deref().and_then(|key| {
+        s.hs_profile_cache
+            .lock()
+            .ok()
+            .and_then(|cache| {
+                cache
+                    .get(key)
+                    .and_then(|(_, v)| v.as_ref().map(|u| u.details.name.clone()))
+            })
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+    });
     Ok(Json(Me {
         // A list that can't be read opens no zone; "no zone" is an empty list too
         zones: (c.role == Role::Listener)
@@ -1360,6 +1384,8 @@ pub(crate) async fn me(
         can: crate::access::can(&s, &c),
         role: c.role,
         key: c.key,
+        owner,
+        owner_name,
     }))
 }
 

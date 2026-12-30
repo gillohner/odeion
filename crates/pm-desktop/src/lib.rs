@@ -60,15 +60,36 @@ const RING_RETURN: &str = "odeion://ring";
 /// How long the homeserver gets to say where the node is (the Pubky client has no limit itself).
 const RECORD_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
+struct NodeSession {
+    hs: pm_pubky::homeserver::PubkySession,
+    /// True for a fresh Step 1 session started by Pubky Ring; false when restored from phone
+    /// mode's kept `pubky-session`, which must never be ended on the homeserver.
+    owned: bool,
+}
+
+impl NodeSession {
+    fn from_ring(hs: pm_pubky::homeserver::PubkySession) -> Self {
+        Self { hs, owned: true }
+    }
+
+    fn kept(hs: pm_pubky::homeserver::PubkySession) -> Self {
+        Self { hs, owned: false }
+    }
+
+    fn into_owned(self) -> Option<pm_pubky::homeserver::PubkySession> {
+        self.owned.then_some(self.hs)
+    }
+}
+
 enum PendingSignIn {
     /// Step 1 approved; reading the node location failed (network/homeserver error), so we can retry.
     NeedsRecord {
         hs: pm_pubky::homeserver::NodeHomeserver,
-        session: pm_pubky::homeserver::PubkySession,
+        session: NodeSession,
     },
     /// Node found; reaching/signing in to the node failed because the node did not answer.
     NodeUnreachable {
-        session: pm_pubky::homeserver::PubkySession,
+        session: NodeSession,
         node: Settings,
         node_name: String,
     },
@@ -76,14 +97,14 @@ enum PendingSignIn {
     /// names its owner (`node.owner`) and Pubky Ring is asked only after the person says yes there
     /// ([`sign_in_there`]). No session when there was no Step 1 (by address, a saved node).
     OthersNode {
-        session: Option<pm_pubky::homeserver::PubkySession>,
+        session: Option<NodeSession>,
         node: Settings,
         node_name: String,
     },
 }
 
 impl PendingSignIn {
-    fn session(self) -> Option<pm_pubky::homeserver::PubkySession> {
+    fn session(self) -> Option<NodeSession> {
         match self {
             PendingSignIn::NeedsRecord { session, .. } | PendingSignIn::NodeUnreachable { session, .. } => {
                 Some(session)
@@ -115,6 +136,9 @@ struct AppState {
     /// Pending Step 1 session kept across a failed lookup or unreachable node for Try again /
     /// Use on this phone for now.
     pending_sign_in: Mutex<Option<PendingSignIn>>,
+    /// Account left via phone mode or leaving a node in this app run, so the connect page can
+    /// reuse its kept phone session or return to phone mode without a second Ring start.
+    left_phone: Mutex<Option<String>>,
 }
 
 /// Raised when the offline page opens and when a node's page does: only the newest opening of the
@@ -125,6 +149,15 @@ impl AppState {
     /// The local server the window may show now (phone mode's, or none).
     fn set_local_origin(&self, origin: Option<String>) {
         *self.local_origin.lock().unwrap_or_else(PoisonError::into_inner) = origin;
+    }
+
+    fn set_left_phone(&self, pubky: Option<String>) {
+        *self.left_phone.lock().unwrap_or_else(PoisonError::into_inner) =
+            pubky.filter(|p| !p.is_empty());
+    }
+
+    fn left_phone(&self) -> Option<String> {
+        self.left_phone.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     fn current(&self) -> Option<Settings> {
@@ -278,13 +311,14 @@ fn init_script(s: Option<&Settings>, version: &str, boot_id: &str) -> String {
     #[cfg(not(any(desktop, target_os = "android")))]
     let (channel, button) = ("", false);
     format!(
-        "(function(){{var o={o},t={t},b={b};try{{var ho=location.hostname,pr=location.protocol,ap=pr==='tauri:'||ho==='tauri.localhost'||pr==='about:',wn=window.name||'',kp='pm.token.gen:'+b+':',sk='pm.token.gen:'+b,sg=sessionStorage.getItem(sk);if(!ap){{if(wn.indexOf(kp)===0){{var gv=wn.slice(kp.length);if(sg!==gv){{localStorage.removeItem('pm.token');}}}}else if(o&&location.origin===o&&sg!=='0'){{localStorage.setItem('pm.token',t);sessionStorage.setItem(sk,'0');}}}}}}catch(e){{}}window.pmDesktop={{version:{v},channel:{c},platform:{p}{updates}{extra}}};{EXTERNAL_LINKS_JS}}})();{bridge}",
+        "(function(){{var o={o},t={t},b={b};try{{var ho=location.hostname,pr=location.protocol,ap=pr==='tauri:'||ho==='tauri.localhost'||pr==='about:',wn=window.name||'',kp='pm.token.gen:'+b+':',sk='pm.token.gen:'+b,sg=sessionStorage.getItem(sk);if(!ap){{if(wn.indexOf(kp)===0){{var gv=wn.slice(kp.length);if(sg!==gv){{localStorage.removeItem('pm.token');}}}}else if(o&&location.origin===o&&sg!=='0'){{localStorage.setItem('pm.token',t);sessionStorage.setItem(sk,'0');}}}}}}catch(e){{}}window.pmDesktop={{version:{v},channel:{c},platform:{p}{updates}{phone}{extra}}};{EXTERNAL_LINKS_JS}}})();{bridge}",
         o = serde_json::to_string(&origin).unwrap_or_default(),
         t = serde_json::to_string(&token).unwrap_or_default(),
         b = serde_json::to_string(boot_id).unwrap_or_default(),
         v = serde_json::to_string(version).unwrap_or_default(),
         c = serde_json::to_string(channel).unwrap_or_default(),
         updates = if button { ",updates:true" } else { "" },
+        phone = if phone::AVAILABLE { ",phoneAvailable:true" } else { "" },
         p = serde_json::to_string(std::env::consts::OS).unwrap_or_default(),
         extra = extra,
     )
@@ -1119,14 +1153,19 @@ fn set_pending_sign_in(state: &AppState, pending: PendingSignIn) {
         .unwrap_or_else(PoisonError::into_inner)
         .replace(pending);
     if let Some(old) = old {
-        end_homeserver_session(old.session());
+        end_node_session(old.session());
     }
 }
 
 fn clear_pending_sign_in(state: &AppState) {
     if let Some(old) = take_pending_sign_in(state) {
-        end_homeserver_session(old.session());
+        end_node_session(old.session());
     }
+}
+
+fn end_node_session(session: Option<NodeSession>) {
+    let Some(s) = session else { return };
+    end_homeserver_session(s.into_owned());
 }
 
 /// Ends a sign-in's session on the homeserver, in the background: the page never waits for a
@@ -1165,7 +1204,7 @@ async fn sign_in(app: AppHandle, state: State<'_, AppState>) -> Result<SignInOut
         RING_CAPS
     };
     let (hs, session) = ring_session(&app, &state, caps, &stop).await?;
-    finish_after_session(&app, &state, &stop, hs, session).await
+    finish_after_session(&app, &state, &stop, hs, NodeSession::from_ring(session)).await
 }
 
 /// Where the person's node is: the answer, or why it couldn't be read ([`RECORD_WAIT`] at most);
@@ -1189,14 +1228,25 @@ async fn node_record(
 async fn into_phone_mode(
     app: &AppHandle,
     state: &AppState,
-    session: pm_pubky::homeserver::PubkySession,
+    session: NodeSession,
     no_node: bool,
 ) -> Result<SignInOutcome, String> {
-    let saved = match phone::keep_session(app, &session).await {
-        Ok(saved) => saved,
-        Err(e) => {
-            end_homeserver_session(session);
-            return Err(e);
+    let pubky = session.hs.public_key().z32();
+    let saved = if !session.owned && phone::has_session(app, &pubky) {
+        if no_node {
+            state.store(None);
+        }
+        return Ok(match phone::open_account(app, state, &pubky).await? {
+            Some(notice) => SignInOutcome::PhoneNotice { notice },
+            None => SignInOutcome::Connected,
+        });
+    } else {
+        match phone::keep_session(app, &session.hs).await {
+            Ok(saved) => saved,
+            Err(e) => {
+                end_node_session(Some(session));
+                return Err(e);
+            }
         }
     };
     if no_node {
@@ -1213,12 +1263,12 @@ async fn finish_after_session(
     state: &AppState,
     stop: &ring_wait::Stop,
     hs: pm_pubky::homeserver::NodeHomeserver,
-    session: pm_pubky::homeserver::PubkySession,
+    session: NodeSession,
 ) -> Result<SignInOutcome, String> {
-    let record = match node_record(stop, &hs, &session).await {
+    let record = match node_record(stop, &hs, &session.hs).await {
         Ok(record) => record,
         Err(stopped) => {
-            end_homeserver_session(session);
+            end_node_session(Some(session));
             return Err(stopped);
         }
     };
@@ -1229,14 +1279,14 @@ async fn finish_after_session(
         }
         OutcomeDecision::OpenPhone => into_phone_mode(app, state, session, true).await,
         OutcomeDecision::NoNodeDesktop => {
-            end_homeserver_session(session);
+            end_node_session(Some(session));
             Ok(SignInOutcome::NoNodeDesktop)
         }
         OutcomeDecision::ConnectNode(record) => {
             drop(hs);
             let mut s = Settings::new(&record.api_url, "");
             s.iroh = record.iroh.clone();
-            s.account = session.public_key().z32();
+            s.account = session.hs.public_key().z32();
             connect_found_node(app, state, stop, Some(session), s, record.name).await
         }
     }
@@ -1248,7 +1298,7 @@ async fn connect_found_node(
     app: &AppHandle,
     state: &AppState,
     stop: &ring_wait::Stop,
-    session: Option<pm_pubky::homeserver::PubkySession>,
+    session: Option<NodeSession>,
     s: Settings,
     node_name: String,
 ) -> Result<SignInOutcome, String> {
@@ -1258,8 +1308,8 @@ async fn connect_found_node(
         session,
     ) {
         (Ok(None), session) => {
-            // D1: end the wider Step 1 session once the node is connected (best effort).
-            end_homeserver_session(session);
+            // D1: end an ephemeral Step 1 session once the node is connected; a kept phone session stays valid.
+            end_node_session(session);
             Ok(SignInOutcome::Connected)
         }
         (Ok(Some(whose)), session) => ask_whose_node(state, stop, session, s, node_name, whose).await,
@@ -1281,7 +1331,7 @@ async fn connect_found_node(
             })
         }
         (Err(e), session) => {
-            end_homeserver_session(session);
+            end_node_session(session);
             Err(e)
         }
     }
@@ -1292,7 +1342,7 @@ async fn connect_found_node(
 async fn ask_whose_node(
     state: &AppState,
     stop: &ring_wait::Stop,
-    session: Option<pm_pubky::homeserver::PubkySession>,
+    session: Option<NodeSession>,
     mut node: Settings,
     mut node_name: String,
     whose: node::SignInStarted,
@@ -1302,7 +1352,7 @@ async fn ask_whose_node(
         key => match ring_wait::unless_stopped(stop, profile_name(key)).await {
             Ok(name) => name.unwrap_or_else(|| node::short(key)),
             Err(stopped) => {
-                end_homeserver_session(session);
+                end_node_session(session);
                 return Err(stopped);
             }
         },
@@ -1373,7 +1423,7 @@ async fn sign_in_there(
             connect_found_node(&app, &state, &stop, session, node, node_name).await
         }
         other => {
-            end_homeserver_session(other.and_then(PendingSignIn::session));
+            end_node_session(other.and_then(PendingSignIn::session));
             Err("No sign-in is waiting; sign in again".into())
         }
     }
@@ -1394,7 +1444,7 @@ async fn retry_sign_in(app: AppHandle, state: State<'_, AppState>) -> Result<Sig
         }) => connect_found_node(&app, &state, &stop, Some(session), node, node_name).await,
         // (that one waits for its own answer, `sign_in_there`)
         Some(asked @ PendingSignIn::OthersNode { .. }) => {
-            end_homeserver_session(asked.session());
+            end_node_session(asked.session());
             sign_in(app, state).await
         }
         None => sign_in(app, state).await,
@@ -1410,7 +1460,7 @@ async fn use_phone_for_now(app: AppHandle, state: State<'_, AppState>) -> Result
         }
         other => {
             if let Some(p) = other {
-                end_homeserver_session(p.session());
+                end_node_session(p.session());
             }
             Err("No sign-in is waiting; sign in again".into())
         }
@@ -1462,7 +1512,17 @@ async fn find_and_connect(
     // Only they sign this device in, on their own node or on someone's who gave them music access
     s.account = session.public_key().z32();
     match sign_in_and_connect(app, state, stop, s.clone(), Some(&record.name)).await {
-        Ok(Some(whose)) => ask_whose_node(state, stop, Some(session), s, record.name, whose).await,
+        Ok(Some(whose)) => {
+            ask_whose_node(
+                state,
+                stop,
+                Some(NodeSession::from_ring(session)),
+                s,
+                record.name,
+                whose,
+            )
+            .await
+        }
         res => {
             end_homeserver_session(session);
             res.map(|_| SignInOutcome::Connected)
@@ -1715,12 +1775,168 @@ async fn open_ring(app: AppHandle, url: String) -> Result<(), String> {
         })
 }
 
+#[derive(Serialize, Clone, Debug, PartialEq)]
+struct KeptAccount {
+    pubky: String,
+    short_key: String,
+    has_phone_session: bool,
+}
+
+fn app_page_only(webview: &tauri::Webview) -> Result<(), String> {
+    let ok = webview.url().is_ok_and(|u| is_app_page(&u));
+    if !ok {
+        return Err("only the connect page may use this".into());
+    }
+    Ok(())
+}
+
+fn leave_origin_allowed(
+    url: &url::Url,
+    node_origin: Option<&str>,
+    local_origin: Option<&str>,
+    phone_origin: Option<&str>,
+) -> bool {
+    if is_app_page(url) {
+        return true;
+    }
+    let here = url.origin().ascii_serialization();
+    if node_origin == Some(here.as_str()) {
+        return true;
+    }
+    local_origin == Some(here.as_str()) && phone_origin != Some(here.as_str())
+}
+
+/// Account kept from phone mode or a left node in this app run, so the connect page can
+/// offer to find its node or return to phone mode without a second Ring start.
+#[tauri::command]
+fn phone_account(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+) -> Result<Option<KeptAccount>, String> {
+    app_page_only(&webview)?;
+    let Some(pubky) = state.left_phone() else {
+        return Ok(None);
+    };
+    let has_phone_session = phone::AVAILABLE && phone::has_session(&app, &pubky);
+    Ok(Some(KeptAccount {
+        short_key: node::short(&pubky),
+        pubky,
+        has_phone_session,
+    }))
+}
+
+/// Find and connect to the kept account's node using phone mode's saved homeserver session (no
+/// second Ring start for node lookup).
+#[tauri::command]
+async fn connect_with_kept(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+) -> Result<SignInOutcome, String> {
+    app_page_only(&webview)?;
+    let pubky = state
+        .left_phone()
+        .ok_or_else(|| "Sign in with Pubky Ring first".to_string())?;
+    let secret = phone::load_session_secret(&app, &pubky)
+        .ok_or_else(|| "Sign in with Pubky Ring to find your node".to_string())?;
+    let stop = ring_wait::Stop::begin(ring_wait::DEADLINE);
+    clear_pending_sign_in(&state);
+    let hs = pm_pubky::homeserver::NodeHomeserver::new(pm_pubky::Network::Mainnet)
+        .map_err(|e| e.to_string())?;
+    let session = match hs.restore_session(&secret).await {
+        Ok(s) => s,
+        Err(_) => return Err("Your kept sign-in couldn’t be reused; sign in with Pubky Ring.".into()),
+    };
+    finish_after_session(&app, &state, &stop, hs, NodeSession::kept(session)).await
+}
+
+/// Return directly to phone mode for the kept account using its saved session (no Ring prompt).
+#[tauri::command]
+async fn resume_phone(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    app_page_only(&webview)?;
+    let pubky = state
+        .left_phone()
+        .ok_or_else(|| "Sign in with Pubky Ring to use this phone".to_string())?;
+    phone::open_account(&app, &state, &pubky).await
+}
+
+/// Leave the current node cleanly, even when it cannot be reached: clears local node settings
+/// immediately, revokes its bearer token in the background when reachable, and either returns to
+/// phone mode (if requested and available) or opens the connect page.
+#[tauri::command]
+async fn node_leave(
+    app: AppHandle,
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+    use_phone: Option<bool>,
+) -> Result<Option<String>, String> {
+    let url = webview.url().map_err(|e| e.to_string())?;
+    let old = state.current();
+    let node_orig = old.as_ref().and_then(|s| s.origin());
+    let local_orig = state
+        .local_origin
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let phone_orig = phone::origin();
+    if !leave_origin_allowed(&url, node_orig.as_deref(), local_orig.as_deref(), phone_orig.as_deref()) {
+        return Err("only the current node page may leave this node".into());
+    }
+    ring_wait::cancel();
+    clear_pending_sign_in(&state);
+    state.store_and_mark(&app, None);
+    state.set_local_origin(None);
+    if let Some(tunnel) = state.tunnel.lock().await.take() {
+        tunnel.close().await;
+    }
+    #[cfg(target_os = "android")]
+    {
+        android::stop_player_service(&app);
+        media_live::forget();
+    }
+    let acct = old
+        .as_ref()
+        .map(|s| s.account.clone())
+        .filter(|a| !a.is_empty());
+    if let Some(ref a) = acct {
+        state.set_left_phone(Some(a.clone()));
+    }
+    if let Some(old_s) = old {
+        tauri::async_runtime::spawn(async move {
+            node::revoke_token_best_effort(old_s).await;
+        });
+    }
+    if use_phone.unwrap_or(false) && phone::AVAILABLE {
+        if let Some(ref a) = acct {
+            if phone::has_session(&app, a) {
+                return phone::open_account(&app, &state, a).await;
+            }
+        }
+    }
+    navigate_window(&app, &state, connect_page())?;
+    Ok(None)
+}
+
 /// Forget the node (the connect page's "Connect to another node").
 #[tauri::command]
 fn forget(app: AppHandle, state: State<'_, AppState>) {
     ring_wait::cancel();
     clear_pending_sign_in(&state);
+    let old = state.current();
     state.store_and_mark(&app, None);
+    if let Some(old_s) = old {
+        if !old_s.account.is_empty() {
+            state.set_left_phone(Some(old_s.account.clone()));
+        }
+        tauri::async_runtime::spawn(async move {
+            node::revoke_token_best_effort(old_s).await;
+        });
+    }
     // No node: the player service ends (and isn't started again when the app comes back)
     #[cfg(target_os = "android")]
     {
@@ -1781,6 +1997,10 @@ pub fn run() {
             phone::phone_ring,
             phone::open_phone,
             phone::phone_leave,
+            phone_account,
+            connect_with_kept,
+            resume_phone,
+            node_leave,
             ring_cancel,
             open_ring,
             forget,
@@ -1854,6 +2074,7 @@ pub fn run() {
                 moved: Mutex::new(None),
                 local_origin: offline_origin.clone(),
                 pending_sign_in: Mutex::new(None),
+                left_phone: Mutex::new(None),
             });
 
             let handle = app.handle().clone();
