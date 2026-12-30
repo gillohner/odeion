@@ -5039,3 +5039,440 @@ async fn phone_your_tags_protects_non_collection_posts_and_private_collections()
 
     srv.abort();
 }
+
+#[tokio::test]
+async fn phone_collections_and_following_include_cached_service_covers() {
+    let tidal_srv = axum::Router::new().route(
+        "/tracks/{id}",
+        axum::routing::get(
+            |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                let n = id.parse::<u64>().unwrap_or(1);
+                let cover = match n {
+                    9555 => "11111111-2222-3333-4444-555555555555",
+                    9556 => "22222222-2222-3333-4444-555555555555",
+                    9557 => "33333333-2222-3333-4444-555555555555",
+                    _ => "44444444-2222-3333-4444-555555555555",
+                };
+                axum::Json(json!({
+                    "id": n,
+                    "title": format!("Track {id}"),
+                    "duration": 185,
+                    "artists": [{ "id": 1, "name": "Cover Artist" }],
+                    "album": {
+                        "id": 100 + n,
+                        "title": format!("Album {id}"),
+                        "cover": cover,
+                        "releaseDate": "2024-01-01"
+                    }
+                }))
+            },
+        ),
+    );
+    let t_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tidal_base = format!("http://{}", t_listener.local_addr().unwrap());
+    let tidal_handle = tokio::spawn(async move { axum::serve(t_listener, tidal_srv).await.unwrap() });
+
+    let hs = MockHomeserver::start().await;
+    let acct = hs.full_account().await;
+    let dir = tempfile::tempdir().unwrap();
+    let music_dir = dir.path().join("music");
+    std::fs::create_dir_all(music_dir.join("covers")).unwrap();
+    std::fs::write(music_dir.join("covers/1.jpg"), b"fake-jpeg").unwrap();
+    let local_uri = "https://musicbrainz.org/recording/aaaaaaaa-1111-4222-8333-444444444444";
+    std::fs::write(
+        music_dir.join("songs.json"),
+        serde_json::to_vec(&json!([{
+            "id": 1,
+            "file": "local.flac",
+            "title": "Local Dub",
+            "artists": ["Local Artist"],
+            "album": "Local Album",
+            "container": "flac",
+            "format": { "kind": "pcm", "rate_hz": 44100, "bits": 16, "channels": 2 },
+            "bytes": 128,
+            "cover": "1.jpg",
+            "canonical": local_uri
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let p = Phone::open(Config {
+        dir: dir.path().to_path_buf(),
+        cache: dir.path().join("streams"),
+        version: "test".into(),
+        pubky: Some(hs.owner_z32()),
+        tidal: pm_offline::phone::TidalConf {
+            v1_base: tidal_base,
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    p.set_homeserver_for_test(acct.hs.clone());
+    pm_sources::tidal::full::update(p.store().as_ref(), |st| {
+        st.enabled = true;
+        st.quality = "high".into();
+        st.session = serde_json::from_value(json!({
+            "access_token": "tok",
+            "refresh_token": "rt",
+            "expires_at": pm_sources::now_unix() + 3600,
+            "country_code": "US"
+        }))
+        .unwrap();
+    });
+
+    let key = p.key().to_string();
+    let (addr, srv) = pm_offline::phone::serve(p.clone()).await.unwrap();
+    let base = format!("http://{addr}");
+    let http = reqwest::Client::new();
+
+    // Populate disk NameCache + IsrcCache for 9557 via /v1/discover/describe,
+    // and in-memory service track cache for 9555 and 9556 via /v1/playlists/{id}/play-from.
+    let (st_desc, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/discover/describe",
+        Some(json!({ "uris": ["https://tidal.com/track/9557"] })),
+    )
+    .await;
+    assert_eq!(st_desc, 200);
+
+    let (st_create, created) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({
+            "name": "Mixed Phone Mix",
+            "uris": [
+                local_uri,
+                "https://tidal.com/track/9555",
+                "https://tidal.com/track/9556",
+                "https://tidal.com/track/9557"
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st_create, 200, "{created}");
+    let pid = created["summary"]["id"].as_str().unwrap().to_string();
+    // 9557 was already cached via describe; local song has cover -> both appear on create!
+    let c0: Vec<String> = created["summary"]["covers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        c0.iter()
+            .any(|u| u.starts_with("/v1/library/albums/") && u.ends_with("/cover")),
+        "expected local album cover in create response: {c0:?}"
+    );
+    assert!(
+        c0.iter()
+            .any(|u| u.contains("33333333/2222/3333/4444/555555555555")),
+        "expected cached NameCache/IsrcCache cover for 9557 in create response: {c0:?}"
+    );
+
+    let (st_pf, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/playlists/{pid}/play-from"),
+        None,
+    )
+    .await;
+    assert_eq!(st_pf, 200);
+
+    let (st_get, detail) = call(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/playlists/{pid}"),
+        None,
+    )
+    .await;
+    assert_eq!(st_get, 200, "{detail}");
+    let detail_covers: Vec<String> = detail["summary"]["covers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        detail_covers.len(),
+        4,
+        "mixed collection should show 4 covers: {detail_covers:?}"
+    );
+    assert!(
+        detail_covers
+            .iter()
+            .any(|u| u.contains("11111111/2222/3333/4444/555555555555"))
+            && detail_covers
+                .iter()
+                .any(|u| u.contains("22222222/2222/3333/4444/555555555555")),
+        "detail summary.covers missing cached TIDAL covers: {detail_covers:?}"
+    );
+
+    let (st_list, list) = call(&http, &base, &key, Method::GET, "/v1/playlists", None).await;
+    assert_eq!(st_list, 200, "{list}");
+    let list_covers: Vec<String> = list.as_array().unwrap()[0]["covers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        list_covers, detail_covers,
+        "GET /v1/playlists summary covers must match detail mosaic: {list_covers:?}"
+    );
+
+    // Also test a pure-service collection (no local songs) and followed/shared collections.
+    let (st_svc, svc_col) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({
+            "name": "Service Only",
+            "uris": ["https://tidal.com/track/9555", "https://tidal.com/track/9556"]
+        })),
+    )
+    .await;
+    assert_eq!(st_svc, 200, "{svc_col}");
+    assert_eq!(
+        svc_col["summary"]["covers"].as_array().unwrap().len(),
+        2,
+        "write response for service-only collection should carry cached covers: {svc_col}"
+    );
+
+    let ts = 1_792_556_100_000_000i64;
+    let cid = pm_pubky::ids::timestamp_id(ts);
+    let mut pl = pm_pubky::schemas::Playlist::new(
+        "Shared Covers",
+        None,
+        None,
+        vec![
+            pm_pubky::schemas::PlaylistItem::new(
+                &pm_model::MusicUri::parse("https://tidal.com/track/9555").unwrap(),
+            ),
+            pm_pubky::schemas::PlaylistItem::new(
+                &pm_model::MusicUri::parse("https://tidal.com/track/9557").unwrap(),
+            ),
+        ],
+    );
+    pl.created_at = ts;
+    pl.updated_at = ts;
+    let obj = pm_pubky::v1::to_v1(&pm_pubky::MusicContent::Playlist(pl)).unwrap();
+    let shared_path = format!("/pub/social/v1/posts/{cid}/{cid}.json");
+    hs.store
+        .files
+        .lock()
+        .unwrap()
+        .insert(shared_path, serde_json::to_vec(&obj.to_json()).unwrap());
+    let shared_link = format!("pubky://{}/pub/social/v1/posts/{cid}", hs.owner_z32());
+    let (st_bm, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/bookmarks",
+        Some(json!({ "uri": shared_link })),
+    )
+    .await;
+    assert_eq!(st_bm, 200);
+
+    let (st_fol, fol) = call(&http, &base, &key, Method::GET, "/v1/shared/following", None).await;
+    assert_eq!(st_fol, 200, "{fol}");
+    let fol_covers: Vec<String> = fol.as_array().unwrap()[0]["covers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        fol_covers.len(),
+        2,
+        "followed collection covers missing: {fol_covers:?}"
+    );
+
+    let (st_sh, sh_list) = call(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/shared/{}/playlists", hs.owner_z32()),
+        None,
+    )
+    .await;
+    assert_eq!(st_sh, 200, "{sh_list}");
+    assert_eq!(
+        sh_list.as_array().unwrap()[0]["covers"].as_array().unwrap().len(),
+        2,
+        "shared list covers missing: {sh_list}"
+    );
+
+    srv.abort();
+    tidal_handle.abort();
+}
+
+#[tokio::test]
+async fn phone_smart_pin_queues_homeserver_sync_except_suggested() {
+    let (_dir, hs, acct, p1, base1, key1, srv1) = phone_env().await;
+    let http = reqwest::Client::new();
+
+    let (st1, sm_me) = call(
+        &http,
+        &base1,
+        &key1,
+        Method::POST,
+        "/v1/smart",
+        Some(json!({ "name": "Pinned Dub", "tags": ["dub"], "reach": "me" })),
+    )
+    .await;
+    assert_eq!(st1, 201, "{sm_me}");
+    let me_id = sm_me["id"].as_str().unwrap().to_string();
+
+    let (st2, sm_sug) = call(
+        &http,
+        &base1,
+        &key1,
+        Method::POST,
+        "/v1/smart",
+        Some(json!({ "name": "Suggested Dub", "tags": ["dub"], "reach": "suggested" })),
+    )
+    .await;
+    assert_eq!(st2, 201, "{sm_sug}");
+    let sug_id = sm_sug["id"].as_str().unwrap().to_string();
+
+    let rep0 = data::sync(&p1, &acct).await;
+    assert!(rep0.error.is_none(), "{rep0:?}");
+    let rep0b = data::sync(&p1, &acct).await;
+    assert!(rep0b.error.is_none(), "{rep0b:?}");
+    assert_eq!(rep0b.left, 0, "expected empty pending before pin: {rep0b:?}");
+
+    let pin_me = "https://tidal.com/track/901";
+    let (stp1, _) = call(
+        &http,
+        &base1,
+        &key1,
+        Method::POST,
+        &format!("/v1/smart/{me_id}/pin"),
+        Some(json!({ "uri": pin_me })),
+    )
+    .await;
+    assert_eq!(stp1, 200);
+
+    let pin_sug = "https://tidal.com/track/902";
+    let (stp2, _) = call(
+        &http,
+        &base1,
+        &key1,
+        Method::POST,
+        &format!("/v1/smart/{sug_id}/pin"),
+        Some(json!({ "uri": pin_sug })),
+    )
+    .await;
+    assert_eq!(stp2, 200);
+
+    let snap: data::Local =
+        serde_json::from_slice(&std::fs::read(p1.dir().join("data.json")).unwrap()).unwrap();
+    assert!(
+        snap.pending
+            .iter()
+            .any(|op| matches!(op, data::Pending::Smart { id: Some(x), .. } if x == &me_id)),
+        "expected Pending::Smart queued for reach=me pin: {:?}",
+        snap.pending
+    );
+    assert!(
+        !snap
+            .pending
+            .iter()
+            .any(|op| matches!(op, data::Pending::Smart { id: Some(x), .. } if x == &sug_id)),
+        "reach=suggested pin must stay local-only: {:?}",
+        snap.pending
+    );
+
+    let rep1 = data::sync(&p1, &acct).await;
+    assert!(rep1.error.is_none(), "{rep1:?}");
+
+    let dir2 = tempfile::tempdir().unwrap();
+    let p2 = open_phone(dir2.path(), &hs.owner_z32());
+    let key2 = p2.key().to_string();
+    let (addr2, srv2) = pm_offline::phone::serve(p2.clone()).await.unwrap();
+    let base2 = format!("http://{addr2}");
+    let rep2 = data::sync(&p2, &acct).await;
+    assert!(rep2.error.is_none(), "{rep2:?}");
+
+    let (st_g2, got2) = call(
+        &http,
+        &base2,
+        &key2,
+        Method::GET,
+        &format!("/v1/smart/{me_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(st_g2, 200, "{got2}");
+    assert_eq!(got2["pinned"], json!([pin_me]), "{got2}");
+
+    // Pinning after another device wrote with an ahead clock must advance updated_at monotonically.
+    let ahead_at = pm_pubky::ids::now_micros() + 120_000_000;
+    let prefs_bytes = hs
+        .store
+        .files
+        .lock()
+        .unwrap()
+        .get(pm_pubky::homeserver::PREFS_PATH)
+        .unwrap()
+        .clone();
+    let mut prefs_json: Value = serde_json::from_slice(&prefs_bytes).unwrap();
+    prefs_json["updated_at"] = json!((ahead_at / 1000) + 10);
+    prefs_json["smart_collections"][&me_id]["updated_at"] = json!(ahead_at);
+    hs.store.files.lock().unwrap().insert(
+        pm_pubky::homeserver::PREFS_PATH.into(),
+        serde_json::to_vec(&prefs_json).unwrap(),
+    );
+    let rep_ahead = data::sync(&p1, &acct).await;
+    assert!(rep_ahead.error.is_none(), "{rep_ahead:?}");
+    let pin_ahead = "https://tidal.com/track/903";
+    let (st_ahead, pinned_ahead) = call(
+        &http,
+        &base1,
+        &key1,
+        Method::POST,
+        &format!("/v1/smart/{me_id}/pin"),
+        Some(json!({ "uri": pin_ahead })),
+    )
+    .await;
+    assert_eq!(st_ahead, 200, "{pinned_ahead}");
+    assert!(
+        pinned_ahead["updated_at"].as_i64().unwrap() > ahead_at,
+        "pin updated_at must advance past ahead remote clock: {pinned_ahead}"
+    );
+    let rep_ahead2 = data::sync(&p1, &acct).await;
+    assert!(rep_ahead2.error.is_none(), "{rep_ahead2:?}");
+    let (st_after_sync, got_after_sync) = call(
+        &http,
+        &base1,
+        &key1,
+        Method::GET,
+        &format!("/v1/smart/{me_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(st_after_sync, 200, "{got_after_sync}");
+    assert_eq!(
+        got_after_sync["pinned"],
+        json!([pin_me, pin_ahead]),
+        "{got_after_sync}"
+    );
+
+    srv1.abort();
+    srv2.abort();
+}

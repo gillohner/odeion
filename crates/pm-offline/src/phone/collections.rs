@@ -118,23 +118,51 @@ fn collection_has_song(p: &Phone, l: Option<&data::Local>, pl: &Playlist, q: &Li
     })
 }
 
-fn summary_json(col: &data::StoredCollection, song_map: &HashMap<String, &songs::Song>) -> Value {
+fn collection_covers(
+    p: &Phone,
+    items: &[PlaylistItem],
+    local_sources: &std::collections::BTreeMap<String, String>,
+    song_map: &HashMap<String, &songs::Song>,
+    svc_meta: Option<&HashMap<String, SvcTrackMeta>>,
+) -> Vec<String> {
     let mut covers = Vec::new();
-    for it in col.playlist.items.iter().take(60) {
-        if let Some(s) = song_map.get(&it.uri) {
-            if s.cover.is_some() {
-                if let Some(aid) = s.album_id() {
-                    let u = format!("/v1/library/albums/{aid}/cover");
-                    if !covers.contains(&u) {
-                        covers.push(u);
-                        if covers.len() == 4 {
-                            break;
-                        }
-                    }
+    for it in items.iter().take(60) {
+        let cover = song_map
+            .get(&it.uri)
+            .and_then(|s| s.cover.is_some().then(|| s.album_id()).flatten())
+            .map(|aid| format!("/v1/library/albums/{aid}/cover"))
+            .or_else(|| svc_meta.and_then(|m| m.get(&it.uri).and_then(|x| x.image.clone())))
+            .or_else(|| {
+                let (svc, "track", sid) = item_service_track(p, it, local_sources)? else {
+                    return None;
+                };
+                item::cached_service_track_now_for(p, svc, &sid).and_then(|m| m.image)
+            })
+            .or_else(|| p.isrc_cache.entry(&it.uri).and_then(|e| e.meta.image))
+            .or_else(|| {
+                p.names
+                    .get(&super::describe::cache_key(&it.uri))
+                    .and_then(|n| n.image)
+            });
+        if let Some(u) = cover.filter(|u| !u.trim().is_empty()) {
+            if !covers.contains(&u) {
+                covers.push(u);
+                if covers.len() == 4 {
+                    break;
                 }
             }
         }
     }
+    covers
+}
+
+fn summary_json(
+    p: &Phone,
+    col: &data::StoredCollection,
+    song_map: &HashMap<String, &songs::Song>,
+    svc_meta: Option<&HashMap<String, SvcTrackMeta>>,
+) -> Value {
+    let covers = collection_covers(p, &col.playlist.items, &col.local_sources, song_map, svc_meta);
     json!({
         "id": col.id,
         "name": col.playlist.name,
@@ -246,23 +274,7 @@ fn detail_json_with_meta(
         .iter()
         .filter_map(|s| s.canonical.as_ref().map(|u| (u.clone(), s)))
         .collect();
-    let mut summary = summary_json(col, &by_url);
-    if summary["covers"].as_array().is_some_and(Vec::is_empty) {
-        let mut svc_covers = Vec::new();
-        for it in col.playlist.items.iter().take(60) {
-            if let Some(img) = svc_meta.get(&it.uri).and_then(|m| m.image.as_ref()) {
-                if !svc_covers.contains(img) {
-                    svc_covers.push(img.clone());
-                    if svc_covers.len() == 4 {
-                        break;
-                    }
-                }
-            }
-        }
-        if !svc_covers.is_empty() {
-            summary["covers"] = json!(svc_covers);
-        }
-    }
+    let summary = summary_json(p, col, &by_url, Some(svc_meta));
     let mut tracks = Vec::with_capacity(col.playlist.items.len());
     let mut entries = Vec::with_capacity(col.playlist.items.len());
     for (index, it) in col.playlist.items.iter().enumerate() {
@@ -307,7 +319,8 @@ fn detail_json_with_meta(
 }
 
 fn detail_json(p: &Phone, col: &data::StoredCollection) -> Value {
-    detail_json_with_meta(p, col, &HashMap::new())
+    let svc_meta = hydrate_service_tracks_cached_only(p, &col.playlist.items, &col.local_sources);
+    detail_json_with_meta(p, col, &svc_meta)
 }
 
 fn resolve_inputs(p: &Phone, uris: &[String], track_ids: &[i64]) -> Result<Vec<PlaylistItem>, Box<Response>> {
@@ -341,7 +354,7 @@ pub(crate) async fn list(State(p): State<Arc<Phone>>, Query(q): Query<ListQuery>
     let out: Vec<Value> = cols
         .into_iter()
         .map(|c| {
-            let mut v = summary_json(c, &by_url);
+            let mut v = summary_json(&p, c, &by_url, None);
             if collection_has_song(&p, Some(&l), &c.playlist, &q) {
                 v["already_has"] = json!(true);
             }
@@ -1509,25 +1522,34 @@ pub(crate) async fn following(State(p): State<Arc<Phone>>) -> Response {
         })
         .collect();
     update_not_collection_posts(&p, &status_updates);
+    let all = p.songs.list();
+    let by_url: HashMap<String, &songs::Song> = all
+        .iter()
+        .filter_map(|s| s.canonical.as_ref().map(|u| (u.clone(), s)))
+        .collect();
+    let no_local = std::collections::BTreeMap::new();
     let mut out: Vec<Value> = reads
         .into_iter()
         .filter(|r| !r.not_collection)
         .map(|r| match r.playlist {
-            Some(pl) => json!({
-                "user": r.user,
-                "id": r.id,
-                "link": r.link,
-                "name": pl.name,
-                "description": pl.description,
-                "items": pl.items.len(),
-                "updated_at": pl.updated_at,
-                "layout": pl.layout.as_deref().unwrap_or("list"),
-                "tracks_only": pl.is_tracks_only(),
-                "covers": [],
-                "gone": false,
-                "unchecked": false,
-                "note": Value::Null,
-            }),
+            Some(pl) => {
+                let covers = collection_covers(&p, &pl.items, &no_local, &by_url, None);
+                json!({
+                    "user": r.user,
+                    "id": r.id,
+                    "link": r.link,
+                    "name": pl.name,
+                    "description": pl.description,
+                    "items": pl.items.len(),
+                    "updated_at": pl.updated_at,
+                    "layout": pl.layout.as_deref().unwrap_or("list"),
+                    "tracks_only": pl.is_tracks_only(),
+                    "covers": covers,
+                    "gone": false,
+                    "unchecked": false,
+                    "note": Value::Null,
+                })
+            }
             None => json!({
                 "user": r.user,
                 "id": r.id,
@@ -1549,14 +1571,14 @@ pub(crate) async fn following(State(p): State<Arc<Phone>>) -> Response {
 }
 
 /// `GET /v1/shared/{user}/playlists` (and `/collections`).
-pub(crate) async fn list_shared(Path(user): Path<String>) -> Response {
+pub(crate) async fn list_shared(State(p): State<Arc<Phone>>, Path(user): Path<String>) -> Response {
     let Some((key, _)) = parse_link(&user) else {
         return err(StatusCode::BAD_REQUEST, "not a Pubky key");
     };
     let Ok(owner) = v1::PubkyId::try_from(key.as_str()) else {
         return err(StatusCode::BAD_REQUEST, "invalid Pubky key");
     };
-    let Some(hs) = data::homeserver() else {
+    let Some(hs) = p.test_homeserver().or(data::homeserver()) else {
         return err(StatusCode::SERVICE_UNAVAILABLE, "Pubky unavailable");
     };
     match read_all_public(hs, &key, &owner, ListBounds::SHARED).await {
@@ -1565,10 +1587,17 @@ pub(crate) async fn list_shared(Path(user): Path<String>) -> Response {
                 return err(StatusCode::BAD_GATEWAY, "their homeserver didn't answer");
             }
             let partial = found.failed > 0 || found.cut;
+            let all = p.songs.list();
+            let by_url: HashMap<String, &songs::Song> = all
+                .iter()
+                .filter_map(|s| s.canonical.as_ref().map(|u| (u.clone(), s)))
+                .collect();
+            let no_local = std::collections::BTreeMap::new();
             let body: Vec<Value> = found
                 .list
                 .into_iter()
                 .map(|(id, pl)| {
+                    let covers = collection_covers(&p, &pl.items, &no_local, &by_url, None);
                     json!({
                         "user": key,
                         "id": id,
@@ -1579,7 +1608,7 @@ pub(crate) async fn list_shared(Path(user): Path<String>) -> Response {
                         "updated_at": pl.updated_at,
                         "layout": pl.layout.clone().unwrap_or_else(|| "list".into()),
                         "tracks_only": pl.is_tracks_only(),
-                        "covers": [],
+                        "covers": covers,
                     })
                 })
                 .collect();

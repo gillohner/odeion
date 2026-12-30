@@ -201,12 +201,15 @@ pub(crate) async fn pin(
     let key = norm_url(uri);
     let mut updated = None;
     let mut bad_rules = None;
+    let mut should_sync = false;
     if let Err(e) = data::change(&p, |l| {
         let Some(mut cur) = l.smart.get(&id).cloned() else {
             return;
         };
+        let mut changed = false;
         if !cur.rules.pinned.iter().any(|u| norm_url(u) == key) {
             cur.rules.pinned.push(uri.to_string());
+            changed = true;
         }
         match normalize_rules(cur.rules) {
             Ok(nr) => cur.rules = nr,
@@ -215,7 +218,15 @@ pub(crate) async fn pin(
                 return;
             }
         }
-        cur.updated_at = pm_pubky::ids::now_micros();
+        if changed {
+            let now = pm_pubky::smart_prefs::next_timestamp(cur.updated_at);
+            cur.updated_at = now;
+            should_sync = cur.rules.reach != "suggested";
+            if should_sync {
+                l.smart_synced = true;
+                data::queue_smart_op(l, id.clone(), now);
+            }
+        }
         updated = Some(cur.clone());
         l.smart.insert(id.clone(), cur);
     }) {
@@ -227,6 +238,9 @@ pub(crate) async fn pin(
     let Some(s) = updated else {
         return err(StatusCode::NOT_FOUND, "Smart collection not found");
     };
+    if should_sync {
+        p.data_soon();
+    }
     Json(smart_json(&s)).into_response()
 }
 
