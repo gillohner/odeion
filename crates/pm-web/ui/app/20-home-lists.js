@@ -1132,16 +1132,20 @@
       if (ar && ar.id != null) rememberFavMeta({ artist_id: ar.id }, favMeta({ title: ar.name, kind: 'artist' }));
     }
   };
-  const loadFavourites = () => {
-    const p = favLoad = api('GET', '/favourites?merge=1').then((f) => {
+  const loadFavourites = (opts = {}) => {
+    const ac = opts.timeoutMs ? new AbortController() : null;
+    const timer = ac ? setTimeout(() => ac.abort(), opts.timeoutMs) : null;
+    const sig = ac ? ac.signal : opts.signal;
+    const p = favLoad = api('GET', '/favourites?merge=1', undefined, sig ? { signal: sig } : undefined).then((f) => {
       if (p !== favLoad) return favLoad;
       cacheFavouritesMeta(f);
       state.favUris = new Set(f.uris || []); paintHearts(); return f;
-    }, (e) => { if (p !== favLoad) return favLoad; throw e; });
+    }, (e) => { if (p !== favLoad && !(sig && sig.aborted)) return favLoad; throw e; });
     // (`error`: the latest answer was a failure, so a page can say so instead of "none")
-    p.then(() => { p.done = true; }, (e) => { p.done = true; p.error = e; });
+    p.then(() => { if (timer) clearTimeout(timer); p.done = true; }, (e) => { if (timer) clearTimeout(timer); p.done = true; p.error = e; });
     return p;
   };
+  const refreshFavouritesQuiet = () => loadFavourites({ timeoutMs: 1500 }).catch(() => {});
   const ensureFavourites = () => {
     if (favLoad && !favLoad.done) return favLoad.catch(() => {});
     if (!favLoad || favLoad.error) return loadFavourites().catch(() => {});
@@ -1384,7 +1388,7 @@
       } else {
         const k = favRefKey(ref); if (k) state.favUris.delete(k);
         paintHearts();
-        await loadFavourites().catch(() => {});
+        await refreshFavouritesQuiet();
         const useMeta = meta || favMetaCache.get(favRefKey(ref)) || null;
         bookmarkUndoToast(
           [{ refs: [ref], meta: useMeta, name: (useMeta && useMeta.title) || '', tid: ref.track_id ?? null }],
@@ -1431,7 +1435,7 @@
         const k = favRefKey(r); if (k) state.favUris.delete(k);
       }
       paintHearts();
-      await loadFavourites().catch(() => {});
+      await refreshFavouritesQuiet();
       const useMeta = meta || targets.map((r) => favMetaCache.get(favRefKey(r))).find(Boolean) || null;
       const undoItems = [{
         refs: removed,

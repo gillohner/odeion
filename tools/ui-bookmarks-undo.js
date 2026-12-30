@@ -63,6 +63,7 @@ async function setupBookmarks(browser, width, opts = {}) {
     failGetStatus: null,
     failPutStatus: null,
     failNextGet: null,
+    holdNextGet: null,
     missingTrackIds: new Set(opts.missingTrackIds || []),
     puts: [],
     deletes: [],
@@ -143,6 +144,11 @@ async function setupBookmarks(browser, width, opts = {}) {
     }
     if (m === 'GET') {
       stateRef.gets++;
+      if (stateRef.holdNextGet) {
+        const h = stateRef.holdNextGet;
+        stateRef.holdNextGet = null;
+        await h;
+      }
       const st = stateRef.failGetStatus || (stateRef.failNextGet && (() => { const x = stateRef.failNextGet; stateRef.failNextGet = null; return x; })());
       if (st) return r.fulfill({ status: st, contentType: 'application/json', body: JSON.stringify({ error: `HTTP ${st}` }) });
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(buildPayload()) });
@@ -587,6 +593,29 @@ async function setupBookmarks(browser, width, opts = {}) {
         assert.ok(!state.hits.some((h) => h.v === '/me/music'), 'listener never requests /me/music');
         assert.deepEqual(state.errors, []);
       } finally { await context.close(); }
+    });
+
+    await check('1280: stalled refresh after menu Remove still shows Undo toast and allows immediate navigation', async () => {
+      const heldGet = fx.held();
+      const { page, context, state, ref } = await setupBookmarks(browser, 1280);
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favsongs .track[data-tid="2"] [data-act="more"]');
+        ref.holdNextGet = heldGet.wait;
+        await page.click('#favsongs .track[data-tid="2"] [data-act="more"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        await until(async () => {
+          const t = await toastInfo(page);
+          return t.shown && /Removed from Bookmarks/.test(t.words) && t.btn === 'Undo';
+        }, 'Undo toast shown despite stalled GET /favourites', 4500);
+        await fx.go(page, '/albums');
+        await page.waitForSelector('#main h2');
+        assert.equal(new URL(page.url()).pathname, '/albums');
+        assert.deepEqual(state.errors, []);
+      } finally {
+        heldGet.go();
+        await context.close();
+      }
     });
   } finally {
     await browser.close();
