@@ -182,9 +182,9 @@ const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: pa
           await shot(page, `${kind}-${act}-${width}`);
           if (act === 'others' && kind === 'playlists') {
             // Opened again: from the first page, not the empty end Show others reached
-            const first = page.waitForResponse((r) => r.request().method() === 'GET' && /\/v1\/playlists\/c1\/suggestions\?offset=0$/.test(r.url()), { timeout: 12000 });
             await page.click('[data-back]');
             await page.waitForSelector('#main .tile', { timeout: 12000 });
+            const first = page.waitForResponse((r) => r.request().method() === 'GET' && /\/v1\/playlists\/c1\/suggestions\?offset=0$/.test(r.url()), { timeout: 12000 });
             await page.click('#main .tile');
             await first;
             await waitFor(page, () => document.querySelectorAll('#plsuggest [data-sgadd]').length === 1, null, `${at}: first page again`);

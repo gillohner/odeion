@@ -962,13 +962,34 @@
     if (escKey(e)) escOverLayer = !$('#nowplaying').hidden || !!document.querySelector('dialog[open], .fb-menu, .popover.menu:not([hidden]), #qpanel:not([hidden]), #zonepop:not([hidden]), #volpop:not([hidden]), #jobpop:not([hidden])');
   }, true);
   document.addEventListener('keydown', (e) => { const over = escOverLayer; escOverLayer = false; if (escKey(e) && selBar && !over && !e.defaultPrevented) { const fromSel = selBar.contains(document.activeElement) || (!!selNow && !!selNow.section && !!document.activeElement && !!document.activeElement.closest('.selbox') && selNow.section.contains(document.activeElement)); endSelect(false, fromSel || lostFocus()); } });
+  // Only one sticky bar exists on #main at a time; a redraw replaces its listener cleanly.
+  let stickyOff = null;
   // A compact header once the page's big one scrolls away: the title and Play stay at hand
   const stickyHead = (title, onPlay) => {
+    if (stickyOff) stickyOff();
     const hero = $('.hero', main); if (!hero || !window.IntersectionObserver) return;
     main.insertAdjacentHTML('afterbegin', `<div class="stickyhead" hidden><strong>${esc(title)}</strong><button class="btn sm primary" data-sticky-play>${icon('play')} Play</button></div>`);
     const bar = $('.stickyhead', main);
     $('[data-sticky-play]', bar).onclick = (e) => onPlay(e.currentTarget);
-    const io = new IntersectionObserver(([en]) => { if (!document.body.contains(bar)) { io.disconnect(); return; } if (bar.hidden !== en.isIntersecting) { bar.hidden = en.isIntersecting; placeConnbar(); } }, { root: main, threshold: 0 });
+    // Read the latest observation in a batch and require #main to actually have scrolled past
+    // .hero, so an early or batched IntersectionObserver false entry never traps .stickyhead over Back.
+    const sync = (en) => {
+      const m = main.getBoundingClientRect();
+      const hidden = !m.height || !hero.getClientRects().length || main.scrollTop <= 0
+        || hero.getBoundingClientRect().bottom > m.top + 1 || !!(en && en.isIntersecting);
+      if (bar.hidden !== hidden) { bar.hidden = hidden; placeConnbar(); }
+    };
+    const io = new IntersectionObserver((entries) => {
+      if (!document.body.contains(bar)) { off(); return; }
+      sync(entries[entries.length - 1]);
+    }, { root: main, threshold: 0 });
+    const onScroll = () => {
+      if (!document.body.contains(bar)) { off(); return; }
+      if (!bar.hidden || main.scrollTop > 0) sync(null);
+    };
+    const off = () => { io.disconnect(); main.removeEventListener('scroll', onScroll); if (stickyOff === off) stickyOff = null; };
+    stickyOff = off;
+    main.addEventListener('scroll', onScroll, { passive: true });
     io.observe(hero);
   };
   // (the click before this one: clickWas, by rowSpot, above bindTrackRows)

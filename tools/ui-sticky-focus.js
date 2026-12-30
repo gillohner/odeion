@@ -190,6 +190,43 @@ const where = () => {
         await context.close();
       }
     } finally { await zoomed.close(); }
+    // If IntersectionObserver delivers an out-of-view entry first in a batch (or while #main sits
+    // at scrollTop 0), .stickyhead must stay hidden so it never covers Back, while still showing
+    // once #main actually scrolls past .hero and hiding again at the top.
+    for (const width of [768, 360]) {
+      const at = `${width} stickyhead batch/top guard`;
+      const { context, page, state } = await fx.create(browser, width, { mobile: width < 500, fixtures, tracks });
+      await context.addInitScript(() => {
+        const NativeIO = window.IntersectionObserver;
+        window.IntersectionObserver = class extends NativeIO {
+          constructor(cb, opts) {
+            super((entries, obs) => cb(entries.length === 1 && entries[0].isIntersecting
+              ? [{ isIntersecting: false, target: entries[0].target }, entries[0]]
+              : entries, obs), opts);
+          }
+        };
+      });
+      try {
+        await fx.go(page, '/playlist/c1');
+        await page.locator('#plsongs .srow').nth(tracks.length - 1).waitFor();
+        await sleep(150);
+        const top = await page.evaluate(() => {
+          const sh = document.querySelector('#main > .stickyhead');
+          const bk = document.querySelector('#main [data-back]');
+          const r = bk && bk.getBoundingClientRect();
+          const hit = r ? document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2) : null;
+          return { hidden: !!sh && sh.hidden, backHit: !!hit && (hit === bk || bk.contains(hit)) };
+        });
+        check(top.hidden && top.backHit, `${at}: at scrollTop 0 after batched entries, .stickyhead stays hidden and Back is clickable (${JSON.stringify(top)})`);
+        await page.evaluate(() => { const m = document.getElementById('main'); m.scrollTop = 500; });
+        await page.locator('.stickyhead:not([hidden]) [data-sticky-play]').waitFor({ state: 'visible', timeout: 5000 });
+        await page.evaluate(() => { const m = document.getElementById('main'); m.scrollTop = 0; });
+        await page.waitForFunction(() => { const s = document.querySelector('#main > .stickyhead'); return s && s.hidden; }, null, { timeout: 5000 });
+        const backClick = await page.click('[data-back]').then(() => true, () => false);
+        check(backClick, `${at}: scrolling back to 0 hides .stickyhead and lets Back be clicked`);
+        check(state.errors.length === 0, `${at}: no page errors`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`\n${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);
