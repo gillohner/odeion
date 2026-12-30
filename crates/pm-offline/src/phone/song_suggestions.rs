@@ -104,6 +104,95 @@ fn push_artist(seen_artists: &mut HashSet<String>, artist_names: &mut Vec<String
     }
 }
 
+fn known_song_artists(all_songs: &[songs::Song]) -> HashSet<String> {
+    all_songs
+        .iter()
+        .flat_map(|s| s.artists.iter().map(|a| a.trim().to_lowercase()))
+        .filter(|a| !a.is_empty())
+        .collect()
+}
+
+fn push_cached_artists(
+    known_artists: &HashSet<String>,
+    seen_artists: &mut HashSet<String>,
+    artist_names: &mut Vec<String>,
+    raw: &str,
+) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    // Keep comma-containing artist names intact when they match a local artist or when no
+    // split part matches locally (so Qobuz searches the intact name without crowding out
+    // other collection artists); split when local artists match the comma-joined parts.
+    if known_artists.contains(&trimmed.to_lowercase()) {
+        push_artist(seen_artists, artist_names, trimmed);
+        return;
+    }
+    let parts: Vec<&str> = trimmed
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.len() > 1 && parts.iter().all(|p| known_artists.contains(&p.to_lowercase())) {
+        for part in parts {
+            push_artist(seen_artists, artist_names, part);
+        }
+        return;
+    }
+    push_artist(seen_artists, artist_names, trimmed);
+    if parts.len() > 1 {
+        for part in parts {
+            if known_artists.contains(&part.to_lowercase()) {
+                push_artist(seen_artists, artist_names, part);
+            }
+        }
+    }
+}
+
+fn service_track_of_uri(raw: &str) -> Option<(&'static str, String)> {
+    let t = raw.trim();
+    if let Some((svc, "track", sid)) = item::service_item_of_url(t) {
+        return Some((svc, sid));
+    }
+    let (svc_raw, rest) = t.split_once(':')?;
+    let (kind, sid) = rest.split_once(':')?;
+    if !kind.eq_ignore_ascii_case("track") || sid.is_empty() {
+        return None;
+    }
+    match svc_raw.to_ascii_lowercase().as_str() {
+        "tidal" => Some(("tidal", sid.to_string())),
+        "qobuz" => Some(("qobuz", sid.to_string())),
+        "jamendo" => Some(("jamendo", sid.to_string())),
+        "audius" => Some(("audius", sid.to_string())),
+        "archive" => Some(("archive", sid.to_string())),
+        _ => None,
+    }
+}
+
+fn insert_blocked_uri(blocked_uris: &mut HashSet<String>, raw: &str) {
+    let uk = uri_key(raw);
+    if uk.is_empty() {
+        return;
+    }
+    blocked_uris.insert(uk);
+    if let Some((svc, sid)) = service_track_of_uri(raw) {
+        blocked_uris.insert(format!("{svc}:track:{sid}"));
+        blocked_uris.insert(uri_key(&fallback_phone_url(svc, None, &sid)));
+    }
+}
+
+fn is_blocked_uri(blocked_uris: &HashSet<String>, raw: &str) -> bool {
+    if blocked_uris.contains(&uri_key(raw)) {
+        return true;
+    }
+    if let Some((svc, sid)) = service_track_of_uri(raw) {
+        return blocked_uris.contains(&format!("{svc}:track:{sid}"))
+            || blocked_uris.contains(&uri_key(&fallback_phone_url(svc, None, &sid)));
+    }
+    false
+}
+
 fn push_target_uri(targets: &mut Vec<String>, raw: &str) {
     let u = raw.trim();
     if !u.is_empty()
@@ -150,7 +239,7 @@ fn fallback_phone_url(service: &str, stream_uri: Option<&str>, id: &str) -> Stri
         .unwrap_or(id);
     match service {
         "tidal" => format!("https://listen.tidal.com/track/{raw_id}"),
-        "qobuz" => format!("https://www.qobuz.com/track/{raw_id}"),
+        "qobuz" => format!("https://open.qobuz.com/track/{raw_id}"),
         _ => stream_uri.unwrap_or(id).to_string(),
     }
 }
@@ -405,6 +494,21 @@ async fn gather_and_rank_phone(
         }
     }
 
+    let dismissed: HashSet<String> = l
+        .song_suggestions_dismissed
+        .get(dismiss_key)
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let mut blocked_uris: HashSet<String> = HashSet::new();
+    for u in &seeds.exclude_uris {
+        insert_blocked_uri(&mut blocked_uris, u);
+    }
+    for u in &dismissed {
+        insert_blocked_uri(&mut blocked_uris, u);
+    }
+
     // 4) Follow / Network shared tags via Pinakes/Nexus (playable songs only)
     let tidal_on = tidal::streams(p);
     let qobuz_on = qobuz::streams(p);
@@ -528,6 +632,9 @@ async fn gather_and_rank_phone(
             let active_now = p.active_sources();
             let (tidal_on, qobuz_on) = (active_now.tidal, active_now.qobuz);
             for (lbl, card) in per_tag_cards {
+                if is_blocked_uri(&blocked_uris, &card.uri) {
+                    continue;
+                }
                 let card_keys = super::song_ids::keys_for_uri(p, snap, &card.uri, Some(&card));
                 let card_multi = pm_pubky::song_identity::card_is_multi_recording(&card)
                     || card_keys
@@ -553,6 +660,9 @@ async fn gather_and_rank_phone(
                         })
                         .collect()
                 };
+                if compat_also_on.iter().any(|u| is_blocked_uri(&blocked_uris, u)) {
+                    continue;
+                }
                 let local = by_url.get(&norm_url(&card.uri)).copied().or_else(|| {
                     compat_also_on
                         .iter()
@@ -753,19 +863,11 @@ async fn gather_and_rank_phone(
         }
     }
 
-    let dismissed: HashSet<String> = l
-        .song_suggestions_dismissed
-        .get(dismiss_key)
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
-
     rank_song_suggestions(
         candidates,
         &seeds.exclude_uris,
         &seeds.exclude_song_keys,
-        &dismissed,
+        &blocked_uris,
         offset,
         SUGGESTED_SONGS_PAGE_SIZE,
     )
@@ -785,6 +887,7 @@ pub(crate) async fn playlist_suggestions(
         return err(StatusCode::NOT_FOUND, &format!("no collection {id}"));
     };
     let all_songs = p.songs.list();
+    let known_artists = known_song_artists(&all_songs);
     let by_id: HashMap<i64, &songs::Song> = all_songs.iter().map(|s| (s.id, s)).collect();
     let by_url: HashMap<String, &songs::Song> = all_songs
         .iter()
@@ -852,9 +955,7 @@ pub(crate) async fn playlist_suggestions(
                 }
             }
             if let Some(a) = cached.artist.as_deref() {
-                for part in a.split(',') {
-                    push_artist(&mut seen_artists, &mut artist_names, part);
-                }
+                push_cached_artists(&known_artists, &mut seen_artists, &mut artist_names, a);
             }
             if let Some((svc, "track", sid)) =
                 item::service_item_of_url(&it.uri).or_else(|| src_uri.and_then(item::service_item_of_url))
@@ -929,6 +1030,7 @@ pub(crate) async fn smart_suggestions(
     };
     let eval = smart::evaluate_for_suggestions(&p, &l, &sp.rules).await;
     let all_songs = p.songs.list();
+    let known_artists = known_song_artists(&all_songs);
     let by_id: HashMap<i64, &songs::Song> = all_songs.iter().map(|s| (s.id, s)).collect();
     let by_url: HashMap<String, &songs::Song> = all_songs
         .iter()
@@ -987,9 +1089,7 @@ pub(crate) async fn smart_suggestions(
                 if !sk.is_empty() {
                     exclude_song_keys.insert(sk);
                 }
-                if seen_artists.insert(a.to_lowercase()) {
-                    artist_names.push(a.to_string());
-                }
+                push_cached_artists(&known_artists, &mut seen_artists, &mut artist_names, a);
             }
         }
     }
@@ -1565,5 +1665,217 @@ mod phone_song_suggestions_tests {
             Some("TIDAL radio after “Resolved Source Seed”"),
             "resolved source.uri seed must use cached title: {tidal2}"
         );
+    }
+
+    #[tokio::test]
+    async fn phone_cached_comma_artist_matches_intact_and_splits_joined() {
+        let dir = tempfile::tempdir().unwrap();
+        let music_dir = dir.path().join("data/music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        let song_json = |id: i64, title: &str, artist: &str, album: &str| {
+            serde_json::json!({
+                "id": id,
+                "file": format!("{id}-t.flac"),
+                "title": title,
+                "artists": [artist],
+                "album": album,
+                "album_artist": artist,
+                "year": 2023,
+                "container": "flac",
+                "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                "bytes": 1000,
+                "canonical": null,
+            })
+        };
+        std::fs::write(
+            music_dir.join("songs.json"),
+            serde_json::to_vec(&vec![
+                song_json(1, "Earfquake Song", "Tyler, The Creator", "Igor"),
+                song_json(2, "September Song", "Earth, Wind & Fire", "Gratitude"),
+                song_json(3, "Solo Part", "Cached Artist", "A1"),
+                song_json(4, "Second Part", "Joined Second", "A2"),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+
+        let p = Phone::new(super::super::Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: None,
+            tidal: super::super::TidalConf::default(),
+        })
+        .unwrap();
+
+        p.names
+            .remember_hint(
+                "https://listen.tidal.com/track/901",
+                Some("Tidal Seed One"),
+                Some("Tyler, The Creator".into()),
+                None,
+                Some("TIDAL".into()),
+            )
+            .await;
+        p.names
+            .remember_hint(
+                "https://listen.tidal.com/track/902",
+                Some("Tidal Seed Two"),
+                Some("earth, wind & fire".into()),
+                None,
+                Some("TIDAL".into()),
+            )
+            .await;
+        p.names
+            .remember_hint(
+                "https://listen.tidal.com/track/903",
+                Some("Tidal Seed Three"),
+                Some("Cached Artist, Joined Second".into()),
+                None,
+                Some("TIDAL".into()),
+            )
+            .await;
+
+        let now = pm_pubky::ids::now_micros();
+        data::change(&p, |l| {
+            let mut pl = pm_pubky::Playlist::new("Comma Artists", None, None, vec![]);
+            for u in [
+                "https://listen.tidal.com/track/901",
+                "https://listen.tidal.com/track/902",
+                "https://listen.tidal.com/track/903",
+            ] {
+                pl.items.push(pm_pubky::PlaylistItem {
+                    uri: u.into(),
+                    added_at: now,
+                    source: None,
+                });
+            }
+            l.playlists.insert(
+                "pl_comma".into(),
+                data::StoredCollection {
+                    id: "pl_comma".into(),
+                    playlist: pl,
+                    visibility: "private".into(),
+                    synced: true,
+                    priv_head: None,
+                    pub_head: None,
+                    base: None,
+                    pub_retry: false,
+                    local_sources: Default::default(),
+                },
+            );
+            for (k, u) in [
+                ("tk1", "https://listen.tidal.com/track/901"),
+                ("tk2", "https://listen.tidal.com/track/903"),
+            ] {
+                l.tags.insert(
+                    k.into(),
+                    data::StoredTag {
+                        uri: u.into(),
+                        label: "comma".into(),
+                        created_at: now,
+                        synced: true,
+                        path: None,
+                    },
+                );
+            }
+            l.smart.insert(
+                "sm_comma".into(),
+                data::StoredSmart {
+                    id: "sm_comma".into(),
+                    name: "Smart Comma".into(),
+                    rules: serde_json::from_value(serde_json::json!({
+                        "rules": [],
+                        "tags": ["comma"],
+                        "reach": "me"
+                    }))
+                    .unwrap(),
+                    updated_at: now,
+                },
+            );
+        })
+        .unwrap();
+
+        let resp = playlist_suggestions(
+            State(p.clone()),
+            Path("pl_comma".into()),
+            Query(SuggestQuery::default()),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = read_body_json(resp).await;
+        let items = body["items"].as_array().unwrap();
+        let reason_for = |title: &str| {
+            items
+                .iter()
+                .find(|x| x["title"].as_str() == Some(title))
+                .and_then(|x| x["reason"].as_str())
+                .map(str::to_string)
+        };
+        assert_eq!(
+            reason_for("Earfquake Song").as_deref(),
+            Some("More by Tyler, The Creator"),
+            "comma-containing cached artist must stay intact: {body}"
+        );
+        assert_eq!(
+            reason_for("September Song").as_deref(),
+            Some("More by Earth, Wind & Fire"),
+            "case-insensitive comma-containing cached artist must stay intact: {body}"
+        );
+        assert_eq!(
+            reason_for("Solo Part").as_deref(),
+            Some("More by Cached Artist"),
+            "comma-joined cached artists must still split when whole string is not an artist: {body}"
+        );
+        assert_eq!(
+            reason_for("Second Part").as_deref(),
+            Some("More by Joined Second"),
+            "second joined cached artist must still match: {body}"
+        );
+
+        let sresp = smart_suggestions(
+            State(p.clone()),
+            Path("sm_comma".into()),
+            Query(SuggestQuery::default()),
+        )
+        .await;
+        assert_eq!(sresp.status(), StatusCode::OK);
+        let sbody = read_body_json(sresp).await;
+        let sitems = sbody["items"].as_array().unwrap();
+        let sreason_for = |title: &str| {
+            sitems
+                .iter()
+                .find(|x| x["title"].as_str() == Some(title))
+                .and_then(|x| x["reason"].as_str())
+                .map(str::to_string)
+        };
+        assert_eq!(
+            sreason_for("Earfquake Song").as_deref(),
+            Some("More by Tyler, The Creator"),
+            "smart collection comma artist must stay intact: {sbody}"
+        );
+        assert_eq!(
+            sreason_for("Solo Part").as_deref(),
+            Some("More by Cached Artist"),
+            "smart collection joined artists must split to match local artist: {sbody}"
+        );
+        assert_eq!(
+            sreason_for("Second Part").as_deref(),
+            Some("More by Joined Second"),
+            "smart collection second joined artist must split to match local artist: {sbody}"
+        );
+
+        // Streaming-only comma artist (no local song) must keep intact name only without
+        // fragmenting into unknown comma pieces, while partial local matches keep both.
+        let known = known_song_artists(&p.songs.list());
+        let mut seen = HashSet::new();
+        let mut names = Vec::new();
+        push_cached_artists(&known, &mut seen, &mut names, "Crosby, Stills & Nash");
+        assert_eq!(names, vec!["Crosby, Stills & Nash"]);
+
+        let mut seen2 = HashSet::new();
+        let mut names2 = Vec::new();
+        push_cached_artists(&known, &mut seen2, &mut names2, "Cached Artist, Unknown Guest");
+        assert_eq!(names2, vec!["Cached Artist, Unknown Guest", "Cached Artist"]);
     }
 }
