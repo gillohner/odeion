@@ -79,7 +79,25 @@ fn is_read_only(t: &data::StoredTag) -> bool {
         .is_some_and(|p| !p.starts_with("/pub/social/v1/tags/"))
 }
 
-fn entry_json(t: &data::StoredTag) -> Value {
+fn is_known_collection_post(p: &Phone, l: &data::Local, post_u: &str) -> bool {
+    if let Some(pid) = data::own_post_id(p, post_u) {
+        if l.playlists.get(&pid).is_some_and(|c| c.visibility == "public") {
+            return true;
+        }
+    }
+    l.bookmarks
+        .keys()
+        .any(|k| data::bookmark_key(k).as_ref() == post_u)
+}
+
+fn is_bulk_editable_uri(p: &Phone, l: &data::Local, uri: &str) -> bool {
+    let Some(post_u) = pm_pubky::schemas::post_uri(uri) else {
+        return true;
+    };
+    is_known_collection_post(p, l, &post_u)
+}
+
+fn entry_json(p: &Phone, l: &data::Local, t: &data::StoredTag) -> Value {
     json!({
         "uri": t.uri,
         "label": t.label,
@@ -87,16 +105,22 @@ fn entry_json(t: &data::StoredTag) -> Value {
         "synced": t.synced,
         "pending": false,
         "read_only": is_read_only(t),
+        "stays": !is_bulk_editable_uri(p, l, &t.uri),
     })
 }
 
-fn entries_for(l: &data::Local, uri: &str) -> Vec<Value> {
-    let mut rows: Vec<_> = l.tags.values().filter(|t| t.uri == uri).map(entry_json).collect();
+fn entries_for(p: &Phone, l: &data::Local, uri: &str) -> Vec<Value> {
+    let mut rows: Vec<_> = l
+        .tags
+        .values()
+        .filter(|t| t.uri == uri)
+        .map(|t| entry_json(p, l, t))
+        .collect();
     rows.sort_by(|a, b| a["label"].as_str().cmp(&b["label"].as_str()));
     rows
 }
 
-fn entries_all(l: &data::Local) -> Vec<Value> {
+fn entries_all(p: &Phone, l: &data::Local) -> Vec<Value> {
     let mut rows: Vec<_> = l.tags.values().collect();
     rows.sort_by(|a, b| {
         b.created_at
@@ -104,7 +128,7 @@ fn entries_all(l: &data::Local) -> Vec<Value> {
             .then_with(|| a.label.cmp(&b.label))
             .then_with(|| a.uri.cmp(&b.uri))
     });
-    rows.into_iter().map(entry_json).collect()
+    rows.into_iter().map(|t| entry_json(p, l, t)).collect()
 }
 
 fn summaries_of(l: &data::Local) -> Vec<pm_pubky::tags_util::TagSummary> {
@@ -122,7 +146,7 @@ pub(crate) async fn list(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery>)
     };
     let has_target = q.track_id.is_some() || q.uri.as_deref().is_some_and(|u| !u.trim().is_empty());
     if !has_target {
-        return Json(json!({ "tags": entries_all(&l), "pending": 0 })).into_response();
+        return Json(json!({ "tags": entries_all(&p, &l), "pending": 0 })).into_response();
     }
     let uri = match data::item_url(&p, q.uri.as_deref(), q.track_id) {
         Ok(u) => u,
@@ -131,7 +155,7 @@ pub(crate) async fn list(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery>)
         }
         Err(e) => return source_err(e),
     };
-    Json(json!({ "uri": uri, "tags": entries_for(&l, &uri) })).into_response()
+    Json(json!({ "uri": uri, "tags": entries_for(&p, &l, &uri) })).into_response()
 }
 
 /// `PUT /v1/tags { uri?, track_id?, label }`.
@@ -231,7 +255,9 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -
     if need_suggested {
         super::suggested::spawn_if_idle(&p);
     }
-    let tags = data::load(&p).map(|l| entries_for(&l, &url)).unwrap_or_default();
+    let tags = data::load(&p)
+        .map(|l| entries_for(&p, &l, &url))
+        .unwrap_or_default();
     Json(json!({ "uri": url, "tags": tags, "synced": false })).into_response()
 }
 
@@ -253,6 +279,7 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery
         return err(StatusCode::BAD_REQUEST, "label is required");
     };
     let mut deleted = 0usize;
+    let mut kept = 0usize;
     let mut only_legacy = false;
     let mut bad_label = None;
     if let Err(e) = data::change(&p, |l| {
@@ -263,24 +290,46 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery
             .collect();
         let editable_have = matched
             .iter()
+            .filter(|(_, t)| {
+                !is_read_only(t) && (target_url.is_some() || is_bulk_editable_uri(&p, l, &t.uri))
+            })
+            .map(|(_, t)| t.label.as_str());
+        let non_readonly_have = matched
+            .iter()
             .filter(|(_, t)| !is_read_only(t))
             .map(|(_, t)| t.label.as_str());
-        let label = match pm_pubky::tags_util::stored_label(editable_have, asked) {
+        let label = match pm_pubky::tags_util::stored_label(editable_have, asked)
+            .or_else(|_| pm_pubky::tags_util::stored_label(non_readonly_have, asked))
+        {
             Ok(lb) => lb,
             Err(msg) => {
                 bad_label = Some(msg);
                 return;
             }
         };
+        if target_url.is_none() {
+            kept = l
+                .tags
+                .values()
+                .filter(|t| t.label == label && !is_read_only(t) && !is_bulk_editable_uri(&p, l, &t.uri))
+                .map(|t| t.uri.as_str())
+                .collect::<HashSet<_>>()
+                .len();
+        }
         let remove_ids: Vec<(String, String, String)> = l
             .tags
             .iter()
             .filter(|(_, t)| {
-                !is_read_only(t) && target_url.as_deref().is_none_or(|u| t.uri == u) && t.label == label
+                !is_read_only(t)
+                    && target_url
+                        .as_deref()
+                        .map_or_else(|| is_bulk_editable_uri(&p, l, &t.uri), |u| t.uri == u)
+                    && t.label == label
             })
             .map(|(id, t)| (id.clone(), t.uri.clone(), t.label.clone()))
             .collect();
         if remove_ids.is_empty()
+            && kept == 0
             && matched.iter().any(|(_, t)| {
                 is_read_only(t)
                     && t.label
@@ -314,9 +363,13 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery
     }
     let tags = target_url
         .as_deref()
-        .and_then(|u| data::load(&p).ok().map(|l| entries_for(&l, u)))
+        .and_then(|u| data::load(&p).ok().map(|l| entries_for(&p, &l, u)))
         .unwrap_or_default();
-    Json(json!({ "deleted": deleted, "uri": target_url, "tags": tags })).into_response()
+    let mut resp = json!({ "deleted": deleted, "uri": target_url, "tags": tags, "kept": kept });
+    if target_url.is_none() {
+        resp["removed"] = json!(deleted);
+    }
+    Json(resp).into_response()
 }
 
 /// Apply an approved batch of proposed `(uri/track_id, label)` pairs via `put`.
@@ -514,6 +567,15 @@ pub(crate) async fn bulk(State(p): State<Arc<Phone>>, Json(body): Json<BulkTag>)
             if !seen.insert(url.clone()) {
                 continue;
             }
+            if let Some(post_id) = data::own_post_id(&p, &url) {
+                let ok = match l.playlists.get(&post_id) {
+                    Some(c) => c.visibility == "public" && c.pub_head.is_some(),
+                    None => l.bookmarks.keys().any(|k| data::bookmark_key(k).as_ref() == url),
+                };
+                if !ok {
+                    continue;
+                }
+            }
             if existing.contains(&url) {
                 already += 1;
                 continue;
@@ -561,7 +623,7 @@ fn run_rename_merge(p: &Phone, from: &[String], to: &str) -> Response {
         let snapshot: Vec<(String, String, String)> = l
             .tags
             .iter()
-            .filter(|(_, t)| !is_read_only(t))
+            .filter(|(_, t)| !is_read_only(t) && is_bulk_editable_uri(p, l, &t.uri))
             .map(|(id, t)| (id.clone(), t.uri.clone(), t.label.clone()))
             .collect();
         match plan_rename_or_merge(
