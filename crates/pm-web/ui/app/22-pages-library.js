@@ -257,12 +257,17 @@
           // Pinakes matches all of a tag page's labels (match=all), and takes at most 3 that way
           const MATCH_ALL_MAX = 3;
           // (a label written twice in a link counts once)
-          const labels = [...new Set(String(state.viewArg || '').split(',').map(cleanTag).filter(Boolean))];
+          const labels = parseTagList(state.viewArg);
           const over = labels.length > MATCH_ALL_MAX;
+          const [backView, backName] = homeFallback();
+          if (!labels.length) {
+            main.innerHTML = backBtn(backView, backName) + pageHead('Tags') + '<div id="tagbody">' + emptyState('tag', 'No tag chosen', 'Pick a tag from Your tags, Discover, or any song, album or collection.', offers('tags') ? { view: 'tags', label: 'Open Your tags' } : null) + '</div>';
+            $('[data-back]', main).onclick = () => goBack(backView);
+            break;
+          }
           // The picked tags, whatever the answer is (loading, an error, nothing found): tap one for
           // only that tag, × takes it out (owner, 2026-11-12: "allow removing tags being looked for")
           const picked = labels.length > 1 ? `<div class="chips" id="tagpicked" role="group" aria-label="Tags looked for">${labels.map((l) => tagChip(l, { attrs: `data-tag-solo="${esc(l)}"`, title: `Only ${l}`, del: `data-tag-rm="${esc(l)}"` })).join('')}</div>` : '';
-          const [backView, backName] = homeFallback();
           main.innerHTML = backBtn(backView, backName) + pageHead(labels.map((l) => '#' + l).join(' + '), null, (can('collections') || can('owner_music')) && labels.length && !over ? `<button class="btn sm" id="tagmkcol">${icon('plus')} Make a collection</button>` : '') + picked + '<div id="tagcotags"></div><div id="tagbody">' + (over ? `<p class="muted small">A tag page matches up to ${MATCH_ALL_MAX} tags.</p>` : '<div class="skeleton" style="height:400px"></div>') + '</div>';
           $('[data-back]', main).onclick = () => goBack(backView);
           { const mk = $('#tagmkcol', main); if (mk) mk.onclick = () => { state.smartDraft = { name: labels.map((l) => '#' + l).join(' + '), reach: 'all', tags: [...labels], match: labels.length > 1 ? 'all' : 'any' }; setView('smart-edit', 'new'); }; }

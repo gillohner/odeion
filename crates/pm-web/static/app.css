@@ -1964,8 +1964,9 @@ a.btn { text-decoration: none; }
    the short key stands in the same way until their profile is read) */
 .eyebrow :is(code, #shauthor > span) { text-transform: none; letter-spacing: 0; display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; white-space: nowrap; }
 /* (the underline is the name's own: it is a box of its own, which takes none from the link around it) */
-#shauthor:hover > span { color: var(--fg); text-decoration: underline; }
-html[data-shell="phone"] #shauthor > span { min-width: 0; text-decoration: underline; }
+#shauthor > span { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.15em; }
+#shauthor:hover > span { color: var(--fg); }
+html[data-shell="phone"] #shauthor > span { min-width: 0; }
 /* "Shared by <name>": the name opens their page; underlined, as a link in running text (.credit a) */
 #shlistauthor { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.15em; }
 /* (a box of its own: a short name is still 44 px wide, a long one that wraps takes a press on every line) */

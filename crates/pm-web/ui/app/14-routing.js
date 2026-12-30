@@ -346,8 +346,10 @@
     }
     return null;
   };
+  const parseTagList = (raw) => [...new Set(String(raw || '').split(',').map(cleanTag).filter(Boolean))];
+  const tagBackLabel = (raw) => { const ls = parseTagList(raw); return ls.length ? `#${ls.join(' #')}` : 'Tags'; };
   // What the back arrow says on the next page.
-  const hereLabel = () => (state.view === 'item' || state.view === 'person' || state.view === 'smart') ? (state.itemTitle || 'Back') : state.view === 'releases' ? (state.relTitle || 'Back') : state.view === 'tag' ? `#${String(state.viewArg).split(',').join(' #')}` : state.view === 'home-section' ? (HOME_TITLES[state.viewArg && state.viewArg.section] || 'Home') : state.view === 'playlist' || state.view === 'shared' ? (state.itemTitle || 'Collection') : state.view === 'search' ? (state.viewArg && state.viewArg.q ? `Results for “${state.viewArg.q}”` : 'Discover') : (VIEW_LABELS[state.view] || 'Back');
+  const hereLabel = () => (state.view === 'item' || state.view === 'person' || state.view === 'smart') ? (state.itemTitle || 'Back') : state.view === 'releases' ? (state.relTitle || 'Back') : state.view === 'tag' ? tagBackLabel(state.viewArg) : state.view === 'home-section' ? (HOME_TITLES[state.viewArg && state.viewArg.section] || 'Home') : state.view === 'playlist' || state.view === 'shared' ? (state.itemTitle || 'Collection') : state.view === 'search' ? (state.viewArg && state.viewArg.q ? `Results for “${state.viewArg.q}”` : 'Discover') : (VIEW_LABELS[state.view] || 'Back');
   // The browser tab (and its Back list, and a screen reader on each page) names the page, not only
   // the app: "Journey · Odeion"; Home is the app's own name. The name is the one Back gives this
   // page, else its heading (a person, a smart playlist); a Back that names no page leaves the app's.
