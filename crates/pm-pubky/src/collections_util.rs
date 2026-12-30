@@ -110,7 +110,8 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 /// A person (and maybe one post) from what someone pasted: `pubky://<key>/pub/social/v1/posts/<id>`,
-/// `pubky<key>`, `pk:<key>`, `https://pubky.app/profile/<key>`, or the bare key.
+/// `pubky<key>`, `pk:<key>`, `https://pubky.app/profile/<key>`, `https://pubky.app/post/<key>/<id>`,
+/// or the bare key.
 pub fn parse_link(input: &str) -> Option<(String, Option<String>)> {
     let t = input.trim();
     let is_key = |k: &str| {
@@ -120,14 +121,31 @@ pub fn parse_link(input: &str) -> Option<(String, Option<String>)> {
     };
     if let Some(after_scheme) = strip_prefix_ci(t, "https://").or_else(|| strip_prefix_ci(t, "http://")) {
         let rest = strip_prefix_ci(after_scheme, "www.").unwrap_or(after_scheme);
-        let profile_rest = strip_prefix_ci(rest, "pubky.app/profile/")?;
-        let key = profile_rest.split(['/', '?', '#']).next().unwrap_or("");
-        return is_key(key).then(|| (key.to_ascii_lowercase(), None));
+        if let Some(profile_rest) = strip_prefix_ci(rest, "pubky.app/profile/") {
+            let key = profile_rest.split(['/', '?', '#']).next().unwrap_or("");
+            return is_key(key).then(|| (key.to_ascii_lowercase(), None));
+        }
+        let post_rest = strip_prefix_ci(rest, "pubky.app/post/")?;
+        let before_q = post_rest.split(['?', '#']).next().unwrap_or("");
+        let (key, after_key) = before_q.split_once('/')?;
+        let id = after_key.trim_end_matches('/');
+        return (!id.contains('/') && is_key(key) && v1::micros_of(id).is_some())
+            .then(|| (key.to_ascii_lowercase(), Some(id.to_string())));
     }
     if let Some(after_pk) = strip_prefix_ci(t, "pk:") {
         let before_q = after_pk.split(['?', '#']).next().unwrap_or("");
-        let key = before_q.strip_suffix('/').unwrap_or(before_q);
-        return is_key(key).then(|| (key.to_ascii_lowercase(), None));
+        let (key, path) = before_q.split_once('/').unwrap_or((before_q, ""));
+        if !is_key(key) {
+            return None;
+        }
+        if path.is_empty() {
+            return Some((key.to_ascii_lowercase(), None));
+        }
+        let id = path
+            .strip_prefix("pub/social/v1/posts/")
+            .map(|p| p.split('/').next().unwrap_or("").to_string())
+            .filter(|id| v1::micros_of(id).is_some())?;
+        return Some((key.to_ascii_lowercase(), Some(id)));
     }
     let rest = strip_prefix_ci(t, "pubky://").unwrap_or(t);
     let (raw_key, path) = rest.split_once('/').unwrap_or((rest, ""));

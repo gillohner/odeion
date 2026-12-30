@@ -35,7 +35,7 @@ const until = (page, fn, arg, ms = 12000) => page.waitForFunction(fn, arg, { tim
       const { context, page, state } = await fx.create(browser, width, { mobile, fixtures, tracks: [fx.track] });
       await page.route(/\/v1\/shared\/resolve(\?|$)/, (r) => {
         const q = new URL(r.request().url()).searchParams.get('link') || '';
-        const body = /\/posts\//.test(q) ? { user: PK, id: SH } : { user: PK };
+        const body = /\/posts\/|\/post\//.test(q) ? { user: PK, id: SH } : { user: PK };
         return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
       });
       const open = async (text) => {
@@ -61,10 +61,12 @@ const until = (page, fn, arg, ms = 12000) => page.waitForFunction(fn, arg, { tim
         await page.goBack();
         check(await until(page, () => location.pathname === '/playlists' && !!document.querySelector('#plnew')), `${at}: Back returns to Collections`);
 
-        // A link to one shared collection still opens that collection
-        await open(link(PK, SH));
-        check(await until(page, ([k, id]) => location.pathname === `/shared/${k}/${id}`, [PK, SH]), `${at}: a collection link opens the shared collection (${await page.evaluate(() => location.pathname)})`);
-        check(await until(page, () => !!document.querySelector('#shplay')), `${at}: the shared collection's page is drawn`);
+        // A link to one shared collection (pubky:// or pubky.app/post) opens that collection
+        for (const [what, colText] of [['a pubky:// collection link', link(PK, SH)], ['a pubky.app/post collection link', `https://pubky.app/post/${PK}/${SH}`]]) {
+          await open(colText);
+          check(await until(page, ([k, id]) => location.pathname === `/shared/${k}/${id}`, [PK, SH]), `${at}: ${what} opens the shared collection (${await page.evaluate(() => location.pathname)})`);
+          check(await until(page, () => !!document.querySelector('#shplay')), `${at}: ${what}: the shared collection's page is drawn`);
+        }
 
         // An old /shared/<key> address still opens "Shared by <name>"
         await fx.go(page, `/shared/${PK}`);

@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-30
+
+- **Pasting a `pubky.app/post/…` link into Search or *Collections › New › Open shared link…* (or a `pk:…/pub/social/v1/posts/…` link into *Open shared link…*) now opens that shared collection directly instead of a blank song link page or an error,** and a `pubky.app/post/…` link to an ordinary post still falls back to searching for it cleanly. Tests: `tools/ui-search-shared-link.js`, `tools/ui-open-shared-link-person.js`, `crates/pm-api/src/shared.rs` (`links_name_a_person_and_maybe_a_playlist`), `crates/pm-offline/tests/phone_mode.rs` (`shared_resolve_accepts_all_pubky_link_formats`).
+
 ### 2026-12-29
 
 - **Opening or returning to a collection, album, or song page no longer lets the compact sticky Play bar cover *Back* at the top of the page.** Test: `tools/ui-sticky-focus.js` (and `tools/ui-collection-suggestions-none.js` gives the *Collections* round-trip its own wait).

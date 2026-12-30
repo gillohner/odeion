@@ -244,27 +244,29 @@
     // A pasted Pubky profile link or key (with or without `pk:`, `pubky://`, or `pubky`) opens that person
     const pk = pubLink && pubLink.kind === 'person' ? pubLink.v : null;
     if (pk && (offers('pubky') || phoneMode())) { setView('person', pk, how === 'replace' ? 'replace' : 'push'); return; }
-    // A pasted link skips searching: its item page (by-uri, then resolve; "Reading this link…"), or its site on a phone
-    // without a node that has no page for it (Spotify, YouTube, Deezer, an album or artist of MusicBrainz, any other site).
-    if (!pk && isLink(q)) {
-      if (phoneWebOnly(q, { keepTracks: offers('songs') || offers('library') })) {
-        if (!how) { openWebOrTell(q); search.value = (state.view === 'search' && state.viewArg && state.viewArg.q) || ''; return; }
-        if (how === 'input') return;
-        setView('search', undefined, how); return; // (a reload or Back: the link stays in the field, Enter opens it)
-      } else { setView('item', { kind: linkKind(q), id: idOf(q) }, how === 'replace' ? 'replace' : 'push'); return; }
-    }
     let scope = savedScope || (state.viewArg && state.view === 'search' && state.viewArg.in) || state.searchScope || 'everywhere';
     // A new search (typed, or a menu's Search "…") in the app with no node isn't kept in a Library or
     // Pubky it can't search (a link's in=pubky, in=library before the phone has songs): it searches
     // Everywhere. One a search went to (the phone's own songs, as Library) stays; a link, Back or a
     // reload keeps its in=. So for a service it doesn't search (a link's in=youtube)
     if (!savedScope && notSearchedHere(scope) && ![...searchRuns.values()].some((r) => r.sources.includes(scope))) scope = 'everywhere';
-    // A pasted playlist link (what a playlist's Copy link gives: pubky://<key>/pub/social/v1/posts/<id>)
-    // opens that playlist, as the Playlists page's shared-link box does. (q, in: a post that is no
-    // playlist, a comment or an ordinary post, is searched as text instead, on the shared page; one
-    // known to be none is searched at once, notPlaylists. A reload of its search takes its entry)
+    // A pasted playlist link (what a playlist's Copy link gives: pubky://<key>/pub/social/v1/posts/<id>,
+    // or a pubky.app/post/<key>/<id> link) opens that playlist, as the Collections page's shared-link
+    // box does. (q, in: a post that is no playlist, a comment or an ordinary post, is searched as text
+    // instead, on the shared page; one known to be none is searched at once, notPlaylists. A reload of
+    // its search takes its entry)
     const post = pubLink && pubLink.kind === 'shared' ? pubLink.v : null;
-    if (post && canOpenShared() && !notPlaylist(`${post.user}/${post.id}`)) { setView('shared', { user: post.user, id: post.id, q, in: scope, ...(how === 'pop' || how === 'replace' ? { here: 1 } : {}) }, how === 'pop' || how === 'replace' ? 'replace' : 'push'); return; }
+    if (post && canOpenShared()) {
+      if (!notPlaylist(`${post.user}/${post.id}`)) { setView('shared', { user: post.user, id: post.id, q, in: scope, ...(how === 'pop' || how === 'replace' ? { here: 1 } : {}) }, how === 'pop' || how === 'replace' ? 'replace' : 'push'); return; }
+    } else if (!pk && isLink(q)) {
+      // A pasted link skips searching: its item page (by-uri, then resolve; "Reading this link…"), or its site on a phone
+      // without a node that has no page for it (Spotify, YouTube, Deezer, an album or artist of MusicBrainz, any other site).
+      if (phoneWebOnly(q, { keepTracks: offers('songs') || offers('library') })) {
+        if (!how) { openWebOrTell(q); search.value = (state.view === 'search' && state.viewArg && state.viewArg.q) || ''; return; }
+        if (how === 'input') return;
+        setView('search', undefined, how); return; // (a reload or Back: the link stays in the field, Enter opens it)
+      } else { setView('item', { kind: linkKind(q), id: idOf(q) }, how === 'replace' ? 'replace' : 'push'); return; }
+    }
     startSearch(q, scope);
     setView('search', { q, in: scope }, how === 'pop' || how === 'replace' ? how : 'push');
   };
