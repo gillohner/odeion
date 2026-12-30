@@ -2452,11 +2452,15 @@ exec sleep 300
     assert!(librespot::open_live().is_err());
 }
 
+#[cfg(unix)]
+static YTDLP_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// YouTube on the zones (unofficial): yt-dlp downloads from the (stood-in) official release
 /// only when its checksum matches, and a zone then plays a video through it.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn youtube_plays_on_zones_through_a_checked_ytdlp() {
+    let _guard = YTDLP_TEST_LOCK.lock().await;
     use pm_zones::SourceFactory;
     use sha2::Digest;
     let _api_guard = ytdlp::API_TEST_LOCK.lock().await;
@@ -2571,6 +2575,77 @@ async fn youtube_plays_on_zones_through_a_checked_ytdlp() {
     assert!(r.unwrap_err().contains("Video unavailable"));
     let (_, u) = call(&app, "DELETE", "/v1/sources/youtube/unofficial/ytdlp", None).await;
     assert!(u["ytdlp"].is_null());
+}
+
+/// Keyless search and video lookup on the node through yt-dlp when no YouTube Data API key is set.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn youtube_keyless_search_and_item_use_ytdlp_without_api_key() {
+    let _guard = YTDLP_TEST_LOCK.lock().await;
+    use sha2::Digest;
+    let fake = r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo 2026.12.12; exit 0; fi
+has_cookies=0
+for a; do
+  [ "$a" = "--cookies" ] && has_cookies=1
+  last="$a"
+done
+[ "$has_cookies" = 0 ] || exit 9
+case "$last" in
+  https://music.youtube.com/search*)
+    printf '{"entries":[{"id":"5NV6Rdv1a3I","title":"Get Lucky","artists":["Daft Punk"],"duration":248.0}]}\n'
+    ;;
+  https://www.youtube.com/watch?v=5NV6Rdv1a3I)
+    printf '{"id":"5NV6Rdv1a3I","title":"Get Lucky","artist":"Daft Punk","duration":248.0}\n'
+    ;;
+  *)
+    printf '{"entries":[]}\n'
+    ;;
+esac
+"#;
+    let asset = if cfg!(target_arch = "aarch64") {
+        "yt-dlp_linux_aarch64"
+    } else {
+        "yt-dlp_linux"
+    };
+    let sum = format!("{:x}", sha2::Sha256::digest(fake.as_bytes()));
+    let mock = Router::new()
+        .route(
+            "/SHA2-256SUMS",
+            get(move || async move { format!("{sum}  {asset}\n") }),
+        )
+        .route(&format!("/{asset}"), get(move || async move { fake }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    ytdlp::set_releases_base(&base);
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    let app = router(s);
+    // Without unofficial mode enabled or an API key, keyless search refuses with 412.
+    let (st, _) = call(&app, "GET", "/v1/sources/youtube/search?q=daft+punk", None).await;
+    assert_eq!(st, StatusCode::PRECONDITION_FAILED);
+
+    call(&app, "POST", "/v1/sources/youtube/unofficial/ytdlp", None).await;
+    call(
+        &app,
+        "PUT",
+        "/v1/sources/youtube/unofficial",
+        Some(serde_json::json!({"enabled": true})),
+    )
+    .await;
+
+    let (st, res) = call(&app, "GET", "/v1/sources/youtube/search?q=daft+punk", None).await;
+    assert_eq!(st, StatusCode::OK, "{res}");
+    assert_eq!(res["items"][0]["id"], "video:5NV6Rdv1a3I");
+    assert_eq!(res["items"][0]["title"], "Get Lucky");
+    assert_eq!(res["items"][0]["uri"], "youtube:video:5NV6Rdv1a3I");
+
+    let (st, item) = call(&app, "GET", "/v1/sources/youtube/items/video:5NV6Rdv1a3I", None).await;
+    assert_eq!(st, StatusCode::OK, "{item}");
+    assert_eq!(item["title"], "Get Lucky");
+    assert_eq!(item["tracks"][0]["url"], "youtube:video:5NV6Rdv1a3I");
 }
 
 /// Search hits open the unified item page: an Internet Archive item lists its recordings

@@ -27,7 +27,30 @@
     }
     podSeekPending = startAt > 0 && it && it.ep_id && !state.ytOn ? it : null;
     state.browserIndex = i;
-    const yid = ytOf(it.uri);
+    const yid = ytStreamHere() ? null : ytOf(it.uri);
+    if (ytStreamHere() && ytOf(it.uri)) {
+      if (!Array.isArray(state.sources)) {
+        loadSources().then(() => {
+          if (state.browserQueue[state.browserIndex] === it && state.browserIndex === i) browserPlay(i, startAt, press, preloaded);
+        }).catch(() => {
+          if (state.browserQueue[state.browserIndex] === it && state.browserIndex === i) {
+            audio.pause(); renderBar(); queueShown();
+            toast('YouTube is turned off in Settings › Music services.', 'error');
+          }
+        });
+        return;
+      }
+      if (!ytEnabledHere()) {
+        clearPreload(); audio.pause();
+        if (activeBlobUrl) releaseActiveBlob();
+        audioEl.removeAttribute('src'); audioEl.load();
+        useNative(false);
+        toast(`“${itemName(it)}”: YouTube is turned off in Settings › Music services.`, 'error');
+        if (state.browserIndex === i && i + 1 < state.browserQueue.length) { browserPlay(i + 1, 0, press); return; }
+        renderBar(); queueShown();
+        return;
+      }
+    }
     if (yid) {
       clearPreload();
       if (audioEl.getAttribute('src')) { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); }
@@ -121,6 +144,13 @@
         } else if (!isAudioMime(ct)) why = `the node sent ${ct.split(';')[0] || 'something'} instead of audio`;
       } catch { if (!mine.stopped) why = 'the node did not answer'; } finally { clearTimeout(probeEnd); if (retry && retry.asking === mine) retry.asking = null; }
       if (mine.stopped || !still()) return;
+      if (ytRefusal(it, why)) {
+        state.browserRetry.gaveUp = { at: mine.at };
+        barSays(`Can\u2019t play here: ${why}`);
+        toast(`\u201c${itemName(it)}\u201d: ${why}.`, 'error');
+        if (state.browserIndex + 1 < state.browserQueue.length) browserPlay(state.browserIndex + 1);
+        return;
+      }
       if (state.browserRetry.n < 1) { state.browserRetry.n++; barSays(`Trying again: ${why}`); toast(`“${itemName(it)}” did not start: ${why}. Trying again…`); setTimeout(() => { if (still()) { it.moved = true; browserPlay(state.browserIndex, mine.at); } }, 2000); return; }
       // (the place a later Play tries it from again: browserResume; a Play while the reason is
       // still being asked stops the question and starts again)
@@ -204,7 +234,7 @@
     return -1;
   };
   const preloadTargetUrl = (it) => {
-    if (!it || ytOf(it.uri) || isLiveRadio(it) || state.natOn) return null;
+    if (!it || (ytOf(it.uri) && (!ytStreamHere() || !ytEnabledHere())) || isLiveRadio(it) || state.natOn) return null;
     const u = itemUrl(it);
     if (!u || nativeFor(it, u) || it.duration_ms === 0) return null;
     try {
@@ -406,7 +436,13 @@
   // its retry have both failed, "can't play here", a Play is the listener's own new try.)
   // (`press`: the bar's Play pressed, so a song started again here takes its spinner; Move here, none)
   const browserResume = (press = false) => {
-    const i = state.browserIndex; const it = state.browserQueue[i]; const m = cancelPickUp();
+    const i = state.browserIndex; const it = state.browserQueue[i];
+    if (it && ytStreamHere() && ytOf(it.uri) && !ytEnabledHere()) {
+      const m = cancelPickUp();
+      browserPlay(i, state.restoredAt?.it === it ? state.restoredAt.pos : m?.it === it ? m.at : 0, press);
+      return;
+    }
+    const m = cancelPickUp();
     // A song brought back after a reload whose file didn't open (the node busy just then): Play
     // starts it where it was left, with the start's own retry and message (before, Play did
     // nothing and said nothing: no start had run, so there was no retry to wait for)
@@ -440,10 +476,16 @@
   // For tests (tools/ui-youtube.js, ui-safari-playback.js): queue items in the current zone, read/inspect browser engine
   window.pmPlayer = { play: (items) => playSourceItems(items, true), now: () => ({ youtube: !!state.ytOn, index: state.browserIndex, paused: audio.paused, time: audio.currentTime, src: audio.src }), queue: () => state.browserQueue };
   audio.addEventListener('timeupdate', () => { nativeAhead(); mediaSessionPosition(false); maybePreloadNext(); if (isBrowser()) renderBar(); });
+  const ytRefusal = (it, why) => !!(it && ytOf(it.uri) && /(?:^|:\s*)YouTube refused\b/i.test(String(why || '')));
   // A song that didn't start in the app (the node busy, the link down): once more after 2 s, as
-  // for <audio>, then said
+  // for <audio>, then said; a YouTube refusal says so and moves on with the queue
   const nativeRetry = (i, why, at = 0) => {
     const it = state.browserQueue[i]; if (!it) return;
+    if (ytRefusal(it, why)) {
+      toast(`\u201c${itemName(it)}\u201d: ${why}.`, 'error');
+      if (state.browserIndex === i && state.browserQueue[i] === it && i + 1 < state.browserQueue.length) browserPlay(i + 1);
+      return;
+    }
     if (state.natOn && nat.held) { toast(`“${itemName(it)}” did not start: ${why}.`); return; } // paused meanwhile: the next play opens it
     // (counted per song: another song at the same place in a new queue gets its own retry)
     state.nativeRetry = state.nativeRetry && state.nativeRetry.it === it ? state.nativeRetry : { it, n: 0 };

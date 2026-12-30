@@ -78,6 +78,7 @@ pub(crate) fn sources_for(p: &Phone, scope: &str) -> Vec<&'static str> {
         ("plex", active.plex, true),
         ("podcasts", active.podcasts, false),
         ("radio", active.radio, false),
+        ("youtube", active.youtube, false),
     ]
     .into_iter()
     .filter(|(id, on, unified)| *on && (scope == *id || (scope == "everywhere" && *unified)))
@@ -179,6 +180,7 @@ async fn one_source(
                 })
                 .collect())
         }
+        "youtube" => super::youtube::search(p, q, limit).await,
         _ => Err(pm_sources::SourceError::not_found("not on this phone")),
     }
 }
@@ -201,6 +203,8 @@ struct SourceSearchResults {
     items: Vec<SourceHit>,
 }
 
+const QUERY_MAX: usize = 2000;
+
 /// `GET /v1/sources/{source}/search?q=&limit=`.
 pub(crate) async fn source_search(
     State(p): State<Arc<Phone>>,
@@ -213,6 +217,9 @@ pub(crate) async fn source_search(
     let term = q.q.trim();
     if term.is_empty() {
         return err(axum::http::StatusCode::BAD_REQUEST, "q is required");
+    }
+    if term.len() > QUERY_MAX {
+        return err(axum::http::StatusCode::BAD_REQUEST, "q is too long");
     }
     let limit = q.limit.unwrap_or(30).clamp(1, 100);
     match one_source(&p, &source, term, limit).await {
@@ -456,6 +463,9 @@ async fn answer(
 pub(crate) async fn search(State(p): State<Arc<Phone>>, Query(q): Query<Params>) -> Response {
     let scope = q.scope.unwrap_or_else(|| "everywhere".into());
     let term = q.q.trim().to_string();
+    if term.len() > QUERY_MAX {
+        return err(axum::http::StatusCode::BAD_REQUEST, "q is too long");
+    }
     let labels = tag_labels(&term, q.tags.as_deref());
     let include_suggested = q.suggested.unwrap_or(true);
     let sources = if !labels.is_empty() {

@@ -58,6 +58,14 @@ pub(crate) enum Fetch {
 struct RunningFetch {
     rx: tokio::sync::watch::Receiver<Fetch>,
     stop: Arc<std::sync::atomic::AtomicBool>,
+    cancel: pm_sources::youtube::Cancel,
+}
+
+impl RunningFetch {
+    fn trigger_stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.cancel.cancel();
+    }
 }
 
 /// The cache of fetched tracks (`streams/` in the app's cache), emptied at every start, and the
@@ -97,7 +105,7 @@ impl Streams {
     }
 
     fn kept(&self, name: &str) -> Option<PathBuf> {
-        ["flac", "m4a", "mp3", "ogg", "aac", "opus", "wav"]
+        ["flac", "m4a", "mp3", "ogg", "aac", "opus", "wav", "webm"]
             .iter()
             .map(|ext| self.dir.join(format!("{name}.{ext}")))
             .find(|p| p.is_file())
@@ -111,7 +119,7 @@ impl Streams {
             let keys: Vec<String> = f.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
             for k in keys {
                 if let Some(entry) = f.remove(&k) {
-                    entry.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                    entry.trigger_stop();
                     woke = true;
                 }
             }
@@ -184,7 +192,7 @@ impl Streams {
                 let f = self.fetches.lock().unwrap_or_else(|e| e.into_inner());
                 for (other, entry) in f.iter() {
                     if other != id && !matches!(&*entry.rx.borrow(), Fetch::Done(_) | Fetch::Failed(..)) {
-                        entry.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                        entry.trigger_stop();
                         woke = true;
                     }
                 }
@@ -206,6 +214,22 @@ impl Streams {
         ahead: bool,
         start: impl FnOnce(Arc<tokio::sync::watch::Sender<Fetch>>, Arc<std::sync::atomic::AtomicBool>)
             + Send
+            + 'static,
+    ) -> tokio::sync::watch::Receiver<Fetch> {
+        self.fetch_for_with_cancel(id, player, seq, ahead, move |tx, stop, _cancel| start(tx, stop))
+    }
+
+    fn fetch_for_with_cancel(
+        &self,
+        id: &str,
+        player: Option<&str>,
+        seq: Option<u64>,
+        ahead: bool,
+        start: impl FnOnce(
+                Arc<tokio::sync::watch::Sender<Fetch>>,
+                Arc<std::sync::atomic::AtomicBool>,
+                pm_sources::youtube::Cancel,
+            ) + Send
             + 'static,
     ) -> tokio::sync::watch::Receiver<Fetch> {
         if let Err((status, msg)) = self.prepare(id, player, seq, ahead) {
@@ -231,17 +255,19 @@ impl Streams {
         let (tx, rx) = tokio::sync::watch::channel(Fetch::Running(PathBuf::new(), 0, "audio/flac"));
         let tx = Arc::new(tx);
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel = pm_sources::youtube::Cancel::new();
         f.insert(
             id.to_string(),
             RunningFetch {
                 rx: rx.clone(),
                 stop: stop.clone(),
+                cancel: cancel.clone(),
             },
         );
         drop(f);
         // Nobody reading it for UNREAD_FOR (only the map's receiver left): the fetch stops at its
         // next chunk
-        let (watch_tx, watch_stop) = (tx.clone(), stop.clone());
+        let (watch_tx, watch_stop, watch_cancel) = (tx.clone(), stop.clone(), cancel.clone());
         tokio::spawn(async move {
             let mut alone = None::<tokio::time::Instant>;
             loop {
@@ -252,13 +278,14 @@ impl Streams {
                     alone = None;
                 } else if alone.get_or_insert_with(tokio::time::Instant::now).elapsed() >= UNREAD_FOR {
                     watch_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                    watch_cancel.cancel();
                     pm_sources::readahead::wake();
                     return;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             }
         });
-        tokio::task::spawn_blocking(move || start(tx, stop));
+        tokio::task::spawn_blocking(move || start(tx, stop, cancel));
         rx
     }
 }
@@ -714,6 +741,32 @@ async fn serve_blocking_fetch(
     log_label: &'static str,
     track_label: String,
 ) -> Response {
+    serve_blocking_fetch_cancellable(
+        p,
+        name,
+        headers,
+        raw_query,
+        move |stop, _cancel| run(stop),
+        log_label,
+        track_label,
+    )
+    .await
+}
+
+async fn serve_blocking_fetch_cancellable(
+    p: &Arc<Phone>,
+    name: String,
+    headers: &HeaderMap,
+    raw_query: Option<&str>,
+    run: impl FnOnce(
+            Arc<std::sync::atomic::AtomicBool>,
+            pm_sources::youtube::Cancel,
+        ) -> Result<(reqwest::blocking::Response, &'static str, &'static str), Fetch>
+        + Send
+        + 'static,
+    log_label: &'static str,
+    track_label: String,
+) -> Response {
     let ahead = early_ask(headers);
     let (player, seq) = player_ask(headers, raw_query);
     if let Err((status, msg)) = p.streams.prepare(&name, player.as_deref(), seq, ahead) {
@@ -723,32 +776,33 @@ async fn serve_blocking_fetch(
         return crate::server::send_file(&f, headers).await;
     }
     let (p2, n2) = (p.clone(), name.clone());
-    let rx = p
-        .streams
-        .fetch_for(&name, player.as_deref(), seq, ahead, move |tx, stop| {
-            let end = (|| -> Result<PathBuf, Fetch> {
-                let (mut resp, ext, mime) = run(stop.clone())?;
-                let progress = |part: &FsPath, n: u64| {
-                    let _ = tx.send(Fetch::Running(part.to_path_buf(), n, mime));
+    let rx =
+        p.streams
+            .fetch_for_with_cancel(&name, player.as_deref(), seq, ahead, move |tx, stop, cancel| {
+                let end = (|| -> Result<PathBuf, Fetch> {
+                    let (mut resp, ext, mime) = run(stop.clone(), cancel.clone())?;
+                    let progress = |part: &FsPath, n: u64| {
+                        let _ = tx.send(Fetch::Running(part.to_path_buf(), n, mime));
+                    };
+                    let keep_on =
+                        || !stop.load(std::sync::atomic::Ordering::SeqCst) && !cancel.is_cancelled();
+                    write_track(&p2.streams.dir, &n2, ext, &mut resp, &progress, &keep_on)
+                        .map_err(|e| Fetch::Failed(StatusCode::BAD_GATEWAY, format!("{log_label}: {e}")))
+                })();
+                let end = match end {
+                    Ok(path) => {
+                        tracing::info!(
+                            track = %track_label,
+                            bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+                            "phone mode: {log_label} track fetched"
+                        );
+                        p2.streams.trim();
+                        Fetch::Done(path)
+                    }
+                    Err(f) => f,
                 };
-                let keep_on = || !stop.load(std::sync::atomic::Ordering::SeqCst);
-                write_track(&p2.streams.dir, &n2, ext, &mut resp, &progress, &keep_on)
-                    .map_err(|e| Fetch::Failed(StatusCode::BAD_GATEWAY, format!("{log_label}: {e}")))
-            })();
-            let end = match end {
-                Ok(path) => {
-                    tracing::info!(
-                        track = %track_label,
-                        bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
-                        "phone mode: {log_label} track fetched"
-                    );
-                    p2.streams.trim();
-                    Fetch::Done(path)
-                }
-                Err(f) => f,
-            };
-            let _ = tx.send(end);
-        });
+                let _ = tx.send(end);
+            });
     serve(p, rx, headers).await
 }
 
@@ -1052,6 +1106,114 @@ pub(crate) async fn podcasts(
         move |_stop| open_http_guarded(&p_stream, &url, hint_ext.as_deref(), "Podcasts"),
         "Podcasts",
         id,
+    )
+    .await
+}
+
+/// `GET /v1/sources/youtube/stream/{id}`: YouTube / YT Music audio resolved lazily through Option B
+/// (`pm_sources::youtube::Backend`) and fetched into the bounded stream cache with Range support.
+pub(crate) async fn youtube(
+    State(p): State<Arc<Phone>>,
+    Path(id): Path<String>,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = p.ensure_source_on(pm_sources::youtube::SOURCE_ID) {
+        return super::source_err(e);
+    }
+    let vid = match pm_sources::youtube::valid_video(&id) {
+        Ok(v) => v.to_string(),
+        Err(e) => return super::source_err(e),
+    };
+    let name = cache_key_hash("youtube", &vid);
+    let p_stream = p.clone();
+    let vid_c = vid.clone();
+    serve_blocking_fetch_cancellable(
+        &p,
+        name,
+        &headers,
+        raw_query.as_deref(),
+        move |stop, cancel| {
+            let _op_guard = p_stream.register_youtube_op(&cancel);
+            let aborted = || {
+                stop.load(std::sync::atomic::Ordering::SeqCst)
+                    || cancel.is_cancelled()
+                    || !super::youtube::is_enabled(&p_stream)
+            };
+            if aborted() {
+                return Err(Fetch::Failed(
+                    StatusCode::PRECONDITION_FAILED,
+                    "YouTube playback stopped".into(),
+                ));
+            }
+            let started = std::time::Instant::now();
+            let tr = super::youtube::resolve_stream_blocking(&p_stream, &vid_c, &cancel).map_err(|msg| {
+                let code = if aborted() {
+                    StatusCode::PRECONDITION_FAILED
+                } else {
+                    StatusCode::BAD_GATEWAY
+                };
+                Fetch::Failed(code, msg)
+            })?;
+            if aborted() {
+                return Err(Fetch::Failed(
+                    StatusCode::PRECONDITION_FAILED,
+                    "YouTube playback stopped".into(),
+                ));
+            }
+            tracing::info!(
+                video = %vid_c,
+                resolve_ms = started.elapsed().as_millis() as u64,
+                "phone youtube: resolved audio stream"
+            );
+            if let Err(e) = pm_sources::guarded::parse_public_http_url(&tr.stream_url, &p_stream.test_origins)
+            {
+                return Err(Fetch::Failed(e.status, e.message));
+            }
+            let (def_ext, def_mime) =
+                pm_sources::youtube::safe_audio_ext_and_mime(tr.ext.as_deref(), tr.mime.as_deref());
+            let mut req = p_stream.guarded_blocking_client().get(&tr.stream_url);
+            if let Some(ua) = tr.user_agent.as_deref().filter(|s| !s.is_empty()) {
+                req = req.header(reqwest::header::USER_AGENT, ua);
+            }
+            if aborted() {
+                return Err(Fetch::Failed(
+                    StatusCode::PRECONDITION_FAILED,
+                    "YouTube playback stopped".into(),
+                ));
+            }
+            let resp = req.send().map_err(|e| {
+                Fetch::Failed(StatusCode::BAD_GATEWAY, format!("YouTube: {}", e.without_url()))
+            })?;
+            if !resp.status().is_success() {
+                let code = resp.status();
+                let msg = if matches!(code.as_u16(), 403 | 429) {
+                    "YouTube refused this request".to_string()
+                } else {
+                    format!("YouTube answered {code}")
+                };
+                super::youtube::record_result(&p_stream, &Err(msg.clone()));
+                return Err(Fetch::Failed(StatusCode::BAD_GATEWAY, msg));
+            }
+            let content_type = resp
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let mime = pm_sources::guarded::safe_audio_mime(content_type.as_deref(), def_mime)
+                .map_err(|msg| Fetch::Failed(StatusCode::BAD_GATEWAY, msg.to_string()))?;
+            let ext = match mime {
+                "audio/mpeg" => "mp3",
+                "audio/ogg" | "audio/opus" => "ogg",
+                "audio/flac" => "flac",
+                "audio/webm" => "webm",
+                "audio/aac" => "aac",
+                _ => def_ext,
+            };
+            Ok((resp, ext, mime))
+        },
+        "YouTube",
+        vid,
     )
     .await
 }

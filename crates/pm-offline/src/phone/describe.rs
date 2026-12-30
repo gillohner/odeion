@@ -10,7 +10,7 @@
 //! - Never turns a failed lookup or 404 into "Untitled": sets `error` (and `gone` on 404) so the
 //!   UI says plainly what happened and retries on reopen or when back online.
 
-use super::item::{label as service_label, playable_uri, read_item, service_item_of_url};
+use super::item::{label as service_label, playable_uri, read_item, service_item_with_youtube};
 use super::{qobuz, tidal, ActiveSources, Phone};
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -21,6 +21,7 @@ use pm_sources::types::{DescribeMeta, DescribeRequest, DiscoverItem, PlaysFrom};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -64,6 +65,7 @@ struct NameCacheInner {
     path: PathBuf,
     entries: Mutex<BTreeMap<String, CachedName>>,
     write_lock: Mutex<()>,
+    youtube_available: AtomicBool,
 }
 
 fn cap_str(s: &str, max: usize) -> String {
@@ -110,8 +112,17 @@ impl NameCache {
                 path,
                 entries: Mutex::new(entries),
                 write_lock: Mutex::new(()),
+                youtube_available: AtomicBool::new(false),
             }),
         }
+    }
+
+    pub(crate) fn set_youtube_available(&self, available: bool) {
+        self.inner.youtube_available.store(available, Ordering::Relaxed);
+    }
+
+    fn youtube_available(&self) -> bool {
+        self.inner.youtube_available.load(Ordering::Relaxed)
     }
 
     pub fn get(&self, key: &str) -> Option<CachedName> {
@@ -165,9 +176,11 @@ impl NameCache {
             return;
         };
         let key = cache_key(uri);
-        let svc_info = service_item_of_url(&key).or_else(|| service_item_of_url(uri));
-        // The link says what it is. One this phone can't read (Spotify's, YouTube's, a shared
-        // collection's) stays "other", as without a name: the page then opens it where it belongs.
+        let yt_ok = self.youtube_available();
+        let svc_info =
+            service_item_with_youtube(&key, yt_ok).or_else(|| service_item_with_youtube(uri, yt_ok));
+        // The link says what it is. One this phone can't read (Spotify's, YouTube in `.aab`, a
+        // shared collection's) stays "other", as without a name: the page opens it outside.
         let resolved_kind = svc_info.as_ref().map_or("other", |(_, k, _)| *k).to_string();
         let resolved_site = clean_site(site)
             .or_else(|| site_of(&key))
@@ -268,10 +281,11 @@ fn access_fields(
     }
 }
 
-fn base_item(uri: &str, active: ActiveSources) -> DiscoverItem {
+fn base_item(uri: &str, active: ActiveSources, youtube_ok: bool) -> DiscoverItem {
     let key = cache_key(uri);
     let page = page_url(uri, &key);
-    let svc_info = service_item_of_url(&key).or_else(|| service_item_of_url(uri));
+    let svc_info =
+        service_item_with_youtube(&key, youtube_ok).or_else(|| service_item_with_youtube(uri, youtube_ok));
     let (kind, playable, plays_from, connect) = match &svc_info {
         Some((svc, k, id)) => {
             let (pf, conn) = access_fields(svc, k, id, &page, active);
@@ -435,10 +449,12 @@ fn cached_item(
     c: &CachedName,
     active: ActiveSources,
     saved_media: &mut SavedMediaCache<'_>,
+    youtube_ok: bool,
 ) -> DiscoverItem {
     let key = cache_key(uri);
     let page = page_url(uri, &key);
-    let svc_info = service_item_of_url(&key).or_else(|| service_item_of_url(uri));
+    let svc_info =
+        service_item_with_youtube(&key, youtube_ok).or_else(|| service_item_with_youtube(uri, youtube_ok));
     if svc_info.is_none() {
         if let Some(mut resolved) = saved_media.resolve(uri, &key, active) {
             if resolved.title.is_none() {
@@ -457,10 +473,20 @@ fn cached_item(
         Some((svc, k, id)) => access_fields(svc, k, id, &page, active),
         None => (None, Vec::new()),
     };
+    let stale_yt_cache = !youtube_ok && c.playable.as_deref().is_some_and(|p| p.starts_with("youtube:"));
+    let kind = match &svc_info {
+        Some((_, k, _)) => (*k).to_string(),
+        None if stale_yt_cache => "other".to_string(),
+        None => c.kind.clone(),
+    };
     let playable = svc_info
         .as_ref()
         .and_then(|(svc, k, id)| playable_uri(svc, k, id))
-        .or_else(|| c.playable.clone());
+        .or_else(|| {
+            c.playable
+                .clone()
+                .filter(|p| youtube_ok || !p.starts_with("youtube:"))
+        });
     DiscoverItem {
         uri: uri.to_string(),
         title: Some(c.title.clone()),
@@ -468,7 +494,7 @@ fn cached_item(
         album: c.album.clone(),
         album_id: c.album_id.clone(),
         image: c.image.clone(),
-        kind: c.kind.clone(),
+        kind,
         site: clean_site(c.site.clone())
             .or_else(|| site_of(&key))
             .or_else(|| site_of(uri)),
@@ -906,6 +932,7 @@ async fn fetch_free(
                         duration_ms,
                     })
                 }
+                Ok(Err(e)) if !p.is_source_active(svc) => Err(FetchErr::Stop(e.message, false)),
                 Ok(Err(e)) if e.status == StatusCode::NOT_FOUND => {
                     Err(FetchErr::Gone(format!("No longer on {}", service_label(svc))))
                 }
@@ -933,6 +960,7 @@ pub(crate) async fn describe(
         .map(|u| u.trim().to_string())
         .collect();
     let active = p.active_sources();
+    let yt_ok = p.youtube_available();
     let keys: Vec<String> = uris
         .iter()
         .map(|u| if u.is_empty() { String::new() } else { cache_key(u) })
@@ -953,10 +981,11 @@ pub(crate) async fn describe(
     let mut jamendo_jobs = Vec::new();
     let mut audius_jobs = Vec::new();
     let mut archive_jobs = Vec::new();
+    let mut youtube_jobs = Vec::new();
 
     for (idx, (u, key)) in uris.iter().zip(&keys).enumerate() {
         if u.is_empty() {
-            out[idx] = Some(base_item("", active));
+            out[idx] = Some(base_item("", active, yt_ok));
             continue;
         }
         if let Some(s) = local_songs.get(key) {
@@ -964,7 +993,7 @@ pub(crate) async fn describe(
             continue;
         }
         if let Some(c) = p.names.get(key) {
-            out[idx] = Some(cached_item(u, &c, active, &mut saved_media));
+            out[idx] = Some(cached_item(u, &c, active, &mut saved_media, yt_ok));
             continue;
         }
         if let Some(item) = saved_media.resolve(u, key, active) {
@@ -972,10 +1001,10 @@ pub(crate) async fn describe(
             continue;
         }
         if req.cached_only {
-            out[idx] = Some(base_item(u, active));
+            out[idx] = Some(base_item(u, active, yt_ok));
             continue;
         }
-        match service_item_of_url(key).or_else(|| service_item_of_url(u)) {
+        match service_item_with_youtube(key, yt_ok).or_else(|| service_item_with_youtube(u, yt_ok)) {
             Some(("tidal", kind, id)) if p.ensure_source_on("tidal").is_ok() => tidal_jobs.push(Job {
                 idx,
                 uri: u.clone(),
@@ -1006,8 +1035,14 @@ pub(crate) async fn describe(
                 kind,
                 id,
             }),
+            Some(("youtube", kind, id)) if active.youtube => youtube_jobs.push(Job {
+                idx,
+                uri: u.clone(),
+                kind,
+                id,
+            }),
             _ => {
-                out[idx] = Some(base_item(u, active));
+                out[idx] = Some(base_item(u, active, yt_ok));
             }
         }
     }
@@ -1017,13 +1052,22 @@ pub(crate) async fn describe(
         || !jamendo_jobs.is_empty()
         || !audius_jobs.is_empty()
         || !archive_jobs.is_empty()
+        || !youtube_jobs.is_empty()
     {
-        let ((t_rows, t_cache), (q_rows, q_cache), (j_rows, j_cache), (a_rows, a_cache), (r_rows, r_cache)) = tokio::join!(
+        let (
+            (t_rows, t_cache),
+            (q_rows, q_cache),
+            (j_rows, j_cache),
+            (a_rows, a_cache),
+            (r_rows, r_cache),
+            (y_rows, y_cache),
+        ) = tokio::join!(
             fetch_tidal(&p, tidal_jobs, active),
             fetch_qobuz(&p, qobuz_jobs, active),
             fetch_free(&p, "jamendo", jamendo_jobs, active),
             fetch_free(&p, "audius", audius_jobs, active),
             fetch_free(&p, "archive", archive_jobs, active),
+            fetch_free(&p, "youtube", youtube_jobs, active),
         );
         for (idx, item) in t_rows
             .into_iter()
@@ -1031,6 +1075,7 @@ pub(crate) async fn describe(
             .chain(j_rows)
             .chain(a_rows)
             .chain(r_rows)
+            .chain(y_rows)
         {
             out[idx] = Some(item);
         }
@@ -1039,6 +1084,7 @@ pub(crate) async fn describe(
         combined_cache.extend(j_cache);
         combined_cache.extend(a_cache);
         combined_cache.extend(r_cache);
+        combined_cache.extend(y_cache);
         for (k, c) in &combined_cache {
             if c.kind == "track" {
                 p.isrc_cache.save_link(
@@ -1062,7 +1108,7 @@ pub(crate) async fn describe(
     let items = out
         .into_iter()
         .enumerate()
-        .map(|(i, it)| it.unwrap_or_else(|| base_item(&uris[i], active)))
+        .map(|(i, it)| it.unwrap_or_else(|| base_item(&uris[i], active, yt_ok)))
         .collect();
     Json(items)
 }

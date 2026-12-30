@@ -548,7 +548,7 @@ html[data-shell="phone"] .dialog:has(> #dfbox)[open] > #dfmsg:empty { margin-top
    a button's baseline is its words', not its icon's */
 .section-head > h3 + .muted { margin: 0 auto 0 var(--sp-3); }
 .section-head > .btn { align-items: baseline; }
-.section-head > .btn > .ic { align-self: center; }
+.section-head > .btn > .ic { align-self: center; flex: none; }
 /* Busy, its spinner takes the icon's place: in the middle too (on the words' baseline it sat 3-4 px high) */
 .section-head > .btn.is-spinning::after { align-self: center; }
 /* A small one (New smart collection, Done, offline Downloads' Play and Shuffle) is 40 px tall on a
@@ -1793,6 +1793,11 @@ html[data-shell="phone"] .morenote[open] > .set-help { margin-top: 0; }
 #srcmine :is(.section + .section, #tidalcol + #tidalpls) { margin-top: 28px; }
 #srcmine .section-head:has(> .btn) { flex-wrap: wrap; gap: var(--sp-1h) var(--sp-2); }
 #srcmine .section-head:has(> .btn) > h3 + .muted { margin-left: 0; }
+#srcmine .section-head > .btn.sm:not(.selstart) { max-width: 100%; white-space: normal; }
+html[data-shell="phone"] #srcmine .section-head > .btn.sm:not(.selstart) { flex-wrap: nowrap; align-items: center; text-align: left; }
+@container (max-width: 380px) {
+  #srcmine .section-head > .btn.sm:not(.selstart) { flex-wrap: nowrap; align-items: center; text-align: left; }
+}
 .pfnote { margin: 0 0 var(--sp-3); }
 .chip.warnchip { border-color: rgba(232, 178, 74, 0.4); }
 .porder { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-1h); max-width: 520px; }
@@ -2919,9 +2924,11 @@ html[data-shell="phone"] .smmore > summary { padding-block: var(--sp-3h); }
 .smmore-body { padding-top: var(--sp-2); }
 .smmeta-tags { margin: var(--sp-2) 0 var(--sp-1); align-items: center; }
 .smtaghits { min-width: 0; max-width: 100%; }
-.smtaghits .chips { margin-bottom: var(--sp-1); max-width: 100%; }
-.smtaghits .chip { max-width: 100%; flex-wrap: wrap; text-align: left; overflow-wrap: anywhere; }
-.smtaghits .chip .count { margin: 0; }
+.smtaghits .chips { align-items: center; margin-bottom: var(--sp-1); max-width: 100%; }
+.smtaghits .chips > span { margin-bottom: 0; }
+.smtaghits .chip { max-width: 100%; flex-wrap: wrap; border-radius: var(--r-lg); text-align: left; overflow-wrap: anywhere; }
+.smtaghits .chip span { display: inline; margin-bottom: 0; font-size: inherit; color: inherit; }
+.smtaghits .chip .count { margin: 0; font-size: var(--fs-xs); color: var(--muted); }
 html[data-shell="phone"] .smtaghits .chip { min-height: 44px; }
 #smtagq { flex: 1 1 160px; min-width: 0; max-width: 100%; }
 #smseedq { flex: 1 1 220px; min-width: 0; max-width: 100%; }
@@ -3626,7 +3633,6 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      need no -8px/-4px ::before expansion, so stacked buttons never overlap nearby rows or controls. */
   html[data-shell="phone"] :is(.np-pubky, #hsnote, .notice:is([data-failed], [data-gone], .retry), .ai-actions, .ai-queue-status) .btn.sm::before,
   html[data-shell="phone"] .btn.sm:is(.again, .lineact)::before { content: none; }
-  html[data-shell="phone"] :is(.ideas-chips .chip, .ideas-item-actions .btn.sm, .ideas-album-row .btn.sm, .ideas-missing-row .btn.sm, .ai-review-card .btn.sm)::before { content: none; }
   /* A zone card's Previous, Play and Next sit 6 px apart: 6 px round gave each gap to the later
      button (a tap just right of Previous played or paused, just right of Play skipped). The gaps
      are shared half and half instead; the outer edges keep their 6 px (45/46/45 px wide) */
@@ -3716,6 +3722,8 @@ html[data-shell="phone"] .list-row > .row-actions.yourtag-acts { gap: var(--sp-2
   html[data-shell="phone"] .qualchips { padding-top: var(--sp-2); padding-bottom: var(--sp-2); margin-top: -8px; margin-bottom: var(--sp-2); }
   html[data-shell="phone"] .main > .page-head + .qualchips { margin-top: var(--sp-1); }
 }
+/* /ideas chips and buttons already reach 44 px on phones (both touch and Layout > Phone). */
+html[data-shell="phone"] #main :is(.ideas-chips .chip, .ideas-item-actions .btn.sm, .ideas-album-row .btn.sm, .ideas-missing-row .btn.sm, .ai-review-card .btn.sm)::before { content: none; }
 /* A button that is its icon on a phone (its label says what it does elsewhere) */
 html[data-shell="phone"] .btn.iconic .btn-label { display: none; }
 html[data-shell="phone"] .btn.iconic { padding-left: var(--sp-2h); padding-right: var(--sp-2h); }

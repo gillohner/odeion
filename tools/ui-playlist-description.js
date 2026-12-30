@@ -23,6 +23,8 @@ let passed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
 
 const WORDS = 'Songs for the long drive.';
+// (one suggested song, so the Suggested songs section is on the page: a collection with none has none)
+const SUG = { '/playlists/c1/suggestions': { body: { items: [{ uri: 'https://musicbrainz.org/recording/99990000-0000-4000-8000-000000000001', title: 'Suggested Tune 1', artist: 'Artist 1', track_id: 101, plays_from: 'library', reason: 'More by Artist 1' }], total: 1, offset: 0, has_more: false } } };
 const withDesc = (text) => ({ ...fx.detail, playlist: { ...fx.detail.playlist, ...(text == null ? {} : { description: text }) } });
 
 const read = (page) => page.evaluate(() => {
@@ -50,18 +52,19 @@ const menuLabels = (page) => page.evaluate(() => [...document.querySelectorAll('
       // 1. No description: no section; ⋯ › Add a description… adds one
       {
         const at = `${at0} no description`;
-        const fixtures = { '/playlists/c1': { body: withDesc(null) } };
+        const fixtures = { ...SUG, '/playlists/c1': { body: withDesc(null) } };
         const run = await fx.create(browser, w, { mobile: w < 600, collections: [fx.summary], fixtures });
         if (android) await run.context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
         const { page, context, state } = run;
         const puts = [];
         await page.route('**/v1/playlists/c1', (r) => {
-          if (r.request().method() === 'PUT') { puts.push(JSON.parse(r.request().postData() || '{}')); state.fixtures = { '/playlists/c1': { body: withDesc(WORDS) } }; }
+          if (r.request().method() === 'PUT') { puts.push(JSON.parse(r.request().postData() || '{}')); state.fixtures = { ...SUG, '/playlists/c1': { body: withDesc(WORDS) } }; }
           return r.fallback();
         });
         try {
           await fx.go(page, '/playlist/c1');
           await page.waitForSelector('#plsongs .srow');
+          await page.waitForSelector('#plsuggest [data-sgadd]', { timeout: 12000 });
           await page.waitForTimeout(300);
           let r = await read(page);
           check(!r.heads.includes('Description') && !r.desc, `${at}: no Description section (sections: ${r.heads.join(', ')})`);
@@ -100,18 +103,19 @@ const menuLabels = (page) => page.evaluate(() => [...document.querySelectorAll('
       // 2. A description: shown with Edit, which opens the box with the words in it
       {
         const at = `${at0} with a description`;
-        const fixtures = { '/playlists/c1': { body: withDesc(WORDS) } };
+        const fixtures = { ...SUG, '/playlists/c1': { body: withDesc(WORDS) } };
         const run = await fx.create(browser, w, { mobile: w < 600, collections: [fx.summary], fixtures });
         if (android) await run.context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: '0.0.0' }; });
         const { page, context, state } = run;
         const puts = [];
         await page.route('**/v1/playlists/c1', (r) => {
-          if (r.request().method() === 'PUT') { puts.push(JSON.parse(r.request().postData() || '{}')); state.fixtures = { '/playlists/c1': { body: withDesc('') } }; }
+          if (r.request().method() === 'PUT') { puts.push(JSON.parse(r.request().postData() || '{}')); state.fixtures = { ...SUG, '/playlists/c1': { body: withDesc('') } }; }
           return r.fallback();
         });
         try {
           await fx.go(page, '/playlist/c1');
           await page.waitForSelector('#pldesc');
+          await page.waitForSelector('#plsuggest [data-sgadd]', { timeout: 12000 });
           const r = await read(page);
           check(r.ids.join(',') === 'plsongs,pldescsec,plsuggest' && r.words === WORDS, `${at}: the order is songs, description, suggestions with the words (${r.ids.join(', ')})`);
           check(!!r.desc && r.desc.text === 'Edit' && r.desc.label === 'Edit description', `${at}: its button reads Edit, named "Edit description" (${JSON.stringify(r.desc)})`);

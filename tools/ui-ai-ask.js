@@ -974,7 +974,7 @@ const PICKS_CROSSOVER = [
       await p.fill('#aiinput', 'slow ask');
       await p.click('#aisubmit');
       await p.waitForSelector('#aistop:not([hidden])', { timeout: 3000 });
-      await p.click('#aistop');
+      await p.tap('#aistop');
       await p.waitForFunction(() => /Stopped/.test(document.querySelector('#aierr')?.textContent || ''), null, { timeout: 3000 });
       const activeAfterTouchStop = await p.evaluate(() => document.activeElement?.id || '');
       check(activeAfterTouchStop === 'aisubmit', `${ktag} phone touch tap on Stop keeps focus off text input (${activeAfterTouchStop})`);

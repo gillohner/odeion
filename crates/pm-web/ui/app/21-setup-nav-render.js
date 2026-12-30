@@ -378,8 +378,12 @@
     let spot = null; if (!phone && active === 'spotify') { try { spot = await api('GET', '/sources/spotify/status'); } catch { spot = null; } if (!live()) return; }
     const account = active === 'jamendo' ? jamAccount : active === 'subsonic' ? subAccount : active === 'jellyfin' ? jfAccount : active === 'plex' ? plexAccount : '';
     const stInfo = cur.id === 'tidal' || cur.id === 'qobuz' ? null : srcState({ ...cur, enabled: true });
+    const phoneYtWarn = phone && cur.id === 'youtube';
+    const onHelp = phoneYtWarn
+      ? (cur.enabled ? 'Shown in scoped search and playable on this phone. Unofficial: against YouTube\u2019s terms, can stop working at any time, and uses no Google account or cookies.' : 'Hidden from search, Home and song pages. Switching on uses unofficial yt-dlp in place of YouTube\u2019s own player, against YouTube\u2019s terms, with no Google account or cookies.')
+      : (cur.enabled ? 'Shown in search, on Home, on song and album pages and in the play order.' : 'Hidden from search, Home, song and album pages and the play order. Its sign-in and settings are kept.');
     const statusAndSwitch = group('',
-      row(cur.enabled ? 'On' : 'Turned off', cur.enabled ? 'Shown in search, on Home, on song and album pages and in the play order.' : 'Hidden from search, Home, song and album pages and the play order. Its sign-in and settings are kept.', srcSwitch(cur, ' on'))
+      row(cur.enabled ? 'On' : 'Turned off', onHelp, srcSwitch(cur, ' on'))
       + (stInfo ? row('Status', esc(stInfo.long), `<span class="pill ${stInfo.cls === 'ok' ? 'ok' : stInfo.cls === 'bad' ? 'bad' : stInfo.cls === 'warn' ? 'warn' : ''}">${esc(stInfo.label)}</span>`) : '')
       + (cur.features ? row('What it does', (cur.features.length ? cur.features.map((f) => (phone && f === 'play' ? 'Plays on this phone' : phone && f === 'downloads' ? 'Downloads to this phone' : FEATURE_WORDS[f]) || esc(f)).join(' · ') : 'Nothing yet') + (cur.stage === 'unofficial' ? '. Unofficial: it can stop working at any time.' : cur.stage === 'beta' ? '. New here; tell us what breaks.' : '.'), cur.stage && cur.stage !== 'stable' ? `<span class="pill ${cur.stage === 'unofficial' ? 'warn' : ''}">${esc(cur.stage === 'unofficial' ? 'Unofficial' : 'Beta')}</span>` : '') : ''));
     if (state.signinFailed && state.signinFailed.svc === cur.id && /^signed in\b/.test(String(cur.status || ''))) state.signinFailed = null;
@@ -393,7 +397,7 @@
       + (!phone && cur.id === 'youtube' ? '<div id="signin-youtube"></div>' : '')
       + (cur.enabled && !cur.network_untrusted && (!cur.features || cur.features.includes('search')) && cur.status !== 'needs_config' && cur.status !== 'network_untrusted' && cur.status !== 'browser' && !/^not configured/.test(cur.status) && (cur.id !== 'qobuz' || cur.status === 'signed in') && (cur.id !== 'soundcloud' || /^(ready|signed in)/.test(cur.status)) && (cur.id !== 'bandcamp' || /^(ready|signed in)/.test(cur.status)) ? group('Use', row(`Search ${esc(cur.name)}`, `Opens the one search, scoped to ${esc(cur.name)}.`, `<button class="btn" id="ssearchall">${icon('search')} Search ${esc(cur.name)}</button>`) + (cur.id === 'radio' ? row('Browse and saved stations', 'Featured channels and your saved radio stations.', `<button class="btn" id="sbroweradio">${icon('radio')} Open Radio</button>`) : '')) : '')
       + (cur.enabled && cur.id === 'podcasts' ? '<div id="srcpodcasts"></div>' : '')
-      + (!phone && cur.id === 'youtube' ? '<div id="ytzones"></div>' : '')
+      + ((!phone || ytStreamHere()) && cur.id === 'youtube' ? '<div id="ytzones"></div>' : '')
       + (!phone && cur.id === 'bandcamp' ? '<div id="bcmode"></div>' : '')
       + (!phone && cur.id === 'spotify' ? '<div id="spotplay" hidden><h3 class="set-h sg-play-h">Other ways to play</h3><div id="splibrespot"></div><div id="spotsoloist"></div></div>' : '')
       + (!phone && cur.id === 'soundcloud' ? '<div id="scmode"></div>' : '')
@@ -406,7 +410,7 @@
     if ($('#signin-youtube', bodyEl)) api('GET', '/sources/youtube/unofficial').catch(() => ({})).then((u) => { const el = $('#signin-youtube', bodyEl); if (el && el.isConnected) signinChooser(youtubeSigninCfg(el, !!(u && u.enabled && (u.ytdlp || u.can_download)))); });
     $$('[data-src-on]', bodyEl).forEach((sw) => sw.onchange = async () => {
       const id = sw.dataset.srcOn; const want = sw.checked;
-      try { await api('PUT', `/sources/${encodeURIComponent(id)}/enabled`, { enabled: want }); const sx = (state.sources || []).find((x) => x.id === id); if (sx) sx.enabled = want; state.svcRankGen = (state.svcRankGen || 0) + 1; state.svcRank = null; applySourcesOff(); homeCache.clear(); toast(`${srcName(id)} ${want ? 'is on' : 'is off: hidden everywhere until you switch it on'}`); render(); } catch (e) { sw.checked = !want; toast(e.message, 'error'); }
+      try { await api('PUT', `/sources/${encodeURIComponent(id)}/enabled`, { enabled: want }); const sx = (state.sources || []).find((x) => x.id === id); if (sx) sx.enabled = want; if (id === 'youtube' && !want && ytStreamHere()) { clearPreload(); for (const q of state.browserQueue) if (ytOf(q.uri)) delete q.stream; const cur = state.browserQueue[state.browserIndex]; if (cur && ytOf(cur.uri)) { audio.pause(); useNative(false); audioEl.removeAttribute('src'); audioEl.load(); renderBar(); } } state.svcRankGen = (state.svcRankGen || 0) + 1; state.svcRank = null; applySourcesOff(); homeCache.clear(); toast(`${srcName(id)} ${want ? 'is on' : 'is off: hidden everywhere until you switch it on'}`); render(); } catch (e) { sw.checked = !want; toast(e.message, 'error'); }
     });
     const trustBtn = $('[data-trust-net]', bodyEl);
     if (trustBtn) trustBtn.onclick = () => busy(trustBtn, async () => { const svc = trustBtn.dataset.trustNet; await api('POST', `/sources/${encodeURIComponent(svc)}/trust-network`); state.sources = null; homeCache.clear(); toast('Network trusted for this server'); render(); });
@@ -562,28 +566,35 @@
       };
       drawPods();
     })();
-    if (phone) return;
-    // YouTube speakers
+    if (phone && !ytStreamHere()) return;
+    // YouTube speakers / Phone YouTube audio
     const yz = $('#ytzones', bodyEl);
     if (yz) (async () => {
       let u; try { u = await api('GET', '/sources/youtube/unofficial'); } catch { yz.innerHTML = ''; return; }
       if (!yz.isConnected) return;
       const y = u.ytdlp; const usable = !!(y || u.can_download);
       if (!usable && !u.enabled) { yz.innerHTML = ''; return; }
-      const rows = [row('On your speakers (unofficial)', usable ? esc(splitNote(u.warning)[0]) : 'Unavailable on this machine. You can turn it off.', `<input type="checkbox" class="switch" role="switch" id="yzon" ${u.enabled ? 'checked' : ''} aria-label="YouTube on your speakers (unofficial)">`)];
-      if (usable && (u.enabled || y)) {
+      const title = phone ? 'Audio on this phone (unofficial)' : 'On your speakers (unofficial)';
+      const head = phone ? 'YouTube audio (unofficial)' : 'On your speakers';
+      const rows = [phone
+        ? row(u.enabled ? 'Unofficial mode' : 'Before you enable', usable ? esc(u.warning) : 'YouTube runtime is not included in this build.', '')
+        : row(title, usable ? esc(u.warning) : 'Unavailable on this machine. You can turn it off.', `<input type="checkbox" class="switch" role="switch" id="yzon" ${u.enabled ? 'checked' : ''} aria-label="${esc(title)}">`)];
+      const showYtdlp = usable && (u.enabled || (y && y.from === 'downloaded') || !phone);
+      if (showYtdlp) {
         rows.push(y
-          ? row('yt-dlp', `${esc(y.version ? 'Version ' + y.version : 'Found')}: ${y.from === 'downloaded' ? 'downloaded by this node' : y.from === 'config' ? 'set in the node config' : 'installed on this machine'} (<code>${esc(y.path)}</code>).`, y.from === 'downloaded' ? '<button class="btn ghost sm" id="yzupdate">Update</button><button class="btn ghost sm" id="yzremove">Remove</button>' : '')
-          : row('yt-dlp', u.can_download ? 'Needed to play YouTube on your speakers. The node downloads it from yt-dlp’s official GitHub releases and checks it against the release’s checksums.' : 'Needed to play YouTube on your speakers. Install yt-dlp on this machine, then reload this page.', u.can_download ? '<button class="btn primary sm" id="yzget">Download yt-dlp</button>' : ''));
+          ? row('yt-dlp', `${esc(y.version ? 'Version ' + y.version : 'Found')}: ${y.from === 'bundled' ? 'built into this app (updates from yt-dlp’s official GitHub releases)' : y.from === 'downloaded' ? (phone ? 'updated from yt-dlp’s official GitHub releases' : 'downloaded by this node') : y.from === 'config' ? 'set in the node config' : 'installed on this machine'}${y.from === 'bundled' ? '.' : ` (<code>${esc(y.path)}</code>).`}`, y.from === 'bundled' ? (u.enabled ? '<button class="btn ghost sm" id="yzupdate">Update yt-dlp</button>' : '') : y.from === 'downloaded' ? `${u.enabled ? '<button class="btn ghost sm" id="yzupdate">Update</button>' : ''}<button class="btn ghost sm" id="yzremove">${phone ? 'Remove update' : 'Remove'}</button>` : '')
+          : row('yt-dlp', u.can_download ? 'Needed to play YouTube. The app downloads it from yt-dlp’s official GitHub releases and checks it against the release’s checksums.' : 'Needed to play YouTube on your speakers. Install yt-dlp on this machine, then reload this page.', u.can_download ? '<button class="btn primary sm" id="yzget">Download yt-dlp</button>' : ''));
         if (u.health) rows.push(row('Health', esc(u.health.ok ? `Working: ${u.health.detail}.` : `Last try: ${u.health.detail}`), `<span class="pill ${u.health.ok ? 'ok' : 'bad'}">${u.health.ok ? 'OK' : 'Problem'}</span>`));
       }
-      yz.innerHTML = group('On your speakers', rows.join(''));
-      $('#yzon', yz).onchange = async (e) => { try { await api('PUT', '/sources/youtube/unofficial', { enabled: e.target.checked }); toast(e.target.checked ? 'YouTube can play on your speakers' : `YouTube plays only ${hereOnly()}`); } catch (er) { toast(er.message, 'error'); } render(); };
-      const get = async (b, msg) => { b.disabled = true; b.textContent = 'Downloading…'; try { await api('POST', '/sources/youtube/unofficial/ytdlp'); toast(msg); } catch (er) { toast(er.message, 'error'); } render(); };
+      yz.innerHTML = group(head, rows.join(''));
+      const yzOn = $('#yzon', yz);
+      if (yzOn) yzOn.onchange = async (e) => { try { await api('PUT', '/sources/youtube/unofficial', { enabled: e.target.checked }); const sx = (state.sources || []).find((x) => x.id === 'youtube'); if (sx) sx.enabled = e.target.checked; homeCache.clear(); toast(e.target.checked ? (phone ? 'YouTube audio is on' : 'YouTube can play on your speakers') : (phone ? 'YouTube is off' : `YouTube plays only ${hereOnly()}`)); } catch (er) { toast(er.message, 'error'); } render(); };
+      const get = (b, msg) => busy(b, async () => { b.disabled = true; b.textContent = 'Downloading…'; try { await api('POST', '/sources/youtube/unofficial/ytdlp'); toast(msg); } finally { render(); } });
       const yg = $('#yzget', yz); if (yg) yg.onclick = () => get(yg, 'yt-dlp downloaded');
       const yu = $('#yzupdate', yz); if (yu) yu.onclick = () => get(yu, 'yt-dlp updated');
-      const yr = $('#yzremove', yz); if (yr) yr.onclick = async () => { try { await api('DELETE', '/sources/youtube/unofficial/ytdlp'); toast('yt-dlp removed'); } catch (er) { toast(er.message, 'error'); } render(); };
+      const yr = $('#yzremove', yz); if (yr) yr.onclick = () => busy(yr, async () => { yr.disabled = true; try { await api('DELETE', '/sources/youtube/unofficial/ytdlp'); toast(phone ? 'Updated yt-dlp removed' : 'yt-dlp removed'); } finally { render(); } });
     })();
+    if (phone) return;
     // Bandcamp
     const bcm = $('#bcmode', bodyEl);
     if (bcm) (async () => {

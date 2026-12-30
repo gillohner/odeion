@@ -379,6 +379,28 @@ async fn open(
             );
             phone.set_itunes_base(&format!("{fixture_base}/search"));
         }
+        #[cfg(all(
+            target_os = "android",
+            feature = "phone-youtube",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        {
+            let ov = phone.youtube_override_path();
+            let ov = ov.is_file().then_some(ov);
+            phone.set_youtube_backend(Some(std::sync::Arc::new(
+                crate::youtube_py::YoutubePyBackend::new(app.clone(), phone.test_origins().clone(), ov),
+            )));
+            #[cfg(feature = "phone-mode-fixture")]
+            {
+                let fixture_base = env!("ODEION_PHONE_FIXTURE_TIDAL").trim_end_matches('/');
+                phone.set_youtube_bases(pm_sources::youtube::SearchBases {
+                    music_base: Some(format!("{fixture_base}/yt")),
+                    web_base: Some(format!("{fixture_base}/yt")),
+                    watch_base: Some(format!("{fixture_base}/yt")),
+                    releases_base: Some(format!("{fixture_base}/yt-releases")),
+                });
+            }
+        }
         phone.enable_nexus_notice();
         let key = phone.key().to_string();
         let weak = std::sync::Arc::downgrade(&phone);

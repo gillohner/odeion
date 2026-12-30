@@ -114,6 +114,7 @@ ui-roon-import.js roon-import-shots
 ui-playlist-file-import.js playlist-file-import-shots
 ui-playlists-redraw.js playlists-redraw-shots
 ui-playlist-count.js playlist-count-shots
+ui-collection-tile-sync-word.js collection-tile-sync-word-shots
 ui-playlist-stale-draw.js playlist-stale-draw-shots 1
 ui-rows-search-sort.js rows-search-sort-shots
 ui-filter-none.js filter-none-shots
@@ -213,6 +214,7 @@ ui-toasts.js toasts-shots
 ui-dialog-keys.js dialog-keys-shots
 ui-dsd-modes.js dsd-modes-shots
 ui-playlist-local-only.js playlist-local-only-shots
+ui-empty-collection-way-on.js empty-collection-way-on-shots
 ui-songs-empty-az.js songs-empty-az-shots
 ui-play-all-look.js play-all-look-shots
 ui-job-close-focus.js job-close-focus-shots
@@ -424,6 +426,7 @@ ui-collection-scope.js collection-scope-shots
 ui-tag-ranking.js tag-ranking-shots
 ui-collection-suggestions.js collection-suggestions-shots
 ui-collection-suggestions-quiet.js collection-suggestions-quiet-shots
+ui-collection-suggestions-none.js collection-suggestions-none-shots
 ui-ai-ask.js ai-ask-shots
 ui-ai-tags.js ai-tags-shots
 ui-ai-library.js ai-library-shots
@@ -440,3 +443,4 @@ ui-listener-home.js listener-home-shots
 ui-phone-webview-layers.js phone-webview-layers-shots
 ui-bookmarks-and-home-routes.js bookmarks-home-routes-shots
 ui-phone-server-sources.js phone-server-sources-shots
+ui-phone-youtube.js phone-youtube-shots
