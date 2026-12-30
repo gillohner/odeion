@@ -806,7 +806,7 @@ const ZONES = [{
       await fx.go(page, '/playlists');
       await page.locator('#pllist .tile[data-pl="l1"]').waitFor();
       await page.locator('#plfollowed .tile[data-followed="0"]').waitFor();
-      check(/waiting/.test(await page.locator('#pllist .tile[data-pl="l1"] .a').innerText()), `listener ${lW}px: unsynced collection shows waiting label`);
+      { const lSub = await page.locator('#pllist .tile[data-pl="l1"] .a').innerText(); check(/not synced yet/.test(lSub) && !/waiting/.test(lSub), `listener ${lW}px: unsynced collection says not synced yet (${lSub})`); }
       check(await page.locator('#smartnew').count() === 1, `listener ${lW}px: Smart collections section shown`);
       await page.locator('#plnew').click();
       const lMenu = await page.locator('.popover.menu:not([hidden])').innerText();
@@ -850,13 +850,13 @@ const ZONES = [{
       await page.locator('#pllist .tile[data-pl="ow1"]').waitFor();
       await page.waitForTimeout(150);
       const subSignedOut = await page.locator('#pllist .tile[data-pl="ow1"] .a').innerText();
-      check(!/waiting/.test(subSignedOut), `owner signed out hides waiting (${subSignedOut})`);
+      check(!/waiting|not synced/.test(subSignedOut), `owner signed out hides not synced yet (${subSignedOut})`);
 
       signedPubky = true;
       await fx.go(page, '/playlists');
-      await page.locator('#pllist .tile[data-pl="ow1"] .a', { hasText: 'waiting' }).waitFor();
+      await page.locator('#pllist .tile[data-pl="ow1"] .a', { hasText: 'not synced yet' }).waitFor();
       const subSignedIn = await page.locator('#pllist .tile[data-pl="ow1"] .a').innerText();
-      check(/waiting\s*·\s*Notes here/.test(subSignedIn), `owner signed in puts waiting before description (${subSignedIn})`);
+      check(/not synced yet\s*·\s*Notes here/.test(subSignedIn), `owner signed in puts not synced yet before description (${subSignedIn})`);
 
       await fx.go(page, `/shared/${KEY}/0035WKVKQDHZG`);
       await page.locator('#shunfollowRetry').waitFor();

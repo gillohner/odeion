@@ -792,7 +792,7 @@
     if (st === 'needs_config' || /^not configured/.test(st) || st === 'needs sign-in') return { cls: 'none', label: 'Not set up', long: st === 'needs sign-in' ? 'Not signed in yet.' : phoneMode() ? 'Not set up on this phone yet.' : 'Not set up on this node yet.' };
     if (/^ready\b/.test(st)) return { cls: 'ok', label: 'Ready', long: st.charAt(0).toUpperCase() + st.slice(1) + '.' };
     // Only a real failure is red; any other note is shown as it is
-    if (/error|fail|expired|refused|revoked|unreachable|broken/i.test(st)) return { cls: 'bad', label: 'Problem', long: st };
+    if (/error|fail|expired|refused|revoked|unreachable|broken|\bproblem\b/i.test(st)) return { cls: 'bad', label: 'Problem', long: st };
     return { cls: 'none', label: 'Not set up', long: st };
   };
   // Sources switched off disappear from the sidebar and search scopes too.

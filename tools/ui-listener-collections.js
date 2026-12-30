@@ -105,7 +105,7 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       await page.locator('[data-pl]').first().waitFor({ timeout: 5000 });
       assert.equal(await page.locator('#hsnote').count(), 0, 'connected, nothing to say');
       assert.match(await page.locator('[data-pl]').first().innerText(), /Road trip/i);
-      assert.doesNotMatch(await page.locator('[data-pl]').first().innerText(), /waiting/i, 'synced collection must not show waiting');
+      assert.doesNotMatch(await page.locator('[data-pl]').first().innerText(), /waiting|not synced/i, 'synced collection must not show not synced yet');
       await shot('collections-list');
       // Its row's Play, in this browser: what the library has of it, never the owner's play-from
       await page.locator('[data-plplay]').first().click(); await sleep(600);
@@ -154,7 +154,7 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       hs = { connected: true, lost: false, pending: 1, stale: false };
       await go('/playlists');
       assert.match(await page.locator('#hsnote').innerText(), /1 change waits on this node/);
-      assert.match(await page.locator('[data-pl]').first().innerText(), /waiting/i);
+      assert.match(await page.locator('[data-pl]').first().innerText(), /not synced yet/i);
       if (width < 1100) {
         for (const sel of ['#plnew', '[data-plplay]']) {
           const h = await page.locator(sel).first().evaluate((e) => e.getBoundingClientRect().height);

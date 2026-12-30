@@ -159,10 +159,11 @@ fn summary_json(col: &data::StoredCollection, song_map: &HashMap<String, &songs:
 type SvcTrackMeta = item::SvcTrackMeta;
 
 fn item_service_track(
+    p: &Phone,
     it: &PlaylistItem,
     local_sources: &std::collections::BTreeMap<String, String>,
 ) -> Option<(&'static str, &'static str, String)> {
-    if let Some(hit) = item::service_item_of_url(&it.uri) {
+    if let Some(hit) = item::service_item_for_phone_url(p, &it.uri) {
         return Some(hit);
     }
     if let Some(pin) = it.source.as_ref() {
@@ -181,8 +182,8 @@ fn item_service_track(
     }
 }
 
-fn item_service_url(it: &PlaylistItem, svc: &str) -> Option<String> {
-    item::service_item_of_url(&it.uri)
+fn item_service_url(p: &Phone, it: &PlaylistItem, svc: &str) -> Option<String> {
+    item::service_item_for_phone_url(p, &it.uri)
         .filter(|(s, _, _)| *s == svc)
         .map(|_| it.uri.clone())
         .or_else(|| {
@@ -190,7 +191,7 @@ fn item_service_url(it: &PlaylistItem, svc: &str) -> Option<String> {
                 .as_ref()
                 .filter(|pin| pin.service == svc)
                 .and_then(|pin| pin.uri.clone())
-                .filter(|u| item::service_item_of_url(u).is_some())
+                .filter(|u| item::service_item_for_phone_url(p, u).is_some())
         })
 }
 
@@ -199,11 +200,12 @@ fn svc_track_key(svc: &str, sid: &str) -> String {
 }
 
 fn item_svc_meta<'a>(
+    p: &Phone,
     it: &PlaylistItem,
     local_sources: &std::collections::BTreeMap<String, String>,
     svc_meta: &'a HashMap<String, SvcTrackMeta>,
 ) -> Option<&'a SvcTrackMeta> {
-    let (svc, "track", sid) = item_service_track(it, local_sources)? else {
+    let (svc, "track", sid) = item_service_track(p, it, local_sources)? else {
         return None;
     };
     svc_meta.get(&svc_track_key(svc, &sid))
@@ -216,7 +218,7 @@ fn hydrate_service_tracks_cached_only(
 ) -> HashMap<String, SvcTrackMeta> {
     let mut out = HashMap::new();
     for it in items {
-        if let Some((svc, "track", sid)) = item_service_track(it, local_sources) {
+        if let Some((svc, "track", sid)) = item_service_track(p, it, local_sources) {
             let key = svc_track_key(svc, &sid);
             if let std::collections::hash_map::Entry::Vacant(e) = out.entry(key) {
                 if let Some(meta) = item::cached_service_track_now_for(p, svc, &sid) {
@@ -241,7 +243,7 @@ async fn hydrate_service_tracks_bounded(
     let unique: Vec<(String, String, String)> = items
         .iter()
         .filter_map(|it| {
-            let (svc, "track", sid) = item_service_track(it, local_sources)? else {
+            let (svc, "track", sid) = item_service_track(p, it, local_sources)? else {
                 return None;
             };
             let key = svc_track_key(svc, &sid);
@@ -290,7 +292,8 @@ fn detail_json_with_meta(
     if summary["covers"].as_array().is_some_and(Vec::is_empty) {
         let mut svc_covers = Vec::new();
         for it in col.playlist.items.iter().take(60) {
-            if let Some(img) = item_svc_meta(it, &col.local_sources, svc_meta).and_then(|m| m.image.as_ref())
+            if let Some(img) =
+                item_svc_meta(p, it, &col.local_sources, svc_meta).and_then(|m| m.image.as_ref())
             {
                 if !svc_covers.contains(img) {
                     svc_covers.push(img.clone());
@@ -318,7 +321,7 @@ fn detail_json_with_meta(
                 v
             })
             .or_else(|| {
-                item_svc_meta(it, &col.local_sources, svc_meta).map(|m| {
+                item_svc_meta(p, it, &col.local_sources, svc_meta).map(|m| {
                     json!({
                         "title": m.title,
                         "artist": m.artist,
@@ -1001,7 +1004,7 @@ async fn play_from_resolved(
             })
             .cloned();
         if matched_song.is_none() {
-            let item_svc = item_service_track(it, local_sources).map(|(svc, _, _)| svc);
+            let item_svc = item_service_track(p, it, local_sources).map(|(svc, _, _)| svc);
             let need_q = active.qobuz && item_svc != Some("qobuz");
             let need_t = active.tidal && item_svc != Some("tidal");
             let is_direct_isrc = matches!(
@@ -1092,7 +1095,7 @@ async fn play_from_resolved(
             }
         }
         if matched_songs[idx].is_none() {
-            let item_svc = item_service_track(it, local_sources).map(|(svc, _, _)| svc);
+            let item_svc = item_service_track(p, it, local_sources).map(|(svc, _, _)| svc);
             for i in isrcs.iter().take(3) {
                 for svc_name in &stored {
                     let target: Option<bool> = match svc_name.as_str() {
@@ -1175,6 +1178,10 @@ async fn play_from_resolved(
         pending = true;
     }
 
+    // Refresh active sources after async hydration/ISRC waits so a source switched off
+    // mid-request is never returned as playable in `sources` or `plays_from`.
+    let active = p.active_sources();
+
     let mut out = Vec::with_capacity(items.len());
     for (index, it) in items.iter().enumerate() {
         let matched_song = matched_songs[index].as_ref();
@@ -1203,9 +1210,9 @@ async fn play_from_resolved(
                 year: s.year,
             });
         }
-        if let Some((svc, "track", sid)) = item_service_track(it, local_sources) {
+        if let Some((svc, "track", sid)) = item_service_track(p, it, local_sources) {
             let on = active.has(svc);
-            let svc_url = item_service_url(it, svc);
+            let svc_url = item_service_url(p, it, svc);
             let cached_link = svc_url
                 .as_deref()
                 .and_then(|u| p.isrc_cache.entry(u))

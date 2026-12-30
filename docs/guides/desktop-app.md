@@ -72,8 +72,12 @@ homeserver, so a node you add later has it too.
   `http://` is allowed only for local addresses on your network (`localhost`, `.local`, or a private
   IP); when roaming onto another network with a saved plain `http://` server, Settings › Music services
   asks you to confirm the network before sending credentials or playing. Server sign-ins stay on the phone and sync between your devices only through the encrypted
-  sources vault on your homeserver. Every source has its own on/off switch; turning one off hides
-  it from Search, Home and item pages so nothing asks it again until you turn it back on. Your
+  sources vault on your homeserver. On Android release APKs (excluded from Google Play `.aab`
+  builds), **YouTube** is available as an opt-in unofficial audio-only source, off by default behind
+  a plain warning (no Google account, no cookies, no Data API key needed; updates from official
+  `yt-dlp` GitHub releases with `SHA2-256SUMS` verification only when you tap *Update yt-dlp*). Every
+  source has its own on/off switch; turning one off hides it from Search, Home and item pages so
+  nothing asks it again until you turn it back on. Your
   TIDAL and Qobuz sign-ins go to your
   sources vault on your homeserver, encrypted, and your nodes can use them. A sign-in you already made on
   your node shows up on the phone the same way, when the node made it with the same app (the built-in

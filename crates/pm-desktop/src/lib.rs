@@ -35,6 +35,12 @@ mod update_apk;
 // When the app checks and asks (the decisions; tested on every host)
 #[cfg(any(desktop, target_os = "android"))]
 mod update_flow;
+#[cfg(all(
+    target_os = "android",
+    feature = "phone-youtube",
+    any(target_arch = "aarch64", target_arch = "x86_64")
+))]
+mod youtube_py;
 
 use serde::Serialize;
 use settings::Settings;

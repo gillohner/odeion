@@ -877,7 +877,9 @@
     if (noSongs && !isOwner()) return `Once the node’s owner adds music, press the bookmark on a song, album or artist to keep it here${kept ? ', on your own homeserver' : ''}.`;
     return `Press the bookmark on a song, album or artist to keep it here${kept ? ', on your own homeserver' : ''}.`;
   };
-  const favWayOn = () => (hasSongs() ? { view: 'tracks', label: 'Open Songs' } : isOwner() ? { view: 'add-music', label: 'Add music' } : undefined);
+  // (phone mode: none. Its /v1/info doesn't count the phone's songs and it has no Add music, which
+  // sent a tap to Home)
+  const favWayOn = () => (phoneMode() ? undefined : hasSongs() ? { view: 'tracks', label: 'Open Songs' } : isOwner() ? { view: 'add-music', label: 'Add music' } : undefined);
   // Songs' and Albums' heads carry the owner's Add music; on a page whose empty state has the same
   // button (no music at all) the head leaves it out (one Add music on the page). Albums with songs but
   // no album tags keeps it: its empty state offers Open Songs

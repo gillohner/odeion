@@ -298,6 +298,7 @@ pub(crate) fn content_type(path: &std::path::Path) -> &'static str {
         "aac" => "audio/aac",
         "m4a" => "audio/mp4",
         "ogg" | "opus" => "audio/ogg",
+        "webm" => "audio/webm",
         "wav" => "audio/wav",
         "aiff" => "audio/aiff",
         "jpg" | "jpeg" => "image/jpeg",

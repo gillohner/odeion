@@ -25,6 +25,29 @@ pub(crate) fn service_item_of_url(url: &str) -> Option<(&'static str, &'static s
         .filter(|(svc, _, _)| matches!(*svc, "tidal" | "qobuz" | "jamendo" | "audius" | "archive"))
 }
 
+/// Streaming service link recognized by `p`: [`service_item_of_url`], plus YouTube watch links
+/// when `youtube_ok` is true (Option B APK builds), while keeping [`service_item_of_url`] strict
+/// for home and smart-collection matching.
+pub(crate) fn service_item_with_youtube(
+    url: &str,
+    youtube_ok: bool,
+) -> Option<(&'static str, &'static str, String)> {
+    service_item_of_url(url).or_else(|| {
+        youtube_ok
+            .then(|| pm_sources::pages::service_item(url).filter(|(svc, _, _)| *svc == "youtube"))
+            .flatten()
+    })
+}
+
+/// Service item recognized for `p` from a page link, including YouTube watch links when Option B
+/// is built in (`youtube_available()`).
+pub(crate) fn service_item_for_phone_url(
+    p: &Phone,
+    url: &str,
+) -> Option<(&'static str, &'static str, String)> {
+    service_item_with_youtube(url, p.youtube_available())
+}
+
 fn radio_pages() -> &'static std::sync::Mutex<std::collections::HashMap<String, (String, String)>> {
     static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (String, String)>>> =
         std::sync::OnceLock::new();
@@ -83,6 +106,11 @@ fn service_item_for_phone(p: &Phone, kind: &str, id: &str) -> Option<(&'static s
     {
         return Some(("radio", "track", st.id));
     }
+    if p.youtube_available() {
+        if let Some(("youtube", k, vid)) = pm_sources::pages::service_item(&url) {
+            return Some(("youtube", k, vid));
+        }
+    }
     None
 }
 
@@ -111,6 +139,9 @@ pub(crate) fn playable_uri(svc: &str, kind: &str, id: &str) -> Option<String> {
         "tidal" | "qobuz" | "jamendo" | "archive" | "subsonic" | "jellyfin" | "plex" => {
             Some(format!("{svc}:track:{id}"))
         }
+        "youtube" => pm_sources::youtube::valid_video(id)
+            .ok()
+            .map(pm_sources::youtube::video_uri),
         _ => None,
     }
 }
@@ -136,6 +167,9 @@ pub(crate) fn song_page(uri: &str) -> Option<String> {
         "qobuz" => Some(pm_sources::qobuz::page_url(kind, id)),
         "jamendo" => Some(pm_sources::jamendo::page_url(kind, id)),
         "audius" | "archive" => pm_sources::pages::page_of_queue_uri(uri),
+        "youtube" if kind == "video" => pm_sources::youtube::valid_video(id)
+            .ok()
+            .map(pm_sources::youtube::watch_url),
         _ => None,
     }
 }
@@ -152,6 +186,7 @@ pub(crate) fn label(svc: &str) -> &'static str {
         "plex" => "Plex",
         "podcasts" => "Podcasts",
         "radio" => "Internet radio",
+        "youtube" => "YouTube",
         "library" => "This phone",
         _ => "Another service",
     }
@@ -253,6 +288,7 @@ pub(crate) async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<Sou
             }
             Ok(it)
         }
+        "youtube" => super::youtube::item(p, id.strip_prefix("track:").unwrap_or(id)).await,
         "podcasts" => {
             let feeds = super::radio_podcasts::feeds(p);
             let sid = id
@@ -1067,8 +1103,9 @@ fn own_source(source: &str) -> Result<&'static str, SourceError> {
         "plex" => Ok("plex"),
         "podcasts" => Ok("podcasts"),
         "radio" => Ok("radio"),
+        "youtube" => Ok("youtube"),
         _ => Err(SourceError::not_found(
-            "phone mode has TIDAL, Qobuz, Jamendo, Audius, Internet Archive, your own servers, Podcasts and Internet radio",
+            "phone mode has TIDAL, Qobuz, Jamendo, Audius, Internet Archive, your own servers, Podcasts, Internet radio and YouTube",
         )),
     }
 }
