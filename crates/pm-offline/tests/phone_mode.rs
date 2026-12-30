@@ -2731,6 +2731,14 @@ async fn shared_resolve_accepts_all_pubky_link_formats() {
             format!("PUBKY://{key}/pub/social/v1/posts/0035WKVKQDHSM"),
             Some("0035WKVKQDHSM"),
         ),
+        (
+            format!("pk:{key}/pub/social/v1/posts/0035WKVKQDHSM"),
+            Some("0035WKVKQDHSM"),
+        ),
+        (
+            format!("https://pubky.app/post/{key}/0035WKVKQDHSM"),
+            Some("0035WKVKQDHSM"),
+        ),
     ] {
         let r = http
             .get(format!("{base}/v1/shared/resolve"))
