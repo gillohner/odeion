@@ -702,7 +702,6 @@
     const faved = canBm && (kind === 'artist' ? artistElFav(el) : albumElFav(el));
     const target = kind === 'artist' ? { artist_id: id } : { album_id: id };
     const focusOpts = kind === 'artist' ? { artistId: id } : { albumId: id };
-<<<<<<< HEAD
     const cachedMeta = favMetaCache.get(kind === 'album' ? `album:${id}` : `artist:${id}`);
     const albArtist = kind === 'album'
       ? ((Array.isArray(state.albums) && state.albums.find((a) => a && Number(a.id) === Number(id))?.album_artist) || (cachedMeta && cachedMeta.artist) || '')
@@ -711,11 +710,9 @@
       ? favMeta({ title, artist: albArtist, image: `/v1/library/albums/${id}/cover`, kind: 'album' })
       : favMeta({ title, kind: 'artist' });
     const undoOpts = kind === 'album' ? { cardAlbumId: id, noun: 'albums' } : { cardArtistId: id, noun: 'artists' };
-=======
     // An album that needs a MusicBrainz match before it can be tagged: Tag…'s dialog leads to matching it,
     // where its page's Match goes (its songs are read when that is pressed; the dialog shows it only then)
     const matchAlbum = kind === 'album' && isOwner() && offers('library-admin') ? { label: 'Match this album', tracks: async () => ((await api('GET', `/library/albums/${id}/tracks`)).tracks || []).map((t) => t.id) } : null;
->>>>>>> refs/remotes/pr/1657
     const toggleFav = async () => {
       if (kind === 'album' && faved) {
         const relUri = el.dataset.mbid ? `https://musicbrainz.org/release/${el.dataset.mbid}` : null;
