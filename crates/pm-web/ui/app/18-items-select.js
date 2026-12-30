@@ -509,7 +509,7 @@
         if (song && song.track_id != null) return pickTrackCollection(song.track_id, song.title || o.title, { skipRead: true, uri: song.page || song.uri });
         return playlistPicker(addTo, o.title || 'New collection', async (name) => { try { await createCollectionWith(name, col); } catch (e) { toast(e.message, 'error'); } }, colCheck ? { check: colCheck } : {});
       }) }] : []),
-      ...(canTag() && (tagTarget || tagRows.length) ? [{ label: tagCount ? `Tag ${tagCount}…` : 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || tagRows, tagCount ? (o.title ? `${tagCount} in ${o.title}` : tagCount) : o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres' || state.view === 'tag')) render(); } })) }] : []),
+      ...(canTag() && (tagTarget || tagRows.length) ? [{ label: tagCount ? `Tag ${tagCount}…` : 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || tagRows, tagCount ? (o.title ? `${tagCount} in ${o.title}` : tagCount) : o.title || songTitle(o), { onDone: redrawAfterTag() })) }] : []),
       ...(o.dl ? dlItem(o.dl.kind, o.dl.id, o.title, o.dl.sub, o.dl.online, o.dl.songs) : song && song.track_id != null ? dlItem('track', song.track_id, song.title, song.artist) : []),
       ...(o.svcDl ? svcDlItems(o.svcDl, o.title) : song ? svcDlItems(svcRefOf(song.uri), song.title) : []),
       ...(song && !pageHeart && (song.track_id != null || songUri || favRefsOf(song).length) && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'bookmark-fill' : 'bookmark', run: () => keepItemFocus(async () => { try { const meta = favMeta({ title: song.title || o.title, artist: song.artist || o.artistName, image: song.image, kind: 'track', site: serviceOfUrl(songUri || '') }); const ok = singleFav ? await removeFavourites(removeFavRefsOf(song), true, false, meta) : await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri || favRefsOf(song)[0].uri }, true, true, false, meta); if (ok) { if (['favourites', 'item', 'smart', 'tag'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : []),
@@ -910,13 +910,33 @@
           if (!toTag.length) { toast('Nothing to tag: links and posts can’t be tagged'); return; }
           if (what === 'tag-ai') {
             return runSel('tag-ai', e, async (job) => {
-              const didTag = await openTagProposalsDialog(toTag, { scope: 'selection', title: countOf(toTag.length, rowsNoun(toTag)) });
-              if (didTag) closeSame(job);
+              const view0 = state.view; const gen0 = navGen;
+              const onDone = redrawAfterTag(view0, gen0);
+              const didTag = await openTagProposalsDialog(toTag, {
+                scope: 'selection',
+                title: countOf(toTag.length, rowsNoun(toTag)),
+                onUndo: () => {
+                  if (gen0 === navGen && state.view === view0 && ['item', 'playlist', 'smart', 'tags', 'tag', 'genres'].includes(state.view)) return render();
+                },
+              });
+              if (didTag) {
+                closeSame(job);
+                const p = onDone(true);
+                if (p) await p;
+              }
             }, false);
           }
           return runSel('tag', e, async (job) => {
+            const onDone = redrawAfterTag();
             const didTag = await openTagDialog(toTag, countOf(toTag.length, rowsNoun(toTag)));
-            if (didTag) closeSame(job);
+            if (didTag) {
+              closeSame(job);
+              const p = onDone(true);
+              if (p) {
+                await p;
+                if (job.tf && job.tf.ok() && !signedOut() && !accountForgotten && lostFocus()) focusSelReturn(null, job.where, job.page);
+              }
+            }
           }, false);
         }
         // (while the songs go, one by one, the bar waits and a redraw meanwhile ends Select rather
