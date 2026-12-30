@@ -1348,7 +1348,7 @@
       label: 'Undo',
       run: () => restoreBookmarks(undoItems, opts),
     });
-    if (keyedLast && !opts.deferFocus) focusUndo(ub);
+    if (keyedLast && !opts.deferFocus && opts.opener) focusUndo(ub);
     return ub;
   };
   // A song not identified yet is a favourite on this node only until "Which song is this?".
@@ -1383,13 +1383,13 @@
       } else {
         const k = favRefKey(ref); if (k) state.favUris.delete(k);
         paintHearts();
+        await loadFavourites().catch(() => {});
         const useMeta = meta || favMetaCache.get(favRefKey(ref)) || null;
         bookmarkUndoToast(
           [{ refs: [ref], meta: useMeta, name: (useMeta && useMeta.title) || '', tid: ref.track_id ?? null }],
           'Removed from Bookmarks',
           { opener, openerId: opener && opener.id ? opener.id : null, fromView: state.view },
         );
-        await loadFavourites().catch(() => {});
       }
     }
     return true;
@@ -1430,6 +1430,7 @@
         const k = favRefKey(r); if (k) state.favUris.delete(k);
       }
       paintHearts();
+      await loadFavourites().catch(() => {});
       const useMeta = meta || targets.map((r) => favMetaCache.get(favRefKey(r))).find(Boolean) || null;
       const undoItems = [{
         refs: removed,
@@ -1450,7 +1451,6 @@
           { opener, openerId: opener && opener.id ? opener.id : null, fromView: state.view },
         );
       }
-      await loadFavourites().catch(() => {});
     }
     return ok > 0;
   };
