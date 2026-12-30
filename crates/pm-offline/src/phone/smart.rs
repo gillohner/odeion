@@ -2629,19 +2629,17 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         if !tail.is_empty() {
             has_bg_remaining = true;
         }
+        let batch_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
         let resolved: Vec<(usize, Option<super::song_ids::ResolvedGlobalSong>)> =
             futures_util::stream::iter(head.iter().cloned())
                 .map(|(idx, uri)| {
                     let p_ref = p.clone();
                     let order_ref = order.clone();
                     async move {
-                        let r = super::song_ids::resolve_global_song_sources(
-                            &p_ref,
-                            &uri,
-                            &order_ref,
-                            &active,
-                            false,
-                            std::time::Duration::from_secs(2),
+                        let deadline = (tokio::time::Instant::now() + std::time::Duration::from_secs(2))
+                            .min(batch_deadline);
+                        let r = super::song_ids::resolve_global_song_sources_until(
+                            &p_ref, &uri, &order_ref, &active, false, deadline,
                         )
                         .await;
                         (idx, r)

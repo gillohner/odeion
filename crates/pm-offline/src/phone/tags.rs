@@ -148,8 +148,12 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -
     } else {
         raw_url
     };
-    if let Some(post_id) = data::own_post_id(&p, &url) {
-        let l = match data::load(&p) {
+    put_resolved(&p, url, body.label).await
+}
+
+async fn put_resolved(p: &Arc<Phone>, url: String, raw_label: String) -> Response {
+    if let Some(post_id) = data::own_post_id(p, &url) {
+        let l = match data::load(p) {
             Ok(l) => l,
             Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         };
@@ -194,7 +198,7 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -
             }
         }
     }
-    let label = match normal_label(&body.label) {
+    let label = match normal_label(&raw_label) {
         Ok(l) => l,
         Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
     };
@@ -204,7 +208,7 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -
     };
     let mut need_suggested = false;
     let shown_for_target = take_phone_shown(&url);
-    if let Err(e) = data::change(&p, |l| {
+    if let Err(e) = data::change(p, |l| {
         l.tags.insert(
             id.clone(),
             data::StoredTag {
@@ -237,9 +241,9 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -
     }
     p.data_soon();
     if need_suggested {
-        super::suggested::spawn_if_idle(&p);
+        super::suggested::spawn_if_idle(p);
     }
-    let tags = data::load(&p).map(|l| entries_for(&l, &url)).unwrap_or_default();
+    let tags = data::load(p).map(|l| entries_for(&l, &url)).unwrap_or_default();
     Json(json!({ "uri": url, "tags": tags, "synced": false })).into_response()
 }
 
@@ -384,15 +388,7 @@ pub(crate) async fn batch_apply(p: &Arc<Phone>, pairs: &[pm_pubky::ai::TagBatchP
             skipped_existing += 1;
             continue;
         }
-        let resp = put(
-            State(p.clone()),
-            Json(PutTag {
-                uri: Some(url.clone()),
-                track_id: None,
-                label: label.clone(),
-            }),
-        )
-        .await;
+        let resp = put_resolved(p, url.clone(), label.clone()).await;
         if !resp.status().is_success() {
             if !added.is_empty() {
                 let _ = undo_pairs(p, &added).await;
@@ -518,22 +514,10 @@ pub(crate) async fn bulk(State(p): State<Arc<Phone>>, Json(body): Json<BulkTag>)
         .filter_map(|raw| data::item_url(&p, Some(raw), None).ok())
         .collect();
     if !raw_urls.is_empty() {
-        use futures_util::StreamExt;
-        let resolved: Vec<String> = futures_util::stream::iter(raw_urls)
-            .map(|u| {
-                let p = p.clone();
-                async move {
-                    if pm_pubky::schemas::post_uri(&u).is_some() {
-                        u
-                    } else {
-                        super::song_ids::resolve_save_target(&p, &u).await.url
-                    }
-                }
-            })
-            .buffered(6)
-            .collect()
-            .await;
-        urls.extend(resolved);
+        let resolved =
+            super::song_ids::resolve_save_targets_bounded(&p, &raw_urls, std::time::Duration::from_secs(4))
+                .await;
+        urls.extend(resolved.into_iter().map(|r| r.url));
     }
     let mut tagged = 0usize;
     let mut already = 0usize;

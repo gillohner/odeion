@@ -375,10 +375,8 @@ pub(crate) async fn list(
 pub(crate) async fn put(
     State(s): State<Arc<NodeState>>,
     Extension(c): Extension<Caller>,
-    Json(r): Json<TagRef>,
+    Json(mut r): Json<TagRef>,
 ) -> Result<Response, ApiError> {
-    let mut r = r;
-    let label = r.label.clone().unwrap_or_default();
     if r.track_id.is_none() && r.album_id.is_none() && r.artist_id.is_none() {
         if let Some(u) = r
             .uri
@@ -390,6 +388,11 @@ pub(crate) async fn put(
             r.uri = Some(res.url);
         }
     }
+    put_resolved(s, c, r).await
+}
+
+async fn put_resolved(s: Arc<NodeState>, c: Caller, r: TagRef) -> Result<Response, ApiError> {
+    let label = r.label.clone().unwrap_or_default();
     if let Some(key) = listener(&c) {
         let url = {
             let lib = s.library.lock().expect("library poisoned");
@@ -801,17 +804,17 @@ pub(crate) async fn batch_apply(
                 skipped_existing += 1;
                 continue;
             }
-            let resp = match put(
-                State(s.clone()),
-                Extension(c.clone()),
-                Json(TagRef {
+            let resp = match put_resolved(
+                s.clone(),
+                c.clone(),
+                TagRef {
                     uri: Some(url.clone()),
                     track_id: None,
                     album_id: None,
                     artist_id: None,
                     label: Some(label.clone()),
                     include_pending: None,
-                }),
+                },
             )
             .await
             {
@@ -880,17 +883,17 @@ pub(crate) async fn batch_apply(
                 skipped_existing += 1;
                 continue;
             }
-            let resp = match put(
-                State(s.clone()),
-                Extension(c.clone()),
-                Json(TagRef {
+            let resp = match put_resolved(
+                s.clone(),
+                c.clone(),
+                TagRef {
                     uri: canon_uri.clone(),
                     track_id: eff_tid,
                     album_id: None,
                     artist_id: None,
                     label: Some(label.clone()),
                     include_pending: None,
-                }),
+                },
             )
             .await
             {

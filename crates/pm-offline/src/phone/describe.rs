@@ -1082,12 +1082,14 @@ pub(crate) async fn describe(
     if !mb_isrc_jobs.is_empty() {
         use futures_util::StreamExt;
         let stored = super::visible_play_order(&p, super::stored_play_order(p.store.as_ref()));
+        let batch_deadline = tokio::time::Instant::now() + Duration::from_secs(6);
         let results: Vec<(usize, DiscoverItem)> = futures_util::stream::iter(mb_isrc_jobs)
             .map(|(idx, u, key)| {
                 let p_ref = p.clone();
                 let stored_ref = stored.clone();
                 async move {
-                    let item = describe_mb_or_isrc(&p_ref, &u, &key, &stored_ref, active).await;
+                    let item =
+                        describe_mb_or_isrc(&p_ref, &u, &key, &stored_ref, active, batch_deadline).await;
                     (idx, item)
                 }
             })
@@ -1113,10 +1115,11 @@ async fn describe_mb_or_isrc(
     key: &str,
     stored: &[String],
     active: ActiveSources,
+    batch_deadline: tokio::time::Instant,
 ) -> DiscoverItem {
+    let deadline = (tokio::time::Instant::now() + Duration::from_secs(3)).min(batch_deadline);
     let Some(resolved) =
-        super::song_ids::resolve_global_song_sources(p, key, stored, &active, false, Duration::from_secs(3))
-            .await
+        super::song_ids::resolve_global_song_sources_until(p, key, stored, &active, false, deadline).await
     else {
         return base_item(uri, active);
     };

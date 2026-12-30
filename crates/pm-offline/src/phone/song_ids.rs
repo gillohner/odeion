@@ -575,7 +575,18 @@ impl IsrcCache {
         rt.spawn(async move {
             tokio::time::sleep(Duration::from_millis(120)).await;
             loop {
-                inner.dirty.store(false, Ordering::Release);
+                if !inner.dirty.swap(false, Ordering::AcqRel) {
+                    inner.flush_scheduled.store(false, Ordering::Release);
+                    if inner.dirty.load(Ordering::Acquire)
+                        && inner
+                            .flush_scheduled
+                            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
+                    {
+                        continue;
+                    }
+                    break;
+                }
                 let inner_w = inner.clone();
                 let _ = tokio::task::spawn_blocking(move || {
                     inner_w.write_snapshot_now();
@@ -1206,6 +1217,9 @@ pub(crate) async fn search_service_by_isrc_cached(
     if p.isrc_cache.is_isrc_search_empty(isrc, svc) {
         return IsrcSearchOutcome::Empty;
     }
+    if timeout.is_zero() {
+        return IsrcSearchOutcome::Unfinished;
+    }
     match svc {
         "qobuz" => search_qobuz_by_isrc(p, isrc, timeout).await,
         "tidal" => search_tidal_by_isrc(p, isrc, timeout).await,
@@ -1256,9 +1270,28 @@ pub(crate) async fn resolve_global_song_sources(
     allow_pinakes: bool,
     timeout: Duration,
 ) -> Option<ResolvedGlobalSong> {
+    resolve_global_song_sources_until(
+        p,
+        url,
+        stored,
+        active,
+        allow_pinakes,
+        tokio::time::Instant::now() + timeout,
+    )
+    .await
+}
+
+pub(crate) async fn resolve_global_song_sources_until(
+    p: &Arc<Phone>,
+    url: &str,
+    stored: &[String],
+    active: &super::ActiveSources,
+    allow_pinakes: bool,
+    deadline: tokio::time::Instant,
+) -> Option<ResolvedGlobalSong> {
     let parsed = MusicUri::parse(url.trim()).ok()?;
     let (isrcs, mut meta) = match parsed {
-        MusicUri::Recording { .. } => resolve_recording_info_bounded(p, url, allow_pinakes, timeout)
+        MusicUri::Recording { .. } => resolve_recording_info_until(p, url, allow_pinakes, deadline)
             .await
             .unwrap_or_default(),
         MusicUri::Isrc { isrc } => (
@@ -1276,7 +1309,8 @@ pub(crate) async fn resolve_global_song_sources(
             continue;
         }
         for isrc in isrcs.iter().take(3) {
-            match search_service_by_isrc_cached(p, isrc, svc, timeout).await {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            match search_service_by_isrc_cached(p, isrc, svc, rem).await {
                 IsrcSearchOutcome::Found(_, sm) => {
                     sources.push(*sm);
                     break;
@@ -1331,6 +1365,15 @@ pub(crate) async fn resolve_recording_info_bounded(
     allow_pinakes: bool,
     timeout: Duration,
 ) -> Option<(Vec<String>, CachedLinkMeta)> {
+    resolve_recording_info_until(p, uri, allow_pinakes, tokio::time::Instant::now() + timeout).await
+}
+
+pub(crate) async fn resolve_recording_info_until(
+    p: &Arc<Phone>,
+    uri: &str,
+    allow_pinakes: bool,
+    deadline: tokio::time::Instant,
+) -> Option<(Vec<String>, CachedLinkMeta)> {
     let Ok(MusicUri::Recording { mbid }) = MusicUri::parse(uri.trim()) else {
         return None;
     };
@@ -1379,7 +1422,8 @@ pub(crate) async fn resolve_recording_info_bounded(
     }
 
     // 3. Pinakes when public / shared
-    if allow_pinakes && cached_isrcs.is_empty() {
+    let rem_pinakes = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if allow_pinakes && cached_isrcs.is_empty() && !rem_pinakes.is_zero() {
         let (_, base) = p.pinakes_snapshot();
         let pinakes_client = if base != pm_pubky::config::DEFAULT_PINAKES_BASE {
             super::suggested::pinakes_client_for_base(&base)
@@ -1390,7 +1434,7 @@ pub(crate) async fn resolve_recording_info_bounded(
         };
         if let Some(pc) = pinakes_client {
             if let Ok(Ok(Some(card))) =
-                tokio::time::timeout(timeout.min(Duration::from_secs(2)), pc.card_for_uri(&rec_url)).await
+                tokio::time::timeout(rem_pinakes.min(Duration::from_secs(2)), pc.card_for_uri(&rec_url)).await
             {
                 let meta = CachedLinkMeta {
                     title: card.name.clone(),
@@ -1410,40 +1454,43 @@ pub(crate) async fn resolve_recording_info_bounded(
     }
 
     // 4. MusicBrainz `recording/<mbid>?inc=isrcs+artists+releases`
-    if let Some(mb) = mb_client_for_links(p) {
-        if let Ok(res) = tokio::time::timeout(timeout, mb.recording_by_mbid(mbid)).await {
-            match res {
-                Ok(Some(rec)) => {
-                    let isrcs: Vec<String> = rec.isrcs.iter().map(|i| i.as_str().to_string()).collect();
-                    let artist_name = if rec.artists.is_empty() {
-                        None
-                    } else {
-                        Some(
-                            rec.artists
-                                .iter()
-                                .map(|(_, name)| name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", "),
-                        )
-                    };
-                    let meta = CachedLinkMeta {
-                        title: (!rec.title.is_empty()).then_some(rec.title),
-                        artist: artist_name,
-                        album: rec.releases.first().map(|(_, title)| title.clone()),
-                        album_id: None,
-                        image: None,
-                        duration_ms: rec.length_ms.filter(|&d| d > 0),
-                    };
-                    p.isrc_cache
-                        .save_recording_isrcs(&rec_url, &mbid_str, &isrcs, Some(&meta), true);
-                    return Some((isrcs, meta));
+    let rem_mb = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if !rem_mb.is_zero() {
+        if let Some(mb) = mb_client_for_links(p) {
+            if let Ok(res) = tokio::time::timeout(rem_mb, mb.recording_by_mbid(mbid)).await {
+                match res {
+                    Ok(Some(rec)) => {
+                        let isrcs: Vec<String> = rec.isrcs.iter().map(|i| i.as_str().to_string()).collect();
+                        let artist_name = if rec.artists.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                rec.artists
+                                    .iter()
+                                    .map(|(_, name)| name.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                            )
+                        };
+                        let meta = CachedLinkMeta {
+                            title: (!rec.title.is_empty()).then_some(rec.title),
+                            artist: artist_name,
+                            album: rec.releases.first().map(|(_, title)| title.clone()),
+                            album_id: None,
+                            image: None,
+                            duration_ms: rec.length_ms.filter(|&d| d > 0),
+                        };
+                        p.isrc_cache
+                            .save_recording_isrcs(&rec_url, &mbid_str, &isrcs, Some(&meta), true);
+                        return Some((isrcs, meta));
+                    }
+                    Ok(None) => {
+                        p.isrc_cache
+                            .save_link_with(&rec_url, None, Some(&mbid_str), None, false, true);
+                        return Some((Vec::new(), cached_entry.map(|e| e.meta).unwrap_or_default()));
+                    }
+                    Err(_) => {}
                 }
-                Ok(None) => {
-                    p.isrc_cache
-                        .save_link_with(&rec_url, None, Some(&mbid_str), None, false, true);
-                    return Some((Vec::new(), cached_entry.map(|e| e.meta).unwrap_or_default()));
-                }
-                Err(_) => {}
             }
         }
     }

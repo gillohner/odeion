@@ -476,10 +476,6 @@ pub(crate) async fn resolve_playlist(s: &Arc<NodeState>, p: &Playlist) -> (Vec<S
             async move {
                 let of_service =
                     service_track(&uri).or_else(|| pin_uri.as_deref().and_then(pin_service_track));
-                // (such a link is here for Qobuz alone: its ISRC is a request of its own)
-                if isrc.is_none() && of_service.is_some() && !lookups.begin() {
-                    return (k, Vec::new());
-                }
                 let mb_or_cached_isrc = || async {
                     if let Some(m) = discover::mb_recording(&s, &uri).await {
                         if let Some(first) = m.isrcs.into_iter().next() {
@@ -509,7 +505,13 @@ pub(crate) async fn resolve_playlist(s: &Arc<NodeState>, p: &Playlist) -> (Vec<S
                         };
                         match from_mb {
                             Some(i) => Some(i),
-                            None => crate::item::service_isrc(&s, svc, &id).await,
+                            None => {
+                                // (such a link is here for Qobuz alone: its ISRC is a request of its own)
+                                if !lookups.begin() {
+                                    return (k, Vec::new());
+                                }
+                                crate::item::service_isrc(&s, svc, &id).await
+                            }
                         }
                     }
                 };

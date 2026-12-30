@@ -60,7 +60,7 @@ async fn tidal(
         if s.stall_isrc.load(Ordering::SeqCst) && matches!(id, "101" | "102" | "103") {
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
-        if id == "105" {
+        if id == "105" || id.starts_with('9') {
             let ms = s.stall_105_ms.load(Ordering::SeqCst);
             if ms > 0 {
                 tokio::time::sleep(Duration::from_millis(ms as u64)).await;
@@ -1981,14 +1981,38 @@ async fn phone_saves_under_adr_0001_with_pin_short_wait_and_preserves_old_data()
     })
     .unwrap();
     let (addr3, _t3) = phone::serve(reopened2.clone()).await.unwrap();
-    let res3 = reqwest::Client::new()
-        .put(format!("http://127.0.0.1:{}/v1/favourites", addr3.port()))
+    let base3 = format!("http://127.0.0.1:{}", addr3.port());
+    let hc3 = reqwest::Client::new();
+    let res3 = hc3
+        .put(format!("{base3}/v1/favourites"))
         .bearer_auth(reopened2.key())
         .json(&json!({ "uri": "https://tidal.com/track/101" }))
         .send()
         .await
         .unwrap();
     assert_eq!(res3.status(), 200);
+
+    // 5. Large stalled bulk tag request uses bounded batch budget (completes well under N * 1.5s).
+    fx.stand.stall_105_ms.store(2500, Ordering::SeqCst);
+    let stalled_uris: Vec<String> = (900..930)
+        .map(|id| format!("https://tidal.com/track/{id}"))
+        .collect();
+    let bulk_start = std::time::Instant::now();
+    let bulk_res = hc3
+        .post(format!("{base3}/v1/tags/bulk"))
+        .bearer_auth(reopened2.key())
+        .json(&json!({ "uris": stalled_uris, "label": "slowbatch" }))
+        .send()
+        .await
+        .unwrap();
+    let bulk_elapsed = bulk_start.elapsed();
+    assert_eq!(bulk_res.status(), 200);
+    assert!(
+        bulk_elapsed < std::time::Duration::from_secs(6),
+        "30 stalled unique URIs in bulk tag must stay bounded by shared 4s batch budget: {bulk_elapsed:?}"
+    );
+    fx.stand.stall_105_ms.store(0, Ordering::SeqCst);
+
     reopened2.close();
     let merged_json: Value = serde_json::from_slice(&std::fs::read(&cache_path).unwrap()).unwrap();
     let merged_list = merged_json["mbid_isrcs"][REC_1].as_array().unwrap();
