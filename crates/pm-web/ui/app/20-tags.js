@@ -643,7 +643,8 @@
                   : prevAct?.id === 'ytmerge' ? ['merge', '']
                   : prevAct?.matches?.('[data-back]') ? ['back', '']
                     : prevAct?.matches?.('[data-hsconnect]') ? ['hsconnect', '']
-                      : prevAct?.matches?.('.page-head h2[data-navfocus]') ? ['head', ''] : null;
+                      : prevAct?.matches?.('#yourtags .empty > .btn') ? ['emptyBtn', '']
+                        : prevAct?.matches?.('.page-head h2[data-navfocus]') ? ['head', ''] : null;
 
     const byLabel = new Map();
     for (const row of (data.tags || [])) {
@@ -677,7 +678,13 @@
     };
     const partial = !!(data.homeserver && data.homeserver.stale);
     const most = 20; // (the node merges up to this many at once)
-    const mergeBtn = () => { const m = $('#ytmerge', main); if (m) { m.disabled = selected.size < 2 || selected.size > most; m.textContent = selected.size > most ? `Merge up to ${most} tags` : selected.size >= 2 ? `Merge ${selected.size} tags…` : 'Merge…'; } };
+    const mergeBtn = () => {
+      const m = $('#ytmerge', main);
+      if (!m) return;
+      m.disabled = selected.size < 2 || selected.size > most;
+      m.textContent = selected.size > most ? `Merge up to ${most} tags` : selected.size >= 2 ? `Merge ${selected.size} tags…` : 'Merge…';
+      m.title = selected.size < 2 ? 'Select at least 2 tags to merge' : selected.size > most ? `Select at most ${most} tags to merge` : '';
+    };
     // What a rename or merge came to: how many items, what is still on its way, what was refused
     const saidEdit = (what, rep) => {
       const kept = rep.kept || 0; const n = (rep.updated || 0) - kept;
@@ -687,12 +694,19 @@
     const requireTagPick = ({ text, focusField }) => {
       if (!cleanTag(text)) { toast('Enter a tag', 'error'); focusField(); return false; }
     };
+    const hsDisconnected = !phoneMode() && !!(data.homeserver && !data.homeserver.connected);
     const drawList = () => {
       const q = ($('#filter', main)?.value || '').trim().toLowerCase().replace(/^#+/, '');
       const shown = q ? entries.filter((x) => x.label.includes(q)) : entries;
       const list = $('#yourtags', main); if (!list) return;
+      const hideEmpty = hsDisconnected && !entries.length;
+      list.hidden = hideEmpty;
       if (!shown.length) {
-        list.innerHTML = entries.length ? '<p class="muted small">No matching tags.</p>' : emptyState('tag', 'No tags yet', 'Tap any song, album or artist to add your first public tag.');
+        list.innerHTML = entries.length
+          ? '<p class="muted small" role="status">No matching tags.</p>'
+          : hideEmpty
+            ? ''
+            : emptyState('tag', 'No tags yet', 'Use ⋯ › Tag… on a song, album or artist, or + Tag… on a collection page.', favWayOn(), true);
       } else {
         list.innerHTML = shown.map((t) => `<div class="list-row yourtag-row" data-ytrow="${esc(t.label)}">
           ${t.readOnly ? '<span class="yourtag-sel" aria-hidden="true"></span>' : `<label class="yourtag-sel"><input type="checkbox" data-ytpick="${esc(t.label)}" ${selected.has(t.label) ? 'checked' : ''} aria-label="Select #${esc(t.label)}"></label>`}
@@ -891,6 +905,7 @@
                   : kind === 'del' ? $(`[data-ytdel="${escK}"]`, main) || $('[data-ytdel]', main)
                     : kind === 'pick' ? $(`[data-ytpick="${escK}"]`, main) || $('[data-ytpick]', main)
                       : kind === 'open' ? $(`[data-ytopen="${escK}"]`, main) || $('[data-ytopen]', main)
+                        : kind === 'emptyBtn' ? $('#yourtags .empty > .btn', main)
                         : null;
       if (to && !to.disabled) {
         to.focus({ preventScroll: true });
