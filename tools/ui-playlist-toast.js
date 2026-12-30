@@ -50,7 +50,7 @@ const toastAfterPick = async (page, state, open, what, width) => {
   await page.evaluate(() => { const t = document.querySelector('#toast'); t.classList.remove('show'); t.textContent = ''; });
   await page.click('dialog #pplist [data-ppi="1"]');
   await page.waitForFunction(() => document.querySelector('#toast').classList.contains('show') && /added to/i.test(document.querySelector('#toast').textContent));
-  const said = (await page.locator('#toast').textContent()).trim();
+  const said = await page.evaluate(() => { const t = document.querySelector('#toast').cloneNode(true); t.querySelectorAll('.toast-act').forEach((b) => b.remove()); return t.textContent.trim(); }); // (the message, not its Open collection button)
   const sent = state.hits.slice(before).filter((h) => h.m === 'POST' && h.v === '/playlists/p-quiet/items');
   assert.equal(sent.length, 1, `${width} ${what}: one add sent to the collection picked`);
   return { said, body: JSON.parse(sent[0].body || '{}') };
@@ -67,7 +67,7 @@ const createNew = async (page, state, open, what, width) => {
   await page.evaluate(() => { const t = document.querySelector('#toast'); t.classList.remove('show'); t.textContent = ''; });
   await page.click('dialog #pplist [data-ppnew]');
   await page.waitForFunction(() => document.querySelector('#toast').classList.contains('show') && /^Created/.test(document.querySelector('#toast').textContent.trim()));
-  const said = (await page.locator('#toast').textContent()).trim();
+  const said = await page.evaluate(() => { const t = document.querySelector('#toast').cloneNode(true); t.querySelectorAll('.toast-act').forEach((b) => b.remove()); return t.textContent.trim(); }); // (the message, not its Open collection button)
   const sent = state.hits.slice(before).filter((h) => h.m === 'POST' && h.v === '/playlists');
   assert.equal(sent.length, 1, `${width} ${what}: one new collection made`);
   return { said, body: JSON.parse(sent[0].body || '{}') };

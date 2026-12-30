@@ -352,12 +352,12 @@
     const d = await postPlaylistItems(pl.id, postColBody(col));
     const to = pl.name ? `“${pl.name}”` : 'collection';
     const head = !fromSelect && col.added === 1 && !col.skipped ? `Added to ${to}` : `${countOf(col.added, col.noun)} added to ${to}`;
-    toast(head + alreadyNote(d, col.added) + col.note);
+    toast(head + alreadyNote(d, col.added) + col.note, '', openCollectionAct(pl));
   };
   const createCollectionWith = async (name, col, fromAnswer = false) => {
     const d = await api('POST', '/playlists', postColBody(col, { name }));
     await collectionMade(d && d.summary);
-    toast(`Created “${fromAnswer && d && d.summary && d.summary.name ? d.summary.name : name}”${col.note}`);
+    toast(`Created “${fromAnswer && d && d.summary && d.summary.name ? d.summary.name : name}”${col.note}`, '', openCollectionAct(d && d.summary));
   };
   // Check whether a library track lacks a canonical identity, asking the node so a track removed
   // since it was cached (404) is reported as gone; other read failures stay silent, no answer in 15 s too:
