@@ -483,7 +483,49 @@
         if (nb) { nb.classList.add('starting'); state.starting.anchor = nb; }
       }
       $$('[data-mdel]', list).forEach((b) => b.onclick = () => keepMenuRowFocus(b, {}, () => delFile(files[Number(b.dataset.mdel)])));
-      $$('[data-mmore]', list).forEach((b) => b.onclick = () => { const f = files[Number(b.dataset.mmore)]; showMenu(b, [{ title: f.song.title }, { label: 'Edit song info…', icon: 'notes', run: () => keepMenuRowFocus(b, {}, () => editTrackTags(f.song.id)) }, { label: 'Download', icon: 'download', run: () => { location.href = `/v1/library/tracks/${f.song.id}/download${tokenQ()}`; } }, ...(f.song.album_id ? [{ label: 'Go to album', icon: 'disc', run: () => setView('item', { kind: 'album', id: `lib-${f.song.album_id}` }) }] : []), { label: 'Delete from my homeserver', icon: 'trash', run: () => keepMenuRowFocus(b, {}, () => delFile(f)) }]); });
+      const loadMineTrack = async (id, libGen) => {
+        const cached = trackRead(id);
+        if (cached) return cached;
+        const t = await api('GET', `/library/tracks/${id}`).catch(() => null);
+        if (t && t.id != null) rememberTracks([t], libGen);
+        return t;
+      };
+      const queueMine = async (id, at) => {
+        const gen = navGen; const libGen = state.libGen || 0;
+        if (!isBrowser() && !needZone(state.zone, { play: true, gen })) return false;
+        const t = trackRead(id) || await api('GET', `/library/tracks/${id}`).catch((e) => { if (gen === navGen && !signedOut() && !accountForgotten) toast(e.message, 'error'); return null; });
+        if (!t || gen !== navGen || signedOut() || accountForgotten) return false;
+        return playTracks([t], false, at, { gen, libGen });
+      };
+      $$('[data-mmore]', list).forEach((b) => b.onclick = async () => {
+        const f = files[Number(b.dataset.mmore)];
+        const gen = navGen; const libGen = state.libGen || 0;
+        let t = trackRead(f.song.id) || null;
+        if (offers('bookmarks')) {
+          const favWait = ensureFavourites();
+          if (favWait || !t) {
+            t = await trackPendingMenu(b, busy(b, async () => { await favWait; return t || loadMineTrack(f.song.id, libGen); }));
+            b = liveMenuAnchor(b);
+            if (gen !== navGen || signedOut() || accountForgotten || !b || !b.isConnected) return;
+          }
+        }
+        const keepRowFocus = (fn) => keepMenuRowFocus(b, { tid: f.song.id }, fn);
+        const fav = isFav(t || { id: f.song.id });
+        const favItem = offers('bookmarks') ? [{ label: fav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: fav ? 'bookmark-fill' : 'bookmark', run: () => keepRowFocus(async () => { try { if (await setFavourite({ track_id: f.song.id }, !fav)) paintHearts(); } catch (e) { toast(e.message, 'error'); } }) }] : [];
+        showMenu(b, [
+          { title: f.song.title },
+          { label: 'Play next', icon: 'playnext', run: () => queueMine(f.song.id, 'next') },
+          { label: 'Add to queue', icon: 'plus', run: () => queueMine(f.song.id, 'end') },
+          ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepRowFocus(() => pickTrackCollection(f.song.id, f.song.title)) }] : []),
+          ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepRowFocus(() => openTagDialog({ track_id: f.song.id }, f.song.title)) }] : []),
+          { label: 'Download', icon: 'download', run: () => { location.href = `/v1/library/tracks/${f.song.id}/download${tokenQ()}`; } },
+          ...favItem,
+          { label: 'Go to song page', icon: 'compass', run: () => setView('item', { kind: 'song', id: `lib-${f.song.id}` }) },
+          ...(f.song.album_id ? [{ label: 'Go to album', icon: 'disc', run: () => setView('item', { kind: 'album', id: `lib-${f.song.album_id}` }) }] : []),
+          { label: 'Edit song info…', icon: 'notes', run: () => keepRowFocus(() => editTrackTags(f.song.id)) },
+          { label: 'Delete from my homeserver', icon: 'trash', run: () => keepRowFocus(() => delFile(f)) },
+        ]);
+      });
       const mm = $('[data-mmmore]', list); if (mm) mm.onclick = () => { st.moreFocus = keyedLast && document.activeElement === mm; st.moreAt = st.files.length; mm.disabled = true; mm.classList.add('is-busy', 'is-spinning'); load(true); };
       $$('[data-libup]', list).forEach((b) => b.onclick = openUploadBox);
       $$('[data-mmcopy]', list).forEach((b) => b.onclick = () => startUpload());

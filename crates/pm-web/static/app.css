@@ -2063,6 +2063,10 @@ html[data-shell="phone"] label.check { min-height: 44px; }
 html[data-shell="phone"] [data-roonstate]:has([data-roon-again]) { margin-block: var(--sp-4) var(--sp-3); }
 html[data-shell="phone"] [data-roon-again] { position: relative; text-decoration: underline; }
 html[data-shell="phone"] [data-roon-again]::before { content: ''; position: absolute; inset: -14px -6px; }
+.roonfile [data-roon-pl] { text-decoration: underline; white-space: nowrap; }
+html[data-shell="phone"] .roonfile p:has([data-roon-pl]) { margin-block: var(--sp-4); }
+html[data-shell="phone"] .roonfile [data-roon-pl] { position: relative; }
+html[data-shell="phone"] .roonfile [data-roon-pl]::before { content: ''; position: absolute; inset: -16px -6px; }
 .misses { padding-left: 18px; max-height: 240px; overflow: auto; }
 /* Thumb-sized player controls on touch screens (at least 44 px, WCAG target size) */
 @media (pointer: coarse) {
