@@ -377,13 +377,13 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         const shHead = await page.evaluate(() => {
           const head = document.querySelector('#shsongs .section-head');
           const h3 = head?.querySelector('h3')?.getBoundingClientRect();
-          const sub = head?.querySelector('.muted')?.getBoundingClientRect();
+          const sub = head?.querySelector('.muted')?.getBoundingClientRect() || null;
           const sel = head?.querySelector('[data-selstart]')?.getBoundingClientRect();
           return { h3, sub, sel, over: document.documentElement.scrollWidth - innerWidth };
         });
-        check(!!shHead.sel && shHead.over <= 0, `${tag}: shared collection has Select without overflow (${JSON.stringify(shHead)})`);
+        check(!!shHead.sel && !shHead.sub && shHead.over <= 0, `${tag}: shared collection has Select without explanation note or overflow (${JSON.stringify(shHead)})`);
         if (mobile) {
-          check(shHead.h3.top >= shHead.sel.top && shHead.h3.bottom <= shHead.sel.bottom && shHead.sub.top >= shHead.sel.bottom, `${tag}: phone #shsongs wraps subtitle clear below Songs + Select (${JSON.stringify(shHead)})`);
+          check(shHead.h3.top >= shHead.sel.top && shHead.h3.bottom <= shHead.sel.bottom, `${tag}: phone #shsongs aligns Songs + Select on one row (${JSON.stringify(shHead)})`);
         }
         // Select 2 songs -> Add to collection…
         addedToCol = [];

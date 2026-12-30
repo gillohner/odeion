@@ -812,7 +812,8 @@
     const sel = new Set();
     const draw = (refocusBar = null) => {
       if (!selBar) { selBar = document.createElement('div'); selBar.className = 'selbar'; selBar.setAttribute('role', 'toolbar'); selBar.setAttribute('aria-label', 'Selection'); selBar.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-sel="all"]')) e.preventDefault(); }; document.body.appendChild(selBar); placeSelbar(); const bar = selBar; bar.raf = 0; bar.ro = new ResizeObserver(() => { if (!bar.raf) bar.raf = requestAnimationFrame(() => { bar.raf = 0; if (bar.isConnected) { document.documentElement.style.setProperty('--selbar', `${bar.offsetHeight}px`); placeSelbar(); placeConnbar(); } }); }); bar.ro.observe(bar); ['.player', '#bottomnav', '#connbar'].forEach((q) => { const el = $(q); if (el) bar.ro.observe(el); }); bar.onResize = () => { placeSelbar(); placeConnbar(); }; window.addEventListener('resize', bar.onResize); if (window.visualViewport) { window.visualViewport.addEventListener('resize', bar.onResize); window.visualViewport.addEventListener('scroll', bar.onResize); } }
-      const picked = [...sel].sort((a, b) => a - b).map((k) => songs[k]);
+      const pickedIdx = [...sel].sort((a, b) => a - b);
+      const picked = pickedIdx.map((k) => songs[k]);
       // (the actions in a group of their own: on a phone they make the bar's second row, under the count,
       // All and Stop selecting, each an icon over a short word, as the tabs; the button's name stays
       // the whole label)
@@ -860,12 +861,21 @@
         const what = b.dataset.sel;
         if (what === 'cancel') return endSelect(false, true);
         if (what === 'all') { if (sel.size === shown().length) sel.clear(); else shown().forEach((k) => sel.add(k)); $$('.selbox input', section).forEach((c) => { c.checked = sel.has(Number(c.dataset.k)); }); return draw(); }
-        // Picked cards (web pages, posts) don't play: the songs among the picked ones do
+        // Picked cards (web pages, posts) don't play: the songs (and library albums, when opts.play expands them) do
+        const canPlayPicked = (t) => !t.card || (!!opts.play && t.kind === 'album' && t.albumId != null);
         const songsPicked = picked.filter((t) => !t.card);
-        if ((what === 'play' || what === 'queue') && !songsPicked.length) { toast('Nothing to play: links and posts open, they don’t play'); return; }
+        if ((what === 'play' || what === 'queue') && !(opts.play ? picked.some(canPlayPicked) : songsPicked.length)) { toast('Nothing to play: links and posts open, they don’t play'); return; }
         const toTag = canBeTagged(picked);
-        if (what === 'play') return runSel('play', e, (job) => { job.ref = { zoneRefused: false }; return playSongs(songsPicked, 0, 'replace', opts.plays_from, b, opts.fallback, { ref: job.ref, gen: navGen, selId: job.id, fromSelect: true, onTaken: () => { if (selOn() && selNow.id === job.id && selNow.page === job.page && selNow.where === job.where) endSelect(false, !!(job.tf && job.tf.ok())); } }); });
-        if (what === 'queue') return runSel('queue', e, (job) => { job.ref = { zoneRefused: false }; return playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback, { ref: job.ref, gen: navGen, selId: job.id, fromSelect: true }); });
+        if (what === 'play') return runSel('play', e, (job) => {
+          job.ref = { zoneRefused: false };
+          const playOpts = { ref: job.ref, gen: navGen, selId: job.id, fromSelect: true, onTaken: () => { if (selOn() && selNow.id === job.id && selNow.page === job.page && selNow.where === job.where) endSelect(false, !!(job.tf && job.tf.ok())); } };
+          return opts.play ? opts.play(pickedIdx, 'replace', b, { ...playOpts, ev: e }) : playSongs(songsPicked, 0, 'replace', opts.plays_from, b, opts.fallback, playOpts);
+        });
+        if (what === 'queue') return runSel('queue', e, (job) => {
+          job.ref = { zoneRefused: false };
+          const playOpts = { ref: job.ref, gen: navGen, selId: job.id, fromSelect: true };
+          return opts.play ? opts.play(pickedIdx, 'end', b, { ...playOpts, ev: e }) : playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback, playOpts);
+        });
         if (what === 'playlist') {
           return runSel('playlist', e, async (job) => {
             const col = collectionItems(picked);

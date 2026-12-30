@@ -680,7 +680,7 @@
           const songCount0 = songs0.filter((t) => !t.card).length; const linkCount0 = songs0.length - songCount0;
           main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic((shCurSp.play_from.items || []).map((r) => r.image), sp.summary.name)}<div><div class="eyebrow">Shared collection · by ${byAuthor}</div><h1>${esc(sp.summary.name)}</h1><p class="sub" id="shsub">${countOf(songCount0, 'songs')}${linkCount0 ? ` · ${countOf(linkCount0, 'links')}` : ''} · ${playable0.length} play here</p>
               <div class="actions" style="margin-top:12px"><button class="btn primary" id="shplay" ${shPlayTitle(songs0, songCount0, !shPfDone)}>${icon('play')} Play</button>${canFollow ? `<button class="btn" id="shfollow" disabled style="visibility:hidden">${icon('plus')} Follow</button>` : ''}${can('owner_music') ? `<button class="btn" id="shcopy">${icon('copy')} Duplicate</button>` : ''}${sp.summary.link ? `<button class="btn ghost" id="shlink" title="Copy the pubky:// link">${icon('copy')} Copy link</button>` : ''}</div>${canTag() && sp.summary.link ? '<div class="pl-tags" id="shtags"></div>' : ''}</div></div>`
-            + `<section class="section" id="shsongs"><div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on ${phoneMode() ? 'this phone' : 'your node'}</span></div>${songs0.length ? songRows(songs0, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}</section>`
+            + `<section class="section" id="shsongs"><div class="section-head"><h3>Songs</h3></div>${songs0.length ? songRows(songs0, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}</section>`
             + (sp.summary.description ? `<section class="section"><div class="section-head"><h3>About</h3></div><p>${esc(sp.summary.description)}</p></section>` : '');
           bindSongRows($('#shsongs'), songs0, { play: playSharedRow });
           if (shPfDone) enableSelect($('#shsongs'), songs0); // (on a phone only once the names are in: the rows are drawn again then)
@@ -701,7 +701,7 @@
               if (sub) sub.textContent = `${countOf(curSongCount, 'songs')}${curLinkCount ? ` · ${countOf(curLinkCount, 'links')}` : ''} · ${curPlayable.length} play here`;
               const sec = $('#shsongs', main);
               if (sec) {
-                sec.innerHTML = `<div class="section-head"><h3>Songs</h3><span class="muted small">where each plays from on ${phoneMode() ? 'this phone' : 'your node'}</span></div>${curSongs.length ? songRows(curSongs, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}`;
+                sec.innerHTML = `<div class="section-head"><h3>Songs</h3></div>${curSongs.length ? songRows(curSongs, { numbers: 'index', rowClass: (t) => (t.unavailable ? 'unavail' : ''), extra: (t) => chip(t) }) : emptyState('playlist', 'This collection is empty', '')}`;
                 bindSongRows(sec, curSongs, { play: playSharedRow });
               }
             }
@@ -1240,8 +1240,68 @@
           }
           // (after a change's hold this read ended: the read again takes its focus on)
           if (pfReadAgain && !plHolds.has(plId)) { holdForReread(plSettle(heldFocus) || focusWas); heldFocus = null; }
+          // Multi-select Play / Add to queue waits for play-from when still loading, and expands selected library album cards
+          const playPlSelect = (pickedIdx, how, anchorEl, playOpts = {}) => {
+            const gen = playOpts.gen ?? navGen;
+            const add = how === 'next' || how === 'end';
+            const wait = !mine && pfPending;
+            const pickedEntries = pickedIdx.map((k) => d.entries && d.entries[k]).filter(Boolean);
+            const needAlbums = pickedEntries.some((e) => e.kind === 'album' && e.album && e.album.id != null);
+            const btnNow = () => (anchorEl && !anchorEl.isConnected && selBar && $(`[data-sel="${how === 'replace' ? 'play' : 'queue'}"]`, selBar)) || anchorEl;
+            const finish = (useSongs, albums, o) => {
+              let missingAlbums = 0;
+              const expanded = pickedIdx.flatMap((k) => {
+                const e = d.entries && d.entries[k];
+                if (e && e.kind === 'album' && e.album && e.album.id != null) {
+                  const ts = albums.get(e.album.id) || [];
+                  if (!ts.length) missingAlbums += 1;
+                  return ts.map(albumSongItem);
+                }
+                const t = useSongs[k];
+                return t && !t.card ? [t] : [];
+              });
+              if (!expanded.length) {
+                if (o.ref) o.ref.zoneRefused = true;
+                toast(missingAlbums ? 'None of its songs is in this library' : 'Nothing to play: links and posts open, they don’t play', missingAlbums ? 'error' : '');
+                return false;
+              }
+              const left = missingAlbums ? `${countOf(missingAlbums, 'albums')} not in this library` : '';
+              const nextOpts = left ? { ...o, leftOut: o.leftOut ? `${left}, ${o.leftOut}` : left } : o;
+              return playSongs(expanded, 0, how, null, btnNow(), undefined, nextOpts);
+            };
+            if (!wait && !needAlbums) return finish(songs, new Map(), playOpts);
+            return busy(anchorEl, () => takeTurn({ ...playOpts, how, gen }, async (o) => {
+              const cancelOnLeave = !onBrowser(o);
+              let useSongs = songs;
+              if (wait) {
+                let resolved;
+                try { resolved = await waitPf(o.turn && o.turn.signal, cancelOnLeave); }
+                catch (e) { if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) { if (o.ref) o.ref.zoneRefused = true; toast(e.message, 'error'); } return false; }
+                if ((cancelOnLeave && o.gen !== navGen) || (!add && overtaken(o.ask))) return false;
+                const usePf = resolved && (!resolved.items || fitsList(resolved) || pfAfterRead || pfReread) ? resolved : null;
+                useSongs = songsOf(usePf, false);
+              }
+              let albums = new Map();
+              if (needAlbums) {
+                if (!onBrowser(o) && !needZone(zoneOf(o), { play: true, gen: o.gen, ref: o.ref })) return false;
+                const ls = linkPageSignal(o.turn && o.turn.signal, cancelOnLeave);
+                const firstTitle = pickedIdx.length === 1 ? ((useSongs[pickedIdx[0]] && useSongs[pickedIdx[0]].title) || '') : (d.summary.name || '');
+                const rw = readWait(zoneOf(o), firstTitle, ls.signal, 20, add);
+                try {
+                  albums = await readCollectionAlbums(d, rw.signal, rw.read, dLibGen, pickedEntries);
+                  if ((cancelOnLeave && o.gen !== navGen) || (!add && overtaken(o.ask))) return false;
+                  rw.keep();
+                  return await finish(useSongs, albums, o);
+                } catch (e) {
+                  if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) { if (o.ref) o.ref.zoneRefused = true; toast(e.message, 'error'); }
+                  return false;
+                } finally { ls.stop(); rw.drop(); }
+              }
+              return finish(useSongs, albums, o);
+            }), playOpts.ev);
+          };
           // Playlist rows can also be removed together (highest index first, so positions hold)
-          enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), remove: (idx, tf, noun) => plWrite(plId, async (signal) => { try { for (const k of idx) await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal }); toast(`Removed ${countOf(idx.length, noun || 'songs')}`); } finally { clearPlPf(); } }, null, tf) });
+          enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), play: playPlSelect, remove: (idx, tf, noun) => plWrite(plId, async (signal) => { try { for (const k of idx) await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal }); toast(`Removed ${countOf(idx.length, noun || 'songs')}`); } finally { clearPlPf(); } }, null, tf) });
           // (a song on this node only that is identified joins the Songs card with the next read, so the songs
           // after it move up a place: no change by place until then, plWrite. The focus follows the song)
           const identifyLocal = async (k) => {
@@ -1287,7 +1347,7 @@
                   rw.keep();
                   return await playSongs(list, 0, how, null, anchorEl, undefined, add && left ? { ...o, leftOut: left } : o);
                 } catch (e) {
-                  if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) toast(e.message, 'error');
+                  if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) { if (o.ref) o.ref.zoneRefused = true; toast(e.message, 'error'); }
                   return false;
                 } finally { ls.stop(); rw.drop(); }
               });
@@ -1300,7 +1360,7 @@
               if (wait) {
                 let resolved;
                 try { resolved = await waitPf(o.turn && o.turn.signal, cancelOnLeave); }
-                catch (e) { if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) toast(e.message, 'error'); return false; }
+                catch (e) { if (e && e.name !== 'AbortError' && (add || !overtaken(o.ask))) { if (o.ref) o.ref.zoneRefused = true; toast(e.message, 'error'); } return false; }
                 if ((cancelOnLeave && o.gen !== navGen) || (!add && overtaken(o.ask))) return false;
                 const usePf = resolved && (!resolved.items || fitsList(resolved) || pfAfterRead || pfReread) ? resolved : null;
                 useSongs = songsOf(usePf, false);
