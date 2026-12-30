@@ -106,13 +106,17 @@
             { label: 'Add to queue', icon: 'plus', run: () => playSourceItems(playable, false, 'end') },
             ...(offers('collections') && colUris.length ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => uriMenu(b, colUris, it.title)) }] : []),
             ...((source === 'tidal' || source === 'qobuz' || (['archive', 'podcasts', 'subsonic', 'jellyfin', 'plex'].includes(source) && phoneMode())) ? svcDlItems({ svc: source, id: dlId }, it.title) : [])]); };
-          const ah = $('#aheart'); if (ah) ah.onclick = async () => {
+          const ah = $('#aheart');
+          sourceHeartPaint = () => {
+            const now = state.view === 'source-item' && state.viewArg && state.viewArg.id === id && state.viewArg.source === source ? $('#aheart', main) : null;
+            if (now) setHeart(now, state.favUris.has(it.url), it.title || (isList ? 'this list' : 'this album'));
+          };
+          if (ah) ah.onclick = async () => {
             const on = state.favUris.has(it.url);
             try {
               if (!await setFavourite({ uri: it.url }, !on, true, false, favMeta({ title: it.title, artist: it.creator, image: it.image, kind: isList ? 'playlist' : 'album', site: srcName || source }))) return;
               // (this page drawn again, or left and opened again, meanwhile: the heart on it now)
-              const now = state.view === 'source-item' && state.viewArg && state.viewArg.id === id && state.viewArg.source === source ? $('#aheart', main) : null;
-              if (now) setHeart(now, state.favUris.has(it.url), it.title || (isList ? 'this list' : 'this album'));
+              sourceHeartPaint();
             } catch (er) { toast(er.message, 'error'); }
           };
           const ainlib = $('#ainlib'); if (ainlib) ainlib.onclick = () => setView('album', it.library_album_id);
