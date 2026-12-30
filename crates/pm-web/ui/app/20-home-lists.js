@@ -29,7 +29,9 @@
       artist: it.artist,
       album: it.album || (it.versions ? `${it.versions + 1} versions` : null),
       album_id: it.album_id || null,
-      id: idOf(it.page || it.uri),
+      // (a library song with no address on the web, `track:<id>`, is that library song: its page, and
+      // its ⋯ asks which song it is instead of offering Wrong match?…)
+      id: /^track:\d+$/.test(it.page || it.uri || '') ? npPageId(it.page || it.uri) : idOf(it.page || it.uri),
       page: it.page || it.uri,
       uri: libWins ? null : winUri,
       track_id: libWins ? libId : null,
