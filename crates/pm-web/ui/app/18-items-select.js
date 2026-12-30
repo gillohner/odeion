@@ -699,6 +699,12 @@
   let plShown = null; // (the playlist whose rows were drawn last, its songs' uris in their order)
   const plHeld = (id) => plHolds.has(id);
   const plHoldShow = () => { $$('#plsongs, #pllocal').forEach((x) => { x.inert = true; }); if (selBar) $$('button', selBar).forEach((b) => { b.disabled = true; }); };
+  const clearPlHold = (id) => { const h = plHolds.get(id); plHolds.delete(id); if (h && h.resolve) h.resolve(); };
+  const waitPlHold = (id, ms = 2000) => {
+    const h = plHolds.get(id);
+    if (!h || !h.done) return Promise.resolve();
+    return Promise.race([h.done, new Promise((r) => setTimeout(r, ms))]);
+  };
   // (the control that had focus in the list: the list going inert takes the focus away, the new
   // list gives it back. In a song's row, to that song's row wherever the new list has it (its uri,
   // or a local song's id, and which copy of it: a hold means the node may have another song at
@@ -742,7 +748,9 @@
   const plWrite = async (id, run, focus, tf) => {
     if (plHeld(id)) { if (tf) tf.stop(); return false; }
     // (`from`: the song pressed, whose row decides whether the song the focus goes on to is scrolled into sight)
-    const hold = { id, after: Infinity, focus: plFocusOf(document.activeElement) || (tf && tf.ok() ? { box: 'plsongs', sel: '[data-selstart]', i: 0, alt: PL_MORE, after: true, tf } : null) }; hold.from = hold.focus; plHolds.set(id, hold); plHoldShow();
+    let resolveHold = null;
+    const done = new Promise((r) => { resolveHold = r; });
+    const hold = { id, after: Infinity, focus: plFocusOf(document.activeElement) || (tf && tf.ok() ? { box: 'plsongs', sel: '[data-selstart]', i: 0, alt: PL_MORE, after: true, tf } : null), done, resolve: resolveHold }; hold.from = hold.focus; plHolds.set(id, hold); plHoldShow();
     const cut = new AbortController(); const limit = setTimeout(() => { cut.signal.why = new Error(`${phoneMode() ? 'This phone' : 'The node'} didn’t answer in time; the collection updates once it does`); cut.abort(); }, PL_HOLD_MS);
     let ok = false;
     try { await run(cut.signal); ok = true; if (focus) hold.focus = focus; } catch (e) { toast(e.message, 'error'); } finally { clearTimeout(limit); }

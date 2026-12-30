@@ -906,6 +906,105 @@ pub(crate) async fn remove_item(
     Ok(Json(d))
 }
 
+/// `POST /v1/playlists/{id}/items/restore`: put back removed items (and node-only tracks) in
+/// their original places with their source pins in one edit.
+pub(crate) async fn restore_items(
+    State(s): State<Arc<NodeState>>,
+    Path(id): Path<String>,
+    Json(body): Json<RestorePlaylistItems>,
+) -> ApiResult<RestorePlaylistResult> {
+    if body.items.is_empty() && body.local.is_empty() {
+        return Err(ApiError::bad_request("nothing to restore"));
+    }
+    let op_key = body
+        .op_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|o| !o.is_empty())
+        .map(|o| format!("owner:{id}:{o}"));
+    if let Some(ref k) = op_key {
+        if let Some(cached) = s.collection_restore_ops.get(k) {
+            return Ok(Json(cached));
+        }
+    }
+    let lib = s.library.lock().expect("library poisoned");
+    let (row, mut p) = load(&lib, &id)?;
+    let outcome = pm_pubky::collections_util::restore_items_into(&mut p, &body.items, Some(&id));
+    let mut restored = outcome.restored;
+    let mut already_present = outcome.already_present;
+    let mut failed = outcome.failed;
+
+    let mut local_restored = 0usize;
+    if !body.local.is_empty() {
+        let mut ids = local_ids(&lib, &id);
+        let mut ordered: Vec<(usize, &pm_pubky::collections_util::RestoreLocalSpec)> =
+            body.local.iter().enumerate().collect();
+        ordered.sort_by_key(|(pos, s)| (s.index, *pos));
+        let mut seen_local: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+        for (_, loc) in ordered {
+            if let Some(after) = loc.after_copies {
+                let handled = *seen_local.get(&loc.track_id).unwrap_or(&0);
+                let cur = ids.iter().filter(|&&tid| tid == loc.track_id).count();
+                if cur > after + handled {
+                    already_present += 1;
+                    *seen_local.entry(loc.track_id).or_default() += 1;
+                    continue;
+                }
+            }
+            if lib.get_track(TrackId(loc.track_id))?.is_none() {
+                failed.push(pm_pubky::collections_util::RestoreFailureSpec {
+                    kind: "local".into(),
+                    uri: None,
+                    track_id: Some(loc.track_id),
+                    reason: "not in this library any more".into(),
+                });
+                continue;
+            }
+            let at = loc.index.min(ids.len());
+            ids.insert(at, loc.track_id);
+            local_restored += 1;
+            restored += 1;
+            *seen_local.entry(loc.track_id).or_default() += 1;
+        }
+        if local_restored > 0 {
+            set_local_ids(&lib, &id, &ids)?;
+        }
+    }
+
+    let d = if outcome.restored > 0 {
+        save_edit(&lib, &id, p, &row)?
+    } else if local_restored > 0 {
+        promote_local(&lib, &id)?;
+        let (row, p) = load(&lib, &id)?;
+        detail(&lib, &row, &p)
+    } else {
+        detail(&lib, &row, &p)
+    };
+    if local_restored > 0 && outcome.restored > 0 {
+        promote_local(&lib, &id)?;
+    }
+    let d = if local_restored > 0 && outcome.restored > 0 {
+        let (row, p) = load(&lib, &id)?;
+        detail(&lib, &row, &p)
+    } else {
+        d
+    };
+    drop(lib);
+    if restored > 0 {
+        s.notify_library();
+    }
+    let result = RestorePlaylistResult {
+        detail: d,
+        restored,
+        already_present,
+        failed,
+    };
+    if let Some(k) = op_key {
+        s.collection_restore_ops.insert(k, result.clone());
+    }
+    Ok(Json(result))
+}
+
 /// `DELETE /v1/playlists/{id}/local/{index}`: take a node-only song out of the playlist.
 pub(crate) async fn remove_local(
     State(s): State<Arc<NodeState>>,

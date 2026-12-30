@@ -91,6 +91,9 @@ pub struct NodeState {
     /// Zones a listener changed last (queue or transport): their plays are not the owner's
     /// listens until the owner changes the zone again (listens.rs).
     pub(crate) zones_in_listeners_hands: Mutex<std::collections::HashSet<String>>,
+    /// Bounded idempotency cache for collection item Undo (`POST /playlists/{id}/items/restore`).
+    pub(crate) collection_restore_ops:
+        pm_pubky::collections_util::RestoreOpCache<crate::types::RestorePlaylistResult>,
     /// The static sign-in return page for the project's apps (`[auth] return_page`).
     return_page: std::sync::RwLock<String>,
     /// What the last scan did (shown when it ends, and in Settings).
@@ -732,6 +735,7 @@ impl NodeState {
             music_uploads: Default::default(),
             sync_activity: Mutex::new(Default::default()),
             zones_in_listeners_hands: Mutex::new(Default::default()),
+            collection_restore_ops: Default::default(),
             return_page: std::sync::RwLock::new(crate::project_apps::RETURN_PAGE.to_string()),
             last_scan: Mutex::new(None),
             known_tokens: std::sync::RwLock::new(None),

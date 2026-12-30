@@ -72,6 +72,7 @@ pub const CAPABILITIES: &[&str] = &[
     "lyrics",
     "suggested-tags",
     "ai",
+    "collection-undo",
 ];
 
 pub(crate) fn err(status: StatusCode, msg: &str) -> Response {
@@ -241,6 +242,7 @@ pub struct Phone {
     pub(crate) youtube_update_lock: tokio::sync::Mutex<()>,
     youtube_ops: std::sync::Mutex<Vec<(u64, pm_sources::youtube::Cancel)>>,
     youtube_op_seq: std::sync::atomic::AtomicU64,
+    pub(crate) collection_restore_ops: pm_pubky::collections_util::RestoreOpCache<Value>,
 }
 
 pub(crate) struct YoutubeOpGuard<'a> {
@@ -503,6 +505,7 @@ impl Phone {
             youtube_update_lock: Default::default(),
             youtube_ops: Default::default(),
             youtube_op_seq: Default::default(),
+            collection_restore_ops: Default::default(),
         });
         if p.songs.needs_repair() {
             // Songs kept before their length could be read (they showed 0:00): worked out beside
@@ -1177,6 +1180,14 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/collections/{id}/visibility", put(collections::visibility))
         .route("/v1/playlists/{id}/items", post(collections::add_items))
         .route("/v1/collections/{id}/items", post(collections::add_items))
+        .route(
+            "/v1/playlists/{id}/items/restore",
+            post(collections::restore_items),
+        )
+        .route(
+            "/v1/collections/{id}/items/restore",
+            post(collections::restore_items),
+        )
         .route(
             "/v1/playlists/{id}/items/{index}",
             delete(collections::remove_item),

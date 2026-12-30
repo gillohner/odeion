@@ -52,6 +52,16 @@ pub(crate) struct AddItems {
 }
 
 #[derive(Deserialize)]
+pub(crate) struct RestoreItems {
+    #[serde(default)]
+    items: Vec<collections_util::RestoreItemSpec>,
+    #[serde(default)]
+    local: Vec<collections_util::RestoreLocalSpec>,
+    #[serde(default)]
+    op_id: Option<String>,
+}
+
+#[derive(Deserialize)]
 pub(crate) struct VisibilityBody {
     public: bool,
 }
@@ -866,6 +876,74 @@ pub(crate) async fn remove_item(
     }
     p.data_soon();
     Json(detail_json(&p, &updated.expect("updated"))).into_response()
+}
+
+/// `POST /v1/playlists/{id}/items/restore`.
+pub(crate) async fn restore_items(
+    State(p): State<Arc<Phone>>,
+    Path(id): Path<String>,
+    Json(b): Json<RestoreItems>,
+) -> Response {
+    if b.items.is_empty() && b.local.is_empty() {
+        return err(StatusCode::BAD_REQUEST, "nothing to restore");
+    }
+    let op_key = b
+        .op_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|o| !o.is_empty())
+        .map(|o| format!("{id}:{o}"));
+    if let Some(ref k) = op_key {
+        if let Some(cached) = p.collection_restore_ops.get(k) {
+            return Json(cached).into_response();
+        }
+    }
+    let mut updated = None;
+    let mut outcome = collections_util::RestoreOutcome::default();
+    if let Err(e) = data::try_change(&p, |l| {
+        let Some(existing) = l.playlists.get(&id) else {
+            return Ok(());
+        };
+        let mut next = existing.playlist.clone();
+        outcome = collections_util::restore_items_into(&mut next, &b.items, Some(&id));
+        for loc in &b.local {
+            outcome.failed.push(collections_util::RestoreFailureSpec {
+                kind: "local".into(),
+                uri: None,
+                track_id: Some(loc.track_id),
+                reason: "node-only songs are not kept on this phone".into(),
+            });
+        }
+        if outcome.restored > 0 {
+            let col = l.playlists.get_mut(&id).expect("checked above");
+            col.playlist = next;
+            col.synced = false;
+            updated = Some(col.clone());
+            data::queue_collection_op(l, id.clone(), data::CollectionOp::Save);
+        } else {
+            updated = Some(existing.clone());
+        }
+        Ok(())
+    }) {
+        return data::not_kept(e);
+    }
+    let Some(col) = updated else {
+        return err(StatusCode::NOT_FOUND, &format!("no collection {id}"));
+    };
+    if outcome.restored > 0 {
+        p.data_soon();
+    }
+    let svc_meta = hydrate_service_tracks_cached_only(&p, &col.playlist.items, &col.local_sources);
+    let mut resp = detail_json_with_meta(&p, &col, &svc_meta);
+    resp["restored"] = json!(outcome.restored);
+    resp["already_present"] = json!(outcome.already_present);
+    if !outcome.failed.is_empty() {
+        resp["failed"] = json!(outcome.failed);
+    }
+    if let Some(k) = op_key {
+        p.collection_restore_ops.insert(k, resp.clone());
+    }
+    Json(resp).into_response()
 }
 
 use super::song_ids::IsrcSearchOutcome;
