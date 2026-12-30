@@ -151,7 +151,7 @@
     groups.sort(([a], [b]) => KIND_ORDER.indexOf(a) - KIND_ORDER.indexOf(b));
     const named = groups.reduce((acc, [l, h]) => { const last = acc[acc.length - 1]; if (last && last[0] === l) last[1] += h; else acc.push([l, h]); return acc; }, []);
     if (named.length < 2) return named.map(([, h]) => h).join('') + partialLine(sec);
-    return named.map(([l, h]) => `<section class="section hkind"><div class="section-head"><h3>${esc(l)}</h3></div>${h}</section>`).join('')
+    return named.map(([l, h]) => `<section class="section hkind"${l === 'Songs' ? ' id="hsongs"' : ''}><div class="section-head"><h3>${esc(l)}</h3></div>${h}</section>`).join('')
       + partialLine(sec);
   };
   // Tiles of discovered items (an item page's "Tagged alike on Pubky"), bound to the list they were
@@ -196,7 +196,9 @@
     const tileOf = (b, n) => { const g = tileGroups[Number(b.closest('[data-hgrid]').dataset.hgrid)]; return g && g[1][n]; };
     const cols = sec.collections || [];
     if (cols.length) fillAuthorNames(el);
-    if (songs.length) bindSongRows(el, songs.map(asRow), {});
+    const songRowsList = (full ? songs.slice(0, 60) : songs).map(asRow);
+    if (songs.length) bindSongRows(el, songRowsList, {});
+    if (full && (songRowsList.length > 1 || (selOn() && selOn().where === 'hsongs'))) { const hs = $('#hsongs', el); if (hs) enableSelect(hs, songRowsList); }
     // Only this section's own tiles (an item page has other tile grids with their own handlers)
     $$('[data-hgrid] [data-tile]', el).forEach((b) => b.onclick = (e) => { if (e.target.closest('[data-tileplay]')) return; const it = tileOf(b, Number(b.dataset.tile)); if (it) openDiscovered(it); });
     $$('[data-hgrid] [data-tileplay]', el).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = tileOf(b, Number(b.dataset.tileplay)); if (!it) return undefined; return phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b); });
