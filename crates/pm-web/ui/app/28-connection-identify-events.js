@@ -4,7 +4,7 @@
       bindTiles();
       $$('[data-artist]', main).forEach((el) => el.onclick = () => setView('artist', Number(el.dataset.artist)));
       $$('[data-back]', main).forEach((b) => b.onclick = () => goBack(b.dataset.back));
-      $$('[data-empty-action]', main).forEach((b) => b.onclick = () => setView(b.dataset.emptyAction));
+      $$('[data-empty-action]', main).forEach((b) => b.onclick = () => (b.dataset.emptyAction === 'search' ? searchTab() : setView(b.dataset.emptyAction)));
       bindResign(main);
 
       // (links: Ctrl/⌘-click or a middle click opens the page in a new tab)
