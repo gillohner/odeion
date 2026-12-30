@@ -4060,7 +4060,6 @@ html[data-shell="phone"] .srcline :is(.chiplink, [data-also], .srcmore)::before 
 .idhow > summary::after { content: '▾'; margin-left: var(--sp-1h); font-size: 0.9em; }
 .idhow[open] > summary::after { content: '▴'; }
 .idhow > p { margin: 0 0 var(--sp-1); max-width: 72ch; }
-.idnote { margin: 0 0 var(--sp-3); }
 .idpath { margin-top: var(--sp-0h); min-width: 0; }
 .idpath > summary { list-style: none; cursor: pointer; }
 .idpath > summary::-webkit-details-marker { display: none; }

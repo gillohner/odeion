@@ -185,8 +185,9 @@ the code.
   and list rows, and more swipes.
 - Quicker song identification, and reviewing its matches is optional.
 - Songs are matched automatically after each scan, and the node's owner corrects a match with
-  **Wrong match?** in a song's or album's ⋯ menu. An album whose files name no release takes the
-  one its matched songs agree on.
+  **Wrong match?** in a song's or album's ⋯ menu. An album with no matched song yet has **Match this
+  album…** there instead, with a MusicBrainz search for each song. An album whose files name no release
+  takes the one its matched songs agree on.
 - Copying library folders to your homeserver in the background.
 - Tags in the top card of song, album and artist pages, drawn as in pubky.app.
 - Usage insights for the owner, the node's part: the switch, storage and the summary (off by

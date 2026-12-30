@@ -128,6 +128,7 @@ ui-album-tile-line.js album-tile-line-shots
 ui-home-album-line.js home-album-line-shots
 ui-list-head-tiles.js list-head-tiles-shots
 ui-empty-ways-in.js empty-ways-in-shots
+ui-album-match-way-on.js album-match-way-on-shots
 ui-item-redraw.js item-redraw-shots 3
 ui-songs-name.js songs-name-shots
 ui-song-row-album.js song-row-album-shots

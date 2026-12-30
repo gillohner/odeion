@@ -196,7 +196,9 @@
   };
 
   // One-tap Tag dialog for a single song/album/artist target or several selected songs.
-  const openTagDialog = (targetOrList, title, { onChanged, onDone } = {}) => new Promise((resolve) => {
+  // `match` ({ label, tracks }): a target that needs a MusicBrainz match (an unmatched album) gets one where
+  // its page's Match goes; `tracks()` gives (or reads) its songs' ids
+  const openTagDialog = (targetOrList, title, { onChanged, onDone, match } = {}) => new Promise((resolve) => {
     if (!canTag()) { resolve(false); return; }
     const multi = Array.isArray(targetOrList);
     const items = multi ? targetOrList : null;
@@ -258,7 +260,8 @@
         : curAct?.dataset?.tdrm ? `[data-tdrm="${CSS.escape(curAct.dataset.tdrm)}"]`
           : curAct?.dataset?.tdopen ? `[data-tdopen="${CSS.escape(curAct.dataset.tdopen)}"]`
             : curAct?.hasAttribute?.('data-tdconnect') ? '[data-tdconnect]'
-              : null;
+              : curAct?.hasAttribute?.('data-tdmatch') ? '[data-tdmatch]'
+                : null;
       $('#tdnotice', d).innerHTML = tagNoticeHtml();
       if (applied) sugg = newTagsOnly(sugg, applied.map((t) => t.label));
       const suggHtml = blocked ? '' : tagSuggestionsHtml(sugg);
@@ -272,8 +275,17 @@
           : '';
         body.innerHTML = hsNote + partialNote + (applied.length
           ? `<div class="chips" role="list" aria-label="Current tags">${applied.map((t) => tagChip(t.label, { own: true, del: partialErr ? `data-tdrm="${esc(t.label)}" disabled title="Load all entries before removing tags"` : `data-tdrm="${esc(t.label)}"`, title: `Open #${t.label}`, attrs: `data-tdopen="${esc(t.label)}"` })).join('')}</div>`
-          : `<p class="muted small">${blocked ? 'This needs a MusicBrainz match before it can be tagged.' : suggHtml ? 'No tags on this yet. Pick one below or type your own.' : 'No tags on this yet.'}</p>`);
+          : `<p class="muted small">${blocked ? 'This needs a MusicBrainz match before it can be tagged.' : suggHtml ? 'No tags on this yet. Pick one below or type your own.' : 'No tags on this yet.'}${blocked && match ? ` <button type="button" class="btn sm lineact" data-tdmatch>${esc(match.label)}</button>` : ''}</p>`);
         $('#tdform', d).hidden = blocked;
+        // (the way on from "needs a match": not a dead end)
+        const dm = $('[data-tdmatch]', body);
+        // (busy while its songs are read; a dialog closed meanwhile goes nowhere)
+        if (dm) dm.onclick = (e) => busy(dm, async () => {
+          const ids = ((await match.tracks()) || []).filter((x) => x != null);
+          if (closed) return;
+          if (!ids.length) { say('None of its songs is in the library now.', true); return; }
+          finish(); setView('identify', { tracks: ids.slice(0, 500) });
+        }, e);
         const dr = $('#tdretry', body);
         if (dr) dr.onclick = () => {
           const hadRetry = document.activeElement === dr;
