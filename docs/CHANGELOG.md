@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-30
+
+- **Select multiple songs at once from a person's *Recently tagged* list and from mixed tag or Discover *Songs* pages, and tag or collect *On this node only* songs from a collection's *⋯* menu.** Clicking *Select* in *Recently tagged* on a person's page or in *Songs* on mixed tag and Discover *See all* pages lets you play, queue, add to a collection, or tag several songs together, *Recently tagged* also shows artist names when sent as `artist`, and a collection's *⋯* menu now counts and includes *On this node only* songs in *Tag N songs…* and *Add to collection…* (instead of undercounting mixed collections or omitting *Tag…* on node-only collections). Test: `tools/ui-person-tag-select-and-local-tag.js`.
+
 ### 2026-12-29
 
 - **On narrow or text-zoomed phones, failed-read notices and homeserver connection prompts wrap long addresses, keys, and action buttons cleanly inside the page instead of running off the side.** Long unbroken error details (such as homeserver URLs or keys) and wide notice buttons (*Connect your homeserver* on *Bookmarks* and *Your tags*) stay within the screen at 320–360 px and 200% text size. Test: `tools/ui-failed-reads.js` (and `tools/ui-phone-webview-layers.js` made deterministic on the `.view-in` transition check).
