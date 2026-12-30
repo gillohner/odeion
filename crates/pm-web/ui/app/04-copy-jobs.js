@@ -291,7 +291,9 @@
           }
           const r = e.target.closest('.ctrow'); if (!r || t.busy) return;
           t.waitFocus = null; moveFocus(r);
-          if (e.target.closest('[data-ccaret]')) toggleOpen(r.dataset.cpath); else tick(r.dataset.cpath);
+          // (a folder with no folders inside has no caret, only its spot: a tap there ticks it, as on the rest of the row)
+          const n = node(r.dataset.cpath);
+          if (e.target.closest('[data-ccaret]') && !(n && n.leaf)) toggleOpen(r.dataset.cpath); else tick(r.dataset.cpath);
         });
         box.addEventListener('keydown', treeKeys);
         if (!node(ROOT).kids && !node(ROOT).loading) loadLevel(ROOT); else drawTree();
