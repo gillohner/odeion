@@ -553,6 +553,25 @@ pub fn parse_event(s: &str) -> Option<Event> {
     })
 }
 
+/// Short Android gesture haptics (`View.performHapticFeedback`), only for the three
+/// gesture-takehold moments requested from the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HapticKind {
+    Threshold,
+    LongPress,
+    DragStart,
+}
+
+impl HapticKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Threshold => "threshold",
+            Self::LongPress => "long_press",
+            Self::DragStart => "drag_start",
+        }
+    }
+}
+
 /// What a page may say (`window.OdeionAndroid`, set up by the app's init script).
 #[derive(Debug, Clone, PartialEq)]
 pub enum PageMsg {
@@ -562,6 +581,8 @@ pub enum PageMsg {
     SetMediaVolume(u8),
     /// The native player's actual output volume: STREAM_MUSIC or the DAC feature unit.
     SetPhoneVolume(pm_model::Volume),
+    /// `OdeionAndroid.haptic(kind)`: short gesture feedback through Android's `performHapticFeedback`.
+    Haptic(HapticKind),
     /// The page's Media Session API, mirrored (the WebView player).
     Player(PagePlayer),
 }
@@ -573,7 +594,7 @@ fn web_url(v: Option<&Value>) -> Option<String> {
         .then(|| s.to_string())
 }
 
-/// A page's message, when it is one of the three and within bounds.
+/// A page's message, when it is one of the allowed kinds and within bounds.
 pub fn parse_page(data: &str) -> Option<PageMsg> {
     if data.len() > PAGE_MAX {
         return None;
@@ -584,6 +605,12 @@ pub fn parse_page(data: &str) -> Option<PageMsg> {
             let z = v.get("zone")?.as_str()?;
             (z.len() <= ZONE_MAX && !z.chars().any(char::is_control)).then(|| PageMsg::Controlling(z.into()))
         }
+        "haptic" => match v.get("kind")?.as_str()? {
+            "threshold" => Some(PageMsg::Haptic(HapticKind::Threshold)),
+            "long_press" => Some(PageMsg::Haptic(HapticKind::LongPress)),
+            "drag_start" => Some(PageMsg::Haptic(HapticKind::DragStart)),
+            _ => None,
+        },
         "volume" => {
             if v.get("native").and_then(Value::as_bool) == Some(true) {
                 use pm_model::Volume;
@@ -907,19 +934,19 @@ pub fn next_focus(
 }
 
 /// The page's script for the app's side of the bridge, run before every page (the app's init
-/// script, on Android only): `window.OdeionAndroid` with exactly `controlling(zoneId)` and
-/// `setMediaVolume(value, kind?)`, over the app's message port (`OdeionAndroidPort`, which Android puts
-/// in the main frame of the node's page); and the page's own Media Session API mirrored to the
-/// app (metadata, state, which actions it handles, the `<audio>` element's play, pause, seek and
-/// duration, or native engine timing, with the lengths the page gives for streams that don't say
-/// their own: `setPositionState`'s `lengths`, seconds by URL, of this song and the next), as Chrome
-/// does for a site. The app's buttons come back as `pmdesktop:media` and call
-/// the page's own action handlers. Nothing else crosses. Android's WebView has no Media Session
-/// API (`navigator.mediaSession` and `MediaMetadata` are missing): there the script puts in a
-/// stand-in that only keeps what the page sets, so the page's calls reach the app all the same (in
-/// the page's own frame only: the app takes the main frame's messages, and an embedded player in a
-/// frame keeps seeing no API, as before).
-pub const BRIDGE_JS: &str = r#"(function(){if(window.OdeionAndroid)return;var post=function(m){try{var p=window.OdeionAndroidPort;if(p)p.postMessage(JSON.stringify(m));}catch(e){}};window.OdeionAndroid=Object.freeze({controlling:function(z){post({t:'controlling',zone:String(z==null?'':z)});},setMediaVolume:function(p,k){var m={t:'volume'};if(k){m.native=true;m[k]=k==='mute'?!!p:Number(p);}else m.percent=Number(p);post(m);}});var ms=navigator.mediaSession,md,sd,sa;if(ms){var P=typeof MediaSession==='function'?MediaSession.prototype:Object.getPrototypeOf(ms);md=Object.getOwnPropertyDescriptor(P,'metadata');sd=Object.getOwnPropertyDescriptor(P,'playbackState');sa=P.setActionHandler;}else{if(window.top!==window)return;var m0=null,s0='none',no=function(){};ms={setPositionState:no,setMicrophoneActive:no,setCameraActive:no};md={get:function(){return m0;},set:function(m){m0=m;}};sd={get:function(){return s0;},set:function(s){s0=String(s);}};sa=function(){};if(typeof window.MediaMetadata!=='function')window.MediaMetadata=function(o){o=o||{};this.title=String(o.title||'');this.artist=String(o.artist||'');this.album=String(o.album||'');this.artwork=Array.isArray(o.artwork)?o.artwork.slice():[];};try{Object.defineProperty(navigator,'mediaSession',{configurable:true,value:ms});}catch(e){return;}}var meta=null,st='none',hs={},timer=null,ns=null,pd=0,pl=null;var audio=function(){return document.querySelector('audio#browser')||document.querySelector('audio');};var send=function(){timer=null;var a=audio();post({t:'session',meta:meta,native:!!ns,state:ns?(ns.transport==='playing'?'playing':'paused'):st,pos:ns?ns.position_ms/1000:(a?a.currentTime:0),lengths:pl,dur:ns?(ns.duration_ms/1000||(pl?pl[ns.url]||0:pd)):(a&&isFinite(a.duration)?a.duration:0),paused:ns?ns.transport!=='playing':(a?a.paused:true),handlers:Object.keys(hs)});};var soon=function(){if(!timer)timer=setTimeout(send,50);};try{if(md&&md.set)Object.defineProperty(ms,'metadata',{configurable:true,get:function(){return md.get.call(ms);},set:function(m){md.set.call(ms,m);meta=m?{title:m.title||'',artist:m.artist||'',album:m.album||'',artwork:(m.artwork||[]).map(function(x){return x&&x.src;})}:null;soon();}});if(sd&&sd.set)Object.defineProperty(ms,'playbackState',{configurable:true,get:function(){return sd.get.call(ms);},set:function(s){sd.set.call(ms,s);st=String(s);soon();}});var sp=ms.setPositionState;ms.setPositionState=function(o){if(sp)sp.call(ms,o);pl=o&&o.lengths||null;pd=o&&o.duration>0&&isFinite(o.duration)?o.duration:0;soon();};if(sa)ms.setActionHandler=function(a,f){sa.call(ms,a,f);if(f)hs[a]=f;else delete hs[a];soon();};}catch(e){}['play','pause','seeked','durationchange','ended','emptied'].forEach(function(n){document.addEventListener(n,function(e){if(e.target&&e.target.tagName==='AUDIO')soon();},true);});window.addEventListener('pmdesktop:native',function(e){var n=e.detail;ns=n&&n.url&&!n.refused?n:null;soon();});window.addEventListener('pmdesktop:media',function(e){var d=e.detail||{},h=hs[d.action];if(h)try{h(d.seekTime!=null?{action:d.action,seekTime:d.seekTime}:{action:d.action});}catch(_){}});})();"#;
+/// script, on Android only): `window.OdeionAndroid` with exactly `controlling(zoneId)`,
+/// `setMediaVolume(value, kind?)`, and `haptic(kind)`, over the app's message port
+/// (`OdeionAndroidPort`, which Android puts in the main frame of the node's page); and the page's
+/// own Media Session API mirrored to the app (metadata, state, which actions it handles, the
+/// `<audio>` element's play, pause, seek and duration, or native engine timing, with the lengths
+/// the page gives for streams that don't say their own: `setPositionState`'s `lengths`, seconds by
+/// URL, of this song and the next), as Chrome does for a site. The app's buttons come back as
+/// `pmdesktop:media` and call the page's own action handlers. Nothing else crosses. Android's
+/// WebView has no Media Session API (`navigator.mediaSession` and `MediaMetadata` are missing):
+/// there the script puts in a stand-in that only keeps what the page sets, so the page's calls
+/// reach the app all the same (in the page's own frame only: the app takes the main frame's
+/// messages, and an embedded player in a frame keeps seeing no API, as before).
+pub const BRIDGE_JS: &str = r#"(function(){if(window.OdeionAndroid)return;var post=function(m){try{var p=window.OdeionAndroidPort;if(p)p.postMessage(JSON.stringify(m));}catch(e){}};window.OdeionAndroid=Object.freeze({controlling:function(z){post({t:'controlling',zone:String(z==null?'':z)});},setMediaVolume:function(p,k){var m={t:'volume'};if(k){m.native=true;m[k]=k==='mute'?!!p:Number(p);}else m.percent=Number(p);post(m);},haptic:function(k){post({t:'haptic',kind:String(k==null?'':k)});}});var ms=navigator.mediaSession,md,sd,sa;if(ms){var P=typeof MediaSession==='function'?MediaSession.prototype:Object.getPrototypeOf(ms);md=Object.getOwnPropertyDescriptor(P,'metadata');sd=Object.getOwnPropertyDescriptor(P,'playbackState');sa=P.setActionHandler;}else{if(window.top!==window)return;var m0=null,s0='none',no=function(){};ms={setPositionState:no,setMicrophoneActive:no,setCameraActive:no};md={get:function(){return m0;},set:function(m){m0=m;}};sd={get:function(){return s0;},set:function(s){s0=String(s);}};sa=function(){};if(typeof window.MediaMetadata!=='function')window.MediaMetadata=function(o){o=o||{};this.title=String(o.title||'');this.artist=String(o.artist||'');this.album=String(o.album||'');this.artwork=Array.isArray(o.artwork)?o.artwork.slice():[];};try{Object.defineProperty(navigator,'mediaSession',{configurable:true,value:ms});}catch(e){return;}}var meta=null,st='none',hs={},timer=null,ns=null,pd=0,pl=null;var audio=function(){return document.querySelector('audio#browser')||document.querySelector('audio');};var send=function(){timer=null;var a=audio();post({t:'session',meta:meta,native:!!ns,state:ns?(ns.transport==='playing'?'playing':'paused'):st,pos:ns?ns.position_ms/1000:(a?a.currentTime:0),lengths:pl,dur:ns?(ns.duration_ms/1000||(pl?pl[ns.url]||0:pd)):(a&&isFinite(a.duration)?a.duration:0),paused:ns?ns.transport!=='playing':(a?a.paused:true),handlers:Object.keys(hs)});};var soon=function(){if(!timer)timer=setTimeout(send,50);};try{if(md&&md.set)Object.defineProperty(ms,'metadata',{configurable:true,get:function(){return md.get.call(ms);},set:function(m){md.set.call(ms,m);meta=m?{title:m.title||'',artist:m.artist||'',album:m.album||'',artwork:(m.artwork||[]).map(function(x){return x&&x.src;})}:null;soon();}});if(sd&&sd.set)Object.defineProperty(ms,'playbackState',{configurable:true,get:function(){return sd.get.call(ms);},set:function(s){sd.set.call(ms,s);st=String(s);soon();}});var sp=ms.setPositionState;ms.setPositionState=function(o){if(sp)sp.call(ms,o);pl=o&&o.lengths||null;pd=o&&o.duration>0&&isFinite(o.duration)?o.duration:0;soon();};if(sa)ms.setActionHandler=function(a,f){sa.call(ms,a,f);if(f)hs[a]=f;else delete hs[a];soon();};}catch(e){}['play','pause','seeked','durationchange','ended','emptied'].forEach(function(n){document.addEventListener(n,function(e){if(e.target&&e.target.tagName==='AUDIO')soon();},true);});window.addEventListener('pmdesktop:native',function(e){var n=e.detail;ns=n&&n.url&&!n.refused?n:null;soon();});window.addEventListener('pmdesktop:media',function(e){var d=e.detail||{},h=hs[d.action];if(h)try{h(d.seekTime!=null?{action:d.action,seekTime:d.seekTime}:{action:d.action});}catch(_){}});})();"#;
 
 /// `{base}/v1/zones/{id}/{what}`, the id as one path segment.
 pub fn zone_url(base: &str, id: &str, what: &str) -> Option<String> {
@@ -1586,16 +1613,14 @@ mod tests {
     }
 
     #[test]
-    fn the_bridge_script_offers_exactly_the_two_methods() {
-        // The whole frozen object, so a third method or a changed message fails here:
-        // `controlling(zoneId)`, and `setMediaVolume(value, kind?)`, which without a kind posts the
-        // WebView player's `{t:'volume',percent}` as before, and with one (the native player's
-        // slider: 'percent', 'db' or 'mute') `native:true` and that kind's field, a boolean for
-        // 'mute' and a number otherwise.
+    fn the_bridge_script_offers_only_its_frozen_methods() {
+        // The whole frozen object, so an unexpected method or changed message fails here:
+        // `controlling(zoneId)`, `setMediaVolume(value, kind?)`, and `haptic(kind)`.
         const OBJECT: &str = "window.OdeionAndroid=Object.freeze({\
             controlling:function(z){post({t:'controlling',zone:String(z==null?'':z)});},\
             setMediaVolume:function(p,k){var m={t:'volume'};\
-            if(k){m.native=true;m[k]=k==='mute'?!!p:Number(p);}else m.percent=Number(p);post(m);}});";
+            if(k){m.native=true;m[k]=k==='mute'?!!p:Number(p);}else m.percent=Number(p);post(m);},\
+            haptic:function(k){post({t:'haptic',kind:String(k==null?'':k)});}});";
         assert!(BRIDGE_JS.contains(OBJECT));
         assert_eq!(BRIDGE_JS.matches("Object.freeze(").count(), 1);
         assert_eq!(BRIDGE_JS.matches("window.OdeionAndroid=").count(), 1);
@@ -1631,6 +1656,21 @@ mod tests {
             parse_page(r#"{"t":"volume","native":true,"mute":false}"#),
             Some(PageMsg::SetPhoneVolume(pm_model::Volume::Mute(false)))
         );
+        // `haptic('threshold' | 'long_press' | 'drag_start')` — unknown kinds are rejected
+        assert_eq!(
+            parse_page(r#"{"t":"haptic","kind":"threshold"}"#),
+            Some(PageMsg::Haptic(HapticKind::Threshold))
+        );
+        assert_eq!(
+            parse_page(r#"{"t":"haptic","kind":"long_press"}"#),
+            Some(PageMsg::Haptic(HapticKind::LongPress))
+        );
+        assert_eq!(
+            parse_page(r#"{"t":"haptic","kind":"drag_start"}"#),
+            Some(PageMsg::Haptic(HapticKind::DragStart))
+        );
+        assert_eq!(parse_page(r#"{"t":"haptic","kind":"play"}"#), None);
+        assert_eq!(parse_page(r#"{"t":"haptic","kind":1}"#), None);
     }
 
     #[test]

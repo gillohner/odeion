@@ -157,10 +157,30 @@
     const c = $('.selbox input', row); if (c && !c.checked) { c.checked = true; c.dispatchEvent(new Event('change', { bubbles: true })); }
     return !!c;
   };
+  // Android gesture haptics (`OdeionAndroid.haptic`, through `View.performHapticFeedback` so the
+  // phone's own setting decides). Plain browsers have no `OdeionAndroid` and do nothing.
+  const haptic = (kind) => {
+    if (window.OdeionAndroid && typeof window.OdeionAndroid.haptic === 'function') {
+      try { window.OdeionAndroid.haptic(kind); } catch {}
+    }
+  };
+  let touchDown = false; let touchUpTimer = null;
+  document.addEventListener('touchstart', () => { clearTimeout(touchUpTimer); touchDown = true; }, { capture: true, passive: true });
+  for (const ev of ['touchend', 'touchcancel']) {
+    document.addEventListener(ev, (e) => {
+      if (e.touches && e.touches.length === 0) touchUpTimer = setTimeout(() => { touchDown = false; }, 100);
+    }, { capture: true, passive: true });
+  }
+  const isTouchContext = (e) => e.pointerType === 'touch' || e.pointerType === 'pen' || (e.pointerType !== 'mouse' && touchDown);
+  const canOpenMore = (b) => !!(b && !b.disabled && b.getAttribute('aria-busy') !== 'true' && b.getAttribute('aria-disabled') !== 'true' && !BUSY.has(b));
+  const canSwipeMore = (more) => {
+    const supersede = !!(more && menuPick && menuPick.anchor !== more && liveMenuAnchor(menuPick.anchor) === more && BUSY.get(more)?.ev?.type === 'redrawn');
+    return { ok: !!(more && !more.disabled && (supersede || canOpenMore(more))), supersede };
+  };
   // (a song or album name in a row is a link for the keyboard and Ctrl+click; right-click or a long press there is still the row's menu)
   const moreOf = (row) => row.querySelector('[data-smore], [data-cmore], [data-act="more"]');
   const NOT_ROW_PRESS = 'input, textarea, a[href]:not([data-act="song"], [data-act="album"], [data-ssong], [data-salbum])';
-  document.addEventListener('contextmenu', (e) => { const row = e.target.closest && e.target.closest('.srow, .track, [data-srow]'); const more = row && moreOf(row); if (!more || e.target.closest(NOT_ROW_PRESS)) return; e.preventDefault(); if (longPressSelect(row)) return; more.click(); });
+  document.addEventListener('contextmenu', (e) => { const row = e.target.closest && e.target.closest('.srow, .track, [data-srow]'); const more = row && moreOf(row); if (!more || e.target.closest(NOT_ROW_PRESS)) return; e.preventDefault(); if (longPressSelect(row)) return; if (isTouchContext(e) && canOpenMore(more)) haptic('long_press'); more.click(); });
   // Song rows on touch screens (docs/ux/responsive.md, build step 3): swipe right to play next, left to
   // add to a playlist (the owner's choice); a long press opens the row's menu, also where the browser
   // sends no contextmenu (iOS). Each runs the row's own ⋯ menu, so every kind of song row behaves alike.
@@ -180,8 +200,8 @@
       if (!row || e.touches.length !== 1 || e.target.closest('input, textarea, [data-qgrip], [draggable="true"], :is([data-card], [data-search]) a[href]') || row.closest('.selecting') || !moreOf(row)) { sw = null; return; }
       // (a link's or a search's row has no Play next: it isn't swiped)
       const t = e.touches[0];
-      sw = { row, x: t.clientX, y: t.clientY, dx: 0, on: false, moved: false, noSwipe: row.hasAttribute('data-card') || row.hasAttribute('data-search') };
-      sw.timer = setTimeout(() => { const s2 = sw; if (s2 && s2.row === row && !s2.moved && Date.now() - lastCtx > 800) { s2.long = true; lastLong = Date.now(); if (!longPressSelect(row)) moreOf(row).click(); } }, 600);
+      sw = { row, x: t.clientX, y: t.clientY, dx: 0, on: false, moved: false, readyDir: 0, noSwipe: row.hasAttribute('data-card') || row.hasAttribute('data-search') };
+      sw.timer = setTimeout(() => { const s2 = sw; if (s2 && s2.row === row && !s2.moved && Date.now() - lastCtx > 800) { s2.long = true; lastLong = Date.now(); if (!longPressSelect(row)) { const more = moreOf(row); if (canOpenMore(more)) haptic('long_press'); if (more) more.click(); } } }, 600);
     }, { passive: true });
     document.addEventListener('touchmove', (e) => {
       if (!sw) return; const t = e.touches[0]; const dx = t.clientX - sw.x; const dy = t.clientY - sw.y;
@@ -191,7 +211,11 @@
       sw.dx = Math.max(-140, Math.min(140, dx));
       sw.row.style.transform = `translateX(${sw.dx}px)`;
       sw.row.dataset.swipeLabel = sw.dx > 0 ? 'Play next' : 'Add to collection';
-      sw.row.classList.toggle('swipe-ready', Math.abs(sw.dx) >= 80);
+      const ready = Math.abs(sw.dx) >= 80;
+      const readyDir = ready ? (sw.dx > 0 ? 1 : -1) : 0;
+      if (ready && readyDir !== sw.readyDir && canSwipeMore(moreOf(sw.row)).ok) haptic('threshold');
+      sw.readyDir = readyDir;
+      sw.row.classList.toggle('swipe-ready', ready);
     }, { passive: true });
     const end = () => {
       if (!sw) return; clearTimeout(sw.timer); const s2 = sw; sw = null;
@@ -202,8 +226,8 @@
         const more = moreOf(s2.row);
         // A swipe on a redrawn row supersedes the earlier swipe's in-flight menu read, while a
         // tap-opened menu's busy button still ignores swipes.
-        const supersede = !!(more && menuPick && menuPick.anchor !== more && liveMenuAnchor(menuPick.anchor) === more && BUSY.get(more)?.ev?.type === 'redrawn');
-        if (!more || more.disabled || (!supersede && (more.getAttribute('aria-busy') === 'true' || more.getAttribute('aria-disabled') === 'true' || BUSY.has(more)))) return;
+        const { ok, supersede } = canSwipeMore(more);
+        if (!ok) return;
         menuPick = { id: ++menuPickSeq, label: s2.dx > 0 ? 'Play next' : 'Add to collection', at: Date.now(), anchor: more };
         if (supersede) { const ev = new MouseEvent('click', { bubbles: true }); ev._supersede = true; more.dispatchEvent(ev); }
         else more.click();
@@ -681,6 +705,7 @@
     el.oncontextmenu = (e) => {
       if (!canTag() && !(offers('bookmarks') && !signedOut() && !accountForgotten)) return;
       e.preventDefault();
+      if (isTouchContext(e)) haptic('long_press');
       const id = Number(el.dataset.artist);
       const title = $('.name', el)?.textContent || 'Artist';
       openCardMenu(el, 'artist', id, title, { label: 'Go to artist', icon: 'artist', run: () => setView('artist', id) });
@@ -700,6 +725,7 @@
       el.oncontextmenu = (e) => {
         if ((!canTag() && !(offers('bookmarks') && !signedOut() && !accountForgotten)) || e.target.closest('[data-tileplay]')) return;
         e.preventDefault();
+        if (isTouchContext(e)) haptic('long_press');
         const id = Number(el.dataset.album);
         const title = el.getAttribute('title') || 'Album';
         openCardMenu(el, 'album', id, title, { label: 'Go to album', icon: 'disc', run: () => setView('album', id) });
@@ -893,9 +919,10 @@
       const from = Number(g.dataset.ogrip);
       g.onkeydown = (e) => { if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); move(from, from + (e.key === 'ArrowUp' ? -1 : 1)); } };
       g.onpointerdown = (e) => {
-        if (e.button !== 0) return; e.preventDefault(); g.setPointerCapture(e.pointerId);
+        if (e.button !== 0) return; e.preventDefault(); try { g.setPointerCapture(e.pointerId); } catch {}
         const rows = $$('.porder-row', root); const row = rows[from]; let to = from; const startY = e.clientY;
         row.classList.add('dragging');
+        if (e.pointerType !== 'mouse') haptic('drag_start');
         g.onpointermove = (ev) => {
           row.style.transform = `translateY(${ev.clientY - startY}px)`;
           to = from; rows.forEach((r, k) => { if (k === from) return; const b = r.getBoundingClientRect(); const mid = b.top + b.height / 2; if (k < from && ev.clientY < mid) to = Math.min(to, k); if (k > from && ev.clientY > mid) to = Math.max(to, k); });

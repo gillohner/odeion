@@ -37,6 +37,8 @@ pub trait Native: Send + Sync {
     /// Hold Android's audio focus (the phone's own zone plays), or let it go; `ducks`: Android
     /// may lower it itself during a short prompt (shared playback).
     fn focus(&self, want: bool, ducks: bool);
+    /// Short gesture haptic feedback through Android's `View.performHapticFeedback`.
+    fn haptic(&self, kind: media::HapticKind);
 }
 
 pub struct Media {
@@ -155,12 +157,42 @@ impl Media {
         }
     }
 
-    /// An event from the app's side, in its turn.
+    /// An event from the app's side, in its turn. Gesture haptics dispatch immediately once the
+    /// sender origin is verified so they never wait behind zone HTTP requests in `queue`.
     pub fn send(&self, ev: Event) {
+        if let Event::Page { ref origin, ref data } = ev {
+            if let Some(PageMsg::Haptic(kind)) = media::parse_page(data) {
+                if self.page_allowed(origin) {
+                    self.native.haptic(kind);
+                }
+                return;
+            }
+        }
         let _ = match ev {
             Event::Focus(_) | Event::Noisy => self.focus_queue.send(ev),
             _ => self.queue.send(ev),
         };
+    }
+
+    fn page_allowed(&self, origin: &str) -> bool {
+        let allowed = {
+            let st = self.state();
+            let mut a: Vec<String> = st
+                .settings
+                .as_ref()
+                .and_then(Settings::origin)
+                .into_iter()
+                .collect();
+            if let Some(o) = self.offline_origin.lock().ok().and_then(|o| o.clone()) {
+                a.push(o);
+            }
+            a
+        };
+        if !media::page_allowed(origin, &allowed) {
+            tracing::info!(%origin, ?allowed, "media controls: a message from another page, ignored");
+            return false;
+        }
+        true
     }
 
     /// Called by the engine, independently of WebView timers/events (also in the background).
@@ -707,21 +739,7 @@ impl Media {
     }
 
     async fn page(&self, origin: &str, data: &str) {
-        let allowed = {
-            let st = self.state();
-            let mut a: Vec<String> = st
-                .settings
-                .as_ref()
-                .and_then(Settings::origin)
-                .into_iter()
-                .collect();
-            if let Some(o) = self.offline_origin.lock().ok().and_then(|o| o.clone()) {
-                a.push(o);
-            }
-            a
-        };
-        if !media::page_allowed(origin, &allowed) {
-            tracing::info!(%origin, ?allowed, "media controls: a message from another page, ignored");
+        if !self.page_allowed(origin) {
             return;
         }
         match media::parse_page(data) {
@@ -755,6 +773,7 @@ impl Media {
                     self.set_phone_volume(v).await;
                 }
             }
+            Some(PageMsg::Haptic(kind)) => self.native.haptic(kind),
             Some(PageMsg::Player(p)) => {
                 let mut st = self.state();
                 // An actual WebView fallback clears the native snapshot only once its page

@@ -143,10 +143,11 @@
               e.preventDefault();
               const from = Number(g.dataset.qgrip);
               const rows = $$('.list.queue .list-row', main); const row = rows[from]; if (!row) return;
-              g.setPointerCapture(e.pointerId);
+              try { g.setPointerCapture(e.pointerId); } catch {}
               const startY = e.clientY; const startScroll = main.scrollTop; let to = from; let lastY = e.clientY; let raf = null;
               const rest = rows.map((r) => { const b = r.getBoundingClientRect(); return b.top + b.height / 2; });
               row.classList.add('qdragging'); document.body.classList.add('qdrag-active');
+              if (e.pointerType !== 'mouse') haptic('drag_start');
               const place = () => {
                 const dy = lastY - startY + (main.scrollTop - startScroll);
                 row.style.transform = `translateY(${dy}px)`;
