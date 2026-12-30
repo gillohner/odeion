@@ -805,6 +805,115 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
           check(!state.errors.length, `${w} pollTagPending splay/cotags: no page errors`);
         } finally { releaseP3(); await context.close(); }
       }
+
+      // Also verify pollTagPending preserves the scroll anchor when switching streaming sources,
+      // and keeps both focus and scroll anchor when resolving to sources[].track_id without in_library.
+      {
+        const QOBUZ_STREAM = 'qobuz:track:555666';
+        const QOBUZ_URL = 'https://open.qobuz.com/track/555666';
+        const fillers = Array.from({ length: 30 }, (_, i) => ({
+          uri: `https://musicbrainz.org/recording/55555555-5555-4555-8555-${String(i + 10).padStart(12, '0')}`,
+          title: `Filler Song ${i + 1}`,
+          artist: 'Sefa',
+          kind: 'track',
+          site: 'TIDAL',
+          plays_from: { service: 'tidal', kind: 'track', id: String(800 + i), label: 'TIDAL', url: `https://tidal.com/track/${800 + i}`, mode: 'full' },
+          sources: [{ service: 'tidal', stream_uri: `tidal:track:${800 + i}`, url: `https://tidal.com/track/${800 + i}` }],
+        }));
+        let p3 = 0;
+        let rel2; const gate2 = new Promise((res) => { rel2 = res; });
+        let seen2; const seen2P = new Promise((res) => { seen2 = res; });
+        let rel3; const gate3 = new Promise((res) => { rel3 = res; });
+        let seen3; const seen3P = new Promise((res) => { seen3 = res; });
+        const { page, context, state } = await fx.create(browser, w, { mobile, touch: mobile, tracks: [fx.track, matched2] });
+        await page.setViewportSize({ width: w, height: 640 });
+        try {
+          await context.route('**/v1/home/tag?*', async (r) => {
+            p3++;
+            if (p3 === 2) { seen2(); await Promise.race([gate2, sleep(10000)]); }
+            if (p3 >= 3) { seen3(); await Promise.race([gate3, sleep(10000)]); }
+            const body = p3 === 1
+              ? {
+                  items: [
+                    ...fillers.slice(0, 6),
+                    { uri: EXT_PENDING, playable: STREAM_PENDING, title: matched2.title, artist: 'Sefa, Dr. Peacock', kind: 'track', site: 'TIDAL', plays_from: { service: 'tidal', kind: 'track', id: '998877', label: 'TIDAL', url: EXT_PENDING, mode: 'full' }, sources: [{ service: 'tidal', stream_uri: STREAM_PENDING, url: EXT_PENDING }] },
+                    ...fillers.slice(6),
+                  ],
+                  tags: [['dub', 2]],
+                  identity_pending: true,
+                }
+              : p3 === 2
+                ? {
+                    items: [
+                      { uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', in_library: fx.track, kind: 'track', site: 'Your library', plays_from: { service: 'library', kind: 'track', id: '1', label: 'Your library', url: null, mode: 'full' } },
+                      ...fillers.slice(0, 6),
+                      { uri: fx.SONG2, entry_uris: [fx.SONG2, EXT_PENDING], title: matched2.title, artist: 'Sefa, Dr. Peacock', kind: 'track', site: 'Qobuz', plays_from: { service: 'qobuz', kind: 'track', id: '555666', label: 'Qobuz', url: QOBUZ_URL, mode: 'full' }, sources: [{ service: 'qobuz', stream_uri: QOBUZ_STREAM, url: QOBUZ_URL }, { service: 'tidal', stream_uri: STREAM_PENDING, url: EXT_PENDING }] },
+                      ...fillers.slice(6),
+                    ],
+                    tags: [['dub', 2]],
+                    identity_pending: true,
+                  }
+                : {
+                    items: [
+                      { uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', in_library: fx.track, kind: 'track', site: 'Your library', plays_from: { service: 'library', kind: 'track', id: '1', label: 'Your library', url: null, mode: 'full' } },
+                      ...fillers.slice(0, 7),
+                      { uri: fx.SONG2, entry_uris: [fx.SONG2, EXT_PENDING], title: matched2.title, artist: 'Sefa, Dr. Peacock', kind: 'track', site: 'Your library', plays_from: { service: 'library', kind: 'track', id: '2', label: 'Your library', url: null, mode: 'full' }, sources: [{ service: 'library', track_id: 2 }, { service: 'qobuz', stream_uri: QOBUZ_STREAM, url: QOBUZ_URL }] },
+                      ...fillers.slice(7),
+                    ],
+                    tags: [['dub', 2]],
+                    identity_pending: false,
+                  };
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+          });
+          await fx.go(page, '/tag/chill');
+          await page.waitForSelector(`#tagbody .srow[data-suri="${STREAM_PENDING}"] [data-smore]`, { timeout: 8000 });
+          await page.evaluate((suri) => {
+            const m = document.querySelector('#main');
+            const row = document.querySelector(`#tagbody .srow[data-suri="${suri}"]`);
+            const mr = m.getBoundingClientRect();
+            m.scrollTop += (row.getBoundingClientRect().top - mr.top) + 10;
+          }, STREAM_PENDING);
+          const topBefore2 = await page.evaluate((suri) => document.querySelector(`#tagbody .srow[data-suri="${suri}"]`).getBoundingClientRect().top, STREAM_PENDING);
+          await page.locator(`#tagbody .srow[data-suri="${STREAM_PENDING}"] [data-smore]`).evaluate((el) => el.focus({ preventScroll: true }));
+          await Promise.race([seen2P, sleep(8000).then(() => { throw new Error('poll 2 not sent'); })]);
+          rel2();
+          await until(page, (u) => !!document.querySelector(`#tagbody .srow[data-suri="${u}"]`), QOBUZ_STREAM, 8000);
+          await sleep(50);
+          const afterPoll2 = await page.evaluate((u) => {
+            const a = document.activeElement;
+            const r = a && a.closest('.srow');
+            const target = document.querySelector(`#tagbody .srow[data-suri="${u}"]`);
+            return {
+              hasMore: !!(a && a.hasAttribute('data-smore')),
+              suri: r ? r.dataset.suri : null,
+              srow: r ? r.dataset.srow : null,
+              top: target ? target.getBoundingClientRect().top : null,
+            };
+          }, QOBUZ_STREAM);
+          check(afterPoll2.hasMore && afterPoll2.suri === QOBUZ_STREAM && afterPoll2.srow === '7', `${w}: pollTagPending keeps focus on switched stream_uri (${JSON.stringify(afterPoll2)})`);
+          check(afterPoll2.top != null && Math.abs(afterPoll2.top - topBefore2) <= 2, `${w}: pollTagPending preserves scroll anchor when stream_uri switches (${topBefore2.toFixed(1)} -> ${afterPoll2.top?.toFixed(1)})`);
+
+          const topBefore3 = afterPoll2.top;
+          await Promise.race([seen3P, sleep(8000).then(() => { throw new Error('poll 3 not sent'); })]);
+          rel3();
+          await until(page, () => !!document.querySelector('#tagbody .srow[data-tid="2"]'), null, 8000);
+          await sleep(50);
+          const afterPoll3 = await page.evaluate(() => {
+            const a = document.activeElement;
+            const r = a && a.closest('.srow');
+            const target = document.querySelector('#tagbody .srow[data-tid="2"]');
+            return {
+              hasMore: !!(a && a.hasAttribute('data-smore')),
+              tid: r ? r.dataset.tid : null,
+              srow: r ? r.dataset.srow : null,
+              top: target ? target.getBoundingClientRect().top : null,
+            };
+          });
+          check(afterPoll3.hasMore && afterPoll3.tid === '2' && afterPoll3.srow === '8', `${w}: pollTagPending keeps focus on sources[].track_id without in_library (${JSON.stringify(afterPoll3)})`);
+          check(afterPoll3.top != null && Math.abs(afterPoll3.top - topBefore3) <= 2, `${w}: pollTagPending preserves scroll anchor when resolving to track_id (${topBefore3.toFixed(1)} -> ${afterPoll3.top?.toFixed(1)})`);
+          check(!state.errors.length, `${w} pollTagPending sources/scroll: no page errors`);
+        } finally { rel2 && rel2(); rel3 && rel3(); await context.close(); }
+      }
     }
   }
   await browser.close();

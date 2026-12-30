@@ -337,6 +337,34 @@
             }
             return { sel: '[data-splay], [data-smore], [data-sfav], [data-tile], [data-hcol], [data-hperson], [data-hopen], [data-hretry]' };
           };
+          const rowForSuri = (sc, suri) => {
+            if (!suri) return null;
+            const winMatch = (sc.items || []).find((x) => x && (
+              x.uri === suri
+              || x.page === suri
+              || x.playable === suri
+              || x.stream_uri === suri
+              || (Array.isArray(x.entry_uris) && x.entry_uris.includes(suri))
+              || (Array.isArray(x.sources) && x.sources.some((s) => s && (s.stream_uri === suri || s.url === suri)))
+            ));
+            const rowModel = winMatch ? asRow(winMatch) : null;
+            if (rowModel && rowModel.track_id != null) {
+              const byTid = $(`.srow[data-tid="${CSS.escape(String(rowModel.track_id))}"]`, el);
+              if (byTid) return byTid;
+            }
+            const candUris = [suri, ...(rowModel ? [rowModel.uri, rowModel.page, rowModel.id] : []), ...(winMatch ? [
+              winMatch.uri, winMatch.page, winMatch.playable, winMatch.stream_uri,
+              ...(Array.isArray(winMatch.sources) ? winMatch.sources.map((s) => s && (s.stream_uri || s.url)) : []),
+            ] : [])].filter(Boolean);
+            for (const u of candUris) {
+              const byUri = $(`.srow[data-suri="${CSS.escape(u)}"]`, el);
+              if (byUri) return byUri;
+            }
+            if (winMatch && winMatch.in_library && winMatch.in_library.id != null) {
+              return $(`.srow[data-tid="${CSS.escape(String(winMatch.in_library.id))}"]`, el);
+            }
+            return null;
+          };
           const restoreTagFocus = (snap, sc) => {
             if (!snap || !lostFocus() || state.view !== 'tag' || navGen !== tagNav) return;
             const focusEl = (target) => {
@@ -367,27 +395,7 @@
             }
             if (snap.hcol != null && focusEl($(`[data-hcol="${CSS.escape(snap.hcol)}"]`, el))) return;
             let matchedRow = snap.tid != null ? $(`.srow[data-tid="${CSS.escape(snap.tid)}"]`, el) : null;
-            if (!matchedRow && snap.suri) {
-              const winMatch = (sc.items || []).find((x) => x && (
-                x.uri === snap.suri
-                || x.page === snap.suri
-                || x.playable === snap.suri
-                || x.stream_uri === snap.suri
-                || (Array.isArray(x.entry_uris) && x.entry_uris.includes(snap.suri))
-                || (Array.isArray(x.sources) && x.sources.some((s) => s && (s.stream_uri === snap.suri || s.url === snap.suri)))
-              ));
-              const candUris = [snap.suri, ...(winMatch ? [
-                winMatch.uri, winMatch.page, winMatch.playable, winMatch.stream_uri,
-                ...(Array.isArray(winMatch.sources) ? winMatch.sources.map((s) => s && (s.stream_uri || s.url)) : []),
-              ] : [])].filter(Boolean);
-              for (const u of candUris) {
-                matchedRow = $(`.srow[data-suri="${CSS.escape(u)}"]`, el);
-                if (matchedRow) break;
-              }
-              if (!matchedRow && winMatch && winMatch.in_library && winMatch.in_library.id != null) {
-                matchedRow = $(`.srow[data-tid="${CSS.escape(String(winMatch.in_library.id))}"]`, el);
-              }
-            }
+            if (!matchedRow && snap.suri) matchedRow = rowForSuri(sc, snap.suri);
             if (!matchedRow && snap.rowIdx != null) {
               const rows = $$('.srow[data-srow]', el);
               if (rows.length) matchedRow = rows[Math.min(Number(snap.rowIdx), rows.length - 1)];
@@ -429,16 +437,12 @@
               if (state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
               const mr = main.getBoundingClientRect();
               const anchor = main.scrollTop > 0 ? $$('.srow', el).find((r) => r.getBoundingClientRect().bottom >= mr.top) : null;
-              const anchorUri = anchor ? (anchor.dataset.suri || anchor.dataset.tid) : null;
+              const anchorTid = anchor ? anchor.dataset.tid : null;
+              const anchorUri = anchor ? anchor.dataset.suri : null;
               const beforeTop = anchor ? anchor.getBoundingClientRect().top : 0;
               paintTag(sc, true);
-              if (anchorUri) {
-                const winMatch = (sc.items || []).find((x) => x && (x.uri === anchorUri || x.page === anchorUri || (Array.isArray(x.entry_uris) && x.entry_uris.includes(anchorUri))));
-                const matchUri = winMatch ? (winMatch.uri || winMatch.page || anchorUri) : anchorUri;
-                const matched = $$('.srow', el).find((r) => {
-                  const key = r.dataset.suri || r.dataset.tid;
-                  return key === anchorUri || key === matchUri;
-                });
+              if (anchorTid || anchorUri) {
+                const matched = (anchorTid ? $(`.srow[data-tid="${CSS.escape(anchorTid)}"]`, el) : null) || rowForSuri(sc, anchorUri);
                 if (matched) { const delta = matched.getBoundingClientRect().top - beforeTop; if (delta) main.scrollTop += delta; }
               }
               if (sc.identity_pending) pollTagPending(attempt + 1);
