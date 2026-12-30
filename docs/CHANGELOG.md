@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-30
 
+- **In the smart-collection editor and smart collection pages, failed reads now keep keyboard focus on *Try again* (or *Back* when the collection is gone) instead of leaving focus on the page frame, and a single matching song in *Preview* reads “1 song matches”.** Test: `tools/ui-smart-edit-gone-and-tag-norm.js`.
 - **Saving a collection or smart collection from *Ask for music* now adds an *Open collection* button right beside the confirmation (and in the toast if you closed the dialog while saving), refreshes *Collections* behind the dialog when *Save as collection* or *Keep it fresh* creates a collection, and keyboard *Undo* after *Tag these* on a smart collection waits for the page redraw so focus returns to *Tag these*.** Tests: `tools/ui-ai-ask.js`, `tools/ui-ai-tags.js`.
 - **In a collection or smart collection, adding or dismissing the last suggested song with the keyboard now keeps focus on *Suggested songs* (or moves to the next suggestion as more arrive) instead of dropping back to the top of the page, avoids flashing “Finding songs for this collection…” when no more pages exist, and updates the collection’s count in *Add to collection…* right away.** Test: `tools/ui-collection-suggestions-focus.js`.
 - **A song of your library that isn't matched yet, on a tag page, now opens as that library song and its *⋯* offers *Which song is this?…*,** instead of an empty song page and *Wrong match?…*. Test: `tools/ui-tag-page-unmatched-row.js`.
