@@ -819,10 +819,12 @@ function installAiTagRoutes(page, opts = {}) {
         check(albUndoFocus.inMain && albUndoFocus.tag === 'H1', `${tag} toast Undo after Album selection Tag these focuses H1 via focusPage() (${JSON.stringify(albUndoFocus)})`);
 
         // Smart collection (/smart/sm1) #smtagai -> Publish -> toast Undo while GET /smart/sm1/tracks
-        // is slow (loading() wipes #main to skeleton): focus must return to #smtagai after redraw, not BODY.
+        // is slow (redraws in place without wiping #main to skeleton): focus must return to the redrawn #smtagai, not BODY.
         let releaseSlowSmart = null;
+        let onSlowSmartHit = null;
         await p.route('**/v1/smart/sm1/tracks', async (r) => {
           if (releaseSlowSmart) {
+            if (onSlowSmartHit) { const hit = onSlowSmartHit; onSlowSmartHit = null; hit(); }
             await new Promise((res) => { const old = releaseSlowSmart; releaseSlowSmart = () => { old(); res(); }; });
           }
           return r.fulfill({
@@ -847,22 +849,29 @@ function installAiTagRoutes(page, opts = {}) {
         await p.locator('.aitag-dialog #aitagpub').focus();
         await p.keyboard.press('Enter');
         await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        let slowSmartTimer = null;
+        const slowSmartHit = new Promise((res, rej) => {
+          onSlowSmartHit = () => { clearTimeout(slowSmartTimer); res(); };
+          slowSmartTimer = setTimeout(() => rej(new Error('Timeout waiting for slow GET /smart/sm1/tracks redraw')), 3000);
+        });
         releaseSlowSmart = () => {};
         const smToastUndo = p.locator('.toast .toast-act');
         await smToastUndo.waitFor({ state: 'visible' });
+        await p.evaluate(() => { const b = document.querySelector('#smtagai'); if (b) b.dataset.beforeUndo = '1'; });
         await smToastUndo.focus();
         await p.keyboard.press('Enter');
-        await p.waitForSelector('#main .skeleton', { timeout: 3000 });
+        await slowSmartHit;
         await new Promise((r) => setTimeout(r, 80));
         releaseSlowSmart();
         releaseSlowSmart = null;
-        await p.locator('#smtagai').waitFor({ state: 'visible' });
-        await p.waitForFunction(() => document.activeElement?.id === 'smtagai', null, { timeout: 3000 }).catch(() => {});
+        await p.locator('#smtagai:not([data-before-undo])').waitFor({ state: 'visible', timeout: 3000 });
+        await p.waitForFunction(() => document.activeElement?.id === 'smtagai' && !document.activeElement?.dataset?.beforeUndo, null, { timeout: 3000 }).catch(() => {});
         const smUndoFocus = await p.evaluate(() => ({
           id: document.activeElement?.id || '',
           tag: document.activeElement?.tagName || '',
+          stale: !!document.activeElement?.dataset?.beforeUndo,
         }));
-        check(smUndoFocus.id === 'smtagai', `${tag} toast Undo on Smart collection waits for redraw and restores focus to #smtagai (${JSON.stringify(smUndoFocus)})`);
+        check(smUndoFocus.id === 'smtagai' && !smUndoFocus.stale, `${tag} toast Undo on Smart collection waits for redraw and restores focus to #smtagai (${JSON.stringify(smUndoFocus)})`);
       }
 
       check(errors.length === 0, `${tag} zero page errors (${errors.join('; ')})`);
