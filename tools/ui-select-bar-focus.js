@@ -204,13 +204,25 @@ const barHeight = (page) => page.evaluate(() => document.querySelector('.selbar'
         await page.keyboard.press('Enter');
         await page.waitForSelector('dialog[open] #tdinput');
         await page.fill('dialog[open] #tdinput', 'hidden-test');
+        await page.evaluate(() => {
+          const oldH1 = document.querySelector('#main .hero h1');
+          window.__hiddenRedrawFocus = null;
+          const mo = new MutationObserver(() => {
+            const h1 = document.querySelector('#main .hero h1');
+            if (h1 && h1 !== oldH1) {
+              window.__hiddenRedrawFocus = document.activeElement === h1;
+              mo.disconnect();
+            }
+          });
+          mo.observe(document.getElementById('main'), { childList: true });
+        });
         const hiddenRedraw = page.waitForResponse((r) => r.request().method() === 'GET' && /\/v1\/item\//.test(new URL(r.url()).pathname));
         await page.keyboard.press('Enter');
         await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
         await hiddenRedraw;
-        await sleep(50);
+        const redrawFocus = await page.waitForFunction(() => window.__hiddenRedrawFocus, null, { timeout: 5000 }).then((h) => h.jsonValue());
         const hiddenFallback = await page.evaluate(() => document.activeElement && document.activeElement.matches('.hero h1'));
-        check(hiddenFallback, `hidden section on Select close falls back to page h1 (${hiddenFallback})`);
+        check(redrawFocus === true && hiddenFallback, `hidden section on Select close falls back to page h1 (${JSON.stringify({ redrawFocus, hiddenFallback })})`);
         check(state.errors.length === 0, `Tag…/Collection… focus: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }

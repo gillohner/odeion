@@ -1054,6 +1054,8 @@
   const queueAsks = new Map(); const queueStarts = new Map(); let lastStart = 0; let lastStartZone = null;
   let askSeq = 0;
   const askQueue = (zid, add = false) => { const n = ++askSeq; queueAsks.set(zid, n); if (!add) { lastStart = n; lastStartZone = zid; queueStarts.set(zid, n); } return { zid, n }; };
+  // (browser Clear/Undo only supersedes pending browser playback, never an unrelated node-zone Play such as Spotify Connect)
+  const invalidateBrowserPlay = () => { const n = ++askSeq; queueAsks.set(BROWSER, n); queueStarts.set(BROWSER, n); if (lastStartZone === BROWSER) lastStart = n; };
   const startedNow = () => { lastStart = ++askSeq; };
   const stepStarts = (zid, action) => {
     const z = state.zones[zid]; if (!z || zid !== lastStartZone || z.transport === 'playing') return false;
@@ -1165,7 +1167,7 @@
     };
   };
   const clearBrowserQueue = () => {
-    askQueue(BROWSER);
+    invalidateBrowserPlay();
     const snap = snapshotBrowserQueue();
     const cur = snap.index >= 0 ? state.browserQueue[snap.index] : null;
     if (cur && cur.ep_id && podReady()) reportPodcastProgress(cur, browserTime() * 1000, true, false);
@@ -1190,6 +1192,7 @@
   const restoreBrowserQueueSnapshot = (snap) => {
     if (!snap) return { ok: false, reason: 'gone' };
     if (state.browserQueue.length > 0 || browserQueueMark !== snap.mark) return { ok: false, reason: 'changed' };
+    invalidateBrowserPlay();
     clearPreload();
     setBrowserShuffle(!!snap.shuffle);
     try { localStorage.setItem('pm.repeat', snap.repeat || 'off'); } catch { /* no storage */ }
@@ -1212,8 +1215,9 @@
     } else {
       state.browserIndex = -1;
     }
+    if (state.starting && state.starting.zone === BROWSER) startDone();
+    state.startError = null;
     markBrowserQueue();
-    askQueue(BROWSER);
     saveBrowserQueue();
     renderModes();
     return { ok: true, count: snap.count };

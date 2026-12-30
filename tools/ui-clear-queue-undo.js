@@ -685,6 +685,180 @@ async function setupZone(browser, width, opts = {}) {
       } finally { await context.close(); }
     });
 
+    await check('1280: node-zone Undo invalidates older in-flight Queue-page refreshQueue(false, true)', async () => {
+      const { page, context, state, ref, Z } = await setupZone(browser, 1280);
+      try {
+        await page.click('#qclear');
+        await until(async () => ref.deletes === 1 && (await rows(page)).length === 0, 'queue cleared');
+        await page.click('.nav-item[data-view="library"]');
+        await page.waitForSelector('#main .page-head');
+
+        let releaseQueueGet = null;
+        ref.holdQueueGetOnce = new Promise((r) => { releaseQueueGet = r; });
+        const getsBefore = ref.queueGetsTotal;
+        await page.goBack();
+        await until(async () => ref.queueGetsTotal > getsBefore, 'Queue-page refreshQueue(false, true) in flight');
+
+        await page.click('#toast .toast-act');
+        await until(async () => ref.undos === 1 && (await rows(page)).length === 4, 'queue restored via POST /queue/undo');
+        assert.equal(ref.queueGetsAfterUndo, 0, 'Undo skipped extra GET /queue');
+
+        const getRes = page.waitForResponse((res) => new URL(res.url()).pathname === '/v1/zones/z1/queue' && res.request().method() === 'GET');
+        releaseQueueGet();
+        await getRes;
+        await sleep(100);
+        ref.sock.send(JSON.stringify({ type: 'zone', seq: 99, state: { ...Z } }));
+        await sleep(150);
+        assert.deepEqual(await rows(page), ['Song 1', 'Song 2', 'Song 3', 'Song 4'], 'late refreshQueue(false, true) did not overwrite restored state.queue');
+        assert.equal(ref.queueGetsAfterUndo, 0, 'no redundant GET /queue triggered after late ownDraw response');
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+
+    await check('1280: This browser Clear then delayed second Play then Undo clears Starting… immediately', async () => {
+      const fixtures = {
+        '/info': { body: { name: 'Fixture node', offline: false, capabilities: ['search', 'items', 'bookmarks', 'collections', 'tags', 'songs', 'home'], library: { tracks: baseTracks.length, albums: 1, artists: 2, files: 1, missing_files: 0 }, queue_undo: true } },
+        '/zones': { body: [] },
+        '/outputs': { body: [] },
+        '/playlists': { body: [{ id: 'c2', name: 'Library List', items: 1, covers: [], visibility: 'private', synced: false, layout: 'list' }] },
+        '/playlists/c2': { body: { summary: { id: 'c2', name: 'Library List', items: 1, covers: [], visibility: 'private', synced: false, layout: 'list' }, playlist: { id: 'c2', name: 'Library List', items: [{ uri: fx.SONG }] }, tracks: [baseTracks[0]], entries: [{ kind: 'track', uri: fx.SONG }], local_tracks: [] } },
+        '/playlists/c2/play-from': { body: { order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, own_order: false, items: [{ index: 0, uri: fx.SONG, title: baseTracks[0].title, artist: 'Sefa', track_id: baseTracks[0].id, plays_from: { service: 'library', label: 'Your library' }, sources: [] }] } },
+      };
+      const run = await fx.create(browser, 1280, { zone: 'browser', tracks: baseTracks, fixtures });
+      let releasePlay = null;
+      let playHit = false;
+      const holdPat = /\/v1\/playlists\/c2\/play-from$/;
+      await run.page.route(holdPat, async (r) => {
+        playHit = true;
+        if (releasePlay) {
+          const p = new Promise((res) => { const prev = releasePlay; releasePlay = () => { prev(); res(); }; });
+          await p;
+        }
+        return r.fallback();
+      });
+      await run.context.addInitScript((q) => {
+        localStorage.setItem('pm.browserQueue', q);
+        localStorage.setItem('pm.browserAt', JSON.stringify({ index: 1, id: 102, pos: 12 }));
+      }, JSON.stringify(mixedItems));
+      try {
+        await fx.go(run.page, '/queue');
+        await until(async () => (await rows(run.page)).length === 4, '4 songs in browser queue');
+        await run.page.click('#qclear');
+        await until(async () => (await rows(run.page)).length === 0, 'browser queue cleared');
+
+        await run.page.click('.nav-item[data-view="playlists"]');
+        await run.page.waitForSelector('[data-plplay="c2"]');
+        releasePlay = () => {};
+        await run.page.click('[data-plplay="c2"]');
+        await until(async () => playHit && (await run.page.locator('.player .np-wait').count()) === 1, 'Starting… indicator shown for delayed second Play');
+
+        await run.page.click('#toast .toast-act');
+        await until(async () => (await run.page.evaluate(() => window.pmPlayer.queue().length)) === 4, 'Undo restored 4 songs');
+        const waitCount = await run.page.locator('.player .np-wait').count();
+        assert.equal(waitCount, 0, 'Starting… indicator cleared immediately on Undo');
+        const barTitle = await run.page.textContent('.player .np-title');
+        assert.equal(barTitle.trim(), 'Song 2', 'restored song shown in player bar immediately');
+
+        const resWait = run.page.waitForResponse((res) => holdPat.test(new URL(res.url()).pathname));
+        releasePlay();
+        await resWait;
+        await sleep(150);
+        assert.deepEqual(await run.page.evaluate(() => window.pmPlayer.queue().map((x) => x.title)), ['Song 1', 'Song 2', 'Song 3', 'Song 4'], 'late second Play did not overwrite restored queue');
+        assert.equal(await run.page.evaluate(() => window.pmPlayer.now().paused), true, 'late second Play did not start playback');
+        assert.deepEqual(run.state.errors, [], 'no page errors');
+      } finally { await run.context.close(); }
+    });
+
+    await check('1280: node-zone Spotify Connect unaffected by browser Clear+Undo while browser Connect is canceled by Clear', async () => {
+      const z1 = { id: 'z1', name: 'Kitchen', output: 'upnp:z1', transport: 'stopped', queue: [], queue_index: null, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 0, volume: { percent: 40 } };
+      const connectFixtures = {
+        '/info': { body: { name: 'Fixture node', offline: false, capabilities: ['search', 'items', 'bookmarks', 'collections', 'tags', 'songs', 'home'], library: { tracks: baseTracks.length, albums: 1, artists: 2, files: 1, missing_files: 0 }, queue_undo: true } },
+        '/item/album/lib-7': {
+          body: {
+            kind: 'album', id: 'lib-7', uri: null, target: {}, title: 'Spotify Album', artist: { name: 'Sefa', id: 'lib-11' }, album: null, year: 2020, image: null, source: 'spotify', source_id: 'sp7',
+            plays_from: { service: 'spotify', kind: 'album', id: 'album:sp7', label: 'Spotify · plays on a Connect device', mode: 'connect' },
+            connect: ['spotify'],
+            songs: [{ no: 1, title: 'Sp 1', artist: 'Sefa', artist_id: 'lib-11', album_id: 'lib-7', duration_ms: 180000, uri: 'spotify:track:sp1', id: 'sp-1', page: 'sp-1' }],
+            total_ms: 180000, albums: [], versions: [], also_on: [], about: [], open_on: [], related: [], concerts: [], about_pending: false, section: 'library',
+          },
+        },
+        '/item/album/lib-7/extras': { body: { collections: [], related: [], concerts: [], similar: [] } },
+        '/zones': { body: [z1] }, '/zones/z1': { body: z1 }, '/zones/z1/queue': { body: [] },
+        '/outputs': { body: [{ id: 'upnp:z1', name: 'Kitchen', kind: 'upnp', caps: {} }] },
+        '/sources/spotify/devices': { body: [{ id: 'sp-phone', name: 'Phone', type: 'Smartphone', is_active: true }] },
+        '/sources/spotify/play': { body: {} },
+      };
+      const run = await fx.create(browser, 1280, { zone: 'z1', tracks: baseTracks, fixtures: connectFixtures });
+      await run.context.routeWebSocket(/\/v1\/events/, (w) => {
+        w.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') w.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        w.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [z1] }));
+      });
+      let releaseDevs = null;
+      let devHits = 0;
+      await run.page.route('**/v1/sources/spotify/devices', async (r) => {
+        devHits++;
+        if (releaseDevs) {
+          const p = new Promise((res) => { const prev = releaseDevs; releaseDevs = () => { prev(); res(); }; });
+          await p;
+        }
+        return r.fallback();
+      });
+      await run.context.addInitScript((q) => {
+        localStorage.setItem('pm.browserQueue', q);
+        localStorage.setItem('pm.browserAt', JSON.stringify({ index: 1, id: 102, pos: 12 }));
+      }, JSON.stringify(mixedItems));
+      try {
+        // 1. Node-zone Connect start held, then user switches to This browser and clears + undoes browser queue
+        await fx.go(run.page, '/album/lib-7');
+        await run.page.waitForSelector('#iplay');
+        await run.page.click('#zonebtn');
+        await run.page.waitForSelector('#zonepop [data-zone="z1"]');
+        await run.page.click('#zonepop [data-zone="z1"]');
+        await until(async () => (await run.page.textContent('#zonename')).trim() === 'Kitchen', 'selected Kitchen node zone before Connect Play');
+        releaseDevs = () => {};
+        await run.page.click('#iplay');
+        await until(async () => devHits === 1, 'node-zone Connect GET /devices in flight');
+
+        await run.page.click('#zonebtn');
+        await run.page.waitForSelector('#zonepop [data-zone="browser"]');
+        await run.page.click('#zonepop [data-zone="browser"]');
+        await run.page.click('#np');
+        await run.page.waitForSelector('#npqfull, #npq');
+        await run.page.click(await run.page.locator('#npq').isVisible() ? '#npq' : '#npqfull');
+        await until(async () => (await rows(run.page)).length === 4, 'switched to This browser Queue (4 songs)');
+        await run.page.click('#qclear');
+        await until(async () => (await rows(run.page)).length === 0, 'cleared browser queue');
+        await run.page.click('#toast .toast-act');
+        await until(async () => (await rows(run.page)).length === 4, 'undid browser clear');
+
+        const devRes1 = run.page.waitForResponse((res) => new URL(res.url()).pathname === '/v1/sources/spotify/devices');
+        releaseDevs();
+        await devRes1;
+        await until(async () => run.state.hits.filter((h) => h.v === '/sources/spotify/play').length === 1, 'node-zone Spotify Connect still started after browser Clear+Undo');
+
+        // 2. Browser-zone Connect start held, then browser Clear cancels it
+        await fx.go(run.page, '/album/lib-7');
+        await run.page.waitForSelector('#iplay');
+        releaseDevs = () => {};
+        await run.page.click('#iplay');
+        await until(async () => devHits === 2, 'browser Connect GET /devices in flight');
+
+        await run.page.click('#np');
+        await run.page.waitForSelector('#npqfull, #npq');
+        await run.page.click(await run.page.locator('#npq').isVisible() ? '#npq' : '#npqfull');
+        await until(async () => (await rows(run.page)).length === 4, 'on This browser Queue (4 songs)');
+        await run.page.click('#qclear');
+        await until(async () => (await rows(run.page)).length === 0, 'cleared browser queue while browser Connect in flight');
+
+        const devRes2 = run.page.waitForResponse((res) => new URL(res.url()).pathname === '/v1/sources/spotify/devices');
+        releaseDevs();
+        await devRes2;
+        await sleep(150);
+        assert.equal(run.state.hits.filter((h) => h.v === '/sources/spotify/play').length, 1, 'browser Clear canceled in-flight browser Connect start');
+        assert.deepEqual(run.state.errors, [], 'no page errors');
+      } finally { await run.context.close(); }
+    });
+
     await check('1280: This browser Clear invalidates in-flight library/service Play so late response neither starts playback nor blocks Undo', async () => {
       for (const kind of ['library', 'service']) {
         const colId = kind === 'library' ? 'c2' : 'c1';
