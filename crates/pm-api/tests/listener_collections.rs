@@ -4948,3 +4948,150 @@ async fn listener_reshare_after_tombstone_beats_stale_remote_live_copy() {
         .get("deleted_at")
         .is_none());
 }
+
+#[tokio::test]
+async fn me_owner_shared_duplicate_and_connect_leave_isolation() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fake, ann, bo) = node(dir.path());
+    fake.connected.lock().unwrap().insert(ANN.to_string());
+    fake.connected.lock().unwrap().insert(BO.to_string());
+    let app = router(s.clone());
+
+    // 1. GET /v1/me keeps owner vs listener roles distinct and never leaks `owner` on owner calls.
+    let (st, me_ann) = call(&app, &ann, "GET", "/v1/me", None).await;
+    assert_eq!(st, StatusCode::OK, "{me_ann}");
+    assert_eq!(me_ann["role"].as_str(), Some("listener"), "{me_ann}");
+    let (st, me_owner) = call(&app, OWNER, "GET", "/v1/me", None).await;
+    assert_eq!(st, StatusCode::OK, "{me_owner}");
+    assert_eq!(me_owner["role"].as_str(), Some("owner"), "{me_owner}");
+    assert!(me_owner.get("owner").is_none(), "{me_owner}");
+
+    // 2. Populate all 5 listener data categories (bookmarks, collections, tags, services, history).
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(pm_api::accounts::SOURCE_POLICY_KEY, "choice")
+        .unwrap();
+    let (st, _) = call(
+        &app,
+        &ann,
+        "PUT",
+        "/v1/bookmarks",
+        Some(serde_json::json!({ "uri": SONG_A })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = create(&app, &ann, "Ann Keep", &[SONG_A]).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(
+        &app,
+        &ann,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({ "uri": SONG_A, "label": "annlate" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, src_before) = call(
+        &app,
+        &ann,
+        "PUT",
+        "/v1/me/sources",
+        Some(serde_json::json!({ "use": "own" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{src_before}");
+    let (st, _) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/library/history",
+        Some(serde_json::json!({ "uri": SONG_A, "title": "Song A", "artist": "Tester" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let snap = |tok: &str| {
+        let app = app.clone();
+        let tok = tok.to_string();
+        async move {
+            let (_, bm) = call(&app, &tok, "GET", "/v1/bookmarks", None).await;
+            let (_, cols) = call(&app, &tok, "GET", "/v1/playlists", None).await;
+            let (_, tags) = call(&app, &tok, "GET", "/v1/tags", None).await;
+            let (_, svcs) = call(&app, &tok, "GET", "/v1/me/sources", None).await;
+            let (_, hist) = call(&app, &tok, "GET", "/v1/library/history", None).await;
+            (bm, cols, tags, svcs, hist)
+        }
+    };
+    let before = snap(&ann).await;
+
+    // 4. Ann leaves (DELETE /v1/me/token) -> old token is rejected, then Ann reconnects and
+    //    all 5 categories remain identical.
+    let (st, _) = call(&app, &ann, "DELETE", "/v1/me/token", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(&app, &ann, "GET", "/v1/me", None).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let ann2 = pm_api::accounts::mint(&s, ANN).unwrap();
+    let after_same = snap(&ann2).await;
+    assert_eq!(before.0["uris"], after_same.0["uris"]);
+    assert_eq!(before.1, after_same.1);
+    assert_eq!(before.2, after_same.2);
+    assert_eq!(before.3, after_same.3);
+    assert_eq!(before.4["plays"].as_array().map(Vec::len), Some(1));
+    assert_eq!(before.4["plays"], after_same.4["plays"]);
+
+    // 5. Bo connects, stores Bo-only data across categories, and leaves; Ann reconnects and
+    //    Ann + Owner stay completely isolated from Bo (and Owner stays isolated from Ann).
+    let (st, _) = call(
+        &app,
+        &bo,
+        "PUT",
+        "/v1/bookmarks",
+        Some(serde_json::json!({ "uri": SONG_B })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = create(&app, &bo, "Bo Keep", &[SONG_B]).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(
+        &app,
+        &bo,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({ "uri": SONG_B, "label": "boonly" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(
+        &app,
+        &bo,
+        "POST",
+        "/v1/library/history",
+        Some(serde_json::json!({ "uri": SONG_B, "title": "Song B", "artist": "Other" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(&app, &bo, "DELETE", "/v1/me/token", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(&app, &ann2, "DELETE", "/v1/me/token", None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    let ann3 = pm_api::accounts::mint(&s, ANN).unwrap();
+    let after_other = snap(&ann3).await;
+    assert_eq!(before.0["uris"], after_other.0["uris"]);
+    assert_eq!(before.1, after_other.1);
+    assert_eq!(before.2, after_other.2);
+    assert_eq!(before.3, after_other.3);
+    assert_eq!(before.4["plays"], after_other.4["plays"]);
+    assert!(
+        !serde_json::to_string(&after_other).unwrap().contains("Bo Keep"),
+        "Ann must never see Bo's data: {after_other:?}"
+    );
+    let owner_after = snap(OWNER).await;
+    let owner_dump = serde_json::to_string(&owner_after).unwrap();
+    assert!(
+        !owner_dump.contains("Ann Keep")
+            && !owner_dump.contains("Bo Keep")
+            && !owner_dump.contains("Olga Mix")
+    );
+}

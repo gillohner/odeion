@@ -1606,4 +1606,168 @@ mod tests {
             "unchecked second bookmark must NOT get tried time: {tried4:?}"
         );
     }
+
+    #[tokio::test]
+    async fn listener_duplicates_shared_collection_to_personal_without_touching_owner() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        struct MemPersonal(std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>);
+        #[async_trait::async_trait]
+        impl crate::personal::PersonalHomeserver for MemPersonal {
+            fn connected(&self, _key: &str) -> bool {
+                true
+            }
+            async fn disconnect(&self, _key: &str) -> Result<(), String> {
+                Ok(())
+            }
+            async fn bookmarks(
+                &self,
+                _key: &str,
+                _known: &[(String, i64)],
+            ) -> Result<Vec<(String, i64)>, crate::personal::PersonalError> {
+                Ok(Vec::new())
+            }
+            async fn put_bookmark(
+                &self,
+                _key: &str,
+                _uri: &str,
+                _created_at: i64,
+            ) -> Result<(), crate::personal::PersonalError> {
+                Ok(())
+            }
+            async fn delete_bookmark(
+                &self,
+                _key: &str,
+                _uri: &str,
+            ) -> Result<(), crate::personal::PersonalError> {
+                Ok(())
+            }
+            async fn list(
+                &self,
+                key: &str,
+                dir: &str,
+                _expected: bool,
+            ) -> Result<Vec<String>, crate::personal::PersonalError> {
+                let prefix = format!("{key}:{dir}");
+                let strip = format!("{key}:");
+                Ok(self
+                    .0
+                    .lock()
+                    .unwrap()
+                    .keys()
+                    .filter(|k| k.starts_with(&prefix))
+                    .map(|k| k.trim_start_matches(&strip).to_string())
+                    .collect())
+            }
+            async fn read(
+                &self,
+                key: &str,
+                path: &str,
+            ) -> Result<Option<Vec<u8>>, crate::personal::PersonalError> {
+                Ok(self.0.lock().unwrap().get(&format!("{key}:{path}")).cloned())
+            }
+            async fn write(
+                &self,
+                key: &str,
+                path: &str,
+                body: &serde_json::Value,
+            ) -> Result<(), crate::personal::PersonalError> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .insert(format!("{key}:{path}"), serde_json::to_vec(body).unwrap());
+                Ok(())
+            }
+            async fn remove(&self, key: &str, path: &str) -> Result<(), crate::personal::PersonalError> {
+                self.0.lock().unwrap().remove(&format!("{key}:{path}"));
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), Some("owner-secret")).await;
+        s.set_personal_homeserver(std::sync::Arc::new(MemPersonal(std::sync::Mutex::new(
+            Default::default(),
+        ))));
+        let ann = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        s.library
+            .lock()
+            .unwrap()
+            .set_setting(
+                "people",
+                &serde_json::json!({"people": [{"key": ann, "access": "music", "music_enabled": true, "added_at": 0}]}).to_string(),
+            )
+            .unwrap();
+        let ann_tok = crate::accounts::mint(&s, ann).unwrap();
+        let shared_id = "0035WKVKQDHSM";
+        let song = pm_model::MusicUri::parse("https://tidal.com/track/42").unwrap();
+        *s.following_read_hook.lock().unwrap() = Some(std::sync::Arc::new(move |key, id| {
+            let song = song.clone();
+            Box::pin(async move {
+                assert_eq!(key, KEY);
+                assert_eq!(id, shared_id);
+                Ok(pm_pubky::Playlist::new(
+                    "Shared Picks",
+                    None,
+                    None,
+                    vec![pm_pubky::PlaylistItem::new(&song)],
+                ))
+            })
+        }));
+
+        let app = crate::router(s.clone());
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1/shared/{KEY}/collections/{shared_id}/duplicate"))
+                    .header("authorization", format!("Bearer {ann_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["summary"]["name"].as_str(), Some("Shared Picks"), "{v}");
+
+        let owner_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/playlists")
+                    .header("authorization", "Bearer owner-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let owner_body = axum::body::to_bytes(owner_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(owner_body.as_ref(), b"[]");
+
+        let ann_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/playlists")
+                    .header("authorization", format!("Bearer {ann_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let ann_body = axum::body::to_bytes(ann_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let ann_lists: serde_json::Value = serde_json::from_slice(&ann_body).unwrap();
+        assert_eq!(ann_lists.as_array().map(Vec::len), Some(1), "{ann_lists}");
+        assert_eq!(ann_lists[0]["name"].as_str(), Some("Shared Picks"));
+    }
 }

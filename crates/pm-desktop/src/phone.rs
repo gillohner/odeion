@@ -499,15 +499,11 @@ pub fn phone_leave(
     if origin().as_deref() != Some(here.as_str()) {
         return Err("only the phone page leaves phone mode".into());
     }
-    let pubky = RUNNING
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .take()
-        .map(|r| {
-            let k = r.pubky.clone();
-            r.stop();
-            k
-        });
+    let pubky = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).take().map(|r| {
+        let k = r.pubky.clone();
+        r.stop();
+        k
+    });
     if let Some(p) = saved_path(&app) {
         store_saved(&p, None)?;
     }

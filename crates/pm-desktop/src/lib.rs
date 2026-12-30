@@ -152,12 +152,14 @@ impl AppState {
     }
 
     fn set_left_phone(&self, pubky: Option<String>) {
-        *self.left_phone.lock().unwrap_or_else(PoisonError::into_inner) =
-            pubky.filter(|p| !p.is_empty());
+        *self.left_phone.lock().unwrap_or_else(PoisonError::into_inner) = pubky.filter(|p| !p.is_empty());
     }
 
     fn left_phone(&self) -> Option<String> {
-        self.left_phone.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.left_phone
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     fn current(&self) -> Option<Settings> {
@@ -1842,8 +1844,8 @@ async fn connect_with_kept(
         .ok_or_else(|| "Sign in with Pubky Ring to find your node".to_string())?;
     let stop = ring_wait::Stop::begin(ring_wait::DEADLINE);
     clear_pending_sign_in(&state);
-    let hs = pm_pubky::homeserver::NodeHomeserver::new(pm_pubky::Network::Mainnet)
-        .map_err(|e| e.to_string())?;
+    let hs =
+        pm_pubky::homeserver::NodeHomeserver::new(pm_pubky::Network::Mainnet).map_err(|e| e.to_string())?;
     let session = match hs.restore_session(&secret).await {
         Ok(s) => s,
         Err(_) => return Err("Your kept sign-in couldn’t be reused; sign in with Pubky Ring.".into()),
@@ -1884,7 +1886,12 @@ async fn node_leave(
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
     let phone_orig = phone::origin();
-    if !leave_origin_allowed(&url, node_orig.as_deref(), local_orig.as_deref(), phone_orig.as_deref()) {
+    if !leave_origin_allowed(
+        &url,
+        node_orig.as_deref(),
+        local_orig.as_deref(),
+        phone_orig.as_deref(),
+    ) {
         return Err("only the current node page may leave this node".into());
     }
     ring_wait::cancel();
@@ -1899,10 +1906,7 @@ async fn node_leave(
         android::stop_player_service(&app);
         media_live::forget();
     }
-    let acct = old
-        .as_ref()
-        .map(|s| s.account.clone())
-        .filter(|a| !a.is_empty());
+    let acct = old.as_ref().map(|s| s.account.clone()).filter(|a| !a.is_empty());
     if let Some(ref a) = acct {
         state.set_left_phone(Some(a.clone()));
     }
@@ -2889,5 +2893,176 @@ mod tests {
             step2_label("Living room", false),
             "Step 2 of 2: let this computer in to Living room"
         );
+    }
+
+    #[test]
+    fn kept_phone_session_and_account_isolation() {
+        const ANN: &str = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const BO: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let base = std::env::temp_dir().join(format!("pm-desktop-kept-session-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let ann_dir = base.join("phone").join(ANN);
+        std::fs::create_dir_all(&ann_dir).unwrap();
+        std::fs::write(ann_dir.join("pubky-session"), "anna-session-secret\n").unwrap();
+        let ann_marker =
+            br#"{"bookmarks":2,"collections":1,"tags":3,"services":["tidal"],"history":["song-1"]}"#;
+        std::fs::write(ann_dir.join("state.json"), ann_marker).unwrap();
+
+        assert!(phone::has_session_in(&base, ANN));
+        assert_eq!(
+            phone::load_session_secret_in(&base, ANN).as_deref(),
+            Some("anna-session-secret")
+        );
+        assert!(!phone::has_session_in(&base, BO));
+        assert_eq!(phone::load_session_secret_in(&base, BO), None);
+        assert!(!phone::has_session_in(&base, "../escape"));
+        assert_eq!(phone::load_session_secret_in(&base, "../escape"), None);
+
+        // Another account connects/stores on the same device: Anna's kept session and data stay intact.
+        let bo_dir = base.join("phone").join(BO);
+        std::fs::create_dir_all(&bo_dir).unwrap();
+        std::fs::write(bo_dir.join("pubky-session"), "bo-session-secret").unwrap();
+        std::fs::write(bo_dir.join("state.json"), br#"{"bookmarks":0}"#).unwrap();
+
+        assert_eq!(
+            phone::load_session_secret_in(&base, ANN).as_deref(),
+            Some("anna-session-secret")
+        );
+        assert_eq!(std::fs::read(ann_dir.join("state.json")).unwrap(), ann_marker);
+        assert_eq!(
+            phone::load_session_secret_in(&base, BO).as_deref(),
+            Some("bo-session-secret")
+        );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn leave_unreachable_node_and_origin_guard() {
+        let app_url = connect_page();
+        let node_origin = Some("http://192.168.1.20:7788");
+        let local_origin = Some("http://127.0.0.1:41001");
+        let phone_origin = Some("http://127.0.0.1:41002");
+
+        assert!(leave_origin_allowed(
+            &app_url,
+            node_origin,
+            local_origin,
+            phone_origin
+        ));
+        assert!(leave_origin_allowed(
+            &url::Url::parse("http://192.168.1.20:7788/settings/device").unwrap(),
+            node_origin,
+            local_origin,
+            phone_origin,
+        ));
+        assert!(leave_origin_allowed(
+            &url::Url::parse("http://127.0.0.1:41001/settings").unwrap(),
+            node_origin,
+            local_origin,
+            phone_origin,
+        ));
+        assert!(!leave_origin_allowed(
+            &url::Url::parse("http://127.0.0.1:41002/settings").unwrap(),
+            node_origin,
+            local_origin,
+            phone_origin,
+        ));
+        assert!(!leave_origin_allowed(
+            &url::Url::parse("https://evil.example/settings/device").unwrap(),
+            node_origin,
+            local_origin,
+            phone_origin,
+        ));
+
+        // Bind then drop an ephemeral port so the node is closed/unreachable; leaving completes quickly.
+        let closed = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", l.local_addr().unwrap())
+        };
+        let s = Settings {
+            via: closed,
+            token: "pml_unreachable_tok".into(),
+            ..Default::default()
+        };
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            node::revoke_token_best_effort(s),
+        )
+        .await
+        .expect("leaving an unreachable node completes promptly");
+    }
+
+    #[tokio::test]
+    async fn old_node_without_new_fields_works_with_app() {
+        use std::io::{Read, Write};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        const OLGA: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let revokes = Arc::new(AtomicUsize::new(0));
+        let revokes_srv = revokes.clone();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let mut ring = url::Url::parse("pubkyauth://signin").unwrap();
+        ring.query_pairs_mut()
+            .append_pair("caps", pm_pubky::homeserver::CONTROLLER_CAPABILITIES);
+        let ring_url = ring.to_string();
+
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let n = c.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let (status, body) = if req.starts_with("GET /v1/info ") {
+                    ("200 OK", serde_json::json!({"name": "Old box"}).to_string())
+                } else if req.starts_with("POST /v1/auth/pubky/start ") {
+                    (
+                        "200 OK",
+                        serde_json::json!({"id": "old-1", "url": ring_url, "owner": OLGA}).to_string(),
+                    )
+                } else if req.starts_with("DELETE /v1/me/token ") {
+                    if req.to_ascii_lowercase().contains("authorization: bearer old-tok") {
+                        revokes_srv.fetch_add(1, Ordering::SeqCst);
+                    }
+                    (
+                        "404 Not Found",
+                        serde_json::json!({"error": "not found"}).to_string(),
+                    )
+                } else {
+                    ("404 Not Found", "{}".to_string())
+                };
+                let _ = c.write_all(
+                    format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+
+        let s = Settings {
+            via: url,
+            token: "old-tok".into(),
+            ..Default::default()
+        };
+        let info = node::probe(&s).await.expect("old node /v1/info parses");
+        assert_eq!(info.name, "Old box");
+        assert_eq!(info.id, "");
+
+        let started = node::start_sign_in(&s)
+            .await
+            .expect("old node /v1/auth/pubky/start without node_name parses");
+        assert_eq!(started.id, "old-1");
+        assert_eq!(started.owner, OLGA);
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            node::revoke_token_best_effort(s),
+        )
+        .await
+        .expect("404 on older node /v1/me/token still finishes cleanly");
+        assert_eq!(revokes.load(Ordering::SeqCst), 1);
     }
 }
