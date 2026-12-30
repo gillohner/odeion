@@ -167,7 +167,7 @@ fn save_guarded(
         });
     lib.set_setting(&setting_key, &serialized)?;
     if !same_tags {
-        crate::home::invalidate_caller(s, Some(key), &["similar-people", "yours"]);
+        crate::home::invalidate_caller(s, Some(key), &["similar-people", "yours", "tag"]);
     }
     Ok(())
 }
