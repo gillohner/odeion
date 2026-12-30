@@ -333,6 +333,7 @@
   };
   // `opts.all`: every item stays for a listener too (the items are names, not owner actions)
   let menuBusyGen = -1; let menuBusyCount = 0; // (choices at work on this page: only the last one done pops the menu's entry)
+  let anyMenuSeq = 0;
   const showMenu = (anchor, items, opts = {}) => {
     if (signedOut() || accountForgotten) { menuPick = null; return; }
     const pickAnchor = menuPick ? liveMenuAnchor(menuPick.anchor) : null;
@@ -352,6 +353,7 @@
       }
     }
     if (isListener() && !opts.all) { items = items.filter((it) => it.title || it.own || !OWNER_MENU.test(it.label || '')); if (!items.some((it) => !it.title)) { if (menuPick && pickAnchor === anchor) { toast(`${menuPick.label} isn't available here`); menuPick = null; } return; } }
+    ++anyMenuSeq;
     if (menuPick && (pickAnchor !== anchor || Date.now() - menuPick.at > 4000)) { menuPick = null; } // stale or another anchor: open as usual
     else if (menuPick) {
       const want = menuPick; menuPick = null; closeMenu();
@@ -694,11 +696,18 @@
   const artistElFav = (el) => !!el.closest('#favartists') || !!((state.favArtistIds && state.favArtistIds.has(Number(el.dataset.artist))) || (state.favUris && (state.favUris.has(`artist:${el.dataset.artist}`) || (el.dataset.mbid && state.favUris.has(`https://musicbrainz.org/artist/${el.dataset.mbid}`)))));
   const albumElFav = (el) => !!el.closest('#favalbums') || albumFav({ id: Number(el.dataset.album), release_mbid: el.dataset.mbid || null, release_group_mbid: el.dataset.rgmbid || null });
   let cardMenuSeq = 0;
-  const openCardMenu = async (el, kind, id, title, goItem) => {
+  const cardMenuCaps = (kind) => {
     const signed = !signedOut() && !accountForgotten;
-    const canBm = offers('bookmarks') && signed;
-    const canCol = kind === 'album' && offers('collections') && signed;
-    if (!canTag() && !canBm && !canCol) return;
+    const hasColCap = can('collections') || can('owner_music');
+    return {
+      tag: canTag(),
+      bm: signed && hasColCap && offers('bookmarks'),
+      col: kind === 'album' && signed && hasColCap && offers('collections') && offers('library') && can('library'),
+    };
+  };
+  const openCardMenu = async (el, kind, id, title, goItem) => {
+    const { tag, bm: canBm, col: canCol } = cardMenuCaps(kind);
+    if (!tag && !canBm && !canCol) return;
     const gen = navGen; const seq = ++cardMenuSeq;
     const fl = canBm ? ensureFavourites() : null;
     if (fl) {
@@ -740,11 +749,14 @@
         icon: 'playlist',
         run: () => keepMenuRowFocus(el, focusOpts, async () => {
           const gen0 = navGen;
+          const cardSeq0 = cardMenuSeq;
+          const menuSeq0 = anyMenuSeq;
+          const stale = () => gen0 !== navGen || cardSeq0 !== cardMenuSeq || menuSeq0 !== anyMenuSeq || !menuEl.hidden || !!$('dialog[open]') || signedOut() || accountForgotten;
           let r;
           try {
             [r] = await Promise.all([api('GET', `/library/albums/${id}/tracks`), readPlaylists(), pubkyUser()]);
-          } catch (er) { toast(er.message, 'error'); return; }
-          if (gen0 !== navGen || signedOut() || accountForgotten) return;
+          } catch (er) { if (!stale()) toast(er.message, 'error'); return; }
+          if (stale()) return;
           const tracks = ((r && Array.isArray(r.tracks)) ? r.tracks : []).map((t) => (t && typeof t.id === 'number' && t.track_id == null ? { ...t, track_id: t.id, id: trackPageId(t) } : t));
           const albUri = el.dataset.mbid ? `https://musicbrainz.org/release/${el.dataset.mbid}` : el.dataset.rgmbid ? `https://musicbrainz.org/release-group/${el.dataset.rgmbid}` : null;
           const col = collectionItems(tracks, albUri);
@@ -764,13 +776,14 @@
           } catch (er) { toast(er.message, 'error'); }
         }),
       }] : []),
-      ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepMenuRowFocus(el, focusOpts, () => openTagDialog(target, title, { match: matchAlbum, onDone: redrawAfterTag() })) }] : []),
+      ...(tag ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepMenuRowFocus(el, focusOpts, () => openTagDialog(target, title, { match: matchAlbum, onDone: redrawAfterTag() })) }] : []),
     ]);
   };
   const bindArtistRows = (box) => $$('[data-artist]', box).forEach((el) => {
     el.onclick = () => setView('artist', Number(el.dataset.artist));
     el.oncontextmenu = (e) => {
-      if (!canTag() && !(offers('bookmarks') && !signedOut() && !accountForgotten)) return;
+      const mc = cardMenuCaps('artist');
+      if (!mc.tag && !mc.bm) return;
       e.preventDefault();
       if (isTouchContext(e)) haptic('long_press');
       const id = Number(el.dataset.artist);
@@ -790,8 +803,8 @@
     $$('.tile[data-album]', main).forEach((el) => {
       el.onclick = () => setView('album', Number(el.dataset.album));
       el.oncontextmenu = (e) => {
-        const signed = !signedOut() && !accountForgotten;
-        if ((!canTag() && !(offers('bookmarks') && signed) && !(offers('collections') && signed)) || e.target.closest('[data-tileplay]')) return;
+        const mc = cardMenuCaps('album');
+        if ((!mc.tag && !mc.bm && !mc.col) || e.target.closest('[data-tileplay]')) return;
         e.preventDefault();
         if (isTouchContext(e)) haptic('long_press');
         const id = Number(el.dataset.album);

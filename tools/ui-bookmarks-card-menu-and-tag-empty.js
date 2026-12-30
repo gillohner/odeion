@@ -464,6 +464,114 @@ const closeMenuEsc = async (page) => {
         await context.close();
       }
     }
+
+    // 4. Stale album-tracks response cannot open A's picker over B's newer menu; missing collections/library permissions hide Add to collection… / Bookmarks
+    {
+      const { context, page, state } = await fx.create(browser, 1280, {
+        role: 'owner',
+        tracks: [fx.track],
+        collections: [fx.summary],
+        fixtures: {
+          '/me': { body: { role: 'owner', key: null, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] } },
+          '/pubky': { body: { user: PK1 } },
+          '/library/albums': { body: ALL_ALBUMS },
+          '/library/albums/formats': { body: [] },
+          '/library/artists': { body: ALL_ARTISTS },
+          '/library/stats': { body: { tracks: 1, albums: 3, artists: 3 } },
+          '/library/albums/11/tracks': { body: { album: ALL_ALBUMS[1], tracks: [fx.track] } },
+          '/favourites': { body: { uris: [], albums: [], artists: [], tracks: [], other: [] } },
+          '/bookmarks': { body: { uris: [], albums: [], artists: [], tracks: [], other: [] } },
+        },
+      });
+      let releaseAlb10;
+      let seenAlb10Resolve;
+      const seenAlb10 = new Promise((r) => { seenAlb10Resolve = r; });
+      await page.route('**/v1/library/albums/10/tracks', async (route) => {
+        seenAlb10Resolve();
+        await new Promise((r) => { releaseAlb10 = r; });
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ album: ALL_ALBUMS[0], tracks: [fx.track] }) });
+      });
+      try {
+        await fx.go(page, '/albums');
+        await page.waitForSelector('#albumgrid [data-album="11"]');
+        await page.locator('#albumgrid [data-album="10"]').dispatchEvent('contextmenu');
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection…' }).click();
+        await seenAlb10;
+        await page.locator('#albumgrid [data-album="11"]').dispatchEvent('contextmenu');
+        await page.locator('.popover.menu:not([hidden]) .pop-item').first().waitFor();
+        releaseAlb10();
+        await page.waitForTimeout(200);
+        const raceState = await page.evaluate(() => ({
+          dialogOpen: !!document.querySelector('dialog[open]'),
+          menuOpen: !document.querySelector('.popover.menu')?.hidden,
+          menuTitle: document.querySelector('.popover.menu .pop-title')?.textContent?.trim() || '',
+        }));
+        check(!raceState.dialogOpen && raceState.menuOpen && raceState.menuTitle === 'Second Album',
+          `1280 race A->B: late album 10 tracks do not open picker over album 11 menu (${JSON.stringify(raceState)})`);
+        await closeMenuEsc(page);
+        check(state.errors.length === 0, `1280 race A->B: zero page errors`);
+      } finally {
+        if (releaseAlb10) releaseAlb10();
+        await context.close();
+      }
+    }
+
+    {
+      const { context, page, state } = await fx.create(browser, 1280, {
+        role: 'listener',
+        tracks: [fx.track],
+        collections: [fx.summary],
+        fixtures: {
+          '/info': { body: { name: 'Fixture node', offline: false, capabilities: ['library', 'sources', 'bookmarks', 'collections', 'pubky', 'discover', 'tags'], library: { tracks: 1, albums: 3, artists: 3, files: 1, missing_files: 0 } } },
+          '/me': { body: { role: 'listener', key: 'b'.repeat(52), zones: null, can: ['session', 'library', 'zone_list', 'zone_use'] } },
+          '/pubky': { body: { user: PK1 } },
+          '/library/albums': { body: ALL_ALBUMS },
+          '/library/albums/formats': { body: [] },
+          '/library/artists': { body: ALL_ARTISTS },
+          '/library/stats': { body: { tracks: 1, albums: 3, artists: 3 } },
+        },
+      });
+      try {
+        await fx.go(page, '/albums');
+        await page.waitForSelector('#albumgrid [data-album="10"]');
+        await page.locator('#albumgrid [data-album="10"]').dispatchEvent('contextmenu');
+        const labels = await openMenuLabels(page);
+        check(!labels.includes('Add to collection…') && !labels.includes('Add to Bookmarks') && !labels.includes('Remove from Bookmarks'),
+          `1280 listener without collections cap: album tile menu hides Add to collection… and Bookmarks (${JSON.stringify(labels)})`);
+        await closeMenuEsc(page);
+        check(state.errors.length === 0, `1280 listener without collections cap: zero page errors`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 5. Without library capability (e.g. phone mode), an album tile on Bookmarks does not offer Add to collection…
+    {
+      const { context, page, state } = await fx.create(browser, 1280, {
+        role: 'owner',
+        tracks: [fx.track],
+        collections: [fx.summary],
+        fixtures: {
+          '/info': { body: { name: 'Phone', mode: 'phone', offline: false, capabilities: ['sources', 'bookmarks', 'collections', 'pubky', 'discover', 'tags'], library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 } } },
+          '/me': { body: { role: 'owner', key: null, zones: null } },
+          '/pubky': { body: { user: PK1 } },
+          '/favourites': { body: { uris: ['album:10'], albums: [ALL_ALBUMS[0]], artists: [], tracks: [], other: [] } },
+          '/bookmarks': { body: { uris: ['album:10'], albums: [ALL_ALBUMS[0]], artists: [], tracks: [], other: [] } },
+        },
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favalbums [data-album="10"]');
+        await page.locator('#favalbums [data-album="10"]').dispatchEvent('contextmenu');
+        const labels = await openMenuLabels(page);
+        check(!labels.includes('Add to collection…') && labels.includes('Remove from Bookmarks'),
+          `1280 without library cap: album tile menu hides Add to collection… while keeping Remove from Bookmarks (${JSON.stringify(labels)})`);
+        await closeMenuEsc(page);
+        check(state.errors.length === 0, `1280 without library cap: zero page errors`);
+      } finally {
+        await context.close();
+      }
+    }
   } finally {
     await browser.close();
   }

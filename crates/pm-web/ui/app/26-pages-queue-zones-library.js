@@ -249,21 +249,25 @@
             const page = npPageId(it.uri) || (it.page ? idOf(it.page) : null);
             const streamUri = (page ? uriOf('song', page) : null) || (it.uri && /^(https?:\/\/|pubky:\/\/)/.test(it.uri) ? it.uri : null);
             const tid = it.track_id ?? trackIdOf(it);
-            const canCol = offers('collections') && (tid != null || !!streamUri);
-            const tagTarget = tid != null ? { track_id: tid } : streamUri ? { uri: streamUri } : null;
-            const favTarget = tid != null ? { track_id: tid } : streamUri ? { uri: streamUri } : null;
-            const favRow = favTarget ? { ...(tid != null ? { track_id: tid } : {}), ...(streamUri ? { uri: streamUri } : {}), ...(page ? { id: page, page } : {}) } : null;
+            const signed = !signedOut() && !accountForgotten;
+            const hasColCap = can('collections') || can('owner_music');
+            const trackOk = tid != null && can('library');
+            const canCol = signed && hasColCap && offers('collections') && (trackOk || !!streamUri);
+            const tagTarget = trackOk ? { track_id: tid } : streamUri ? { uri: streamUri } : null;
+            const favTarget = trackOk ? { track_id: tid } : streamUri ? { uri: streamUri } : null;
+            const canBm = signed && hasColCap && offers('bookmarks') && !!favTarget;
+            const favRow = favTarget ? { ...(trackOk ? { track_id: tid } : {}), ...(streamUri ? { uri: streamUri } : {}), ...(page ? { id: page, page } : {}) } : null;
             const albPage = albumPageIdOf(it);
             const plain = () => {
               const at = live(); if (!at) return;
               const keep = (fn) => keepMenuRowFocus(at, { tid, qkey: qkey(it) }, fn);
               const favOn = !!(favRow && isItemFaved(favRow));
-              const hasNavOrAct = page || albPage || canCol || (canTag() && tagTarget) || (offers('bookmarks') && favTarget);
+              const hasNavOrAct = page || albPage || canCol || (canTag() && tagTarget) || canBm;
               showMenu(at, [
                 ...head,
-                ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keep(forDrawn(() => (tid != null ? pickTrackCollection(tid, itemName(it), { uri: streamUri }) : uriMenu(at, [streamUri], itemName(it))))) }] : []),
+                ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keep(forDrawn(() => (trackOk ? pickTrackCollection(tid, itemName(it), { uri: streamUri }) : uriMenu(at, [streamUri], itemName(it))))) }] : []),
                 ...(canTag() && tagTarget ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keep(forDrawn(() => openTagDialog(tagTarget, itemName(it), { onDone: redrawAfterTag() }))) }] : []),
-                ...(offers('bookmarks') && favTarget ? [{ label: favOn ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: favOn ? 'bookmark-fill' : 'bookmark', run: () => keep(forDrawn(async () => { try { const meta = favMeta({ title: itemName(it), artist: it.artist || '', image: it.image || null, kind: 'track', site: serviceOfUrl(streamUri || it.uri || '') }); const ok = favOn ? await removeFavourites(removeFavRefsOf(favRow), true, false, meta) : await setFavourite(favTarget, true, true, false, meta); if (ok) paintHearts(); } catch (er) { toast(er.message, 'error'); } })) }] : []),
+                ...(canBm ? [{ label: favOn ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: favOn ? 'bookmark-fill' : 'bookmark', run: () => keep(forDrawn(async () => { try { const meta = favMeta({ title: itemName(it), artist: it.artist || '', image: it.image || null, kind: 'track', site: serviceOfUrl(streamUri || it.uri || '') }); const ok = favOn ? await removeFavourites(removeFavRefsOf(favRow), true, false, meta) : await setFavourite(favTarget, true, true, false, meta); if (ok) paintHearts(); } catch (er) { toast(er.message, 'error'); } })) }] : []),
                 ...(page ? [{ label: 'Go to song page', icon: 'compass', run: forDrawn(() => setView('item', { kind: 'song', id: page })) }] : []),
                 ...(albPage ? [{ label: 'Go to album', icon: 'disc', run: forDrawn(() => setView('item', { kind: 'album', id: albPage })) }] : []),
                 ...(head.length > 1 || hasNavOrAct ? [] : editsAt(Number(at.dataset.qmore), (at === b ? q : state.qDrawn || q).length)),
@@ -272,10 +276,10 @@
             // (the song's own items too are for the zone the page shows: the zone can change while the
             // menu is open, and Play next, Add to queue or Start radio then do nothing, not add to or
             // replace the other zone's queue)
-            const favWait = offers('bookmarks') && favTarget && !signedOut() && !accountForgotten ? ensureFavourites() : null;
+            const favWait = canBm ? ensureFavourites() : null;
             const full = (async () => {
               const [t] = await Promise.all([
-                tid != null ? api('GET', `/library/tracks/${tid}`).catch(() => null) : Promise.resolve(null),
+                trackOk ? api('GET', `/library/tracks/${tid}`).catch(() => null) : Promise.resolve(null),
                 favWait || Promise.resolve(),
               ]);
               if (t && !shown && tap === state.qMenuTap) await trackMenu(b, [t], { head, live, guard: forDrawn, qkey: qkey(it) });

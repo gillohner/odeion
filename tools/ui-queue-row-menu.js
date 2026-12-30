@@ -486,9 +486,61 @@ async function runCanonicalUri(browser) {
   await context.close();
 }
 
+async function runPermissions(browser) {
+  const q = [{ id: 10, uri: 'https://listen.tidal.com/track/534050212', title: 'Streamed song', artist: 'Someone', duration_ms: 60000, stream: 'https://example.com/s2.flac' }];
+  const caps = ['search', 'items', 'sources', 'library', 'bookmarks', 'collections', 'tags'];
+
+  // Permitted listener: gets Add to collection…, Tag…, Add to Bookmarks, Go to song page
+  {
+    const { context, page, state } = await fx.create(browser, 1280, {
+      role: 'listener',
+      tracks,
+      collections: [fx.summary],
+      fixtures: {
+        '/info': { body: { name: 'Node', offline: false, capabilities: caps, library: { tracks: 3, albums: 1, artists: 2, files: 3, missing_files: 0 } } },
+        '/me': { body: { role: 'listener', key: 'b'.repeat(52), zones: null, can: ['session', 'library', 'zone_list', 'zone_use', 'collections', 'own'] } },
+      },
+    });
+    await context.addInitScript(([jq, a]) => { localStorage.setItem('pm.browserQueue', jq); localStorage.setItem('pm.browserAt', a); }, [JSON.stringify(q), JSON.stringify({ index: 0, id: q[0].id, pos: 0 })]);
+    await fx.go(page, '/queue');
+    await page.locator('.list.queue .list-row').first().waitFor();
+    const items = await openMenu(page, 0, false);
+    check(items.includes('Add to collection…') && items.includes('Tag…') && items.includes('Add to Bookmarks') && items.includes('Go to song page'),
+      `1280 listener with collections: Queue ⋯ streamed song keeps Add to collection…, Tag…, Add to Bookmarks (${items.join(' | ')})`);
+    await close(page);
+    check(state.errors.length === 0, `1280 listener with collections: no page errors`);
+    await context.close();
+  }
+
+  // Listener without collections capability: Add to collection… and Add to Bookmarks are hidden, and /favourites is not fetched
+  {
+    const { context, page, state } = await fx.create(browser, 1280, {
+      role: 'listener',
+      tracks,
+      collections: [fx.summary],
+      fixtures: {
+        '/info': { body: { name: 'Node', offline: false, capabilities: caps, library: { tracks: 3, albums: 1, artists: 2, files: 3, missing_files: 0 } } },
+        '/me': { body: { role: 'listener', key: 'b'.repeat(52), zones: null, can: ['session', 'library', 'zone_list', 'zone_use'] } },
+      },
+    });
+    await context.addInitScript(([jq, a]) => { localStorage.setItem('pm.browserQueue', jq); localStorage.setItem('pm.browserAt', a); }, [JSON.stringify(q), JSON.stringify({ index: 0, id: q[0].id, pos: 0 })]);
+    await fx.go(page, '/queue');
+    await page.locator('.list.queue .list-row').first().waitFor();
+    const favBefore = state.hits.filter((h) => h.v === '/favourites' || h.v === '/bookmarks').length;
+    const items = await openMenu(page, 0, false);
+    const favAfter = state.hits.filter((h) => h.v === '/favourites' || h.v === '/bookmarks').length;
+    check(!items.includes('Add to collection…') && !items.includes('Add to Bookmarks') && !items.includes('Remove from Bookmarks') && items.includes('Go to song page'),
+      `1280 listener without collections: Queue ⋯ hides Add to collection… and Bookmarks (${items.join(' | ')})`);
+    check(favAfter === favBefore, `1280 listener without collections: Queue ⋯ does not fetch /favourites (${favBefore} -> ${favAfter})`);
+    await close(page);
+    check(state.errors.length === 0, `1280 listener without collections: no page errors`);
+    await context.close();
+  }
+}
+
 (async () => {
   const browser = await chromium.launch();
-  try { for (const w of [1280, 1024, 768, 412]) await run(browser, w); await runNoPage(browser, 1024); for (const w of [1280, 412]) await runZone(browser, w); await runCanonicalUri(browser); } finally { await browser.close(); }
+  try { for (const w of [1280, 1024, 768, 412]) await run(browser, w); await runNoPage(browser, 1024); for (const w of [1280, 412]) await runZone(browser, w); await runCanonicalUri(browser); await runPermissions(browser); } finally { await browser.close(); }
   console.log(`${ok} ok, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });
