@@ -102,10 +102,11 @@ const rows = (page) => page.evaluate(() => {
           check(!!asked && decodeURIComponent(asked.q).includes(MB), `${at}: ▶ on a MusicBrainz-only song asks /discover/play (${asked ? asked.q : 'not asked'})`);
           check(!state.hits.slice(n0).some((h) => (h.body || '').includes(MB) && h.v !== '/discover/play'), `${at}: the MusicBrainz address is never queued as a stream`);
           await dpResp;
-          await until(() => page.evaluate(() => {
+          const settled = await until(() => page.evaluate(() => {
             const b = document.querySelector('#ptaggedSec [data-srow="1"] [data-splay]');
             return !!b && !b.classList.contains('is-busy') && !b.classList.contains('is-spinning') && b.getAttribute('aria-busy') !== 'true';
           }), 15000);
+          check(settled, `${at}: ▶ settles after /discover/play answers`);
           await page.keyboard.press('Escape');
           await sleep(300);
         }

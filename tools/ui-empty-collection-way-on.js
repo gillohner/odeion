@@ -78,7 +78,11 @@ const opened = async (page, id) => { await fx.go(page, `/playlist/${id}`); retur
         const f = await page.evaluate(look);
         check(!f.shown && !f.buttons.length, `${tag}: a collection with songs has no empty box`);
         check(await opened(page, 'lo'), `${tag}: a node-only collection is drawn`);
-        await until(() => page.evaluate(() => !!document.querySelector('#pllocal')));
+        const localDrawn = await until(() => page.evaluate(() => {
+          const box = document.querySelector('#pllocal');
+          return !!box && box.getClientRects().length > 0 && /Unknown tape/.test(box.textContent || '');
+        }));
+        check(localDrawn, `${tag}: node-only song row is visible in #pllocal`);
         const l = await page.evaluate(look);
         check(!l.shown && !l.buttons.length, `${tag}: a collection with songs on this node only shows no empty box or button`);
         check(!state.errors.length, `${tag}: no page errors${state.errors.length ? ` (${state.errors.join('; ')})` : ''}`);
