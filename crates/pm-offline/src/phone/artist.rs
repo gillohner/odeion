@@ -9,7 +9,7 @@ use super::{item, qobuz, tidal, Phone};
 use pm_sources::types::{SourceArtist, SourceHit, SourceTrack};
 use pm_sources::{SourceError, StatusCode};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -204,8 +204,37 @@ fn too_late(svc: &str) -> SourceError {
     )
 }
 
+fn norm_title(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn build_page(
+    page_id: &str,
+    svc: &str,
+    id: &str,
+    a: &SourceArtist,
+    songs: Vec<Value>,
+    songs_failed: bool,
+    pending: bool,
+) -> Value {
+    let mut v = item::artist_page(page_id, svc, a);
+    v["total_ms"] = json!(songs
+        .iter()
+        .filter_map(|s| s["duration_ms"].as_u64())
+        .sum::<u64>());
+    v["plays_from"] = json!({
+        "service": svc, "kind": "artist", "id": id, "label": item::label(svc), "url": a.url, "mode": "full",
+    });
+    v["songs"] = json!(songs);
+    // (the page says so in the songs' place, with Try again)
+    v["songs_failed"] = json!(songs_failed);
+    v["pending"] = json!(pending);
+    v
+}
+
 /// Songs from the artist's own releases, one release at a time, until there are enough, and whether
-/// every release answered. The error is the first one, when there are no songs.
+/// every release answered. Duplicate editions (same normalized title) and repeat songs across
+/// releases are skipped. The error is the first one, when there are no songs.
 async fn from_releases(
     p: &Arc<Phone>,
     svc: &str,
@@ -213,20 +242,40 @@ async fn from_releases(
 ) -> Result<(Vec<Value>, bool), SourceError> {
     let mut songs = Vec::new();
     let mut failed = None;
-    for r in pm_sources::releases::to_play(&a.albums, &a.name, RELEASES) {
+    let mut seen_releases = HashSet::new();
+    let mut seen_songs = HashSet::new();
+    let mut seen_uris = HashSet::new();
+    let mut read = 0usize;
+    for r in pm_sources::releases::to_play(&a.albums, &a.name, a.albums.len()) {
+        let rel_key = norm_title(&r.hit.title);
+        let rel_key = if rel_key.is_empty() {
+            r.hit.id.clone()
+        } else {
+            rel_key
+        };
+        if !seen_releases.insert(rel_key) {
+            continue;
+        }
+        read += 1;
         match tokio::time::timeout(RELEASE_FOR, item::read_item(p, svc, &r.hit.id)).await {
             Ok(Ok(it)) => {
-                songs.extend(
-                    it.tracks
-                        .iter()
-                        .filter_map(|t| hit_of(t, &it))
-                        .map(|h| row(&h, &a.name)),
-                );
+                for h in it.tracks.iter().filter_map(|t| hit_of(t, &it)) {
+                    let song_title = norm_title(&h.title);
+                    let song_key = if song_title.is_empty() {
+                        h.url.clone()
+                    } else {
+                        song_title
+                    };
+                    let uri_ok = h.uri.as_ref().is_none_or(|u| seen_uris.insert(u.clone()));
+                    if seen_songs.insert(song_key) && uri_ok {
+                        songs.push(row(&h, &a.name));
+                    }
+                }
             }
             Ok(Err(e)) => failed = failed.or(Some(e)),
             Err(_) => failed = failed.or(Some(too_late(svc))),
         }
-        if songs.len() >= SONGS {
+        if songs.len() >= SONGS || read >= RELEASES {
             break;
         }
     }
@@ -257,14 +306,58 @@ pub(crate) async fn page(
     let reading = turn(p, format!("{key}|artist")).await;
     let a = match kept(&p.artists.read, &key).filter(|_| !refresh) {
         Some(a) => a,
-        None => {
-            let a = item::read_artist(p, svc, id).await?;
-            // (a list that failed or came in part is asked again at the next look)
-            if a.catalogue.as_ref().is_none_or(|c| c.error.is_none()) {
-                keep(&p.artists.read, &key, a.clone());
+        None => match item::read_artist(p, svc, id).await {
+            Ok(a) => {
+                // (a list that failed or came in part is asked again at the next look)
+                if a.catalogue.as_ref().is_none_or(|c| c.error.is_none()) {
+                    keep(&p.artists.read, &key, a.clone());
+                }
+                a
             }
-            a
-        }
+            Err(e)
+                if play
+                    && p.is_source_active(svc)
+                    && !matches!(
+                        e.status,
+                        StatusCode::UNAUTHORIZED
+                            | StatusCode::FORBIDDEN
+                            | StatusCode::NOT_FOUND
+                            | StatusCode::BAD_REQUEST
+                            | StatusCode::PRECONDITION_FAILED
+                    ) =>
+            {
+                drop(reading);
+                let left = LAST_WAIT.saturating_sub(from.elapsed());
+                let songs = match top.within(left).await {
+                    Some(Ok(songs)) if !songs.is_empty() => songs,
+                    _ => return Err(e),
+                };
+                let name = songs
+                    .iter()
+                    .find_map(|h| h.creator.as_deref())
+                    .unwrap_or("")
+                    .to_string();
+                let aid = id.strip_prefix("artist:").unwrap_or(id);
+                let url = if svc == "tidal" {
+                    pm_sources::tidal::catalog::page_url("artist", aid)
+                } else {
+                    pm_sources::qobuz::page_url("artist", aid)
+                };
+                let fallback = SourceArtist {
+                    source: svc.into(),
+                    id: id.into(),
+                    name,
+                    image: None,
+                    url,
+                    albums: Vec::new(),
+                    library_artist_id: None,
+                    catalogue: None,
+                };
+                let rows = songs.iter().map(|h| row(h, &fallback.name)).collect();
+                return Ok(build_page(page_id, svc, id, &fallback, rows, false, false));
+            }
+            Err(e) => return Err(e),
+        },
     };
     drop(reading);
     let got = top.within(if play { PLAY_WAIT } else { TOP_WAIT }).await;
@@ -306,17 +399,13 @@ pub(crate) async fn page(
             }
         }
     }
-    let mut v = item::artist_page(page_id, svc, &a);
-    v["total_ms"] = json!(songs
-        .iter()
-        .filter_map(|s| s["duration_ms"].as_u64())
-        .sum::<u64>());
-    v["plays_from"] = json!({
-        "service": svc, "kind": "artist", "id": id, "label": item::label(svc), "url": a.url, "mode": "full",
-    });
-    v["songs"] = json!(songs);
-    // (the page says so in the songs' place, with Try again)
-    v["songs_failed"] = json!(songs_failed);
-    v["pending"] = json!(pending && !play);
-    Ok(v)
+    Ok(build_page(
+        page_id,
+        svc,
+        id,
+        &a,
+        songs,
+        songs_failed,
+        pending && !play,
+    ))
 }

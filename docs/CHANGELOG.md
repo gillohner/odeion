@@ -7,6 +7,7 @@ Newest first. Dates are when the change landed on `main`.
 ### 2026-12-30
 
 - **In the desktop and Android apps, signing in again at the same node, logging out or changing the node’s app password in Settings, or switching to another node at the same address no longer traps the page in a reload loop or hands the previous node’s token to the new one.** Tests: `crates/pm-desktop/src/lib.rs` (`token_sync_tracks_changes_without_reverting_to_startup_token`).
+- **In phone mode, playing an artist from TIDAL or Qobuz skips duplicate album editions and repeat tracks and still plays their top songs when the artist's full details fail to load.** Test: `crates/pm-offline/tests/phone_artist.rs`.
 
 ### 2026-12-29
 

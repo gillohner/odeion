@@ -40,8 +40,15 @@ struct Service {
     cut: std::sync::atomic::AtomicBool,
     /// The first album has nothing Qobuz streams, and the others' reads fail.
     no_albums: std::sync::atomic::AtomicBool,
+    /// `artist/get` lists two editions with the same title and a shared song on the next album.
+    duplicate_editions: std::sync::atomic::AtomicBool,
+    /// `artist/get` and `artists/9` answer 500 while top songs may still work.
+    artist_down: std::sync::atomic::AtomicBool,
+    /// `artists/9` answers 401 while top songs may still work.
+    tidal_ended: std::sync::atomic::AtomicBool,
     go: tokio::sync::Notify,
     asked: Mutex<Vec<String>>,
+    album_ids: Mutex<Vec<String>>,
     albums_now: AtomicUsize,
     albums_peak: AtomicUsize,
 }
@@ -109,15 +116,31 @@ async fn qobuz(
     s.asked.lock().unwrap().push(path.clone());
     match path.as_str() {
         "artist/get" if s.ended.load(Ordering::SeqCst) => refused(),
+        "artist/get" if s.artist_down.load(Ordering::SeqCst) => failure(),
         "artist/get" => {
-            let items: Vec<Value> = RELEASES
-                .iter()
-                .filter(|_| !s.no_releases.load(Ordering::SeqCst))
-                .map(|(id, kind, year)| {
-                    json!({"id": format!("a{id}"), "title": format!("Release {id}"), "product_type": kind,
+            let items: Vec<Value> = if s.duplicate_editions.load(Ordering::SeqCst) {
+                [
+                    ("a14", "Release 14", "album", "2025"),
+                    ("a15", " release 14 ", "album", "2025"),
+                    ("a13", "Release 13", "album", "2024"),
+                    ("a12", "Release 12", "album", "2023"),
+                ]
+                .into_iter()
+                .map(|(id, title, kind, year)| {
+                    json!({"id": id, "title": title, "product_type": kind,
                            "release_date_original": format!("{year}-01-01"), "artist": {"id": 99, "name": "Band"}})
                 })
-                .collect();
+                .collect()
+            } else {
+                RELEASES
+                    .iter()
+                    .filter(|_| !s.no_releases.load(Ordering::SeqCst))
+                    .map(|(id, kind, year)| {
+                        json!({"id": format!("a{id}"), "title": format!("Release {id}"), "product_type": kind,
+                               "release_date_original": format!("{year}-01-01"), "artist": {"id": 99, "name": "Band"}})
+                    })
+                    .collect()
+            };
             Json(json!({"id": 99, "name": "Band", "albums": {"total": items.len(), "items": items}}))
                 .into_response()
         }
@@ -142,16 +165,39 @@ async fn qobuz(
         }
         "album/get" => {
             s.album().await;
+            let id = q["album_id"].clone();
+            s.album_ids.lock().unwrap().push(id.clone());
             if s.no_albums.load(Ordering::SeqCst) {
                 let off = json!({"id": 1, "title": "Off", "track_number": 1, "streamable": false});
                 let first = json!({"id": "a14", "title": "Release 14", "tracks": {"items": [off]}});
-                return if q["album_id"] == "a14" {
+                return if id == "a14" {
                     Json(first).into_response()
                 } else {
                     failure()
                 };
             }
-            let id = q["album_id"].clone();
+            if s.duplicate_editions.load(Ordering::SeqCst) {
+                let tracks = match id.as_str() {
+                    "a14" => json!([
+                        {"id": 141, "title": "Shared Song", "track_number": 1, "duration": 60},
+                        {"id": 142, "title": "14 Unique", "track_number": 2, "duration": 60}
+                    ]),
+                    "a15" => json!([
+                        {"id": 151, "title": "Shared Song", "track_number": 1, "duration": 60},
+                        {"id": 152, "title": "15 Edition", "track_number": 2, "duration": 60}
+                    ]),
+                    "a13" => json!([
+                        {"id": 131, "title": " shared  song ", "track_number": 1, "duration": 60},
+                        {"id": 132, "title": "13 Unique", "track_number": 2, "duration": 60}
+                    ]),
+                    "a12" => json!([
+                        {"id": 121, "title": "12 Unique", "track_number": 1, "duration": 60}
+                    ]),
+                    _ => json!([]),
+                };
+                return Json(json!({"id": id, "title": "Release", "artist": {"name": "Band"}, "tracks": {"items": tracks}}))
+                    .into_response();
+            }
             let n: u32 = id[1..].parse().unwrap();
             Json(json!({"id": id, "title": format!("Release {n}"), "artist": {"name": "Band"},
                 "tracks": {"items": [
@@ -174,6 +220,8 @@ async fn tidal(
                "streamReady": true, "album": {"id": album, "title": format!("Release {album}"), "cover": "ab-cd"}})
     };
     match path.as_str() {
+        "artists/9" if s.tidal_ended.load(Ordering::SeqCst) => refused(),
+        "artists/9" if s.artist_down.load(Ordering::SeqCst) => failure(),
         "artists/9" if s.cut.swap(false, Ordering::SeqCst) => cut(),
         "artists/9" => Json(json!({"id": 9, "name": "Band"})).into_response(),
         "artists/9/albums" => {
@@ -205,7 +253,8 @@ async fn tidal(
         p if p.starts_with("albums/") && p.ends_with("/tracks") => {
             s.album().await;
             let n: u32 = p.split('/').nth(1).unwrap().parse().unwrap();
-            Json(json!({"totalNumberOfItems": 1, "items": [track(n * 10 + 1, "One", n)]})).into_response()
+            Json(json!({"totalNumberOfItems": 1, "items": [track(n * 10 + 1, &format!("{n} One"), n)]}))
+                .into_response()
         }
         p if p.starts_with("albums/") => {
             let n = p.split('/').nth(1).unwrap();
@@ -549,4 +598,68 @@ async fn a_double_press_reads_everything_once() {
     assert_eq!(f.service.count("artist/get"), 1);
     assert_eq!(f.service.count("album/get"), 3);
     assert_eq!(f.service.albums_peak.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn without_top_songs_play_skips_duplicate_album_editions_and_duplicate_songs() {
+    let f = Fixture::new(Top::None).await;
+    f.service.duplicate_editions.store(true, Ordering::SeqCst);
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 200, "{play}");
+    assert_eq!(
+        uris(&play),
+        [
+            "qobuz:track:141",
+            "qobuz:track:142",
+            "qobuz:track:132",
+            "qobuz:track:121",
+        ]
+    );
+    assert_eq!(
+        f.service.album_ids.lock().unwrap().as_slice(),
+        ["a14", "a13", "a12"],
+        "duplicate edition a15 is skipped without fetching"
+    );
+}
+
+#[tokio::test]
+async fn play_uses_top_songs_when_the_artist_read_fails() {
+    let f = Fixture::new(Top::Songs).await;
+    f.service.artist_down.store(true, Ordering::SeqCst);
+
+    // Viewing the artist page without ?play=1 still fails when the artist read fails.
+    let (status, _) = f.get(&qobuz_page()).await;
+    assert_eq!(status, 502);
+
+    // ?play=1 plays the top songs that arrived, on both Qobuz and TIDAL.
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 200, "{play}");
+    assert_eq!(uris(&play), ["qobuz:track:501", "qobuz:track:503"]);
+    assert_eq!(play["title"], "Band");
+    assert_eq!(play["plays_from"]["service"], "qobuz");
+
+    let (status, play_tidal) = f.get(&format!("{TIDAL_PAGE}?play=1")).await;
+    assert_eq!(status, 200, "{play_tidal}");
+    assert_eq!(uris(&play_tidal), ["tidal:track:701", "tidal:track:703"]);
+    assert_eq!(play_tidal["title"], "Band");
+    assert_eq!(play_tidal["plays_from"]["service"], "tidal");
+
+    drop(f);
+
+    // When both the artist read and the top songs fail (or give nothing), ?play=1 still fails.
+    for top in [Top::Fails, Top::None] {
+        let f2 = Fixture::new(top).await;
+        f2.service.artist_down.store(true, Ordering::SeqCst);
+        let (status, _) = f2.get(&format!("{}?play=1", qobuz_page())).await;
+        assert_eq!(status, 502);
+    }
+
+    // An ended session (401 on artist/get or artists/9) must not fall back to cached top songs.
+    let f3 = Fixture::new(Top::Songs).await;
+    f3.service.ended.store(true, Ordering::SeqCst);
+    let (status, _) = f3.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 502);
+    f3.service.tidal_ended.store(true, Ordering::SeqCst);
+    let (status, _) = f3.get(&format!("{TIDAL_PAGE}?play=1")).await;
+    assert_eq!(status, 412);
 }
