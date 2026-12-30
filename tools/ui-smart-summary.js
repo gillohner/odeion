@@ -60,25 +60,70 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
       await context.close();
     }
     // ---- smart-edit: loading/error state, duplicate save/delete guards, and focus preservation ---
-    for (const width of [1280, 768]) {
+    for (const [width, phone] of [[1280, false], [768, false], [360, true]]) {
       const at = `${width}px smart-edit`;
-      let putCount = 0; let delCount = 0; let refuse = false; let hold = null;
+      let putCount = 0; let delCount = 0; let postCount = 0; let refuse = false; let hold = null;
+      let holdTracks = null; let tracksReqs = 0;
+      let ruledState = { ...RULED };
+      let createdSmart = null;
+      let smartList = [BARE, TIMED, RULED, SEEDED];
       const editFixtures = {
         ...FIXTURES,
       };
-      const { context, page, state } = await fx.create(browser, width, { tracks: [fx.track, fx.track2], fixtures: editFixtures });
-      await page.route('**/v1/smart/s2', async (route) => {
-        const m = route.request().method();
-        if (m === 'PUT') {
+      const { context, page, state } = await fx.create(browser, width, { mobile: phone, tracks: [fx.track, fx.track2], fixtures: editFixtures });
+      await page.route(/\/v1\/smart(?:\/.*)?$/, async (route) => {
+        const req = route.request();
+        const u = new URL(req.url()).pathname.replace(/^\/v1/, '');
+        const m = req.method();
+        if (m === 'GET' && u === '/smart') {
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(smartList) });
+        }
+        if (m === 'POST' && u === '/smart') {
+          postCount++;
+          if (hold) await hold;
+          const b = JSON.parse(req.postData() || '{}');
+          createdSmart = { id: 's-back', tags: ['chill'], reach: 'me', match: 'any', rules: [], matches: 'all', ...b, name: b.name || 'From tags' };
+          smartList = [...smartList, createdSmart];
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(createdSmart) });
+        }
+        if (m === 'GET' && u === '/smart/s2') {
+          if (editFixtures['/smart/s2'] && editFixtures['/smart/s2'].status) {
+            return route.fulfill({ status: editFixtures['/smart/s2'].status, contentType: 'application/json', body: JSON.stringify(editFixtures['/smart/s2'].body) });
+          }
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ruledState) });
+        }
+        if (m === 'GET' && u === '/smart/s2/tracks') {
+          tracksReqs++;
+          if (holdTracks) {
+            const waitTracks = holdTracks;
+            holdTracks = null;
+            const snap = { ...ruledState };
+            await waitTracks;
+            return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ playlist: snap, tracks: [fx.track, fx.track2], matched: 2 }) });
+          }
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ playlist: ruledState, tracks: [fx.track, fx.track2], matched: 2 }) });
+        }
+        if (m === 'GET' && createdSmart && u === `/smart/${createdSmart.id}`) {
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(createdSmart) });
+        }
+        if (m === 'GET' && createdSmart && u === `/smart/${createdSmart.id}/tracks`) {
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ playlist: createdSmart, tracks: [fx.track, fx.track2], matched: 2 }) });
+        }
+        if (u === '/smart/s2' && m === 'PUT') {
           putCount++;
           if (refuse) return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'The store is full' }) });
           if (hold) await hold;
-          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(RULED) });
+          const b = JSON.parse(req.postData() || '{}');
+          ruledState = { ...ruledState, ...b, id: 's2', name: b.name || ruledState.name };
+          smartList = smartList.map((x) => (x.id === 's2' ? ruledState : x));
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ruledState) });
         }
-        if (m === 'DELETE') {
+        if (u === '/smart/s2' && m === 'DELETE') {
           delCount++;
           if (refuse) return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'The store is full' }) });
-          await new Promise((r) => setTimeout(r, 250));
+          if (hold) await hold;
+          else await new Promise((r) => setTimeout(r, 250));
+          smartList = smartList.filter((x) => x.id !== 's2');
           return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({}) });
         }
         return route.fallback();
@@ -117,11 +162,11 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
       await page.click('[data-smseed="0"]');
       for (let i = 0; i < 100 && previewReqs === prevBeforeSeed; i++) await page.waitForTimeout(50);
       check(previewReqs > prevBeforeSeed, `${at}: picking a seed triggers POST /smart/preview (${prevBeforeSeed} -> ${previewReqs})`);
-      check(await page.evaluate(() => document.activeElement?.id === 'smseedq' && !!document.querySelector('[data-smseedrm="0"]')), `${at}: adding first seed keeps focus on seed search`);
+      check(await page.evaluate((isPhone) => (isPhone ? document.activeElement?.matches('[data-smseedrm="0"]') : document.activeElement?.id === 'smseedq') && !!document.querySelector('[data-smseedrm="0"]'), phone), `${at}: adding first seed keeps focus on ${phone ? 'seed remove button' : 'seed search'}`);
       await page.locator('#smseedq').fill('Dr');
       await page.waitForSelector('[data-smseed="1"]');
       await page.click('[data-smseed="1"]');
-      check(await page.evaluate(() => document.activeElement?.id === 'smseedq' && !!document.querySelector('[data-smseedrm="1"]')), `${at}: adding second seed keeps focus on seed search`);
+      check(await page.evaluate((isPhone) => (isPhone ? document.activeElement?.matches('[data-smseedrm="1"]') : document.activeElement?.id === 'smseedq') && !!document.querySelector('[data-smseedrm="1"]'), phone), `${at}: adding second seed keeps focus on ${phone ? 'seed remove button' : 'seed search'}`);
       await page.click('[data-smseedrm="1"]');
       check(await page.evaluate(() => document.activeElement?.matches('[data-smseedrm="0"]')), `${at}: removing second seed moves focus to remaining seed remove button`);
       await page.click('[data-smseedrm="0"]');
@@ -201,7 +246,8 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
       await page.locator('#smdel').dblclick({ force: true });
       await page.waitForFunction(() => location.pathname === '/playlists', null, { timeout: 5000 }).catch(() => {});
       check(delCount === 1, `${at}: double-clicking armed Delete sends DELETE once (${delCount})`);
-      // A save answered after they went on to another page doesn't pull them back
+      smartList = [BARE, TIMED, RULED, SEEDED];
+      // A save answered after they went on to another page doesn't pull them back and offers Open collection
       await fx.go(page, '/smart/s2');
       await page.click('#smedit');
       await page.waitForSelector('#smname');
@@ -214,8 +260,123 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
       letSave(); hold = null;
       await page.waitForFunction(() => /Saved/.test(document.querySelector('#toast').textContent), null, { timeout: 4000 }).catch(() => {});
       await page.waitForTimeout(200);
-      const staysAt = await page.evaluate(() => ({ at: location.pathname, said: document.querySelector('#toast').textContent }));
-      check(putCount === 1 && /Saved/.test(staysAt.said) && staysAt.at === '/tracks', `${at}: a save answered on another page leaves them there (${putCount}, ${JSON.stringify(staysAt)})`);
+      const staysAt = await page.evaluate(() => ({
+        at: location.pathname,
+        said: document.querySelector('#toast')?.textContent || '',
+        act: document.querySelector('#toast .toast-act')?.textContent?.trim() || null,
+      }));
+      check(putCount === 1 && /Saved/.test(staysAt.said) && staysAt.at === '/tracks' && staysAt.act === 'Open collection', `${at}: a save answered on another page leaves them there and offers Open collection (${putCount}, ${JSON.stringify(staysAt)})`);
+      if (staysAt.act === 'Open collection') {
+        await page.click('#toast .toast-act');
+        await page.waitForSelector('#smplay', { timeout: 5000 }).catch(() => {});
+      }
+      const openPath1 = new URL(page.url()).pathname;
+      check(openPath1 === '/smart/s2', `${at}: Open collection on dismissed smart save opens /smart/s2 (${openPath1})`);
+
+      // Creating a new smart collection from Collections (+ From tags) and pressing Back to /playlists
+      // while saving refreshes /playlists with the new tile and offers Open collection
+      await fx.go(page, '/playlists');
+      await page.waitForSelector('#smartnew');
+      await page.click('#smartnew');
+      await page.waitForSelector('#smname');
+      await page.fill('#smname', 'Back While Saving');
+      await page.fill('#smtagq', 'chill');
+      await page.press('#smtagq', 'Enter');
+      await page.waitForSelector('[data-smtagrm="0"]');
+      let letPost; hold = new Promise((res) => { letPost = res; }); postCount = 0;
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      await page.click('#smsave');
+      for (let i = 0; i < 80 && !postCount; i++) await page.waitForTimeout(25);
+      await page.click('[data-back]');
+      await page.waitForSelector('#smartnew');
+      letPost(); hold = null;
+      await page.waitForFunction(() => /Saved “Back While Saving”/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+      await page.waitForSelector('[data-smart="s-back"]', { timeout: 4000 }).catch(() => {});
+      const backNew = await page.evaluate(() => ({
+        at: location.pathname,
+        tile: !!document.querySelector('[data-smart="s-back"]'),
+        act: document.querySelector('#toast .toast-act')?.textContent?.trim() || null,
+      }));
+      check(backNew.at === '/collections' || backNew.at === '/playlists', `${at}: Back to Collections stays on Collections (${backNew.at})`);
+      check(backNew.tile && backNew.act === 'Open collection', `${at}: Back while creating smart collection refreshes Collections and offers Open collection (${JSON.stringify(backNew)})`);
+      if (backNew.act === 'Open collection') {
+        await page.click('#toast .toast-act');
+        await page.waitForSelector('#smplay', { timeout: 5000 }).catch(() => {});
+      }
+      const openPath2 = new URL(page.url()).pathname;
+      check(openPath2 === '/smart/s-back', `${at}: Open collection on created smart toast opens /smart/s-back (${openPath2})`);
+      if (width === 1280) await page.screenshot({ path: path.join(SHOTS, `after-smart-back-open-${width}.png`) });
+
+      // Editing s2 and pressing Back to /smart/s2 while saving redraws /smart/s2 with the new name,
+      // omits Open collection, and ignores an earlier slow pre-save /tracks read that resolves later
+      await fx.go(page, '/smart/s2');
+      await page.waitForSelector('#smedit');
+      await page.click('#smedit');
+      await page.waitForSelector('#smname');
+      await page.fill('#smname', 'Nineties Updated');
+      let letPut2; hold = new Promise((res) => { letPut2 = res; }); putCount = 0;
+      let letStaleTracks; holdTracks = new Promise((res) => { letStaleTracks = res; });
+      const tracksBeforeBack = tracksReqs;
+      await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
+      await page.click('#smsave');
+      for (let i = 0; i < 80 && !putCount; i++) await page.waitForTimeout(25);
+      await page.click('[data-back]');
+      for (let i = 0; i < 80 && tracksReqs === tracksBeforeBack; i++) await page.waitForTimeout(25);
+      letPut2(); hold = null;
+      await page.waitForFunction(() => /Saved “Nineties Updated”/.test(document.querySelector('#toast')?.textContent || '') && /Nineties Updated/.test(document.querySelector('#main .hero h1')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+      letStaleTracks();
+      await page.waitForTimeout(150);
+      const onOwnSave = await page.evaluate(() => ({
+        h1: document.querySelector('#main .hero h1')?.textContent?.trim() || '',
+        act: document.querySelector('#toast .toast-act')?.textContent?.trim() || null,
+      }));
+      check(onOwnSave.h1 === 'Nineties Updated' && onOwnSave.act === null, `${at}: Back to /smart/s2 while saving redraws the smart collection, ignores stale pre-save /tracks, and omits Open collection (${JSON.stringify(onOwnSave)})`);
+
+      // Deleting s2 and pressing Back to /smart/s2 while deleting moves back to /playlists without s2
+      await fx.go(page, '/smart/s2');
+      await page.waitForSelector('#smedit');
+      await page.click('#smedit');
+      await page.waitForSelector('#smdel');
+      let letDelStay; hold = new Promise((res) => { letDelStay = res; }); delCount = 0;
+      await page.click('#smdel');
+      await page.click('#smdel');
+      for (let i = 0; i < 80 && !delCount; i++) await page.waitForTimeout(25);
+      await page.click('[data-back]');
+      await page.waitForSelector('#smplay');
+      letDelStay(); hold = null;
+      await page.waitForFunction(() => /Smart collection deleted/.test(document.querySelector('#toast')?.textContent || '') && (location.pathname === '/playlists' || location.pathname === '/collections'), null, { timeout: 5000 }).catch(() => {});
+      await page.waitForSelector('#smartnew', { timeout: 4000 }).catch(() => {});
+      const afterStayDel = await page.evaluate(() => ({
+        at: location.pathname,
+        hasS2: !!document.querySelector('[data-smart="s2"]'),
+      }));
+      check((afterStayDel.at === '/playlists' || afterStayDel.at === '/collections') && !afterStayDel.hasS2, `${at}: Back to /smart/s2 while deleting redirects to Collections without s2 (${JSON.stringify(afterStayDel)})`);
+      smartList = [BARE, TIMED, RULED, SEEDED];
+
+      // Deleting s2 and pressing Back to Collections while deleting refreshes Collections without s2
+      await fx.go(page, '/playlists');
+      await page.waitForSelector('[data-smart="s2"]');
+      await page.click('[data-smart="s2"]');
+      await page.waitForSelector('#smedit');
+      await page.click('#smedit');
+      await page.waitForSelector('#smdel');
+      let letDelBack; hold = new Promise((res) => { letDelBack = res; }); delCount = 0;
+      await page.click('#smdel');
+      await page.click('#smdel');
+      for (let i = 0; i < 80 && !delCount; i++) await page.waitForTimeout(25);
+      await page.click('[data-back]');
+      await page.waitForSelector('#smplay');
+      await page.click('[data-back]');
+      await page.waitForSelector('#smartnew');
+      letDelBack(); hold = null;
+      await page.waitForFunction(() => /Smart collection deleted/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+      await page.waitForFunction(() => !document.querySelector('[data-smart="s2"]'), null, { timeout: 4000 }).catch(() => {});
+      const afterBackDel = await page.evaluate(() => ({
+        hasS2: !!document.querySelector('[data-smart="s2"]'),
+      }));
+      check(!afterBackDel.hasS2, `${at}: Back to Collections while deleting smart collection refreshes Collections without s2 (${JSON.stringify(afterBackDel)})`);
+      ruledState = { ...RULED };
+      smartList = [BARE, TIMED, RULED, SEEDED];
       // Failed load shows failedHtml with Try again instead of empty form with Delete
       await fx.go(page, '/smart/s2');
       await page.waitForSelector('#smedit');

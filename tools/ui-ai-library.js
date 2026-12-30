@@ -216,7 +216,9 @@ function sampleReviewBody(dismissed = false, notThis = []) {
 
 function installLibraryRoutes(page, opts = {}) {
   const smartCreates = [];
+  const savedSmarts = [];
   const colCreates = [];
+  const savedCols = [];
   const dismissCalls = [];
   const notThisCalls = [];
   const askCalls = [];
@@ -230,6 +232,8 @@ function installLibraryRoutes(page, opts = {}) {
   const configured = opts.configured !== false;
   const holdAsk = opts.holdAsk || null;
   let holdReview = opts.holdReview || null;
+  let holdSmart = opts.holdSmart || null;
+  let holdCol = opts.holdCol || null;
 
   return page.route('**/*', async (route) => {
     const req = route.request();
@@ -394,23 +398,35 @@ function installLibraryRoutes(page, opts = {}) {
       if (holdAsk && holdAsk.release) holdAsk.release();
       return route.fulfill({ status: 200, contentType: 'application/json', body: '{"stopped":true}' });
     }
+    if (url.pathname === '/v1/smart' && m === 'GET') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(savedSmarts) });
+    }
     if (url.pathname === '/v1/smart' && m === 'POST') {
       const body = JSON.parse(req.postData() || '{}');
+      if (holdSmart && holdSmart.wait) await holdSmart.wait;
       smartCreates.push(body);
+      const created = { id: `s-${smartCreates.length}`, name: body.name || 'Smart', ...body };
+      savedSmarts.push(created);
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ id: `s-${smartCreates.length}`, name: body.name || 'Smart', ...body }),
+        body: JSON.stringify(created),
       });
+    }
+    if (url.pathname === '/v1/playlists' && m === 'GET') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(savedCols) });
     }
     if (url.pathname === '/v1/playlists/from-queue' && m === 'POST') {
       const body = JSON.parse(req.postData() || '{}');
+      if (holdCol && holdCol.wait) await holdCol.wait;
       colCreates.push(body);
+      const summary = { id: `c-${colCreates.length}`, name: body.name || 'Collection', count: (body.uris || []).length };
+      savedCols.push(summary);
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          playlist: { summary: { id: `c-${colCreates.length}`, name: body.name || 'Collection', count: (body.uris || []).length } },
+          playlist: { summary },
           skipped: [],
         }),
       });
@@ -476,6 +492,8 @@ function installLibraryRoutes(page, opts = {}) {
     isDismissed: () => dismissed,
     notThisList: () => [...notThisList],
     setHoldReview: (h) => { holdReview = h; },
+    setHoldSmart: (h) => { holdSmart = h; },
+    setHoldCol: (h) => { holdCol = h; },
   }));
 }
 
@@ -575,6 +593,20 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       await p.locator('.ideas-album-row [data-ideanotthis]').click();
       await p.locator('.ideas-album-row').waitFor({ state: 'detached' });
       check(tr.notThisCalls.some((k) => k.startsWith('missing_album:')), `[${width}] non-AI: Not this hides incomplete album`);
+      let releaseSmartHold;
+      tr.setHoldSmart({ wait: new Promise((res) => { releaseSmartHold = res; }) });
+      await p.locator('[data-groupsmart="2"]').click();
+      await p.evaluate(() => { history.pushState(null, '', '/collections'); dispatchEvent(new PopStateEvent('popstate')); });
+      await p.locator('#smartnew').waitFor({ state: 'visible' });
+      releaseSmartHold();
+      tr.setHoldSmart(null);
+      await p.locator('#toast .toast-act').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+      await p.locator('[data-smart="s-4"]').waitFor({ state: 'visible', timeout: 4000 }).catch(() => {});
+      const ideasToCol = await p.evaluate(() => ({
+        hasTile: !!document.querySelector('[data-smart="s-4"]'),
+        act: document.querySelector('#toast .toast-act')?.textContent?.trim() || null,
+      }));
+      check(ideasToCol.hasTile && ideasToCol.act === 'Open collection', `[${width}] non-AI: navigating to Collections while saving smart idea updates Collections and keeps Open collection (${JSON.stringify(ideasToCol)})`);
       await fx.go(p, '/collections');
       await p.locator('#plideas').click();
       await p.locator('[data-ideagroup="0"]').waitFor({ state: 'visible' });
@@ -1195,7 +1227,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       if (mobile) await p.setViewportSize({ width: 360, height: 740 });
       const errors = []; p.on('pageerror', (e) => errors.push(e.message));
       let omitSmartId = false;
-      await installLibraryRoutes(p, { enabled: true, configured: true });
+      const tr6 = await installLibraryRoutes(p, { enabled: true, configured: true });
       await p.route('**/*', async (route) => {
         const req = route.request();
         const url = new URL(req.url());
@@ -1277,8 +1309,26 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
         await p.waitForFunction(() => location.pathname === '/playlist/c-1', null, { timeout: 5000 });
         check(new URL(p.url()).pathname === '/playlist/c-1', `[${width}] [data-groupsave] Open collection navigates to /playlist/c-1`);
         await fx.go(p, '/ideas');
-        await p.locator('#ideas-ai-run').waitFor({ state: 'visible' });
+        await p.locator('[data-groupsave="1"]').waitFor({ state: 'visible' });
       }
+
+      // 6b-2. Navigating to /collections while [data-groupsave] saves refreshes /collections and keeps Open collection
+      let releaseColHold;
+      tr6.setHoldCol({ wait: new Promise((res) => { releaseColHold = res; }) });
+      await p.locator('[data-groupsave="1"]').click();
+      await p.evaluate(() => { history.pushState(null, '', '/collections'); dispatchEvent(new PopStateEvent('popstate')); });
+      await p.locator('#smartnew').waitFor({ state: 'visible' });
+      releaseColHold();
+      tr6.setHoldCol(null);
+      await p.locator('#toast .toast-act').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+      await p.locator('[data-pl="c-2"]').waitFor({ state: 'visible', timeout: 4000 }).catch(() => {});
+      const saveColToCol = await p.evaluate(() => ({
+        hasTile: !!document.querySelector('[data-pl="c-2"]'),
+        act: document.querySelector('#toast .toast-act')?.textContent?.trim() || null,
+      }));
+      check(saveColToCol.hasTile && saveColToCol.act === 'Open collection', `[${width}] [data-groupsave] navigating to Collections while saving updates Collections and keeps Open collection (${JSON.stringify(saveColToCol)})`);
+      await fx.go(p, '/ideas');
+      await p.locator('#ideas-ai-run').waitFor({ state: 'visible' });
 
       // 6c. [data-aicol] -> Open collection -> /smart/s-2
       await p.locator('#ideas-ai-run').click();

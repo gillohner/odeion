@@ -399,10 +399,11 @@
       b.onclick = () => setView('item', { kind: 'album', id: aid.startsWith('lib-') ? aid : `lib-${aid}` });
     });
 
-    const openColAction = (view, id) => (id ? { label: 'Open collection', run: () => setView(view, id) } : null);
+    const openColAction = (view, id) => (id && !(state.view === view && String(state.viewArg) === String(id)) ? { label: 'Open collection', run: () => setView(view, id) } : null);
     const saveSmartIdea = (b, title, rules, ev) => busy(b, async () => {
       if (!rules) return;
       const created = await apiCall('POST', '/smart', { ...rules, name: title });
+      if (state.view === 'playlists') render();
       toast(
         `Saved “${(created && created.name) || title}”. It stays up to date.`,
         '',
@@ -426,6 +427,7 @@
         if (res && res.playlist && res.playlist.summary) {
           const sum = res.playlist.summary;
           await collectionMade(sum);
+          if (state.view === 'playlists') render();
           const skipped = Array.isArray(res.skipped) ? res.skipped.length : 0;
           toast(
             skipped ? `Saved “${sum.name}”; ${countOf(skipped, 'songs')} could not be added` : `Saved collection “${sum.name}”`,
