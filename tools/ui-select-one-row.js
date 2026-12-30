@@ -271,6 +271,8 @@ async function run(browser, width) {
     await page.waitForSelector('dialog[open] [data-ppnew]', { timeout: 5000 });
     await tap('dialog[open] [data-ppnew]');
     await page.waitForFunction(() => !document.querySelector('dialog[open]') && !document.querySelector('.selbar'), null, { timeout: 5000 });
+    // (the add's toast has Open collection, so a message after it waits up to 2.5 s for its turn)
+    await page.waitForFunction(() => /Created “New collection”/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 }).catch(() => {});
     const mixNewToast = (await page.textContent('#toast')).trim();
     check(plPosts.length === 1 && JSON.stringify(plPosts[0].body) === JSON.stringify({ name: 'New collection', uris: ['https://tidal.com/track/1'] }) && /Created “New collection”.*1 song has no address yet and was left out/.test(mixNewToast), `${at} mixed New collection sends only addressable song and notes left out (${mixNewToast}, ${JSON.stringify(plPosts)})`);
 

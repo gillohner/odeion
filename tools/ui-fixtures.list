@@ -467,3 +467,4 @@ ui-genres-tags-norm-and-uri-collection.js genres-tags-norm-uri-collection-shots
 ui-person-tags-shared-gone-and-vis.js person-tags-shared-gone-and-vis-shots
 ui-songs-select.js songs-select-shots
 ui-collection-undo-selbar-and-shared-focus.js collection-undo-selbar-shared-focus-shots
+ui-add-toast-open-collection.js add-toast-open-collection-shots

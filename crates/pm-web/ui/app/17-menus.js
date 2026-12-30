@@ -438,12 +438,16 @@
     const a = d && Number(d.already_in);
     return a > 0 ? ` (${a === 1 && n === 1 ? 'already in it' : `${a} already in it`})` : '';
   };
+  // The toast after an add has a way to that collection (before, it took Collections › the collection),
+  // not when its page is the one open
+  const openCollectionAct = (pl) => (pl && pl.id != null && !(state.view === 'playlist' && String(state.viewArg) === String(pl.id))
+    ? { label: 'Open collection', run: () => setView('playlist', pl.id) } : null);
   const addToPlaylist = async (pl, tracks, uris) => {
     const to = pl.name ? `“${pl.name}”` : 'collection';
     try {
       const d = await postPlaylistItems(pl.id, uris ? { uris } : { track_ids: tracks.map((t) => t.id) });
       const n = uris ? uris.length : tracks.length;
-      toast((n === 1 ? `Added to ${to}` : `${countOf(n, 'songs')} added to ${to}`) + alreadyNote(d, n) + (uris ? '' : stayNote(tracks)));
+      toast((n === 1 ? `Added to ${to}` : `${countOf(n, 'songs')} added to ${to}`) + alreadyNote(d, n) + (uris ? '' : stayNote(tracks)), '', openCollectionAct(pl));
     }
     catch (e) { toast(e.message, 'error'); }
   };
