@@ -4523,8 +4523,10 @@ html[data-shell="phone"] .ask-top { min-width: 44px; min-height: 44px; padding-i
   .ask-top-label { display: none; }
 }
 .ai-dialog { width: min(640px, calc(100vw - 32px)); }
-dialog[open].ai-dialog { display: flex; flex-direction: column; max-height: calc(100dvh - 24px); overflow: hidden; }
-#airesult { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1 1 auto; }
+dialog[open].ai-dialog { display: flex; flex-direction: column; max-height: calc(100dvh - 24px); overflow-y: auto; overflow-x: hidden; }
+.ai-dialog > :not(#airesult, #aitagres) { flex: none; }
+#aierr:not([hidden]), #aitagerr:not([hidden]) { margin-bottom: var(--sp-3); }
+#airesult { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1 0 auto; }
 .ai-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-1); flex: none; }
 .ai-head h2 { margin-bottom: 0; }
 .ai-zone-note { margin-bottom: var(--sp-3); }
@@ -4556,13 +4558,10 @@ html[data-shell="phone"] .ai-reach .chip { min-height: 44px; }
 html[data-shell="phone"] :is(.ai-actions, .ai-queue-status) .btn { min-height: 44px; min-width: 44px; max-width: 100%; white-space: normal; }
 html[data-shell="phone"] .ai-head .icon-btn { min-width: 44px; min-height: 44px; }
 html[data-shell="phone"] .ai-loading .btn { min-height: 44px; min-width: 44px; }
-/* Phone zooms and short landscape sheets need the whole Ask dialog to scroll instead of clipping below the header. */
-html[data-shell="phone"] dialog[open].ai-dialog { overflow-y: auto; }
-html[data-shell="phone"] .ai-dialog > :not(#airesult, #aitagres) { flex: none; }
-html[data-shell="phone"] .ai-dialog :is(#airesult, #aitagres) { flex: 1 0 auto; }
+/* Keep phone .ai-picks bounded as a compact pick list while Tag these groups flow with the dialog's own scroll. */
 html[data-shell="phone"] .ai-dialog .ai-picks { flex: none; }
 html[data-shell="phone"] .aitag-dialog .ai-tag-groups { flex: none; max-height: none; min-height: 0; overflow-y: visible; }
-#aitagres { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1 1 auto; }
+#aitagres { display: flex; flex-direction: column; min-height: 0; min-width: 0; flex: 1 0 auto; }
 .ai-tag-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-bottom: var(--sp-2); flex: none; }
 .ai-tag-picks { display: inline-flex; flex-wrap: wrap; gap: var(--sp-1); max-width: 100%; }
 .ai-tag-groups { max-height: 46vh; min-height: 96px; overflow-y: auto; display: flex; flex-direction: column; gap: var(--sp-3); margin-bottom: var(--sp-3); flex: 1 1 auto; }
