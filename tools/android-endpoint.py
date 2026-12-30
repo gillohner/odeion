@@ -1988,6 +1988,7 @@ def self_test():
 def _self_test_system_kills(check):
     """Both waits that used to miss Play services killing Odeion (API 34 first connect, API 33 first
     playback): run() with stubbed adb/node and a simulated clock."""
+    from contextlib import ExitStack
     import tempfile
     from unittest.mock import patch
 
@@ -2011,7 +2012,7 @@ def _self_test_system_kills(check):
         logs = []
         phase_times = {}
 
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             out_dir = Path(tmp)
             log_file = out_dir / "logcat.txt"
             log_file.write_text("")
@@ -2133,29 +2134,33 @@ def _self_test_system_kills(check):
                 def terminate(self):
                     pass
 
-            with patch.object(mod, "out", out_dir, create=True), \
-                    patch.object(mod, "apk", "fixture.apk", create=True), \
-                    patch.object(mod, "node_bin", "fixture-node", create=True), \
-                    patch.object(mod, "adb", side_effect=fake_adb), \
-                    patch.object(mod, "api", side_effect=fake_api), \
-                    patch.object(mod, "ui_nodes", side_effect=fake_ui_nodes), \
-                    patch.object(mod, "prepare_node_transport", return_value="10.0.2.16:17788"), \
-                    patch.object(mod, "relay"), \
-                    patch.object(mod, "tap"), \
-                    patch.object(mod, "type_into"), \
-                    patch.object(mod, "shot", side_effect=fake_shot), \
-                    patch.object(mod, "check_status_bar"), \
-                    patch.object(mod, "media_controls"), \
-                    patch.object(mod, "log", side_effect=lambda m: logs.append(str(m))), \
-                    patch.object(mod.subprocess, "Popen", return_value=DummyProc()), \
-                    patch.object(mod.subprocess, "run", return_value=type("R", (), {"returncode": 1, "stdout": "Unknown command", "stderr": "Unknown command"})()), \
-                    patch.object(mod.time, "time", side_effect=lambda: now[0]), \
-                    patch.object(mod.time, "sleep", side_effect=fake_sleep):
-                try:
-                    run(DummyProc())
-                    return None, launches, logs, phase_times, play_queued_at[0], reregistered_after_delay[0]
-                except BaseException as exc:  # noqa: BLE001 (SystemExit / RuntimeError under test)
-                    return exc, launches, logs, phase_times, play_queued_at[0], reregistered_after_delay[0]
+            # Enter patches via ExitStack so Python 3.12 stays well below CO_MAXBLOCKS (20).
+            for ctx in (
+                patch.object(mod, "out", out_dir, create=True),
+                patch.object(mod, "apk", "fixture.apk", create=True),
+                patch.object(mod, "node_bin", "fixture-node", create=True),
+                patch.object(mod, "adb", side_effect=fake_adb),
+                patch.object(mod, "api", side_effect=fake_api),
+                patch.object(mod, "ui_nodes", side_effect=fake_ui_nodes),
+                patch.object(mod, "prepare_node_transport", return_value="10.0.2.16:17788"),
+                patch.object(mod, "relay"),
+                patch.object(mod, "tap"),
+                patch.object(mod, "type_into"),
+                patch.object(mod, "shot", side_effect=fake_shot),
+                patch.object(mod, "check_status_bar"),
+                patch.object(mod, "media_controls"),
+                patch.object(mod, "log", side_effect=lambda m: logs.append(str(m))),
+                patch.object(mod.subprocess, "Popen", return_value=DummyProc()),
+                patch.object(mod.subprocess, "run", return_value=type("R", (), {"returncode": 1, "stdout": "Unknown command", "stderr": "Unknown command"})()),
+                patch.object(mod.time, "time", side_effect=lambda: now[0]),
+                patch.object(mod.time, "sleep", side_effect=fake_sleep),
+            ):
+                stack.enter_context(ctx)
+            try:
+                run(DummyProc())
+                return None, launches, logs, phase_times, play_queued_at[0], reregistered_after_delay[0]
+            except BaseException as exc:  # noqa: BLE001 (SystemExit / RuntimeError under test)
+                return exc, launches, logs, phase_times, play_queued_at[0], reregistered_after_delay[0]
 
     # Case 1 (API 34): killed right after player registered, before "the node's page in the app"
     exc, launches, logs, pt, _, waited_rereg = run_case(34, "connect_kill_1")
