@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-30
+
+- **A shared collection page now highlights *Play* as its one primary button, with *Follow* styled as a secondary button beside *Duplicate*,** matching every other hero across Odeion; when queuing a song from a selection alongside items that cannot join the queue, the left-out count is shown in a single toast instead of two. Test: `tools/ui-shared-hero-follow-and-discover-leftout.js`.
+
 ### 2026-12-29
 
 - **One row per song across smart collections, tag pages, Bookmarks (`?merge=1`), and phone search (without merging distinct versions by title alone).** Entries with the same MusicBrainz recording or same valid ISRC coalesce without chaining (multi-recording ISRCs never join unrelated recordings, and equal ambiguous ISRCs join only each other). Each row displays its winning source badge, cover, and album name in personal play order, lists alternate sources in **⋯ › Sources…**, joins tags and taggers, removes every own underlying entry on untag/unbookmark (reporting partial failures), notes *already in it* in **Add to collection…** while keeping hand-made collection entries separate, and caches per-link ISRCs permanently without delaying initial page draw or moving rows under a held finger. Tests: `crates/pm-pubky/src/song_identity.rs`, `crates/pm-api/src/tests/discover_search.rs` (`node_song_identity_pr1_merges_smart_tag_page_and_bookmarks_by_exact_id_and_play_order`), `crates/pm-api/tests/playlists.rs` (`hand_made_collection_keeps_duplicates_and_add_reports_already_in_by_isrc_or_mbid`), `crates/pm-offline/tests/phone_song_identity.rs`, `tools/ui-song-identity-merge.js`.

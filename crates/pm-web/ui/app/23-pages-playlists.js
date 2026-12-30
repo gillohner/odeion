@@ -782,7 +782,8 @@
               return;
             }
             let isFollowed = !!(sp.summary.link && (bm.posts || []).includes(sp.summary.link));
-            cur.outerHTML = `<button class="btn ${isFollowed ? '' : 'primary'}" id="shfollow" aria-pressed="${isFollowed}">${isFollowed ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>`;
+            // Play is the hero's one primary action; Follow stays secondary beside it.
+            cur.outerHTML = `<button class="btn" id="shfollow" aria-pressed="${isFollowed}">${isFollowed ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>`;
             const shf = $('#shfollow', main);
             if (shf) shf.onclick = async () => {
               if (!sp.summary.link) return;
@@ -796,7 +797,6 @@
                 state.followedCache = null;
                 homeCache.clear();
                 shf.setAttribute('aria-pressed', String(isFollowed));
-                shf.className = `btn ${isFollowed ? '' : 'primary'}`;
                 shf.innerHTML = isFollowed ? `${icon('check')} Following` : `${icon('plus')} Follow`;
                 toast(isFollowed ? `Following “${sp.summary.name}”` : `Unfollowed “${sp.summary.name}”`);
               } catch (er) { toast(er.message, 'error'); }
