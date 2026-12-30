@@ -394,36 +394,7 @@ fn cand_source_meta_for_url(
     })
 }
 
-fn push_cand_source(dst: &mut Vec<pm_model::SourceMeta>, m: pm_model::SourceMeta) {
-    if let Some(cur) = dst
-        .iter_mut()
-        .find(|x| x.service == m.service && x.url == m.url && x.track_id == m.track_id)
-    {
-        if cur.title.is_none() {
-            cur.title = m.title;
-        }
-        if cur.artist.is_none() {
-            cur.artist = m.artist;
-        }
-        if cur.album.is_none() {
-            cur.album = m.album;
-        }
-        if cur.album_id.is_none() {
-            cur.album_id = m.album_id;
-        }
-        if cur.image.is_none() {
-            cur.image = m.image;
-        }
-        if cur.duration_ms.is_none() {
-            cur.duration_ms = m.duration_ms;
-        }
-        if cur.year.is_none() {
-            cur.year = m.year;
-        }
-        return;
-    }
-    dst.push(m);
-}
+use super::song_ids::merge_source_meta as push_cand_source;
 
 fn merge_cand_into(existing: &mut Cand, mut cand: Cand, is_album_group: bool) {
     if existing.song.is_none() && cand.song.is_some() {
@@ -503,14 +474,18 @@ fn merge_cand_into(existing: &mut Cand, mut cand: Cand, is_album_group: bool) {
     }
 }
 
-struct PhonePool {
+struct PhonePool<'a> {
+    p: &'a Phone,
+    l: &'a data::Local,
     slots: Vec<Option<Cand>>,
     keys: HashMap<String, Vec<usize>>,
 }
 
-impl PhonePool {
-    fn new() -> Self {
+impl<'a> PhonePool<'a> {
+    fn new(p: &'a Phone, l: &'a data::Local) -> Self {
         Self {
+            p,
+            l,
             slots: Vec::new(),
             keys: HashMap::new(),
         }
@@ -537,16 +512,22 @@ impl PhonePool {
             cand.recording = keys.recording.clone();
         }
         let key_strs = keys.to_strings();
-        let compat = |a: &Option<String>, b: &Option<String>| match (a, b) {
-            (Some(x), Some(y)) => x == y,
-            _ => true,
-        };
         let mut hits: Vec<usize> = Vec::new();
         for k in &key_strs {
             if let Some(idxs) = self.keys.get(k) {
                 for &i in idxs {
                     if let Some(cur) = self.slots[i].as_ref() {
-                        if compat(&cur.recording, &cand.recording) && !hits.contains(&i) {
+                        if !hits.contains(&i)
+                            && super::song_ids::keys_can_join(
+                                self.p,
+                                super::song_ids::LocalSnapshot::Ready(self.l),
+                                cur.recording.as_deref(),
+                                &cur.entry_uris,
+                                cand.recording.as_deref(),
+                                &cand.entry_uris,
+                                k,
+                            )
+                        {
                             hits.push(i);
                         }
                     }
@@ -649,9 +630,15 @@ impl PhonePool {
             );
             for &dup in &nl_hits[1..] {
                 if let Some(cur) = self.slots[dup].as_ref() {
-                    if !compat(
-                        &self.slots[first_nl].as_ref().expect("nl").recording,
-                        &cur.recording,
+                    let first = self.slots[first_nl].as_ref().expect("nl");
+                    if !super::song_ids::keys_can_join(
+                        self.p,
+                        super::song_ids::LocalSnapshot::Ready(self.l),
+                        first.recording.as_deref(),
+                        &first.entry_uris,
+                        cur.recording.as_deref(),
+                        &cur.entry_uris,
+                        "",
                     ) {
                         continue;
                     }
@@ -1182,7 +1169,7 @@ async fn expand_phone_groups(
     net_cards: &[pm_pubky::pinakes::Card],
     net_taggers: &HashMap<String, Vec<pm_pubky::discovery::Tagger>>,
     active: ActiveSources,
-    pool: &mut PhonePool,
+    pool: &mut PhonePool<'_>,
 ) {
     struct Group {
         kind: &'static str,
@@ -1336,7 +1323,7 @@ async fn expand_phone_groups(
         let keys = if let Some(s) = &cand.song {
             super::song_ids::keys_for_song(p, s)
         } else {
-            super::song_ids::keys_for_uri(p, Some(l), &cand.uri, None)
+            super::song_ids::keys_for_uri(p, super::song_ids::LocalSnapshot::Ready(l), &cand.uri, None)
         };
         pool.insert(cand, keys, is_album);
     };
@@ -1527,6 +1514,131 @@ fn track_access(p: &Phone, active: ActiveSources, svc: &'static str, sid: String
     }
 }
 
+fn cand_from_suggested(
+    p: &Phone,
+    l: &data::Local,
+    m: super::suggested::MergedPhoneSong,
+    order: &[String],
+    active: ActiveSources,
+) -> Option<Cand> {
+    let resolved = (m.song.is_none()).then(|| {
+        super::song_ids::resolve_song_cached(
+            p,
+            super::song_ids::LocalSnapshot::Ready(l),
+            &m.identity(),
+            order,
+            active,
+        )
+    });
+    let (title, artist, album, album_id, image, duration_ms, sm_vec) = if let Some(ref res) = resolved {
+        (
+            res.meta.title.clone(),
+            res.meta.artist.clone(),
+            res.meta.album.clone(),
+            res.meta.album_id.clone(),
+            res.meta.image.clone(),
+            res.meta.duration_ms,
+            res.sources.clone(),
+        )
+    } else {
+        (None, None, None, None, None, None, Vec::new())
+    };
+    let (stream_uri, plays_from, reason, sites, service_lookup) = if m.song.is_some() {
+        (
+            None,
+            Some(json!({ "service": "library", "label": "This phone" })),
+            None,
+            vec!["This phone".into()],
+            None,
+        )
+    } else if let Some(win) = resolved.as_ref().and_then(|r| r.winner()) {
+        let lookup = win
+            .url
+            .as_deref()
+            .and_then(|u| item::service_item_of_url(u))
+            .filter(|(_, k, _)| *k == "track")
+            .map(|(svc, _, sid)| (svc, sid));
+        (
+            win.stream_uri.clone(),
+            Some(json!({ "service": win.service, "label": win.label })),
+            None,
+            vec![win.label.clone()],
+            lookup,
+        )
+    } else if let Some(s) = resolved.as_ref().and_then(|r| r.sources.first()) {
+        (
+            None,
+            None,
+            Some(item::unplayable_reason(p, &s.service)),
+            vec![item::label(&s.service).to_string()],
+            None,
+        )
+    } else {
+        (
+            None,
+            None,
+            Some("Keep it on a node or open it in a connected service to play".into()),
+            Vec::new(),
+            None,
+        )
+    };
+    // Nothing names it here and no signed-in service will: only the person's own stay
+    let own = m.bookmarked || !m.user_tags.is_empty();
+    if m.song.is_none() && title.is_none() && service_lookup.is_none() && !own {
+        return None;
+    }
+    Some(Cand {
+        uri: m.primary_uri,
+        title: m.song.as_ref().map(|s| s.title.clone()).or(title),
+        artist: if let Some(s) = &m.song {
+            (!s.artists.is_empty()).then(|| s.artists.join(", "))
+        } else {
+            artist
+        },
+        album: m.song.as_ref().and_then(|s| s.album.clone()).or(album),
+        album_id: m
+            .song
+            .as_ref()
+            .and_then(|s| s.album_id())
+            .map(|a| format!("lib-{a}"))
+            .or(album_id),
+        year: m.song.as_ref().and_then(|s| s.year),
+        image: m
+            .song
+            .as_ref()
+            .and_then(|s| {
+                s.cover
+                    .is_some()
+                    .then(|| s.album_id().map(|a| format!("/v1/library/albums/{a}/cover")))
+                    .flatten()
+            })
+            .or(image),
+        duration_ms: m
+            .song
+            .as_ref()
+            .and_then(|s| s.duration_ms)
+            .filter(|&d| d > 0)
+            .or(duration_ms),
+        song: m.song,
+        stream_uri,
+        plays_from,
+        reason,
+        sites,
+        tags: m.user_tags,
+        suggested_tags: m.suggested_tags,
+        network_tags: HashSet::new(),
+        from_network: false,
+        bookmarked: m.bookmarked,
+        why: None,
+        direct_tag_match: true,
+        tagged_by: Vec::new(),
+        service_lookup,
+        entry_uris: m.entry_uris,
+        sources: sm_vec,
+        recording: m.recording,
+    })
+}
+
 async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
     if !pm_pubky::smart_rules::is_known_reach(&rules.reach) {
         return json!({
@@ -1565,7 +1677,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
     }
     let bm_urls: HashMap<String, String> = l.bookmarks.keys().map(|u| (norm_url(u), u.clone())).collect();
 
-    let mut pool = PhonePool::new();
+    let order = super::stored_play_order(p.store.as_ref());
+    let mut pool = PhonePool::new(p, l);
     let mut extra_cands: Vec<Cand> = Vec::new();
     let mut sched_public: Vec<String> = Vec::new();
     let mut sched_private: Vec<String> = Vec::new();
@@ -1587,104 +1700,9 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     record_private(u);
                 }
                 record_private(&m.primary_uri);
-                let (title, artist, image) = match m.song.is_none().then(|| m.kept_name(p)).flatten() {
-                    Some((title, artist, image)) => (Some(title), artist, image),
-                    None => (None, None, None),
-                };
-                let (stream_uri, plays_from, reason, sites, service_lookup) = if m.song.is_some() {
-                    (
-                        None,
-                        Some(json!({ "service": "library", "label": "This phone" })),
-                        None,
-                        vec!["This phone".into()],
-                        None,
-                    )
-                } else {
-                    match item::service_item_of_url(&m.primary_uri) {
-                        Some((svc, "track", sid)) => {
-                            let acc = track_access(p, active, svc, sid);
-                            (
-                                acc.stream_uri,
-                                acc.plays_from,
-                                acc.reason,
-                                vec![item::label(svc).to_string()],
-                                acc.lookup,
-                            )
-                        }
-                        _ => (
-                            None,
-                            None,
-                            Some("Keep it on a node or open it in a connected service to play".into()),
-                            Vec::new(),
-                            None,
-                        ),
-                    }
-                };
-                // Nothing names it here and no signed-in service will: only the person's own stay
-                let own = m.bookmarked || !m.user_tags.is_empty();
-                if m.song.is_none() && title.is_none() && service_lookup.is_none() && !own {
-                    continue;
+                if let Some(c) = cand_from_suggested(p, l, m, &order, active) {
+                    extra_cands.push(c);
                 }
-                let mut sm_vec = Vec::new();
-                for eu in &m.entry_uris {
-                    if let Some(sm) = cand_source_meta_for_url(
-                        p,
-                        eu,
-                        title.as_deref(),
-                        artist.as_deref(),
-                        None,
-                        None,
-                        image.as_deref(),
-                        None,
-                        active,
-                    ) {
-                        push_cand_source(&mut sm_vec, sm);
-                    }
-                }
-                extra_cands.push(Cand {
-                    uri: m.primary_uri,
-                    title: m.song.as_ref().map(|s| s.title.clone()).or(title),
-                    artist: if let Some(s) = &m.song {
-                        (!s.artists.is_empty()).then(|| s.artists.join(", "))
-                    } else {
-                        artist.or_else(|| (!m.artist_names.is_empty()).then(|| m.artist_names.join(", ")))
-                    },
-                    album: m.song.as_ref().and_then(|s| s.album.clone()),
-                    album_id: m
-                        .song
-                        .as_ref()
-                        .and_then(|s| s.album_id())
-                        .map(|a| format!("lib-{a}")),
-                    year: m.song.as_ref().and_then(|s| s.year),
-                    image: m
-                        .song
-                        .as_ref()
-                        .and_then(|s| {
-                            s.cover
-                                .is_some()
-                                .then(|| s.album_id().map(|a| format!("/v1/library/albums/{a}/cover")))
-                                .flatten()
-                        })
-                        .or(image),
-                    duration_ms: m.song.as_ref().and_then(|s| s.duration_ms).filter(|&d| d > 0),
-                    song: m.song,
-                    stream_uri,
-                    plays_from,
-                    reason,
-                    sites,
-                    tags: m.user_tags,
-                    suggested_tags: m.suggested_tags,
-                    network_tags: HashSet::new(),
-                    from_network: false,
-                    bookmarked: m.bookmarked,
-                    why: None,
-                    direct_tag_match: true,
-                    tagged_by: Vec::new(),
-                    service_lookup,
-                    entry_uris: m.entry_uris,
-                    sources: sm_vec,
-                    recording: m.recording,
-                });
             }
         }
     } else {
@@ -1791,7 +1809,9 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     .map(|t| t.label)
                     .collect()
             };
-            let keys = super::song_ids::keys_for_uri(p, Some(l), &orig_uri, None);
+            let l_pre_global = data::load(p);
+            let snap = super::song_ids::LocalSnapshot::from_result(&l_pre_global);
+            let keys = super::song_ids::keys_for_uri(p, snap, &orig_uri, None);
             if let Some((svc, kind, sid)) = item::service_item_of_url(&orig_uri) {
                 if kind != "track" {
                     continue;
@@ -1837,21 +1857,45 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 }
                 let suggested_tags = suggested_for_uri();
                 let direct_tag_match = is_direct_user_song(&tags);
+                let resolved = super::song_ids::resolve_song_cached(
+                    p,
+                    snap,
+                    &super::song_ids::SongIdentity {
+                        recording: keys.recording.clone(),
+                        isrcs: keys.isrcs.clone(),
+                        uris: vec![orig_uri.clone()],
+                        ..Default::default()
+                    },
+                    &order,
+                    active,
+                );
+                let win = resolved.winner().cloned();
+                let sites: Vec<String> = resolved.sources.iter().map(|s| s.label.clone()).collect();
+                let service_lookup = win
+                    .as_ref()
+                    .and_then(|w| w.url.as_deref())
+                    .and_then(item::service_item_of_url)
+                    .filter(|(_, k, _)| *k == "track")
+                    .map(|(svc, _, sid)| (svc, sid));
                 pool.insert(
                     Cand {
                         uri: orig_uri.clone(),
-                        title: None,
-                        artist: None,
-                        album: None,
-                        album_id: None,
+                        title: resolved.meta.title,
+                        artist: resolved.meta.artist,
+                        album: resolved.meta.album,
+                        album_id: resolved.meta.album_id,
                         year: None,
-                        image: None,
-                        duration_ms: None,
+                        image: resolved.meta.image,
+                        duration_ms: resolved.meta.duration_ms,
                         song: None,
-                        stream_uri: None,
-                        plays_from: None,
-                        reason: Some("Keep it on a node or open it in a connected service to play".into()),
-                        sites: Vec::new(),
+                        stream_uri: win.as_ref().and_then(|w| w.stream_uri.clone()),
+                        plays_from: win
+                            .as_ref()
+                            .map(|w| json!({ "service": w.service, "label": w.label })),
+                        reason: win
+                            .is_none()
+                            .then(|| "Keep it on a node or open it in a connected service to play".into()),
+                        sites,
                         tags,
                         suggested_tags,
                         network_tags: HashSet::new(),
@@ -1860,9 +1904,9 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         why: None,
                         direct_tag_match,
                         tagged_by: Vec::new(),
-                        service_lookup: None,
+                        service_lookup,
                         entry_uris: vec![orig_uri],
-                        sources: Vec::new(),
+                        sources: resolved.sources,
                         recording: keys.recording.clone(),
                     },
                     keys,
@@ -2108,8 +2152,32 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                     duration_ms: pm_pubky::song_identity::card_duration_ms(&card),
                                 }),
                             );
+                            let l_pre_global = data::load(p);
+                            let snap = super::song_ids::LocalSnapshot::from_result(&l_pre_global);
+                            let keys = super::song_ids::keys_for_uri(p, snap, &card.uri, Some(&card));
+                            let card_multi = pm_pubky::song_identity::card_is_multi_recording(&card)
+                                || keys
+                                    .isrcs
+                                    .iter()
+                                    .any(|i| p.isrc_cache.is_ambiguous_isrc_in(snap, i));
+                            let compat_also_on: Vec<&str> = if card_multi && keys.recording.is_none() {
+                                Vec::new()
+                            } else {
+                                card.also_on
+                                    .iter()
+                                    .map(|a| a.uri.as_str())
+                                    .filter(|u| {
+                                        super::song_ids::uri_compatible_with_recording(
+                                            p,
+                                            snap,
+                                            u,
+                                            keys.recording.as_deref(),
+                                        )
+                                    })
+                                    .collect()
+                            };
                             let svc_hit = std::iter::once(card.uri.as_str())
-                                .chain(card.also_on.iter().map(|a| a.uri.as_str()))
+                                .chain(compat_also_on.iter().copied())
                                 .find_map(|u| {
                                     let (svc, kind, sid) = item::service_item_of_url(u)?;
                                     (kind == "track" && active.has(svc)).then_some((svc, sid))
@@ -2144,11 +2212,19 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                 HashSet::new()
                             };
                             let mut sm_vec = Vec::new();
-                            let keys = super::song_ids::keys_for_uri(p, Some(l), &card.uri, Some(&card));
-                            for u in std::iter::once(card.uri.as_str())
-                                .chain(card.also_on.iter().map(|a| a.uri.as_str()))
+                            for u in std::iter::once(card.uri.as_str()).chain(compat_also_on.iter().copied())
                             {
                                 let is_card_u = norm_url(u) == norm_url(&card.uri);
+                                if is_card_u
+                                    && !super::song_ids::uri_compatible_with_recording(
+                                        p,
+                                        snap,
+                                        u,
+                                        keys.recording.as_deref(),
+                                    )
+                                {
+                                    continue;
+                                }
                                 if let Some(sm) = cand_source_meta_for_url(
                                     p,
                                     u,
@@ -2165,15 +2241,23 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                     push_cand_source(&mut sm_vec, sm);
                                 }
                             }
+                            let card_compat = super::song_ids::uri_compatible_with_recording(
+                                p,
+                                snap,
+                                &card.uri,
+                                keys.recording.as_deref(),
+                            );
                             pool.insert(
                                 Cand {
                                     uri: card.uri.clone(),
-                                    title: card.name.clone(),
-                                    artist: card.artist_hint(),
-                                    album: card.album.clone(),
+                                    title: card_compat.then_some(card.name.clone()).flatten(),
+                                    artist: card_compat.then_some(card.artist_hint()).flatten(),
+                                    album: card_compat.then_some(card.album.clone()).flatten(),
                                     year: None,
-                                    image: img_opt,
-                                    duration_ms: pm_pubky::song_identity::card_duration_ms(&card),
+                                    image: card_compat.then_some(img_opt).flatten(),
+                                    duration_ms: card_compat
+                                        .then_some(pm_pubky::song_identity::card_duration_ms(&card))
+                                        .flatten(),
                                     song: local_s,
                                     stream_uri,
                                     plays_from,
@@ -2322,7 +2406,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 );
             } else if let Some((svc, "track", sid)) = item::service_item_of_url(u) {
                 let acc = track_access(p, active, svc, sid);
-                let keys = super::song_ids::keys_for_uri(p, Some(l), u, None);
+                let keys =
+                    super::song_ids::keys_for_uri(p, super::song_ids::LocalSnapshot::Ready(l), u, None);
                 let sm = cand_source_meta_for_url(p, u, None, None, None, None, None, None, active);
                 pool.insert(
                     Cand {
@@ -2356,53 +2441,109 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     false,
                 );
             } else if u.starts_with("http") {
-                let mut title = None;
-                let mut artist = None;
-                let mut album = None;
-                let mut image = None;
-                let mut stream_uri = None;
-                let mut plays_from = None;
-                let mut sites = Vec::new();
-                let mut service_lookup = None;
-                if let Some(cached_entry) = p.isrc_cache.entry(u) {
-                    title = cached_entry.meta.title;
-                    artist = cached_entry.meta.artist;
-                    album = cached_entry.meta.album;
-                    image = cached_entry.meta.image;
-                }
+                let l_pre_global = data::load(p);
+                let snap = super::song_ids::LocalSnapshot::from_result(&l_pre_global);
+                let keys = super::song_ids::keys_for_uri(p, snap, u, None);
+                let resolved = super::song_ids::resolve_song_cached(
+                    p,
+                    snap,
+                    &super::song_ids::SongIdentity {
+                        recording: keys.recording.clone(),
+                        isrcs: keys.isrcs.clone(),
+                        uris: vec![u.to_string()],
+                        ..Default::default()
+                    },
+                    &order,
+                    active,
+                );
+                let win = resolved.winner().cloned();
+                let mut title = resolved.meta.title;
+                let mut artist = resolved.meta.artist;
+                let mut album = resolved.meta.album;
+                let album_id = resolved.meta.album_id;
+                let mut image = resolved.meta.image;
+                let duration_ms = resolved.meta.duration_ms;
+                let mut stream_uri = win.as_ref().and_then(|w| w.stream_uri.clone());
+                let mut plays_from = win
+                    .as_ref()
+                    .map(|w| json!({ "service": w.service, "label": w.label }));
+                let mut sites: Vec<String> = win.as_ref().map(|w| vec![w.label.clone()]).unwrap_or_default();
+                let mut service_lookup = win
+                    .as_ref()
+                    .and_then(|w| w.url.as_deref())
+                    .and_then(|wu| item::service_item_of_url(wu))
+                    .filter(|(_, k, _)| *k == "track")
+                    .map(|(svc, _, sid)| (svc, sid));
                 if public_net_norms.contains(&nu) {
                     if let Some(d) = data::discovery() {
                         if let Ok(Ok(Some(res))) =
                             tokio::time::timeout(std::time::Duration::from_secs(2), d.resource_for(u)).await
                         {
                             let card = res.card;
-                            title = card.name.clone().or(title);
-                            artist = card.artist_hint().or(artist);
-                            album = card.album.clone().or(album);
-                            image = card.image.clone().or(image);
-                            if let Some((svc, "track", sid)) = card.also_on.iter().find_map(|a| {
-                                item::service_item_of_url(&a.uri)
-                                    .filter(|(s, k, _)| *k == "track" && active.has(s))
-                            }) {
-                                stream_uri = item::playable_uri(svc, "track", &sid);
-                                plays_from = Some(json!({ "service": svc, "label": item::label(svc) }));
-                                sites.push(item::label(svc).to_string());
-                                service_lookup = Some((svc, sid));
+                            let fresh_l = super::data::load(p);
+                            let snap = super::song_ids::LocalSnapshot::from_result(&fresh_l);
+                            p.isrc_cache.save_card(
+                                u,
+                                &card,
+                                Some(&super::song_ids::CachedLinkMeta {
+                                    title: card.name.clone(),
+                                    artist: card.artist_hint(),
+                                    album: card.album.clone(),
+                                    album_id: None,
+                                    image: card.image.clone(),
+                                    duration_ms: pm_pubky::song_identity::card_duration_ms(&card),
+                                }),
+                            );
+                            let card_keys = super::song_ids::keys_for_uri(p, snap, u, Some(&card));
+                            let card_multi = pm_pubky::song_identity::card_is_multi_recording(&card)
+                                || card_keys
+                                    .isrcs
+                                    .iter()
+                                    .any(|i| p.isrc_cache.is_ambiguous_isrc_in(snap, i));
+                            if super::song_ids::uri_compatible_with_recording(
+                                p,
+                                snap,
+                                u,
+                                card_keys.recording.as_deref(),
+                            ) {
+                                title = card.name.clone().or(title);
+                                artist = card.artist_hint().or(artist);
+                                album = card.album.clone().or(album);
+                                image = card.image.clone().or(image);
+                            }
+                            if !(card_multi && card_keys.recording.is_none()) {
+                                if let Some((svc, "track", sid)) = card.also_on.iter().find_map(|a| {
+                                    super::song_ids::uri_compatible_with_recording(
+                                        p,
+                                        snap,
+                                        &a.uri,
+                                        card_keys.recording.as_deref(),
+                                    )
+                                    .then(|| {
+                                        item::service_item_of_url(&a.uri)
+                                            .filter(|(s, k, _)| *k == "track" && active.has(s))
+                                    })
+                                    .flatten()
+                                }) {
+                                    stream_uri = item::playable_uri(svc, "track", &sid);
+                                    plays_from = Some(json!({ "service": svc, "label": item::label(svc) }));
+                                    sites.push(item::label(svc).to_string());
+                                    service_lookup = Some((svc, sid));
+                                }
                             }
                         }
                     }
                 }
-                let keys = super::song_ids::keys_for_uri(p, Some(l), u, None);
                 pool.insert(
                     Cand {
                         uri: u.to_string(),
                         title,
                         artist,
                         album,
-                        album_id: None,
+                        album_id,
                         year: None,
                         image,
-                        duration_ms: None,
+                        duration_ms,
                         song: None,
                         stream_uri,
                         plays_from,
@@ -2418,8 +2559,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         tagged_by: Vec::new(),
                         service_lookup,
                         entry_uris: vec![u.to_string()],
+                        sources: resolved.sources,
                         recording: keys.recording.clone(),
-                        ..Default::default()
                     },
                     keys,
                     false,
@@ -2620,20 +2761,50 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         });
     }
 
-    let order = super::stored_play_order(p.store.as_ref());
-    let global_indices: Vec<(usize, String)> = kept
+    let l_pre_global = data::load(p);
+    let snap = super::song_ids::LocalSnapshot::from_result(&l_pre_global);
+    let global_indices: Vec<(usize, super::song_ids::SongIdentity)> = kept
         .iter()
         .enumerate()
         .filter(|(_, c)| {
-            c.song.is_none()
-                && c.sources.is_empty()
-                && matches!(
-                    pm_model::MusicUri::parse(c.uri.trim()),
-                    Ok(pm_model::MusicUri::Recording { .. } | pm_model::MusicUri::Isrc { .. })
-                )
+            let is_global_uri = matches!(
+                pm_model::MusicUri::parse(c.uri.trim()),
+                Ok(pm_model::MusicUri::Recording { .. } | pm_model::MusicUri::Isrc { .. })
+            ) || c.recording.is_some();
+            if c.song.is_some() || !is_global_uri {
+                return false;
+            }
+            if !c.sources.iter().any(|s| s.available) {
+                return true;
+            }
+            matches!(
+                pm_model::MusicUri::parse(c.uri.trim()),
+                Ok(pm_model::MusicUri::Isrc { .. })
+            ) && super::song_ids::keys_for_uri(p, snap, &c.uri, None)
+                .isrcs
+                .iter()
+                .any(|i| !p.isrc_cache.has_recs(i) && !p.isrc_cache.is_ambiguous_isrc_in(snap, i))
         })
-        .map(|(idx, c)| (idx, c.uri.clone()))
+        .map(|(idx, c)| {
+            let mut uris = Vec::with_capacity(1 + c.entry_uris.len());
+            if !c.uri.is_empty() {
+                uris.push(c.uri.clone());
+            }
+            for u in &c.entry_uris {
+                if !u.is_empty() && !uris.contains(u) {
+                    uris.push(u.clone());
+                }
+            }
+            (
+                idx,
+                super::song_ids::SongIdentity {
+                    uris,
+                    ..Default::default()
+                },
+            )
+        })
         .collect();
+    let mut global_results: HashMap<usize, super::song_ids::ResolvedSong> = HashMap::new();
     if !global_indices.is_empty() {
         let (head, tail) = if global_indices.len() > 16 {
             global_indices.split_at(16)
@@ -2644,58 +2815,112 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             has_bg_remaining = true;
         }
         let batch_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(4);
-        let resolved: Vec<(usize, Option<super::song_ids::ResolvedGlobalSong>)> =
+        let resolved: Vec<(usize, super::song_ids::ResolvedSong)> =
             futures_util::stream::iter(head.iter().cloned())
-                .map(|(idx, uri)| {
+                .map(|(idx, id)| {
                     let p_ref = p.clone();
                     let order_ref = order.clone();
                     async move {
                         let deadline = (tokio::time::Instant::now() + std::time::Duration::from_secs(2))
                             .min(batch_deadline);
-                        let r = super::song_ids::resolve_global_song_sources_until(
-                            &p_ref, &uri, &order_ref, &active, false, deadline,
-                        )
-                        .await;
+                        let r = super::song_ids::resolve_song_until(&p_ref, &id, &order_ref, false, deadline)
+                            .await;
                         (idx, r)
                     }
                 })
                 .buffer_unordered(6)
                 .collect()
                 .await;
-        for (idx, res_opt) in resolved {
-            let Some(res) = res_opt else { continue };
-            let c = &mut kept[idx];
-            if c.title.is_none() {
-                c.title = res.meta.title;
-            }
-            if c.artist.is_none() {
-                c.artist = res.meta.artist;
-            }
-            if c.album.is_none() {
-                c.album = res.meta.album;
-            }
-            if c.album_id.is_none() {
-                c.album_id = res.meta.album_id;
-            }
-            if c.image.is_none() {
-                c.image = res.meta.image;
-            }
-            if c.duration_ms.is_none() {
-                c.duration_ms = res.meta.duration_ms;
-            }
-            for sm in res.sources {
-                if !c.sites.iter().any(|s| s == &sm.label) {
-                    c.sites.push(sm.label.clone());
-                }
-                push_cand_source(&mut c.sources, sm);
-            }
-            if c.sources.is_empty() && (res.searched_tidal || res.searched_qobuz) {
-                c.reason = Some(super::song_ids::not_found_on_services_reason(
-                    res.searched_tidal,
-                    res.searched_qobuz,
-                ));
+        global_results = resolved.into_iter().collect();
+    }
+
+    // Re-read fresh `data.json` + `active_sources()` after all async waits before building output.
+    let l_final = data::load(p);
+    let final_snap = super::song_ids::LocalSnapshot::from_result(&l_final);
+    let active = p.active_sources();
+    for (idx, c) in kept.iter_mut().enumerate() {
+        if c.song.is_some() {
+            continue;
+        }
+        let mut uris = Vec::with_capacity(1 + c.entry_uris.len());
+        if !c.uri.is_empty() {
+            uris.push(c.uri.clone());
+        }
+        for u in &c.entry_uris {
+            if !u.is_empty() && !uris.contains(u) {
+                uris.push(u.clone());
             }
         }
+        let id = super::song_ids::SongIdentity {
+            uris,
+            ..Default::default()
+        };
+        let mut res = super::song_ids::resolve_song_cached(p, final_snap, &id, &order, active);
+        if !final_snap.is_unreadable() && !p.isrc_cache.is_unreadable() {
+            if let Some(prev) = global_results.remove(&idx) {
+                res.searched_tidal |= prev.searched_tidal;
+                res.searched_qobuz |= prev.searched_qobuz;
+            }
+        }
+        let is_ambig = final_snap.is_unreadable()
+            || p.isrc_cache.is_unreadable()
+            || res
+                .isrcs
+                .iter()
+                .any(|i| p.isrc_cache.is_ambiguous_isrc_in(final_snap, i));
+        let is_isrc_uri = matches!(
+            pm_model::MusicUri::parse(c.uri.trim()),
+            Ok(pm_model::MusicUri::Isrc { .. })
+        );
+        c.recording = res.recording;
+        c.title = if is_isrc_uri && is_ambig {
+            res.meta.title
+        } else {
+            res.meta.title.or_else(|| c.title.take())
+        };
+        c.artist = if is_ambig {
+            res.meta.artist
+        } else {
+            res.meta.artist.or_else(|| c.artist.take())
+        };
+        c.album = if is_isrc_uri && is_ambig {
+            res.meta.album
+        } else {
+            res.meta.album.or_else(|| c.album.take())
+        };
+        c.album_id = res.meta.album_id.or_else(|| c.album_id.take());
+        c.image = if is_isrc_uri && is_ambig {
+            res.meta.image
+        } else {
+            res.meta.image.or_else(|| c.image.take())
+        };
+        c.duration_ms = res.meta.duration_ms.or(c.duration_ms);
+        c.sources = res.sources;
+        c.sites = c.sources.iter().map(|s| s.label.clone()).collect();
+        c.stream_uri = c
+            .sources
+            .iter()
+            .find(|s| s.available)
+            .and_then(|s| s.stream_uri.clone());
+        c.plays_from = c
+            .sources
+            .iter()
+            .find(|s| s.available)
+            .map(|w| json!({ "service": w.service, "label": w.label }));
+        c.reason = if c.sources.iter().any(|s| s.available) {
+            None
+        } else if let Some(unconn) = c.sources.iter().find(|s| !s.available) {
+            Some(item::unplayable_reason(p, &unconn.service))
+        } else if res.searched_tidal || res.searched_qobuz {
+            Some(super::song_ids::not_found_on_services_reason(
+                res.searched_tidal,
+                res.searched_qobuz,
+            ))
+        } else {
+            c.reason
+                .take()
+                .or_else(|| Some("No connected source has this song".into()))
+        };
     }
 
     let public_norms: HashSet<String> = sched_public.iter().map(|u| norm_url(u)).collect();
@@ -2771,7 +2996,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         "mode": w.mode,
                     })
                 })
-                .or_else(|| c.plays_from.clone());
+                .or_else(|| c.song.is_some().then(|| c.plays_from.clone()).flatten());
             let win_url = win
                 .as_ref()
                 .and_then(|w| w.url.clone())
@@ -2779,7 +3004,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             let win_stream = win
                 .as_ref()
                 .and_then(|w| w.stream_uri.clone())
-                .or_else(|| c.stream_uri.clone());
+                .or_else(|| c.song.is_some().then(|| c.stream_uri.clone()).flatten());
             let win_title = win
                 .as_ref()
                 .and_then(|w| w.title.clone())
