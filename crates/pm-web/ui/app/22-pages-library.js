@@ -44,7 +44,7 @@
 
           const here = () => hedit?.isConnected && state.view === 'home';
           const setupDrawn = phoneMode() ? Promise.resolve() : renderSetup().catch((e) => console.error(e));
-          if (!phoneMode()) { renderListening(); refreshAlong(); }
+          if (!phoneMode()) { renderListening(); refreshAlong({ ifIdle: true }); }
           if (!phoneMode() && isListener()) {
             api('GET', '/me/homeserver').then((hs) => {
               const slot = $('#h-hsline', main);
