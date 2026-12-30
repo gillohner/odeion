@@ -1602,7 +1602,7 @@ mod tests {
                                     || (matches!(
                                         *route,
                                         "/sources/{source}/library/{kind}" | "/sources/{source}/discover"
-                                    ) && PER_PERSON.contains(&source));
+                                    ) && PER_PERSON.contains(source));
                                 if closed {
                                     assert!(was.is_none() && now.is_some(), "listener: {ctx}");
                                 } else if sign_out {

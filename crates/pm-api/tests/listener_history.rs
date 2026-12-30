@@ -195,13 +195,14 @@ async fn listener_history_and_listens_are_isolated_from_owner_and_others() {
     );
 
     // Ann's listen posts landed on Ann's fake homeserver under /priv/music/v1/posts/
-    let ann_files = fake.files.lock().unwrap();
-    let ann_hs_keys: Vec<&String> = ann_files.get(ANN).map(|m| m.keys().collect()).unwrap_or_default();
-    assert!(
-        ann_hs_keys.iter().any(|k| k.starts_with("/priv/music/v1/posts/")),
-        "expected private music post on Ann's HS: {ann_hs_keys:?}"
-    );
-    drop(ann_files);
+    {
+        let ann_files = fake.files.lock().unwrap();
+        let ann_hs_keys: Vec<&String> = ann_files.get(ANN).map(|m| m.keys().collect()).unwrap_or_default();
+        assert!(
+            ann_hs_keys.iter().any(|k| k.starts_with("/priv/music/v1/posts/")),
+            "expected private music post on Ann's HS: {ann_hs_keys:?}"
+        );
+    }
 
     // Visibility move: Ann moves listens to public -> private deleted, public written
     let (st, moved) = call(

@@ -1,6 +1,6 @@
 //! A listener's own play history and synced Pubky listen posts (`/priv|pub/music/v1/posts/`).
 //!
-//! - **Local play history** (`person.<z32>.play_history`, newest first, capped at [`MAX_PLAY_HISTORY`]):
+//! - **Local play history** (`person.<z32>.play_history`, newest first, capped at `MAX_PLAY_HISTORY`):
 //!   never synced to the homeserver, matches Phone Mode's `play-history.json` (`GET/POST /v1/library/history`
 //!   and Home's Recently played / Most played / Forgotten bookmarks).
 //! - **Synced listen posts** (`person.<z32>.listens`, `GET /v1/me/listens`, `.../stats`, `.../settings`,
@@ -147,10 +147,9 @@ pub(crate) fn has_played(s: &NodeState, key: &str) -> bool {
     load_play_history(&lib, key).is_ok_and(|p| !p.is_empty())
 }
 
-pub(crate) fn last_played_maps(
-    s: &NodeState,
-    key: &str,
-) -> Result<(Vec<LocalPlay>, HashMap<i64, i64>, HashMap<String, i64>), ApiError> {
+pub(crate) type LastPlayedMaps = (Vec<LocalPlay>, HashMap<i64, i64>, HashMap<String, i64>);
+
+pub(crate) fn last_played_maps(s: &NodeState, key: &str) -> Result<LastPlayedMaps, ApiError> {
     let lib = s.library.lock().expect("library poisoned");
     let plays = load_play_history(&lib, key)?;
     let mut by_track: HashMap<i64, i64> = HashMap::new();
