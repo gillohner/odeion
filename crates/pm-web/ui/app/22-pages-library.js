@@ -502,6 +502,7 @@
           // drawn. Back waits for it before it scrolls to where the page was, 14-routing.js)
           if (state.favOnline) { window.removeEventListener('online', state.favOnline); state.favOnline = null; }
           state.favOther = null;
+          state.favOtherItems = null;
           if (f.other.length) {
             const favFilterText = (it) => `${itemName(it)} ${it.artist || ''} ${(it.site && siteName(it.site)) || ''} ${it.uri || ''}`.toLowerCase();
             const favSvcKey = (it) => (it && (serviceOfUrl(it.uri || it.page || '') || (it.site || '').toLowerCase())) || 'service';
@@ -690,6 +691,7 @@
               const fUri = fRow ? fRow.dataset.uri : null;
               const fSel = act && fRow ? (act.hasAttribute('data-dplay') ? '[data-dplay]' : act.hasAttribute('data-dmore') ? '[data-dmore]' : null) : null;
               items = nextItems;
+              state.favOtherItems = items;
               box.innerHTML = `<div id="favfailbox"></div>${discoverRows(items)}`;
               bindDiscoverRows(items, box);
               otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), favFilterText(it)]);
@@ -835,6 +837,7 @@
                 await waitListFree(() => !!aliveFav(), { allowMenu: true });
                 const box = aliveFav(); if (!box) return;
                 items = coalesceFavItems(got.map(attachGroups));
+                state.favOtherItems = items;
                 const hadBox = box.contains(document.activeElement);
                 const hadRetry = hadBox && !!document.activeElement?.hasAttribute('data-favretry');
                 const back = hadBox ? keepPlace() : null;
@@ -857,6 +860,7 @@
                 await waitListFree(() => !!aliveFav(), { allowMenu: true });
                 const box = aliveFav(); if (!box) return;
                 items = coalesceFavItems(parts.flat().map((it) => attachGroups(it && !it.title && !it.gone && !it.error ? { ...it, loading: true } : it)));
+                state.favOtherItems = items;
                 const hadBox = box.contains(document.activeElement);
                 const hadRetry = hadBox && !!document.activeElement?.hasAttribute('data-favretry');
                 const back = hadBox ? keepPlace() : null;

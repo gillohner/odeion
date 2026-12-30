@@ -66,7 +66,21 @@
     if (x.in_library && x.in_library.id != null) return [{ track_id: Number(x.in_library.id) }];
     return all.slice(0, 1);
   };
-  const isRefFaved = (ref) => !!(state.favUris && ref && (ref.track_id != null ? state.favUris.has(`track:${ref.track_id}`) : ref.uri && state.favUris.has(ref.uri)));
+  const isRefFaved = (ref) => {
+    if (!state.favUris || !ref) return false;
+    if (ref.track_id != null) return state.favUris.has(`track:${ref.track_id}`);
+    if (ref.album_id != null) {
+      if (state.favUris.has(`album:${ref.album_id}`) || (state.favAlbumIds && state.favAlbumIds.has(Number(ref.album_id)))) return true;
+      const al = Array.isArray(state.albums) ? state.albums.find((a) => a && Number(a.id) === Number(ref.album_id)) : null;
+      return !!(al && al.release_mbid && state.favUris.has(`https://musicbrainz.org/release/${al.release_mbid}`));
+    }
+    if (ref.artist_id != null) {
+      if (state.favUris.has(`artist:${ref.artist_id}`) || (state.favArtistIds && state.favArtistIds.has(Number(ref.artist_id)))) return true;
+      const ar = Array.isArray(state.artists) ? state.artists.find((a) => a && Number(a.id) === Number(ref.artist_id)) : null;
+      return !!(ar && ar.mbid && state.favUris.has(`https://musicbrainz.org/artist/${ar.mbid}`));
+    }
+    return !!(ref.uri && state.favUris.has(ref.uri));
+  };
   const isItemFaved = (x) => favRefsOf(x).some(isRefFaved);
   const cleanTagTarget = (t) => { if (!t || typeof t !== 'object') return t; const { entries: _e, ...rest } = t; return rest; };
   const songTagTarget = (x) => {
@@ -661,7 +675,7 @@
   // much of them is here. A click opens the artist (the page's [data-artist] binding); a right click has
   // Bookmarks and Tag….
   const artistRow = (a) => `<div class="list-row clickable" data-artist="${a.id}"${a.mbid ? ` data-mbid="${esc(a.mbid)}"` : ''}><div class="avatar" style="background:hsl(${hue(a.name)} 35% 28%)">${esc(initials(a.name))}</div><div class="grow"><div class="name">${esc(a.name)}</div><div class="sub">${[a.albums ? countOf(a.albums, 'albums') : '', a.tracks != null ? countOf(a.tracks, 'songs') : ''].filter(Boolean).join(' · ')}</div></div>${icon('chevron', 'ic right')}</div>`;
-  const artistElFav = (el) => !!el.closest('#favartists') || !!(state.favUris && (state.favUris.has(`artist:${el.dataset.artist}`) || (el.dataset.mbid && state.favUris.has(`https://musicbrainz.org/artist/${el.dataset.mbid}`))));
+  const artistElFav = (el) => !!el.closest('#favartists') || !!((state.favArtistIds && state.favArtistIds.has(Number(el.dataset.artist))) || (state.favUris && (state.favUris.has(`artist:${el.dataset.artist}`) || (el.dataset.mbid && state.favUris.has(`https://musicbrainz.org/artist/${el.dataset.mbid}`)))));
   const albumElFav = (el) => !!el.closest('#favalbums') || albumFav({ id: Number(el.dataset.album), release_mbid: el.dataset.mbid || null, release_group_mbid: el.dataset.rgmbid || null });
   let cardMenuSeq = 0;
   const openCardMenu = async (el, kind, id, title, goItem) => {
@@ -676,19 +690,26 @@
     const faved = canBm && (kind === 'artist' ? artistElFav(el) : albumElFav(el));
     const target = kind === 'artist' ? { artist_id: id } : { album_id: id };
     const focusOpts = kind === 'artist' ? { artistId: id } : { albumId: id };
+    const cachedMeta = favMetaCache.get(kind === 'album' ? `album:${id}` : `artist:${id}`);
+    const albArtist = kind === 'album'
+      ? ((Array.isArray(state.albums) && state.albums.find((a) => a && Number(a.id) === Number(id))?.album_artist) || (cachedMeta && cachedMeta.artist) || '')
+      : '';
+    const meta = kind === 'album'
+      ? favMeta({ title, artist: albArtist, image: `/v1/library/albums/${id}/cover`, kind: 'album' })
+      : favMeta({ title, kind: 'artist' });
+    const undoOpts = kind === 'album' ? { cardAlbumId: id, noun: 'albums' } : { cardArtistId: id, noun: 'artists' };
     const toggleFav = async () => {
       if (kind === 'album' && faved) {
         const relUri = el.dataset.mbid ? `https://musicbrainz.org/release/${el.dataset.mbid}` : null;
         const rgUri = el.dataset.rgmbid ? `https://musicbrainz.org/release-group/${el.dataset.rgmbid}` : null;
         const hasRg = !!(rgUri && state.favUris && state.favUris.has(rgUri));
-        const hasLocalOrRel = !!(el.closest('#favalbums') || (state.favUris && (state.favUris.has(`album:${id}`) || (relUri && state.favUris.has(relUri)))));
+        const hasLocalOrRel = !!(el.closest('#favalbums') || (state.favAlbumIds && state.favAlbumIds.has(Number(id))) || (state.favUris && (state.favUris.has(`album:${id}`) || (relUri && state.favUris.has(relUri)))));
         if (hasRg && hasLocalOrRel) {
-          if (!(await setFavourite({ uri: rgUri }, false, true, true))) return false;
-          return setFavourite(target, false);
+          return removeFavourites([target, { uri: rgUri }], true, false, meta, undoOpts);
         }
-        if (hasRg) return setFavourite({ uri: rgUri }, false);
+        if (hasRg) return setFavourite({ uri: rgUri }, false, true, false, meta, undoOpts);
       }
-      return setFavourite(target, !faved);
+      return setFavourite(target, !faved, true, false, meta, faved ? undoOpts : null);
     };
     showMenu(el, [
       { title },

@@ -674,6 +674,76 @@ async function setupBookmarks(browser, width, opts = {}) {
         await context.close();
       }
     });
+
+    await check('1280: keyboard Undo on coalesced #favother row returns focus to that row via entry_uris', async () => {
+      const QOBUZ_URI = 'https://open.qobuz.com/track/99';
+      let hasTidal = true;
+      const descItems = [
+        { uri: EXT_URI, status: 'found', kind: 'link', title: 'Liner Notes', site: 'example.com' },
+        { uri: TIDAL_URI, status: 'found', kind: 'track', title: 'Midnight Drift', artist: 'Sefa', site: 'tidal', sources: [{ service: 'qobuz', chosen: true, url: QOBUZ_URI }, { service: 'tidal', chosen: false, url: TIDAL_URI }] },
+        { uri: QOBUZ_URI, status: 'found', kind: 'track', title: 'Midnight Drift', artist: 'Sefa', site: 'qobuz', sources: [{ service: 'qobuz', chosen: true, url: QOBUZ_URI }, { service: 'tidal', chosen: false, url: TIDAL_URI }] },
+      ];
+      const { page, context, state } = await setupBookmarks(browser, 1280, {
+        initial: [],
+      });
+      await page.route(/\/v1\/discover\/describe(?:\?.*)?$/, async (r) => {
+        const body = JSON.parse(r.request().postData() || '{}');
+        const want = Array.isArray(body.uris) ? body.uris : [];
+        return r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(want.map((u) => descItems.find((d) => d.uri === u)).filter(Boolean)),
+        });
+      });
+      await page.route(/\/v1\/(?:favourites|bookmarks)(?:\?.*)?$/, async (r) => {
+        const req = r.request();
+        const u = new URL(req.url());
+        const m = req.method();
+        if (m === 'GET') {
+          return r.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              uris: hasTidal ? [EXT_URI, TIDAL_URI] : [EXT_URI],
+              tracks: [],
+              albums: [],
+              artists: [],
+              posts: [],
+              other: hasTidal ? [EXT_URI, TIDAL_URI, QOBUZ_URI] : [EXT_URI],
+              groups: hasTidal ? { [TIDAL_URI]: [TIDAL_URI, QOBUZ_URI], [QOBUZ_URI]: [TIDAL_URI, QOBUZ_URI] } : {},
+            }),
+          });
+        }
+        if (m === 'DELETE') {
+          if (u.searchParams.get('uri') === TIDAL_URI) hasTidal = false;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+        }
+        if (m === 'PUT') {
+          const body = JSON.parse(req.postData() || '{}');
+          if (body.uri === TIDAL_URI) hasTidal = true;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: body.uri }) });
+        }
+        return r.fallback();
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favother [data-ditem="1"] [data-dmore]');
+        const winnerUri = await page.locator('#favother [data-ditem="1"]').getAttribute('data-uri');
+        assert.equal(winnerUri, QOBUZ_URI, 'coalesced row 1 uses winning Qobuz URI');
+        await page.locator('#favother [data-ditem="1"] [data-dmore]').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.popover.menu:not([hidden])');
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        await until(async () => (await page.locator('#favother [data-ditem]').count()) === 1, 'coalesced row removed');
+        await until(async () => (await toastInfo(page)).btn === 'Undo', 'Undo toast shown');
+        await page.locator('#toast .toast-act').focus();
+        await page.keyboard.press('Enter');
+        await until(async () => (await page.locator('#favother [data-ditem]').count()) === 2, 'coalesced row restored by Undo');
+        const focusedUri = await until(() => page.evaluate(() => document.activeElement?.closest('[data-ditem]')?.getAttribute('data-uri') || null), 'focus returned to restored coalesced row');
+        assert.equal(focusedUri, QOBUZ_URI, 'keyboard Undo returns focus to coalesced row 1 instead of row 0');
+        assert.deepEqual(state.errors, []);
+      } finally { await context.close(); }
+    });
   } finally {
     await browser.close();
   }
