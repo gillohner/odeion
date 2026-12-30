@@ -203,6 +203,10 @@ async fn raw_page(
     let url = url_of_page(kind, id).ok_or_else(|| ApiError::bad_request("unknown page id"))?;
     // A song the library owns (by its canonical identity) is the library's page.
     if kind == "song" {
+        // (a library song with no identity yet, as a tag page's row names it)
+        if let Some(n) = url.strip_prefix("track:").and_then(|n| n.parse::<i64>().ok()) {
+            return library_song(s, n, lang).await;
+        }
         if let Ok(u) = MusicUri::parse(&url) {
             let owned = {
                 let lib = s.library.lock().expect("library poisoned");

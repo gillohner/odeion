@@ -469,6 +469,8 @@ fn library_tagged(
     personal_tags: Option<Vec<(String, String)>>,
 ) -> pm_library::Result<Vec<SearchHit>> {
     let mut by_uri: HashMap<String, Vec<String>> = HashMap::new();
+    // (the owner's tags on songs not matched yet wait on the node; a listener has none)
+    let owners_tags = personal_tags.is_none();
     let tag_rows = match personal_tags {
         Some(rows) => rows,
         None => lib
@@ -538,6 +540,31 @@ fn library_tagged(
         seen_pages.insert(uri);
         if out.len() >= limit as usize {
             break;
+        }
+    }
+
+    if owners_tags {
+        let mut waiting: Vec<(i64, i64)> = crate::tags::all_pending(lib)
+            .into_iter()
+            .filter(|(_, list)| labels.iter().all(|l| list.iter().any(|(got, _)| got == l)))
+            .map(|(tid, list)| (tid, list.iter().map(|(_, at)| *at).max().unwrap_or(0)))
+            .collect();
+        // The last tagged first
+        waiting.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        for (tid, _) in waiting {
+            if out.len() >= limit as usize {
+                break;
+            }
+            if !seen_tracks.insert(tid) {
+                continue;
+            }
+            let Some(t) = lib.get_track(pm_model::TrackId(tid))? else {
+                continue;
+            };
+            if let Some(mut h) = song_hit(&t) {
+                h.tagged = Some(shown.clone());
+                out.push(h);
+            }
         }
     }
 
