@@ -9803,3 +9803,252 @@ async fn own_tags_on_streaming_songs_and_listeners_show_on_tag_page() {
         );
     }
 }
+
+/// Owner, listener A, and listener B never see each other's personal or pending tags on
+/// `/v1/home/tag`, including on repeated cached reads without invalidation.
+#[tokio::test]
+async fn tag_page_isolates_owner_pending_and_listener_personal_tags_across_cache() {
+    let _home_lock = HOME_TEST_LOCK.lock().await;
+    crate::home::invalidate_all();
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), Some("s3cret")).await;
+    let pending_tid = {
+        let lib = s.library.lock().unwrap();
+        let t = pm_model::Track {
+            id: None,
+            title: "Owner Unmatched Pending".into(),
+            artists: vec![pm_model::Artist {
+                id: None,
+                name: "Local Only".into(),
+                mbid: None,
+            }],
+            album: None,
+            track_no: None,
+            disc_no: None,
+            duration_ms: Some(120_000),
+            file: pm_model::AudioFile {
+                path: dir.path().join("owner-pending.flac"),
+                size_bytes: 1,
+                mtime_unix: 0,
+                container: "flac".into(),
+                format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                duration_ms: Some(120_000),
+            },
+            recording_mbid: None,
+            isrc: None,
+            acoustid: None,
+            canonical: None,
+            replaygain_track_gain_db: None,
+            replaygain_album_gain_db: None,
+            genres: vec![],
+        };
+        lib.upsert_track(&t).unwrap().0
+    };
+
+    let owner_stream = "https://tidal.com/track/70101";
+    let listener_a_stream = "https://open.qobuz.com/track/70202";
+    let listener_b_stream = "https://tidal.com/track/70303";
+    let listener_a = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+    let listener_b = "obepfp8fisyiqpskbmxsmpub47gxb7xdsh5x9ut9qrb97gcq9phy";
+    let now = pm_library::db::now_unix();
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            "people",
+            &serde_json::json!({
+                "people": [
+                    {"key": listener_a, "access": "music", "music_enabled": true, "added_at": 1},
+                    {"key": listener_b, "access": "music", "music_enabled": true, "added_at": 2}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        lib.set_setting(
+            &format!("person.{listener_a}.tags"),
+            &serde_json::json!({
+                "items": [
+                    {"id": "la1", "uri": listener_a_stream, "label": "chill", "created_at": now, "pending": true}
+                ],
+                "pending_deletes": [],
+                "not_music": [],
+                "skipped_posts": {},
+                "rechecked_collections": true,
+                "rechecked_skipped": true,
+                "read_at": now,
+                "unread": false
+            })
+            .to_string(),
+        )
+        .unwrap();
+        lib.set_setting(
+            &format!("person.{listener_b}.tags"),
+            &serde_json::json!({
+                "items": [
+                    {"id": "lb1", "uri": listener_b_stream, "label": "chill", "created_at": now, "pending": false}
+                ],
+                "pending_deletes": [],
+                "not_music": [],
+                "skipped_posts": {},
+                "rechecked_collections": true,
+                "rechecked_skipped": true,
+                "read_at": now,
+                "unread": false
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    let app = router(s.clone());
+    for body in [
+        serde_json::json!({ "track_id": pending_tid, "label": "chill" }),
+        serde_json::json!({ "uri": owner_stream, "label": "chill" }),
+    ] {
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let (st, r, _) = send_as(&app, "PUT", "/v1/tags", Some("s3cret"), &[], Some(body)).await;
+        assert_eq!(st, StatusCode::OK, "{r}");
+    }
+
+    let l_a_tok = accounts::mint(&s, listener_a).unwrap();
+    let l_b_tok = accounts::mint(&s, listener_b).unwrap();
+
+    let assert_caller_sees =
+        |pg: &serde_json::Value, expect_uris: &[&str], expect_tid: Option<i64>, label: &str| {
+            let items = pg["items"].as_array().unwrap();
+            let got_uris: Vec<String> = items
+                .iter()
+                .filter_map(|it| it["uri"].as_str().map(str::to_string))
+                .collect();
+            assert_eq!(
+                items.len(),
+                expect_uris.len() + usize::from(expect_tid.is_some()),
+                "{label}: {pg}"
+            );
+            for u in expect_uris {
+                assert!(got_uris.iter().any(|g| g == u), "{label} missing {u}: {pg}");
+            }
+            if let Some(tid) = expect_tid {
+                assert!(
+                    items
+                        .iter()
+                        .any(|it| it["in_library"]["id"].as_i64() == Some(tid)),
+                    "{label} missing pending track {tid}: {pg}"
+                );
+            } else {
+                assert!(
+                    items
+                        .iter()
+                        .all(|it| it["in_library"]["id"].as_i64() != Some(pending_tid)),
+                    "{label} leaked owner pending track {pending_tid}: {pg}"
+                );
+            }
+            for forbidden in [owner_stream, listener_a_stream, listener_b_stream] {
+                if !expect_uris.contains(&forbidden) {
+                    assert!(
+                        !got_uris.iter().any(|g| g == forbidden),
+                        "{label} leaked {forbidden}: {pg}"
+                    );
+                }
+            }
+        };
+
+    // 1. Cold reads populate each caller's /v1/home/tag cache bucket independently.
+    let (st, o1, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{o1}");
+    assert_caller_sees(&o1, &[owner_stream], Some(pending_tid), "owner cold");
+
+    let (st, a1, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some(&l_a_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{a1}");
+    assert_caller_sees(&a1, &[listener_a_stream], None, "listener A cold");
+
+    let (st, b1, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some(&l_b_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b1}");
+    assert_caller_sees(&b1, &[listener_b_stream], None, "listener B cold");
+
+    // 2. Wipe underlying DB tag stores without invalidating the home cache: each caller must hit
+    //    their own cached /v1/home/tag answer and never another caller's cached tags.
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting("tags.pending", "{}").unwrap();
+        lib.remove_tag(owner_stream, "chill").unwrap();
+        for key in [listener_a, listener_b] {
+            lib.set_setting(
+                &format!("person.{key}.tags"),
+                &serde_json::json!({
+                    "items": [],
+                    "pending_deletes": [],
+                    "not_music": [],
+                    "skipped_posts": {},
+                    "rechecked_collections": true,
+                    "rechecked_skipped": true,
+                    "read_at": now,
+                    "unread": false
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+    }
+
+    let (st, o2, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{o2}");
+    assert_caller_sees(&o2, &[owner_stream], Some(pending_tid), "owner cached");
+
+    let (st, a2, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some(&l_a_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{a2}");
+    assert_caller_sees(&a2, &[listener_a_stream], None, "listener A cached");
+
+    let (st, b2, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some(&l_b_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b2}");
+    assert_caller_sees(&b2, &[listener_b_stream], None, "listener B cached");
+}
