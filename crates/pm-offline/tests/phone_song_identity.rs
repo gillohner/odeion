@@ -3030,13 +3030,17 @@ async fn phone_cached_isrc_and_stalled_search_invalidate_when_ambiguity_arrives(
                     "title": "Stale Chain A",
                     "artist": "Stale Cached Artist",
                     "album": "Stale Album",
+                    "album_id": "tidal-301-alb",
                     "image": "https://example.com/301.jpg",
                     "duration_ms": 210000
                 },
                 amb_uri.clone(): {
                     "isrc": ISRC_AMB_A,
                     "title": "Stale Chain A",
-                    "artist": "Stale Cached Artist"
+                    "artist": "Stale Cached Artist",
+                    "album": "Stale Album",
+                    "album_id": "tidal-301-alb",
+                    "duration_ms": 210000
                 }
             }
         });
@@ -3136,8 +3140,13 @@ async fn phone_cached_isrc_and_stalled_search_invalidate_when_ambiguity_arrives(
                     "cached-before-MB Suggested must clear stream: {it}"
                 );
                 assert!(
-                    it["title"].is_null() && it["artist"].is_null(),
-                    "cached-before-MB Suggested must clear stale meta: {it}"
+                    it["title"].is_null()
+                        && it["artist"].is_null()
+                        && it["album"].is_null()
+                        && it["album_id"].is_null()
+                        && it["image"].is_null()
+                        && it["duration_ms"].is_null(),
+                    "cached-before-MB Suggested must clear stale meta (incl. album_id and duration_ms): {it}"
                 );
             }
             _ => unreachable!(),

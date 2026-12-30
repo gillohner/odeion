@@ -1529,14 +1529,24 @@ fn fill_opt<T: Clone>(dst: &mut Option<T>, src: &Option<T>) {
     }
 }
 
+fn fill_opt_non_empty(dst: &mut Option<String>, src: &Option<String>) {
+    if dst.as_deref().is_none_or(|v| v.trim().is_empty()) {
+        if let Some(v) = src.as_ref().filter(|v| !v.trim().is_empty()) {
+            *dst = Some(v.clone());
+        }
+    }
+}
+
 pub(crate) fn merge_cached_link_meta(dst: &mut CachedLinkMeta, src: &CachedLinkMeta) {
-    fill_opt(&mut dst.title, &src.title);
-    fill_opt(&mut dst.artist, &src.artist);
-    fill_opt(&mut dst.album, &src.album);
-    fill_opt(&mut dst.album_id, &src.album_id);
-    fill_opt(&mut dst.image, &src.image);
-    if dst.duration_ms.is_none() {
-        dst.duration_ms = src.duration_ms;
+    fill_opt_non_empty(&mut dst.title, &src.title);
+    fill_opt_non_empty(&mut dst.artist, &src.artist);
+    fill_opt_non_empty(&mut dst.album, &src.album);
+    fill_opt_non_empty(&mut dst.album_id, &src.album_id);
+    fill_opt_non_empty(&mut dst.image, &src.image);
+    if dst.duration_ms.is_none_or(|d| d == 0) {
+        if let Some(d) = src.duration_ms.filter(|&d| d > 0) {
+            dst.duration_ms = Some(d);
+        }
     }
 }
 
