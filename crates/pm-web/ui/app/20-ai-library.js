@@ -398,13 +398,22 @@
       b.onclick = () => setView('item', { kind: 'album', id: aid.startsWith('lib-') ? aid : `lib-${aid}` });
     });
 
+    const openColAction = (view, id) => (id ? { label: 'Open collection', run: () => setView(view, id) } : null);
+    const saveSmartIdea = (b, title, rules, ev) => busy(b, async () => {
+      if (!rules) return;
+      const created = await apiCall('POST', '/smart', { ...rules, name: title });
+      toast(
+        `Saved “${(created && created.name) || title}”. It stays up to date.`,
+        '',
+        openColAction('smart', created && created.id),
+      );
+    }, ev);
+
     $$('[data-groupsmart]', bodyEl).forEach((b) => {
-      b.onclick = (ev) => busy(b, async () => {
+      b.onclick = (ev) => {
         const g = groups[Number(b.dataset.groupsmart)];
-        if (!g || !g.suggested_rules) return;
-        const created = await apiCall('POST', '/smart', { ...g.suggested_rules, name: g.title });
-        toast(`Saved “${(created && created.name) || g.title}”. It stays up to date.`);
-      }, ev);
+        return saveSmartIdea(b, g && g.title, g && g.suggested_rules, ev);
+      };
     });
 
     $$('[data-groupsave]', bodyEl).forEach((b) => {
@@ -414,9 +423,14 @@
         if (!uris.length) return;
         const res = await apiCall('POST', '/playlists/from-queue', { uris, name: g.title });
         if (res && res.playlist && res.playlist.summary) {
-          await collectionMade(res.playlist.summary);
+          const sum = res.playlist.summary;
+          await collectionMade(sum);
           const skipped = Array.isArray(res.skipped) ? res.skipped.length : 0;
-          toast(skipped ? `Saved “${res.playlist.summary.name}”; ${countOf(skipped, 'songs')} could not be added` : `Saved collection “${res.playlist.summary.name}”`);
+          toast(
+            skipped ? `Saved “${sum.name}”; ${countOf(skipped, 'songs')} could not be added` : `Saved collection “${sum.name}”`,
+            '',
+            openColAction('playlist', sum.id),
+          );
         }
       }, ev);
     });
@@ -546,12 +560,10 @@
       bindNotThis(resEl);
 
       $$('[data-aicol]', resEl).forEach((b) => {
-        b.onclick = (ev) => busy(b, async () => {
+        b.onclick = (ev) => {
           const c = cols[Number(b.dataset.aicol)];
-          if (!c || !c.rules) return;
-          const created = await apiCall('POST', '/smart', { ...c.rules, name: c.title });
-          toast(`Saved “${(created && created.name) || c.title}”. It stays up to date.`);
-        }, ev);
+          return saveSmartIdea(b, c && c.title, c && c.rules, ev);
+        };
       });
 
       $$('[data-aitaggrp]', resEl).forEach((b) => {

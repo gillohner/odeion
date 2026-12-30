@@ -1132,6 +1132,182 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       check(fineBefore.length === 4 && fineBefore.every((x) => x.before === 'none' && x.h >= 43.5), `360px fine-pointer Layout > Phone /ideas keeps 44px controls without ::before (${JSON.stringify(fineBefore)})`);
       await run.context.close();
     }
+
+    // 6. Save collection / smart collection from /ideas offers a 1-tap "Open collection" toast action
+    //    for [data-groupsmart], [data-groupsave], and [data-aicol], and omits it when no id is returned.
+    for (const width of [1280, 360]) {
+      const mobile = width <= 430;
+      const run = await fx.create(browser, width, {
+        mobile,
+        tracks: REAL_TRACKS,
+        fixtures: {
+          '/info': {
+            body: {
+              name: 'Fixture node',
+              offline: false,
+              capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'home', 'ai'],
+              library: { tracks: LIB_COUNTS.tracks, albums: LIB_COUNTS.albums, artists: LIB_COUNTS.artists, files: LIB_COUNTS.tracks, missing_files: 0 },
+            },
+          },
+          '/ai/status': {
+            body: {
+              available: true,
+              enabled: true,
+              configured: true,
+              provider: 'openai_compatible',
+              model: 'library-model',
+              running: false,
+              disclosure: 'Sends summary.',
+            },
+          },
+          '/smart/s-1': { body: { id: 's-1', name: '#dub', tags: ['dub'], reach: 'me', match: 'any', items: 4 } },
+          '/smart/s-1/tracks': {
+            body: {
+              playlist: { id: 's-1', name: '#dub', tags: ['dub'], reach: 'me', match: 'any', items: 4 },
+              items: [REAL_TRACKS[0]].map(toRef),
+              matched: 1,
+              partial: false,
+            },
+          },
+          '/smart/s-2': { body: { id: 's-2', name: 'Dub, 1975 to 1985', rules: [{ field: 'genre', op: 'is', value: 'Dub' }], reach: 'me', matches: 'all', items: 15 } },
+          '/smart/s-2/tracks': {
+            body: {
+              playlist: { id: 's-2', name: 'Dub, 1975 to 1985', rules: [{ field: 'genre', op: 'is', value: 'Dub' }], reach: 'me', matches: 'all', items: 15 },
+              items: [REAL_TRACKS[0]].map(toRef),
+              matched: 1,
+              partial: false,
+            },
+          },
+          '/playlists/c-1': {
+            body: {
+              summary: { id: 'c-1', name: 'Late evening picks', items: 2, tracks_only: true, visibility: 'private', synced: false },
+              playlist: { id: 'c-1', name: 'Late evening picks', items: [{ uri: REAL_TRACKS[0].canonical_uri }, { uri: REAL_TRACKS[1].canonical_uri }] },
+              tracks: [REAL_TRACKS[0], REAL_TRACKS[1]],
+              entries: [{ kind: 'track', uri: REAL_TRACKS[0].canonical_uri }, { kind: 'track', uri: REAL_TRACKS[1].canonical_uri }],
+              local_tracks: [],
+            },
+          },
+          '/playlists/c-1/play-from': { body: fx.pf2 },
+          ...fx.twoSongs,
+        },
+      });
+      const p = run.page;
+      if (mobile) await p.setViewportSize({ width: 360, height: 740 });
+      const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+      let omitSmartId = false;
+      await installLibraryRoutes(p, { enabled: true, configured: true });
+      await p.route('**/*', async (route) => {
+        const req = route.request();
+        const url = new URL(req.url());
+        const m = req.method();
+        if (!url.pathname.startsWith('/v1/')) return route.fallback();
+        if (url.pathname === '/v1/ai/library-review' && m === 'GET') {
+          const base = sampleReviewBody(false, []);
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ...base,
+              groups: [
+                base.groups[0],
+                {
+                  kind: 'manual',
+                  title: 'Late evening picks',
+                  reason: 'Selected songs',
+                  count: 2,
+                  dismiss_key: 'manual:late evening picks',
+                  tracks: [REAL_TRACKS[0], REAL_TRACKS[1]].map(toRef),
+                },
+              ],
+            }),
+          });
+        }
+        if (url.pathname === '/v1/ai/library-review/ask' && m === 'POST') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              reply: 'Found 1 smart collection.',
+              collections: [
+                {
+                  title: 'Dub, 1975 to 1985',
+                  reason: 'Stays up to date',
+                  matched_count: 15,
+                  image: '/v1/library/albums/1/cover',
+                  dismiss_key: 'ai_col:dub, 1975 to 1985',
+                  rules: { rules: [{ field: 'genre', op: 'is', value: 'Dub' }], matches: 'all', reach: 'me', limit: 1000 },
+                },
+              ],
+              tag_groups: [],
+              missing_music: [],
+              dropped_count: 0,
+            }),
+          });
+        }
+        if (url.pathname === '/v1/smart' && m === 'POST' && omitSmartId) {
+          const body = JSON.parse(req.postData() || '{}');
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ name: body.name || 'Smart', ...body }) });
+        }
+        return route.fallback();
+      });
+
+      await fx.go(p, '/ideas');
+      await p.locator('[data-groupsmart="0"]').waitFor({ state: 'visible' });
+
+      // 6a. [data-groupsmart] -> Open collection -> /smart/s-1
+      await p.locator('[data-groupsmart="0"]').click();
+      const act1 = p.locator('#toast .toast-act');
+      const seen1 = await act1.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false);
+      check(seen1 && (await act1.textContent()).trim() === 'Open collection', `[${width}] [data-groupsmart] shows Open collection toast action`);
+      if (seen1) {
+        await act1.click();
+        await p.waitForFunction(() => location.pathname === '/smart/s-1', null, { timeout: 5000 });
+        check(new URL(p.url()).pathname === '/smart/s-1', `[${width}] [data-groupsmart] Open collection navigates to /smart/s-1`);
+        await fx.go(p, '/ideas');
+        await p.locator('[data-groupsave="1"]').waitFor({ state: 'visible' });
+      }
+
+      // 6b. [data-groupsave] -> Open collection -> /playlist/c-1
+      await p.locator('[data-groupsave="1"]').click();
+      const act2 = p.locator('#toast .toast-act');
+      const seen2 = await act2.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false);
+      check(seen2 && (await act2.textContent()).trim() === 'Open collection', `[${width}] [data-groupsave] shows Open collection toast action`);
+      if (seen2) {
+        await act2.click();
+        await p.waitForFunction(() => location.pathname === '/playlist/c-1', null, { timeout: 5000 });
+        check(new URL(p.url()).pathname === '/playlist/c-1', `[${width}] [data-groupsave] Open collection navigates to /playlist/c-1`);
+        await fx.go(p, '/ideas');
+        await p.locator('#ideas-ai-run').waitFor({ state: 'visible' });
+      }
+
+      // 6c. [data-aicol] -> Open collection -> /smart/s-2
+      await p.locator('#ideas-ai-run').click();
+      await p.locator('[data-aicol="0"]').waitFor({ state: 'visible' });
+      await p.locator('[data-aicol="0"]').click();
+      const act3 = p.locator('#toast .toast-act');
+      const seen3 = await act3.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false);
+      check(seen3 && (await act3.textContent()).trim() === 'Open collection', `[${width}] [data-aicol] shows Open collection toast action`);
+      if (seen3) {
+        if (WRITE_SHOTS) {
+          await p.screenshot({ path: path.join(SHOTS, `ideas-open-collection-toast-${width}.png`), fullPage: false });
+        }
+        await act3.click();
+        await p.waitForFunction(() => location.pathname === '/smart/s-2', null, { timeout: 5000 });
+        check(new URL(p.url()).pathname === '/smart/s-2', `[${width}] [data-aicol] Open collection navigates to /smart/s-2`);
+        await fx.go(p, '/ideas');
+        await p.locator('[data-groupsmart="0"]').waitFor({ state: 'visible' });
+      }
+
+      // 6d. No Open collection button when /smart returns no id
+      omitSmartId = true;
+      await p.locator('[data-groupsmart="0"]').click();
+      await p.locator('#toast').filter({ hasText: 'Saved “#dub”' }).waitFor({ state: 'visible', timeout: 5000 });
+      check(await p.locator('#toast .toast-act').count() === 0, `[${width}] omits Open collection action when /smart returns no id`);
+
+      await noOverflow(p, `${width}px /ideas Open collection`);
+      check(errors.length === 0, `[${width}] section 6 zero page errors (${errors.join('; ')})`);
+      await run.context.close();
+    }
   } finally {
     await browser.close();
   }
