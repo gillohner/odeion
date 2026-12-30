@@ -346,7 +346,36 @@ async fn tidal_searches_signs_in_and_lists_albums() {
         .route("/albums", get({ let (album, artist, art) = (album.clone(), artist.clone(), art.clone()); move || async move { Json(serde_json::json!({"data": [album], "included": [artist, art]})) } }))
         .route("/albums/{id}", get({ let (album, artist, art, t1, t2) = (album.clone(), artist.clone(), art.clone(), t1.clone(), t2.clone()); move || async move { Json(serde_json::json!({"data": album, "included": [artist, art, t1, t2]})) } }))
         .route("/tracks", get({ let (t1, artist, album, art) = (t1.clone(), artist.clone(), album.clone(), art.clone()); move || async move { Json(serde_json::json!({"data": [t1], "included": [artist, album, art]})) } }))
-        .route("/tracks/{id}", get({ let (t1, artist, album, art) = (t1.clone(), artist.clone(), album.clone(), art.clone()); move || async move { Json(serde_json::json!({"data": t1, "included": [artist, album, art]})) } }))
+        .route(
+            "/tracks/{id}",
+            get({
+                let (t1, t2, artist, album, art) = (
+                    t1.clone(),
+                    t2.clone(),
+                    artist.clone(),
+                    album.clone(),
+                    art.clone(),
+                );
+                move |Path(id): Path<String>| {
+                    let (t1, mut t2, artist, album, art) = (
+                        t1.clone(),
+                        t2.clone(),
+                        artist.clone(),
+                        album.clone(),
+                        art.clone(),
+                    );
+                    async move {
+                        let data = if id == "20115557" {
+                            t2["attributes"]["isrc"] = serde_json::Value::Null;
+                            t2
+                        } else {
+                            t1
+                        };
+                        Json(serde_json::json!({"data": data, "included": [artist, album, art]}))
+                    }
+                }
+            }),
+        )
         .route(
             "/userCollectionTracks/{uid}/relationships/items",
             get(|Path(uid): Path<String>| async move {
