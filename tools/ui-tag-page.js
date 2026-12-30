@@ -515,6 +515,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
           const tagsBox = row.querySelector('.hperson-tags');
           const rb = follow.getBoundingClientRect();
           const gapEl = document.elementFromPoint(rb.left + rb.width / 2, rb.top - 4);
+          const gapNearEl = document.elementFromPoint(rb.left + rb.width / 2, rb.top - 2);
           const b = getComputedStyle(follow, '::before');
           const hasBefore = b.content !== 'none';
           const hitW = rb.width - (hasBefore ? parseFloat(b.left || 0) + parseFloat(b.right || 0) : 0);
@@ -527,8 +528,11 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
             followTop: Math.round(rb.top),
             followH: Math.round(rb.height * 10) / 10,
             tagsBottom: tagsBox ? Math.round(tagsBox.getBoundingClientRect().bottom) : 0,
+            hasBefore,
             gapEl: !!gapEl,
             gapHitFollow: !!gapEl && (gapEl === follow || follow.contains(gapEl)),
+            gapNearEl: !!gapNearEl,
+            gapNearHitFollow: !!gapNearEl && (gapNearEl === follow || follow.contains(gapNearEl)),
             hitW: Math.round(hitW * 10) / 10,
             hitH: Math.round(hitH * 10) / 10,
             nameClip: name.scrollWidth > name.clientWidth + 1,
@@ -541,7 +545,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
           // (its own box, without the reach a touch screen adds: a narrow desktop window has none)
           check(pinfo.followH >= 43.5, `${cfg.label} person card: Follow on its own line is itself 44 px high (${pinfo.followH})`);
           check(pinfo.followTop >= pinfo.growBottom - 1 && pinfo.followTop >= pinfo.tagsBottom, `${cfg.label} person card: Follow wraps cleanly below details (${pinfo.followTop} >= ${pinfo.growBottom})`);
-          check(pinfo.gapEl && !pinfo.gapHitFollow, `${cfg.label} person card: 8 px gap above wrapped Follow does not hit Follow`);
+          check(!pinfo.hasBefore && pinfo.gapEl && !pinfo.gapHitFollow && pinfo.gapNearEl && !pinfo.gapNearHitFollow, `${cfg.label} person card: gap above wrapped Follow drops ::before reach and does not hit Follow`);
           check(pinfo.growW >= (cfg.width >= 360 ? 200 : 170) && !pinfo.nameClip && pinfo.chipClips.length === 0, `${cfg.label} person card: name and tag chips keep full width without clipping (grow=${pinfo.growW}, nameClip=${pinfo.nameClip}, chips=${JSON.stringify(pinfo.chipClips)})`);
         } else {
           check(pinfo.followTop < pinfo.growBottom, `${cfg.label} person card: Follow stays side-by-side (${pinfo.followTop} < ${pinfo.growBottom})`);

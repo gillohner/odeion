@@ -4757,3 +4757,270 @@ async fn phone_sync_does_not_overwrite_non_object_prefs_or_smart_collections() {
 
     srv.abort();
 }
+
+#[tokio::test]
+async fn phone_your_tags_protects_non_collection_posts_and_private_collections() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+    let other_key = "pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy";
+    let now = pm_pubky::ids::now_micros();
+    let social_post = format!(
+        "pubky://{other_key}/pub/social/v1/posts/{}",
+        pm_pubky::ids::timestamp_id(now - 10_000)
+    );
+    let bookmarked_col = format!(
+        "pubky://{other_key}/pub/social/v1/posts/{}",
+        pm_pubky::ids::timestamp_id(now - 20_000)
+    );
+    let song = "https://tidal.com/track/1";
+
+    // Create two collections: one public (synced) and one private.
+    let (_, pub_made) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({ "name": "Public", "uris": [song] })),
+    )
+    .await;
+    let pub_id = pub_made["summary"]["id"].as_str().unwrap().to_string();
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        &format!("/v1/playlists/{pub_id}/visibility"),
+        Some(json!({ "public": true })),
+    )
+    .await;
+    data::sync(&p, &acct).await;
+    let own_public_col = format!("pubky://{}/pub/social/v1/posts/{pub_id}", hs.owner_z32());
+
+    let (_, priv_made) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({ "name": "Private", "uris": [song] })),
+    )
+    .await;
+    let priv_id = priv_made["summary"]["id"].as_str().unwrap().to_string();
+    let own_private_col = format!("pubky://{}/pub/social/v1/posts/{priv_id}", hs.owner_z32());
+
+    // Bookmark the other person's collection, leave social_post unbookmarked.
+    let (st_bm, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/bookmarks",
+        Some(json!({ "uri": bookmarked_col })),
+    )
+    .await;
+    assert_eq!(st_bm, 200);
+
+    // POST /v1/tags/bulk must not tag a private own collection, while tagging valid URIs.
+    let (st_bulk, bulk_res) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/tags/bulk",
+        Some(json!({ "uris": [own_private_col, song], "label": "dub" })),
+    )
+    .await;
+    assert_eq!(st_bulk, 200);
+    assert_eq!(bulk_res["tagged"], 1, "{bulk_res}");
+    let (_, priv_tags) = call(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/tags?uri={own_private_col}"),
+        None,
+    )
+    .await;
+    assert!(
+        priv_tags["tags"].as_array().unwrap().is_empty(),
+        "private collection must not be tagged via bulk: {priv_tags}"
+    );
+
+    // Tag own public collection, bookmarked collection, and unbookmarked social post with #dub.
+    for uri in [&own_public_col, &bookmarked_col, &social_post] {
+        let (st, _) = call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            "/v1/tags",
+            Some(json!({ "uri": uri, "label": "dub" })),
+        )
+        .await;
+        assert_eq!(st, 200, "tag {uri}");
+    }
+    let (st_deep, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": social_post, "label": "deep" })),
+    )
+    .await;
+    assert_eq!(st_deep, 200);
+
+    // GET /v1/tags marks non-collection social_post as stays: true and collections/songs as stays: false.
+    let (st_list, list_res) = call(&http, &base, &key, Method::GET, "/v1/tags", None).await;
+    assert_eq!(st_list, 200);
+    let rows = list_res["tags"].as_array().unwrap();
+    let stays_for = |u: &str, lbl: &str| {
+        rows.iter()
+            .find(|r| r["uri"] == u && r["label"] == lbl)
+            .and_then(|r| r["stays"].as_bool())
+    };
+    assert_eq!(stays_for(song, "dub"), Some(false), "{rows:?}");
+    assert_eq!(stays_for(&own_public_col, "dub"), Some(false), "{rows:?}");
+    assert_eq!(stays_for(&bookmarked_col, "dub"), Some(false), "{rows:?}");
+    assert_eq!(stays_for(&social_post, "dub"), Some(true), "{rows:?}");
+
+    // Rename #dub -> #ambient renames the 3 bulk-editable items and keeps social_post on #dub.
+    let (st_ren, ren_res) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/tags/rename",
+        Some(json!({ "from": "dub", "to": "ambient" })),
+    )
+    .await;
+    assert_eq!(st_ren, 200, "{ren_res}");
+    assert_eq!(ren_res["updated"], 3, "{ren_res}");
+
+    let (_, post_tags) = call(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/tags?uri={social_post}"),
+        None,
+    )
+    .await;
+    let post_labels: Vec<&str> = post_tags["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert!(
+        post_labels.contains(&"dub"),
+        "social_post keeps #dub: {post_tags}"
+    );
+    assert!(
+        !post_labels.contains(&"ambient"),
+        "social_post must not be renamed to #ambient: {post_tags}"
+    );
+
+    // Deleting #dub globally leaves social_post untouched and reports removed: 0, kept: 1.
+    let (st_del_kept, del_kept_res) =
+        call(&http, &base, &key, Method::DELETE, "/v1/tags?label=dub", None).await;
+    assert_eq!(st_del_kept, 200, "{del_kept_res}");
+    assert_eq!(del_kept_res["removed"], 0, "{del_kept_res}");
+    assert_eq!(del_kept_res["deleted"], 0, "{del_kept_res}");
+    assert_eq!(del_kept_res["kept"], 1, "{del_kept_res}");
+
+    // Tag social_post with #ambient directly too, then bulk-delete #ambient: 3 removed, 1 kept.
+    let (st_pamb, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": social_post, "label": "ambient" })),
+    )
+    .await;
+    assert_eq!(st_pamb, 200);
+    let (st_del_amb, del_amb_res) =
+        call(&http, &base, &key, Method::DELETE, "/v1/tags?label=ambient", None).await;
+    assert_eq!(st_del_amb, 200, "{del_amb_res}");
+    assert_eq!(del_amb_res["removed"], 3, "{del_amb_res}");
+    assert_eq!(del_amb_res["deleted"], 3, "{del_amb_res}");
+    assert_eq!(del_amb_res["kept"], 1, "{del_amb_res}");
+
+    // Explicit target delete on social_post still removes its #dub tag.
+    let (st_del_one, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::DELETE,
+        &format!("/v1/tags?uri={social_post}&label=dub"),
+        None,
+    )
+    .await;
+    assert_eq!(st_del_one, 200);
+
+    // Explicit target delete on social_post for #deep also removes it.
+    let (st_del_deep, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::DELETE,
+        &format!("/v1/tags?uri={social_post}&label=deep"),
+        None,
+    )
+    .await;
+    assert_eq!(st_del_deep, 200);
+
+    // Merge #m1 and #m2 -> #m3 leaves non-collection social_post #m1/#m2 untouched while merging song.
+    let song2 = "https://tidal.com/track/2";
+    for (u, lbl) in [
+        (song, "m1"),
+        (song2, "m2"),
+        (social_post.as_str(), "m1"),
+        (social_post.as_str(), "m2"),
+    ] {
+        let (st, _) = call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            "/v1/tags",
+            Some(json!({ "uri": u, "label": lbl })),
+        )
+        .await;
+        assert_eq!(st, 200);
+    }
+    let (st_merge, merge_res) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/tags/merge",
+        Some(json!({ "sources": ["m1", "m2"], "to": "m3" })),
+    )
+    .await;
+    assert_eq!(st_merge, 200, "{merge_res}");
+    assert_eq!(merge_res["updated"], 2, "{merge_res}");
+    let (_, post_m_tags) = call(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/tags?uri={social_post}"),
+        None,
+    )
+    .await;
+    let post_m_labels: Vec<&str> = post_m_tags["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert!(
+        post_m_labels.contains(&"m1") && post_m_labels.contains(&"m2") && !post_m_labels.contains(&"m3"),
+        "merge must leave non-collection post tags untouched: {post_m_tags}"
+    );
+
+    srv.abort();
+}

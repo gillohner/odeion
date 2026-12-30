@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-30
+
+- **In phone mode, *Your tags* leaves tags on posts that are not in your collections untouched when you rename, merge, or remove a tag everywhere, and shows how many were removed or kept.** Opening a post directly still lets you remove its tag there, and bulk tagging ignores private collections that are not shared yet. Test: `crates/pm-offline/tests/phone_social.rs` (`phone_your_tags_protects_non_collection_posts_and_private_collections`, plus wrapped *Follow* gap check in `tools/ui-tag-page.js`).
+
 ### 2026-12-29
 
 - **On narrow or text-zoomed phones, failed-read notices and homeserver connection prompts wrap long addresses, keys, and action buttons cleanly inside the page instead of running off the side.** Long unbroken error details (such as homeserver URLs or keys) and wide notice buttons (*Connect your homeserver* on *Bookmarks* and *Your tags*) stay within the screen at 320–360 px and 200% text size. Test: `tools/ui-failed-reads.js` (and `tools/ui-phone-webview-layers.js` made deterministic on the `.view-in` transition check).
