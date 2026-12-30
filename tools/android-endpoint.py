@@ -290,9 +290,24 @@ def system_kills():
     return KILLED.findall(logcat())
 
 
-def registered():
+def until_alive(what, fn, seen, timeout=60, every=1.0):
+    """Wait for `fn()` unless Android killed the app (`len(system_kills()) > seen`), in which
+    case raise RuntimeError at once instead of waiting out the full timeout."""
+    def check():
+        if len(system_kills()) > seen:
+            return ("killed", system_kills()[-1])
+        v = fn()
+        return ("ok", v) if v else None
+
+    kind, val = until(what, check, timeout=timeout, every=every)
+    if kind == "killed":
+        raise RuntimeError(f"Android killed the app while waiting for {what} ({val})")
+    return val
+
+
+def registered(since=0):
     """The first registration result since launch; a later success cannot hide a failure."""
-    event = re.search(r"[^\n]*(?:player registered with the node|player not registered|no player:)[^\n]*", logcat())
+    event = re.search(r"[^\n]*(?:player registered with the node|player not registered|no player:)[^\n]*", logcat()[since:])
     if not event:
         return None
     line = event.group(0)
@@ -1564,6 +1579,7 @@ def run(node):
         # The node's token in the form's token field (a password field shows no text to check)
         type_into(lambda n: 'resource-id="tok"' in n or ("EditText" in n and 'password="true"' in n), "the token field",
                   TOKEN, readable=False)
+        kills_before_connect = len(system_kills())
         adb("shell", "input", "keyevent", "66")
         shot("1-connecting")
         def node_page():
@@ -1590,11 +1606,13 @@ def run(node):
                 node = f"the node does not answer the runner either ({e})"
             return f"on screen: {screen!r}; {node}"
 
-        def wait_page(what, relaunch):
+        def wait_page(what, relaunch=True, seen=None):
             """The node's page; with `relaunch`, the app is started again (twice at most) when Android
             kills it, which is the system's doing and not a crash."""
-            seen = len(system_kills())
-            for _ in range(3):
+            if seen is None:
+                seen = len(system_kills())
+            mark = 0
+            for attempt in (1, 2, 3):
                 def ready():
                     if relaunch and len(system_kills()) > seen:
                         return "killed"
@@ -1606,14 +1624,16 @@ def run(node):
                 except AppNotResponding as e:
                     raise AppNotResponding(f"{e}; {page_diagnosis()}") from None
                 if got == "page":
-                    return
+                    return seen, mark
                 kills = system_kills()
                 seen = len(kills)
+                if attempt == 3:
+                    raise SystemExit(f"FAIL: Android kept killing the app: {kills[-1]}")
                 log(f"Android killed the app, not a crash ({kills[-1]}); starting it again")
+                mark = len(logcat())
                 adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
-            raise SystemExit(f"FAIL: Android kept killing the app: {system_kills()[-1]}")
 
-        wait_page("the node's page in the app", relaunch=False)
+        seen, mark = wait_page("the node's page in the app", relaunch=True, seen=kills_before_connect)
         log("the node's page is showing in the app")
         check_status_bar()
         shot("2a-light")
@@ -1621,9 +1641,24 @@ def run(node):
         time.sleep(3)
         shot("2b-dark")
         adb("shell", "cmd", "uimode", "night", "no")
-        until("the player service", lambda: "player service started" in logcat(), timeout=90)
-
-        done, address = until("the player's registration", registered, timeout=60)
+        for attempt in (1, 2, 3):
+            try:
+                if attempt > 1:
+                    fresh_logcat()
+                    adb("logcat", "-c")
+                    seen = 0
+                    adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
+                    seen, mark = wait_page("the node's page after Android killed the app", relaunch=True, seen=0)
+                until_alive("the player service", lambda: "player service started" in logcat()[mark:], seen, timeout=90)
+                done, address = until_alive("the player's registration", lambda: registered(mark), seen, timeout=60)
+                break
+            except RuntimeError as e:
+                kills = system_kills()
+                if len(kills) == seen:
+                    raise
+                if attempt == 3:
+                    raise SystemExit(f"FAIL: Android kept killing the app: {kills[-1]}") from None
+                log(f"Android killed the app, not a crash ({kills[-1]}); starting it again ({e})")
         assert address == expected_player, f"player registered {address}, expected the emulator's LAN address {expected_player}"
         assert done, f"the node cannot reach the player at {address} on the first launch"
         log(f"app connected; player registered with the node as {address}; service started")
@@ -1633,16 +1668,18 @@ def run(node):
             return [o for o in api("GET", "/v1/outputs") if o["id"].startswith(f"net:{address}/")]
 
         def play_here():
-            outs = until("the phone's outputs on the node", phone_outputs, timeout=30)
+            outs = until_alive("the phone's outputs on the node", phone_outputs, seen, timeout=30)
             log("phone outputs: " + ", ".join(o["name"] for o in outs))
             want = os.environ.get("PM_TEST_OUTPUT", "Speaker or headphones")
             phone = next((o for o in outs if want.lower() in o["name"].lower()), None)
             assert phone, f"no output named like {want!r}"
-            zone = until("the phone's zone", lambda: next((z for z in api("GET", "/v1/zones") if z["output"] == phone["id"]), None))
+            zone = until_alive("the phone's zone",
+                               lambda: next((z for z in api("GET", "/v1/zones") if z["output"] == phone["id"]), None),
+                               seen)
             zid = zone["id"]
             # Three times: KEYCODE_MEDIA_NEXT has somewhere to go, however long the checks before it take
             api("POST", f"/v1/zones/{zid}/queue", {"track_ids": [track["id"]] * 3, "replace": True, "play": True})
-            until("playback", lambda: position(zid)[1], timeout=30)
+            until_alive("playback", lambda: position(zid)[1], seen, timeout=30)
             z = zone_state(zid)
             np = z["now_playing"]
             log(f"playing on {z['name']}: {np['source_format']} -> {np['output_format']}")
@@ -1662,25 +1699,30 @@ def run(node):
             shot("3-background")
             api("POST", f"/v1/zones/{zid}/transport", {"action": "stop"})
 
-        # Android may kill the app while it plays when Play services restarts on the emulator
+        # Android may kill the app before or while it plays when Play services restarts on the emulator
         # (the WebView depends on its fonts provider): that is the system's doing, not the app's,
-        # so the app is started again, registers again (a new key) and plays once more
-        for attempt in (1, 2):
-            seen = len(system_kills())
+        # so the app is started again (twice at most), registers again (a new key) and plays once more
+        for attempt in (1, 2, 3):
             try:
+                if attempt > 1:
+                    fresh_logcat()
+                    adb("logcat", "-c")
+                    seen = 0
+                    adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
+                    seen, mark = wait_page("the node's page after Android killed the app", relaunch=True, seen=0)
+                    done, address = until_alive("the player's registration", lambda: registered(mark), seen, timeout=90)
+                    assert done, f"the node cannot reach the player at {address}"
+                elif len(system_kills()) > seen:
+                    raise RuntimeError(f"Android killed the app before playback ({system_kills()[-1]})")
                 play_here()
                 break
             except (AssertionError, RuntimeError) as e:
                 kills = system_kills()
-                if attempt == 2 or len(kills) == seen:
+                if len(kills) == seen:
                     raise
+                if attempt == 3:
+                    raise SystemExit(f"FAIL: Android kept killing the app: {kills[-1]}") from None
                 log(f"Android killed the app while it played, not a crash ({kills[-1]}); starting it again ({e})")
-                fresh_logcat()
-                adb("logcat", "-c")
-                adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
-                wait_page("the node's page after Android killed the app", relaunch=True)
-                done, address = until("the player's registration", registered, timeout=90)
-                assert done, f"the node cannot reach the player at {address}"
         log("the phone is a zone, plays in real time, and keeps playing in the background")
         if page_picker:
             in_app_player(address, track)
@@ -1695,8 +1737,8 @@ def run(node):
         fresh_logcat()
         adb("logcat", "-c")
         adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
-        wait_page("the node's page after a restart", relaunch=True)
-        until("the player service after a restart", lambda: "player service started" in logcat(), timeout=90)
+        seen, mark = wait_page("the node's page after a restart", relaunch=True, seen=0)
+        until_alive("the player service after a restart", lambda: "player service started" in logcat()[mark:], seen, timeout=90)
         shot("4-restarted")
         log("restarted: reconnected to the saved node, player service started")
         run_ui_tour()
@@ -1935,11 +1977,244 @@ def self_test():
     except AppNotResponding:
         ended = "raised"
     check(ended == "raised" and time.time() - began < 5, "the app's own dialog ends a wait at once")
+    _self_test_system_kills(check)
     if failed:
         print(f"self-test FAILED: {len(failed)} check(s)")
         return 1
     print("self-test ok: the lock screen's screenshot is taken only on an awake, uncovered keyguard with the track on it")
     return 0
+
+
+def _self_test_system_kills(check):
+    """Both waits that used to miss Play services killing Odeion (API 34 first connect, API 33 first
+    playback): run() with stubbed adb/node and a simulated clock."""
+    import tempfile
+    from unittest.mock import patch
+
+    mod = sys.modules[__name__]
+    kill_reason = "depends on provider com.google.android.gms/.fonts.provider.FontsProvider in dying proc com.google.android.gms.persistent"
+
+    def run_case(sdk, mode):
+        """mode: 'connect_kill_1', 'connect_kill_2', 'connect_kill_3', 'connect_crash', 'connect_timeout',
+        'play_kill_before_1', 'play_kill_during_1', 'play_kill_2', 'play_kill_3', 'play_crash', 'play_timeout'."""
+        now = [0.0]
+        launches = []
+        stage = ["init"]
+        alive = [False]
+        pid = [4000]
+        connect_kills_left = [{"connect_kill_1": 1, "connect_kill_2": 2, "connect_kill_3": 3}.get(mode, 0)]
+        play_kills_left = [{"play_kill_before_1": 1, "play_kill_during_1": 1, "play_kill_2": 2, "play_kill_3": 3}.get(mode, 0)]
+        play_queued_at = [None]
+        play_polls = [0]
+        pending_reg = [None]
+        reregistered_after_delay = [False]
+        logs = []
+        phase_times = {}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            log_file = out_dir / "logcat.txt"
+            log_file.write_text("")
+
+            def append_log(line):
+                log_file.write_text(log_file.read_text() + line + "\n")
+
+            def kill_app():
+                alive[0] = False
+                pending_reg[0] = None
+                append_log(f"01-01 00:00:{int(now[0]):02d}.000 I/ActivityManager(  100): Killing {pid[0]}:{PKG}/u0a191 (adj 0): {kill_reason}")
+
+            def crash_app():
+                alive[0] = False
+                pending_reg[0] = None
+                append_log(f"01-01 00:00:{int(now[0]):02d}.000 E/AndroidRuntime(  100): FATAL EXCEPTION: main\n"
+                           f"Process: {PKG}, PID: {pid[0]}\n"
+                           f"01-01 00:00:{int(now[0]):02d}.010 I/ActivityManager(  100): Process {PKG} (pid {pid[0]}) has died: fg TOP")
+
+            def fake_sleep(secs):
+                now[0] += secs
+                if pending_reg[0] is not None and now[0] >= pending_reg[0]:
+                    pending_reg[0] = None
+                    reregistered_after_delay[0] = True
+                    append_log(f"01-01 00:00:{int(now[0]):02d}.000 I/pubky-music({pid[0]}): player service started")
+                    append_log(f"01-01 00:00:{int(now[0]):02d}.000 I/pubky-music({pid[0]}): player registered with the node address=10.0.2.16:7790 outputs=1")
+
+            def fake_adb(*args, **_):
+                if args[:3] == ("shell", "getprop", "ro.build.version.sdk"):
+                    return f"{sdk}\n"
+                if args[:2] == ("shell", "logcat") or args == ("logcat", "-c"):
+                    return ""
+                if args[:4] == ("shell", "am", "start", "-W"):
+                    pid[0] += 1
+                    alive[0] = True
+                    launches.append((stage[0], now[0]))
+                    if stage[0] == "connecting" and mode == "connect_kill_1" and connect_kills_left[0] == 0:
+                        # Relaunch must wait for the new process's registration rather than reusing launch 1's
+                        pending_reg[0] = now[0] + 4.0
+                    elif stage[0] in ("connecting", "playback", "restarted"):
+                        append_log(f"01-01 00:00:{int(now[0]):02d}.000 I/pubky-music({pid[0]}): player service started")
+                        append_log(f"01-01 00:00:{int(now[0]):02d}.000 I/pubky-music({pid[0]}): player registered with the node address=10.0.2.16:7790 outputs=1")
+                    if stage[0] == "connecting":
+                        if connect_kills_left[0] > 0:
+                            connect_kills_left[0] -= 1
+                            kill_app()
+                        elif mode == "connect_crash":
+                            crash_app()
+                    return ""
+                if args[:3] == ("shell", "input", "keyevent") and args[3] == "66":
+                    stage[0] = "connecting"
+                    phase_times["connect_start"] = now[0]
+                    # First launch registered before Play services killed it, before Now playing showed
+                    append_log(f"01-01 00:00:{int(now[0]):02d}.000 I/pubky-music({pid[0]}): player service started")
+                    append_log(f"01-01 00:00:{int(now[0]):02d}.000 I/pubky-music({pid[0]}): player registered with the node address=10.0.2.16:7790 outputs=1")
+                    if connect_kills_left[0] > 0:
+                        connect_kills_left[0] -= 1
+                        kill_app()
+                    elif mode == "connect_crash":
+                        crash_app()
+                    return ""
+                if args[:3] == ("shell", "am", "force-stop"):
+                    alive[0] = False
+                    stage[0] = "restarted"
+                    return ""
+                if args[:4] == ("shell", "dumpsys", "activity", "services"):
+                    return "PlayerService isForeground=true"
+                return ""
+
+            def fake_ui_nodes(evidence=False):
+                if stage[0] == "connecting" and (not alive[0] or mode == "connect_timeout"):
+                    return ['<node text="Home" package="com.google.android.apps.nexuslauncher" bounds="[0,0][100,100]" />']
+                return ['<node text="Now playing" package="' + PKG + '" bounds="[0,0][100,100]" />']
+
+            def fake_shot(name):
+                if name == "2-connected":
+                    stage[0] = "playback"
+                    phase_times["playback_start"] = now[0]
+                    if mode == "play_kill_before_1" and play_kills_left[0] > 0:
+                        play_kills_left[0] -= 1
+                        now[0] += 5.0
+                        kill_app()
+
+            def fake_api(method, path, body=None, timeout=30):
+                if path == "/v1/info":
+                    return {"version": "0.1.0"}
+                if path == "/v1/library/tracks":
+                    return [{"id": "t1", "title": "Tone"}]
+                if path == "/v1/node/settings":
+                    return {}
+                if path == "/v1/outputs":
+                    return [{"id": "net:10.0.2.16:7790/audio", "name": "Speaker or headphones"}]
+                if path == "/v1/zones":
+                    return [{"id": "z1", "name": "Phone", "output": "net:10.0.2.16:7790/audio"}]
+                if path == "/v1/zones/z1/queue":
+                    play_queued_at[0] = now[0]
+                    phase_times.setdefault("first_queue", now[0])
+                    play_polls[0] = 0
+                    return {}
+                if path == "/v1/zones/z1":
+                    play_polls[0] += 1
+                    if mode in ("play_kill_during_1", "play_kill_2", "play_kill_3") and play_kills_left[0] > 0 and alive[0]:
+                        play_kills_left[0] -= 1
+                        kill_app()
+                    elif mode == "play_crash" and alive[0]:
+                        crash_app()
+                    pos = None
+                    if alive[0] and mode != "play_timeout" and play_queued_at[0] is not None:
+                        pos = 1000 + int((now[0] - play_queued_at[0]) * 1000)
+                    return {
+                        "id": "z1",
+                        "name": "Phone",
+                        "transport": "playing",
+                        "now_playing": {"source_format": "wav", "output_format": "wav", "position_ms": pos},
+                    }
+                return {}
+
+            class DummyProc:
+                def terminate(self):
+                    pass
+
+            with patch.object(mod, "out", out_dir, create=True), \
+                    patch.object(mod, "apk", "fixture.apk", create=True), \
+                    patch.object(mod, "node_bin", "fixture-node", create=True), \
+                    patch.object(mod, "adb", side_effect=fake_adb), \
+                    patch.object(mod, "api", side_effect=fake_api), \
+                    patch.object(mod, "ui_nodes", side_effect=fake_ui_nodes), \
+                    patch.object(mod, "prepare_node_transport", return_value="10.0.2.16:17788"), \
+                    patch.object(mod, "relay"), \
+                    patch.object(mod, "tap"), \
+                    patch.object(mod, "type_into"), \
+                    patch.object(mod, "shot", side_effect=fake_shot), \
+                    patch.object(mod, "check_status_bar"), \
+                    patch.object(mod, "media_controls"), \
+                    patch.object(mod, "log", side_effect=lambda m: logs.append(str(m))), \
+                    patch.object(mod.subprocess, "Popen", return_value=DummyProc()), \
+                    patch.object(mod.subprocess, "run", return_value=type("R", (), {"returncode": 1, "stdout": "Unknown command", "stderr": "Unknown command"})()), \
+                    patch.object(mod.time, "time", side_effect=lambda: now[0]), \
+                    patch.object(mod.time, "sleep", side_effect=fake_sleep):
+                try:
+                    run(DummyProc())
+                    return None, launches, logs, phase_times, play_queued_at[0], reregistered_after_delay[0]
+                except BaseException as exc:  # noqa: BLE001 (SystemExit / RuntimeError under test)
+                    return exc, launches, logs, phase_times, play_queued_at[0], reregistered_after_delay[0]
+
+    # Case 1 (API 34): killed right after player registered, before "the node's page in the app"
+    exc, launches, logs, pt, _, waited_rereg = run_case(34, "connect_kill_1")
+    connect_restarts = sum(1 for st, _ in launches if st == "connecting")
+    check(exc is None and connect_restarts == 1 and waited_rereg and any(kill_reason in m for m in logs),
+          f"API 34 first connect: 1 Play services kill restarts once, waits for new registration, and names kill (exc={exc!r}, restarts={connect_restarts})")
+
+    exc, launches, logs, _, _, _ = run_case(34, "connect_kill_2")
+    connect_restarts = sum(1 for st, _ in launches if st == "connecting")
+    check(exc is None and connect_restarts == 2,
+          f"API 34 first connect: 2 Play services kills restart twice and pass (exc={exc!r}, restarts={connect_restarts})")
+
+    exc, launches, logs, _, _, _ = run_case(34, "connect_kill_3")
+    connect_restarts = sum(1 for st, _ in launches if st == "connecting")
+    check(isinstance(exc, SystemExit) and kill_reason in str(exc) and connect_restarts == 2,
+          f"API 34 first connect: 3 kills fail after at most 2 restarts naming kill (exc={exc!r}, restarts={connect_restarts})")
+
+    exc, launches, _, _, _, _ = run_case(34, "connect_crash")
+    connect_restarts = sum(1 for st, _ in launches if st == "connecting")
+    check(isinstance(exc, RuntimeError) and connect_restarts == 0,
+          f"API 34 first connect: a real crash still fails without restart (exc={exc!r}, restarts={connect_restarts})")
+
+    exc, launches, _, _, _, _ = run_case(34, "connect_timeout")
+    connect_restarts = sum(1 for st, _ in launches if st == "connecting")
+    check(isinstance(exc, RuntimeError) and connect_restarts == 0,
+          f"API 34 first connect: a page that never comes still fails without restart (exc={exc!r}, restarts={connect_restarts})")
+
+    # Case 2 (API 33): killed 5 s before the first play, or while waiting for first playback
+    exc, launches, logs, pt, second_q, _ = run_case(33, "play_kill_before_1")
+    play_restarts = sum(1 for st, _ in launches if st == "playback")
+    before_delta = (second_q - pt["playback_start"]) if (second_q is not None and "playback_start" in pt) else 999
+    check(exc is None and play_restarts == 1 and before_delta < 15 and any(kill_reason in m for m in logs),
+          f"API 33 first play: kill 5 s before play restarts once without 30 s wait and names kill (exc={exc!r}, restarts={play_restarts}, delta={before_delta:.1f}s)")
+
+    exc, launches, logs, pt, second_q, _ = run_case(33, "play_kill_during_1")
+    play_restarts = sum(1 for st, _ in launches if st == "playback")
+    wait_delta = (second_q - pt["first_queue"]) if (second_q is not None and "first_queue" in pt) else 999
+    check(exc is None and play_restarts == 1 and any(kill_reason in m for m in logs) and wait_delta < 10,
+          f"API 33 first play: kill during playback wait breaks early without 30 s hang (exc={exc!r}, restarts={play_restarts}, delta={wait_delta:.1f}s)")
+
+    exc, launches, logs, _, _, _ = run_case(33, "play_kill_2")
+    play_restarts = sum(1 for st, _ in launches if st == "playback")
+    check(exc is None and play_restarts == 2,
+          f"API 33 first play: 2 kills restart twice and pass (exc={exc!r}, restarts={play_restarts})")
+
+    exc, launches, logs, _, _, _ = run_case(33, "play_kill_3")
+    play_restarts = sum(1 for st, _ in launches if st == "playback")
+    check(isinstance(exc, SystemExit) and kill_reason in str(exc) and play_restarts == 2,
+          f"API 33 first play: 3 kills fail after at most 2 restarts naming kill (exc={exc!r}, restarts={play_restarts})")
+
+    exc, launches, _, _, _, _ = run_case(33, "play_crash")
+    play_restarts = sum(1 for st, _ in launches if st == "playback")
+    check(isinstance(exc, RuntimeError) and play_restarts == 0,
+          f"API 33 first play: a real crash still fails without restart (exc={exc!r}, restarts={play_restarts})")
+
+    exc, launches, _, _, _, _ = run_case(33, "play_timeout")
+    play_restarts = sum(1 for st, _ in launches if st == "playback")
+    check(isinstance(exc, RuntimeError) and play_restarts == 0,
+          f"API 33 first play: playback that never comes still fails without restart (exc={exc!r}, restarts={play_restarts})")
 
 
 if __name__ == "__main__":
