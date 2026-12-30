@@ -456,3 +456,4 @@ ui-my-music-menu.js my-music-menu-shots
 ui-collection-remove-undo.js collection-remove-undo-shots
 ui-song-identity-save.js song-identity-save-shots
 ui-clear-queue-undo.js clear-queue-undo-shots
+ui-songs-select.js songs-select-shots
