@@ -801,6 +801,44 @@ function installAiTagRoutes(page, opts = {}) {
         check(ideasToastFailId === 'ideas-retry', `${tag} toast Undo on /ideas moves focus to #ideas-retry when fallback landed outside #ideas-body (got ${ideasToastFailId})`);
         failIdeasReview = false;
 
+        // Stale Library ideas Undo must not steal focus onto #ideas-retry if the user navigated away and back via history.
+        await p.locator('#ideas-retry').click();
+        await p.locator('[data-untaggedai="0"]').waitFor({ state: 'visible' });
+        await p.locator('[data-untaggedai="0"]').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        await p.locator('#ideas-tag-undo').waitFor({ state: 'visible' });
+        let releaseStaleIdeasUndo;
+        const staleIdeasUndoP = new Promise((res) => { releaseStaleIdeasUndo = res; });
+        routes.setHoldUndo({ wait: () => staleIdeasUndoP });
+        await p.locator('#ideas-tag-undo').focus();
+        await p.keyboard.press('Enter');
+        await p.evaluate(() => {
+          window.history.pushState({ v: 'queue' }, '', '/queue');
+          window.dispatchEvent(new PopStateEvent('popstate', { state: { v: 'queue' } }));
+        });
+        await p.locator('#qtag').waitFor({ state: 'visible' });
+        await p.evaluate(() => {
+          window.history.pushState({ v: 'ideas' }, '', '/ideas');
+          window.dispatchEvent(new PopStateEvent('popstate', { state: { v: 'ideas' } }));
+        });
+        await p.locator('[data-untaggedai="0"]').waitFor({ state: 'visible' });
+        await p.locator('#main [data-back]').focus();
+        failIdeasReview = true;
+        releaseStaleIdeasUndo();
+        await p.locator('#ideas-retry').waitFor({ state: 'visible' });
+        await p.waitForFunction(() => document.activeElement?.id === 'ideas-retry', null, { timeout: 500 }).catch(() => {});
+        const staleUndoFocus = await p.evaluate(() => ({
+          id: document.activeElement?.id || '',
+          isBack: !!document.activeElement?.matches?.('#main [data-back]'),
+        }));
+        check(staleUndoFocus.isBack && staleUndoFocus.id !== 'ideas-retry', `${tag} stale Library ideas Undo after popstate back/forward does not steal focus to #ideas-retry (${JSON.stringify(staleUndoFocus)})`);
+        routes.setHoldUndo(null);
+        failIdeasReview = false;
+
         // Album page (/album/lib-1) Selection bar -> Tag these -> Publish -> toast Undo uses focusPage() (H1, not BODY)
         await p.route('**/v1/item/album/lib-1', (r) => r.fulfill({
           status: 200,

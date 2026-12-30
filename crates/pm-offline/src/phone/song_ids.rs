@@ -1644,15 +1644,11 @@ fn local_isrc(loc: &data::Local, uri: &str) -> Option<String> {
 }
 
 fn fill_meta_for_url(p: &Phone, u: &str, meta: &mut CachedLinkMeta) {
-    if let Some(c) = p
-        .names
-        .get(&super::describe::cache_key(u))
-        .filter(|c| !c.title.trim().is_empty())
-    {
+    if let Some(c) = p.names.get(&super::describe::cache_key(u)) {
         merge_cached_link_meta(
             meta,
             &CachedLinkMeta {
-                title: Some(c.title),
+                title: (!c.title.trim().is_empty()).then_some(c.title),
                 artist: c.artist,
                 album: c.album,
                 album_id: c.album_id,

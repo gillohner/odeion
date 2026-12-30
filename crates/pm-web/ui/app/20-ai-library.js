@@ -141,7 +141,7 @@
   const renderIdeasPage = async (main, apiCall = api, opts = null) => {
     const reqGen = navGen;
     const focusInfo = opts && opts.focus ? opts.focus : null;
-    const focusRetry = !!(opts && opts.focusRetry);
+    const focusRetry = !!(opts && opts.focusRetry && (opts.focusRetryGen == null || opts.focusRetryGen === reqGen));
     const restoreOk = () => !!(focusInfo && focusInfo.had && !(focusInfo.act && focusInfo.act.acted()) && focusInfo.gen === navGen && state.view === 'ideas' && lostFocus());
     const stopFocus = () => { if (focusInfo && focusInfo.act) focusInfo.act.stop(); };
     const again = redrawing('ideas') && !(focusInfo && focusInfo.kind === 'retry') && !!$('#ideas-body', main);
@@ -449,7 +449,7 @@
           },
           onUndo: (_res, u) => {
             invalidateAiReviewCache();
-            if (state.view === 'ideas') return renderIdeasPage(main, apiCall, u && u.focusRetry ? { focusRetry: true } : null);
+            if (state.view === 'ideas') return renderIdeasPage(main, apiCall, u && u.focusRetry ? { focusRetry: true, focusRetryGen: u.gen } : null);
           },
         });
       };

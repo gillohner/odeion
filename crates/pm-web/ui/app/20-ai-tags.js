@@ -55,12 +55,12 @@
       // Restore before async onUndo so keepPlace() captures the target, and again after in case
       // onUndo replaces #main synchronously (e.g. Library ideas or Smart collection loading()).
       restoreAfterUndo();
-      const focusRetry = had && !act.acted();
+      const focusRetry = had && !act.acted() && gen === navGen;
       state.undoFocusRetry = focusRetry ? gen : null;
       try {
         if (typeof batch.onUndo === 'function') {
           ranUndo = true;
-          await batch.onUndo(res, { focusRetry });
+          await batch.onUndo(res, { focusRetry, gen });
         }
       } finally {
         if (state.undoFocusRetry === gen) state.undoFocusRetry = null;

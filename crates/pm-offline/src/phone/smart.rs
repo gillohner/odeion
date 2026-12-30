@@ -3970,6 +3970,81 @@ mod my_network_phone_tests {
         assert_eq!(item_b["sources"][0]["album"], "Isrc Album", "{item_b}");
         assert_eq!(item_b["sources"][0]["duration_ms"], 120_000, "{item_b}");
 
+        // Blank NameCache title must not discard valid cached album, album_id, and duration_ms.
+        const URI_BLANK_TITLE: &str = "https://tidal.com/track/99104";
+        const URI_BLANK_TWO: &str = "https://tidal.com/track/99105";
+        p.names
+            .put_many(vec![
+                (
+                    super::super::describe::cache_key(URI_BLANK_TITLE),
+                    super::super::describe::CachedName {
+                        title: "   ".into(),
+                        artist: Some("Blank Title Artist".into()),
+                        image: None,
+                        kind: "track".into(),
+                        site: Some("TIDAL".into()),
+                        playable: Some("tidal:track:99104".into()),
+                        album: Some("Blank Title Album".into()),
+                        album_id: Some("tidal-99504".into()),
+                        isrc: None,
+                        duration_ms: Some(90_000),
+                        at: 8,
+                    },
+                ),
+                (
+                    super::super::describe::cache_key(URI_BLANK_TWO),
+                    super::super::describe::CachedName {
+                        title: "Blank Title Follow".into(),
+                        artist: Some("Blank Title Artist".into()),
+                        image: None,
+                        kind: "track".into(),
+                        site: Some("TIDAL".into()),
+                        playable: Some("tidal:track:99105".into()),
+                        album: Some("Follow Album".into()),
+                        album_id: Some("tidal-99505".into()),
+                        isrc: None,
+                        duration_ms: Some(60_000),
+                        at: 9,
+                    },
+                ),
+            ])
+            .await;
+        data::change(&p, |l| {
+            for u in [URI_BLANK_TITLE, URI_BLANK_TWO] {
+                l.suggested_cache.insert(
+                    u.into(),
+                    super::super::data::StoredSuggested {
+                        uri: u.into(),
+                        kind: "track".into(),
+                        labels: vec!["blanktitle".into()],
+                        status: "ok".into(),
+                        ..Default::default()
+                    },
+                );
+            }
+        })
+        .unwrap();
+        let blank_rules: Rules = serde_json::from_value(json!({
+            "reach": "suggested",
+            "tags": ["blanktitle"],
+            "sort": "most_played",
+            "minutes": 2,
+            "limit": 20
+        }))
+        .unwrap();
+        let (bst, bbody) = read_json(preview(State(p.clone()), Json(blank_rules)).await).await;
+        assert_eq!(bst, StatusCode::OK, "{bbody}");
+        let bitems = bbody["items"].as_array().unwrap();
+        assert_eq!(
+            bitems.len(),
+            2,
+            "blank-title NameCache item must use 90s cached duration so second track fits in 2 min: {bbody}"
+        );
+        let blank_item = bitems.iter().find(|it| it["uri"] == URI_BLANK_TITLE).unwrap();
+        assert_eq!(blank_item["album"], "Blank Title Album", "{blank_item}");
+        assert_eq!(blank_item["album_id"], "tidal-99504", "{blank_item}");
+        assert_eq!(blank_item["duration_ms"], 90_000, "{blank_item}");
+
         // Cross-service merged song: winning TIDAL source without album_id must not inherit Qobuz's album_id.
         const URI_TIDAL_CROSS: &str = "https://tidal.com/track/88202";
         const URI_QOBUZ_CROSS: &str = "https://open.qobuz.com/track/88101";
