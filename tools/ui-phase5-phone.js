@@ -447,7 +447,7 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
         await fx.go(page, `/shared/${BEN}/${SHARED_ID}`);
         await page.locator('#shfollow').waitFor();
         check((await page.locator('a#shauthor').count()) === 1, `${at}: Shared author links to Person page (c7)`);
-        check((await page.locator('#shsongs').innerText()).includes('this phone'), `${at}: Shared collection says this phone instead of your node`);
+        check(!/where each plays from/i.test(await page.locator('#shsongs').innerText()), `${at}: Shared collection omits redundant explanation note in #shsongs`);
         await fx.cleanCopy(page);
         await page.locator('#shfollow').click();
         await page.locator('#shfollow[aria-pressed="true"]').waitFor();
@@ -628,14 +628,10 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
         pubKeptOnDel = true; pub = false; synced = false;
         await fx.go(page, `/playlist/${COL.id}`);
         await page.locator('#plshare').waitFor();
-        if (await page.locator('#pldel').isVisible()) {
-          await page.locator('#pldel').click();
-          await page.locator('#pldel').click();
-        } else {
-          await page.locator('#plmore').click();
-          await page.getByRole('menuitem', { name: /Delete collection/i }).click();
-          await page.getByRole('button', { name: 'Delete', exact: true }).click();
-        }
+        check(!(await page.locator('#pldel').count()), `${at}: no Delete button beside Play`);
+        await page.locator('#plmore').click();
+        await page.getByRole('menuitem', { name: /Delete collection/i }).click();
+        await page.getByRole('button', { name: 'Delete', exact: true }).click();
         await page.waitForFunction(() => /public copy goes/i.test(document.querySelector('#toast')?.textContent || ''));
         check(
           /public copy goes/i.test(await page.locator('#toast').innerText()),

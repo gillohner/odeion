@@ -57,13 +57,13 @@ def adb(*args, check=True, timeout=180):
     return r.stdout
 
 
-def sh(*args, timeout=30):
+def sh(*args, timeout=30, on_timeout=""):
     """An adb shell command whose failure is an answer, not an error."""
     try:
         r = subprocess.run(["adb", "shell", *args], capture_output=True, text=True, timeout=timeout)
         return r.stdout + r.stderr
     except subprocess.TimeoutExpired:
-        return ""
+        return on_timeout
 
 
 def save_diagnostics(name):
@@ -85,7 +85,7 @@ def settle(steady=45, limit=600):
     while time.time() < deadline:
         booted = sh("getprop", "sys.boot_completed").strip() == "1"
         now = sh("pidof", "system_server").strip() or None
-        pm_ok = "package:android" in sh("pm", "path", "android")
+        pm_ok = "package:/" in sh("pm", "path", "android")
         if now != pid:
             if now:
                 pids.append(now)
@@ -173,7 +173,9 @@ def ui_nodes():
     """The nodes on screen now; none when uiautomator could not read it (never an older dump)."""
     global dump_said
     sh("rm", "-f", "/sdcard/ui.xml")
-    dump_said = sh("uiautomator", "dump", "/sdcard/ui.xml", timeout=180).strip()
+    dump_said = sh("uiautomator", "dump", "/sdcard/ui.xml", timeout=180, on_timeout="timed out").strip()
+    if dump_said == "timed out":
+        return []
     xml = adb("exec-out", "cat", "/sdcard/ui.xml", check=False)
     return re.findall(r"<node [^>]*>", xml)
 

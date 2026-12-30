@@ -1105,5 +1105,53 @@ class FailureDiagnosticsTests(unittest.TestCase):
                     ep.media_controls("phone-z", {"id": 1, "title": "Tone"})
 
 
+class SystemKillTests(unittest.TestCase):
+    """until_alive() and registered(since=...) for Play services kills."""
+
+    def test_until_alive_breaks_immediately_on_system_kill(self):
+        kill = (f"01-01 00:00:05.000 I/ActivityManager(  100): Killing 4123:{ep.PKG}/u0a191 (adj 0): "
+                "depends on provider com.google.android.gms/.fonts.provider.FontsProvider in dying proc com.google.android.gms.persistent\n")
+        now = [0.0]
+
+        def sleep(secs):
+            now[0] += secs
+
+        with patch.object(ep, "logcat", return_value=kill), \
+                patch.object(ep.time, "time", side_effect=lambda: now[0]), \
+                patch.object(ep.time, "sleep", side_effect=sleep):
+            with self.assertRaisesRegex(RuntimeError, "FontsProvider"):
+                ep.until_alive("playback", lambda: None, seen=0, timeout=30)
+        self.assertEqual(now[0], 0.0, "must not wait out the 30 s timeout when Android killed the app")
+
+    def test_until_alive_times_out_when_no_kill_and_preserves_anr(self):
+        now = [0.0]
+
+        def sleep(secs):
+            now[0] += secs
+
+        with patch.object(ep, "logcat", return_value=""), \
+                patch.object(ep.time, "time", side_effect=lambda: now[0]), \
+                patch.object(ep.time, "sleep", side_effect=sleep):
+            with self.assertRaisesRegex(RuntimeError, "timed out waiting for playback"):
+                ep.until_alive("playback", lambda: None, seen=0, timeout=5)
+        self.assertGreater(now[0], 5.0)
+
+        with patch.object(ep, "logcat", return_value=""), \
+                patch.object(ep.time, "time", side_effect=lambda: now[0]), \
+                patch.object(ep.time, "sleep", side_effect=sleep):
+            def raise_anr():
+                raise ep.AppNotResponding("Odeion isn't responding")
+            with self.assertRaises(ep.AppNotResponding):
+                ep.until_alive("playback", raise_anr, seen=0, timeout=30)
+
+    def test_registered_since_ignores_pre_kill_registration(self):
+        first = "INFO player registered with the node address=10.0.2.16:7790 outputs=1\n"
+        second = "INFO player registered with the node address=10.0.2.17:7790 outputs=1\n"
+        with patch.object(ep, "logcat", return_value=first):
+            self.assertIsNone(ep.registered(since=len(first)))
+        with patch.object(ep, "logcat", return_value=first + second):
+            self.assertEqual(ep.registered(since=len(first)), (True, "10.0.2.17:7790"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

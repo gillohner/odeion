@@ -260,6 +260,8 @@
             : curAct?.hasAttribute?.('data-tdconnect') ? '[data-tdconnect]'
               : null;
       $('#tdnotice', d).innerHTML = tagNoticeHtml();
+      if (applied) sugg = newTagsOnly(sugg, applied.map((t) => t.label));
+      const suggHtml = blocked ? '' : tagSuggestionsHtml(sugg);
       if (!multi && applied) {
         const body = $('#tdbody', d);
         const hsNote = hsState && (!hsState.connected || hsState.lost)
@@ -270,7 +272,7 @@
           : '';
         body.innerHTML = hsNote + partialNote + (applied.length
           ? `<div class="chips" role="list" aria-label="Current tags">${applied.map((t) => tagChip(t.label, { own: true, del: partialErr ? `data-tdrm="${esc(t.label)}" disabled title="Load all entries before removing tags"` : `data-tdrm="${esc(t.label)}"`, title: `Open #${t.label}`, attrs: `data-tdopen="${esc(t.label)}"` })).join('')}</div>`
-          : `<p class="muted small">${blocked ? 'This needs a MusicBrainz match before it can be tagged.' : 'No tags on this yet. Pick one below or type your own.'}</p>`);
+          : `<p class="muted small">${blocked ? 'This needs a MusicBrainz match before it can be tagged.' : suggHtml ? 'No tags on this yet. Pick one below or type your own.' : 'No tags on this yet.'}</p>`);
         $('#tdform', d).hidden = blocked;
         const dr = $('#tdretry', body);
         if (dr) dr.onclick = () => {
@@ -348,9 +350,8 @@
           };
         });
       }
-      if (applied) sugg = newTagsOnly(sugg, applied.map((t) => t.label));
       const suggBox = $('#tdsugg', d);
-      suggBox.innerHTML = blocked ? '' : tagSuggestionsHtml(sugg);
+      suggBox.innerHTML = suggHtml;
       bindTagSuggestions(suggBox, applyLabel);
       reapplyBusyJobs(d, saving);
       const at = document.activeElement;
