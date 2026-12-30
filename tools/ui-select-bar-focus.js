@@ -491,6 +491,70 @@ const barHeight = (page) => page.evaluate(() => document.querySelector('.selbar'
           return { selone: !!b && b.classList.contains('selone') };
         });
         check(zeroLeft.selone, `Bookmarks filtered to 0 + Stop selecting restores .selone (${JSON.stringify(zeroLeft)})`);
+
+        // Closing Select directly via [data-selstart] (Enter/Space/Escape on the toggle) on a
+        // filtered 1-row list must move focus off the newly hidden .selone button.
+        await page.fill('#filter', '');
+        await page.waitForFunction(() => document.querySelectorAll('#favsongs .track:not(.filtered)').length === 13 && !!document.querySelector('#favsongs [data-selstart]:not(.selone)'), null, { timeout: 5000 });
+        await page.click('#favsongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        await page.fill('#filter', 'Sunset');
+        await page.waitForFunction(() => document.querySelectorAll('#favsongs .track:not(.filtered)').length === 1, null, { timeout: 5000 });
+        await page.focus('#favsongs [data-selstart]');
+        await page.keyboard.press('Enter');
+        await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
+        const toggleOne = await page.evaluate(() => {
+          const b = document.querySelector('#favsongs [data-selstart]');
+          const a = document.activeElement;
+          return {
+            selone: !!b && b.classList.contains('selone'),
+            notOnSelstart: a !== b,
+            focusMore: !!a && a.matches('#favsongs .track:not(.filtered) [data-act="more"]'),
+          };
+        });
+        check(toggleOne.selone && toggleOne.notOnSelstart && toggleOne.focusMore, `Bookmarks filtered to 1 + Enter on Select hides .selone and focuses row ⋯ (${JSON.stringify(toggleOne)})`);
+
+        await page.fill('#filter', '');
+        await page.waitForFunction(() => document.querySelectorAll('#favsongs .track:not(.filtered)').length === 13 && !!document.querySelector('#favsongs [data-selstart]:not(.selone)'), null, { timeout: 5000 });
+        await page.click('#favsongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        await page.fill('#filter', 'Sunset');
+        await page.waitForFunction(() => document.querySelectorAll('#favsongs .track:not(.filtered)').length === 1, null, { timeout: 5000 });
+        await page.keyboard.press('Tab');
+        await page.focus('#favsongs [data-selstart]');
+        await page.keyboard.press('Space');
+        await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
+        const toggleOneSpace = await page.evaluate(() => {
+          const b = document.querySelector('#favsongs [data-selstart]');
+          const a = document.activeElement;
+          return {
+            selone: !!b && b.classList.contains('selone'),
+            notOnSelstart: a !== b,
+            focusMore: !!a && a.matches('#favsongs .track:not(.filtered) [data-act="more"]'),
+          };
+        });
+        check(toggleOneSpace.selone && toggleOneSpace.notOnSelstart && toggleOneSpace.focusMore, `Bookmarks filtered to 1 + Space on Select hides .selone and focuses row ⋯ (${JSON.stringify(toggleOneSpace)})`);
+
+        await page.fill('#filter', '');
+        await page.waitForFunction(() => document.querySelectorAll('#favsongs .track:not(.filtered)').length === 13 && !!document.querySelector('#favsongs [data-selstart]:not(.selone)'), null, { timeout: 5000 });
+        await page.click('#favsongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        await page.fill('#filter', 'Sunset');
+        await page.waitForFunction(() => document.querySelectorAll('#favsongs .track:not(.filtered)').length === 1, null, { timeout: 5000 });
+        await page.keyboard.press('Tab');
+        await page.focus('#favsongs [data-selstart]');
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('.selbar'), null, { timeout: 5000 });
+        const toggleOneEsc = await page.evaluate(() => {
+          const b = document.querySelector('#favsongs [data-selstart]');
+          const a = document.activeElement;
+          return {
+            selone: !!b && b.classList.contains('selone'),
+            notOnSelstart: a !== b,
+            focusMore: !!a && a.matches('#favsongs .track:not(.filtered) [data-act="more"]'),
+          };
+        });
+        check(toggleOneEsc.selone && toggleOneEsc.notOnSelstart && toggleOneEsc.focusMore, `Bookmarks filtered to 1 + Escape on Select hides .selone and focuses row ⋯ (${JSON.stringify(toggleOneEsc)})`);
         check(state.errors.length === 0, `Bookmarks filtered Stop selecting: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }

@@ -107,7 +107,7 @@ async function run(browser, width, { home = true, mobile = false } = {}) {
     assert.ok(![a.said, b.said, b2.said, c.said].some((s) => /added to collection/i.test(s)), `${width}: no toast says just "playlist"`);
 
     // 4. New playlist: "Created “…”" and the same note. (The fixture's new playlist is "Music
-    // and notes", the name a Songs row's toast takes from the answer.)
+    // and notes", the name taken from the node's answer.)
     const made = await createNew(page, state, async () => { await fx.go(page, '/tracks'); await page.waitForSelector('#tracklist .track'); const row = page.locator('#tracklist .track', { hasText: 'Second Song' }); await row.hover(); await row.locator('[data-act="more"]').click({ force: true }); }, 'Songs row new (not matched)', width);
     assert.equal(made.said, `Created “Music and notes”${stays('It stays')}`, `${width} Songs row, new collection, not matched: the note follows Created (${made.said})`);
     assert.deepEqual(made.body.track_ids, [2], `${width} Songs row, new collection: the song sent (${JSON.stringify(made.body)})`);
@@ -115,7 +115,7 @@ async function run(browser, width, { home = true, mobile = false } = {}) {
     assert.equal(made1.said, 'Created “Music and notes”', `${width} Songs row, new collection, matched: no note (${made1.said})`);
     const madeAlbum = await createNew(page, state, async () => { await fx.go(page, '/album/lib-7'); await page.waitForSelector('#imore'); await page.click('#imore'); }, 'album ⋯ new', width);
     await page.screenshot({ path: path.join(shots, `after-album-new-${shot}.png`) });
-    assert.equal(madeAlbum.said, `Created “Journey”${stays('1 stays')}`, `${width} album ⋯, new collection: only the unmatched one in the note (${madeAlbum.said})`);
+    assert.equal(madeAlbum.said, `Created “Music and notes”${stays('1 stays')}`, `${width} album ⋯, new collection: only the unmatched one in the note, using the node's saved name (${madeAlbum.said})`);
     assert.deepEqual(madeAlbum.body, { name: 'Journey', track_ids: [1, 2] }, `${width} album ⋯, new collection: both songs sent (${JSON.stringify(madeAlbum.body)})`);
 
     assert.deepEqual(state.errors, [], `${width}: no page errors`);

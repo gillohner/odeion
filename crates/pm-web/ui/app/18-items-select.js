@@ -354,10 +354,10 @@
     const head = !fromSelect && col.added === 1 && !col.skipped ? `Added to ${to}` : `${countOf(col.added, col.noun)} added to ${to}`;
     toast(head + alreadyNote(d, col.added) + col.note, '', openCollectionAct(pl));
   };
-  const createCollectionWith = async (name, col, fromAnswer = false) => {
+  const createCollectionWith = async (name, col) => {
     const d = await api('POST', '/playlists', postColBody(col, { name }));
     await collectionMade(d && d.summary);
-    toast(`Created “${fromAnswer && d && d.summary && d.summary.name ? d.summary.name : name}”${col.note}`, '', openCollectionAct(d && d.summary));
+    toast(`Created “${d && d.summary && d.summary.name ? d.summary.name : name}”${col.note}`, '', openCollectionAct(d && d.summary));
   };
   // Check whether a library track lacks a canonical identity, asking the node so a track removed
   // since it was cached (404) is reported as gone; other read failures stay silent, no answer in 15 s too:
@@ -397,7 +397,7 @@
     const col = { trackIds: [tid], uris: [], note: stayNote(tracks) };
     const check = { has_track_id: tid, ...(uri && /^(?:https?|pubky):\/\//.test(uri) ? { has_uri: uri } : {}) };
     return playlistPicker((pl) => addToPlaylist(pl, tracks), title || 'New collection', async (name) => {
-      try { await createCollectionWith(name, col, true); } catch (e) { toast(e.message, 'error'); }
+      try { await createCollectionWith(name, col); } catch (e) { toast(e.message, 'error'); }
     }, { check });
   };
   // (a collection's links and posts can't be tagged; an album among them, a listener's, can)
@@ -823,6 +823,11 @@
       was.section.dispatchEvent(new Event('sel-filter'));
     }
     if (had) placeConnbar();
+    if (!keepBusy && was && was.section && was.section.isConnected && document.activeElement
+      && was.section.contains(document.activeElement) && document.activeElement.matches('[data-selstart].selone')) {
+      document.activeElement.blur();
+      if (!restore) restore = true;
+    }
     if (restore && !signedOut() && !accountForgotten && lostFocus()) {
       if (typeof restore === 'function') restore();
       else if (was) focusSelReturn(was.section, was.where, was.page);
