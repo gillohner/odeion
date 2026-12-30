@@ -266,6 +266,7 @@ async fn put_resolved(p: &Arc<Phone>, url: String, raw_label: String) -> Respons
     }) {
         return data::not_kept(e);
     }
+    home::clear_cache();
     p.data_soon();
     if need_suggested {
         super::suggested::spawn_if_idle(p);
@@ -374,6 +375,7 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery
         );
     }
     if deleted > 0 {
+        home::clear_cache();
         p.data_soon();
     }
     let tags = target_url
@@ -623,6 +625,7 @@ pub(crate) async fn bulk(State(p): State<Arc<Phone>>, Json(body): Json<BulkTag>)
         return data::not_kept(e);
     }
     if tagged > 0 {
+        home::clear_cache();
         p.data_soon();
     }
     Json(json!({
@@ -714,6 +717,7 @@ fn run_rename_merge(p: &Phone, from: &[String], to: &str) -> Response {
         return err(StatusCode::UNPROCESSABLE_ENTITY, &msg);
     }
     if added > 0 || removed_count > 0 {
+        home::clear_cache();
         p.data_soon();
     }
     Json(json!({
