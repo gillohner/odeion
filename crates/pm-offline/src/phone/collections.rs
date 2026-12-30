@@ -1068,7 +1068,7 @@ async fn play_from_resolved(
             })
             .cloned();
         if matched_song.is_none() {
-            let item_svc = item_service_track(it, local_sources).map(|(svc, _, _)| svc);
+            let item_svc = item_service_track(p, it, local_sources).map(|(svc, _, _)| svc);
             let need_q = active.qobuz && item_svc != Some("qobuz");
             let need_t = active.tidal && item_svc != Some("tidal");
             if (need_q || need_t)
@@ -1124,7 +1124,7 @@ async fn play_from_resolved(
             .or_else(|| p.isrc_cache.isrc_of(&it.uri));
         if matched_songs[idx].is_none() {
             if let Some(ref i) = isrc {
-                let item_svc = item_service_track(it, local_sources).map(|(svc, _, _)| svc);
+                let item_svc = item_service_track(p, it, local_sources).map(|(svc, _, _)| svc);
                 for svc_name in &stored {
                     let target: Option<bool> = match svc_name.as_str() {
                         "qobuz" if active.qobuz && item_svc != Some("qobuz") => Some(true),
@@ -1242,7 +1242,7 @@ async fn play_from_resolved(
             sources.push(pm_model::SourceMeta {
                 service: svc.into(),
                 name: name.into(),
-                url: item::service_item_of_url(&it.uri).map(|_| it.uri.clone()),
+                url: item::service_item_for_phone_url(p, &it.uri).map(|_| it.uri.clone()),
                 label,
                 mode: if on { "full" } else { "none" }.into(),
                 available: on,
