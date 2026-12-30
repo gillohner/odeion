@@ -119,7 +119,11 @@ async fn phone_playlist_suggestions_resolve_network_tagger_names_and_also_on() {
                                 "name": "Pinakes Alias",
                                 "artist": "Phone Artist",
                                 "site": "MusicBrainz",
-                                "also_on": [{ "uri": local_canon, "site": "MusicBrainz" }]
+                                "also_on": [
+                                    { "uri": local_canon, "site": "MusicBrainz" },
+                                    { "uri": "https://listen.tidal.com/track/5555", "site": "TIDAL" },
+                                    { "uri": "https://open.qobuz.com/track/6666", "site": "Qobuz" }
+                                ]
                             }
                         ]
                     }))
@@ -267,11 +271,181 @@ async fn phone_playlist_suggestions_resolve_network_tagger_names_and_also_on() {
         local_hit["reason"].as_str(),
         Some("#dub by Ana, like 2 songs here")
     );
-    let sent_uris = seen_resource_uris.lock().unwrap();
+    {
+        let sent_uris = seen_resource_uris.lock().unwrap();
+        assert!(
+            !sent_uris
+                .iter()
+                .any(|u| u.starts_with("track:") || u.starts_with("library:")),
+            "internal track URIs must not be sent to Nexus resources/by_ids: {sent_uris:?}"
+        );
+    }
+
+    // Dismissing `net_card_local_also` must hide local song 3 (`Local Via Also On`) even though
+    // `card.also_on` mapped it to a different canonical URL and title.
+    let (dst, dbody) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        &format!("/v1/playlists/{pl_id}/suggestions/dismiss"),
+        Some(json!({ "uri": net_card_local_also })),
+    )
+    .await;
+    assert_eq!(dst, StatusCode::OK, "dismiss card.uri: {dbody}");
+    let (st_after_dismiss, after_dismiss) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/playlists/{pl_id}/suggestions"),
+        None,
+    )
+    .await;
+    assert_eq!(st_after_dismiss, StatusCode::OK);
     assert!(
-        !sent_uris
+        !after_dismiss["items"]
+            .as_array()
+            .unwrap()
             .iter()
-            .any(|u| u.starts_with("track:") || u.starts_with("library:")),
-        "internal track URIs must not be sent to Nexus resources/by_ids: {sent_uris:?}"
+            .any(|x| x["track_id"].as_i64() == Some(3) || x["title"].as_str() == Some("Local Via Also On")),
+        "dismissed card.uri must stay excluded when mapped via also_on to local song: {after_dismiss}"
+    );
+
+    // Having `net_card_local_also` already in the collection must also exclude local song 3.
+    let (st2, created2) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({
+            "name": "Already Has Alias",
+            "uris": [seed_uri, net_card_local_also]
+        })),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::OK, "create pl2: {created2}");
+    let pl2_id = created2["summary"]["id"].as_str().unwrap();
+    let (st_pl2, body_pl2) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/playlists/{pl2_id}/suggestions"),
+        None,
+    )
+    .await;
+    assert_eq!(st_pl2, StatusCode::OK);
+    assert!(
+        !body_pl2["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["track_id"].as_i64() == Some(3) || x["title"].as_str() == Some("Local Via Also On")),
+        "collection already containing card.uri must exclude local song mapped via also_on: {body_pl2}"
+    );
+
+    // Dismissing a streaming link inside `card.also_on` (even using an alternate host path like
+    // tidal.com/browse/track/5555 while local.is_some()) must exclude the card too, as must
+    // dismissing `card-stream`'s alternate TIDAL URL.
+    let (st3, created3) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({
+            "name": "Third Crate",
+            "uris": [seed_uri, seed2_uri]
+        })),
+    )
+    .await;
+    assert_eq!(st3, StatusCode::OK, "create pl3: {created3}");
+    let pl3_id = created3["summary"]["id"].as_str().unwrap();
+    let (dst_also, _) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        &format!("/v1/playlists/{pl3_id}/suggestions/dismiss"),
+        Some(json!({ "uri": "https://tidal.com/browse/track/5555" })),
+    )
+    .await;
+    assert_eq!(dst_also, StatusCode::OK);
+    let (dst_stream_alt, _) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        &format!("/v1/playlists/{pl3_id}/suggestions/dismiss"),
+        Some(json!({ "uri": "https://tidal.com/browse/track/7777" })),
+    )
+    .await;
+    assert_eq!(dst_stream_alt, StatusCode::OK);
+    let (st_pl3, body_pl3) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/playlists/{pl3_id}/suggestions"),
+        None,
+    )
+    .await;
+    assert_eq!(st_pl3, StatusCode::OK);
+    assert!(
+        !body_pl3["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["track_id"].as_i64() == Some(3)
+                || x["title"].as_str() == Some("Local Via Also On")
+                || x["title"].as_str() == Some("Network Dub")),
+        "dismissing any compat_also_on link or alternate service URL must exclude the card: {body_pl3}"
+    );
+
+    // Dismissing a stream URI (`qobuz:track:6666`) must also exclude a card carrying
+    // `https://open.qobuz.com/track/6666` in `compat_also_on`.
+    let (st4, created4) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({
+            "name": "Qobuz Stream Dismiss",
+            "uris": [seed_uri, seed2_uri]
+        })),
+    )
+    .await;
+    assert_eq!(st4, StatusCode::OK, "create pl4: {created4}");
+    let pl4_id = created4["summary"]["id"].as_str().unwrap();
+    let (dst_qobuz, _) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        &format!("/v1/playlists/{pl4_id}/suggestions/dismiss"),
+        Some(json!({ "uri": "qobuz:track:6666" })),
+    )
+    .await;
+    assert_eq!(dst_qobuz, StatusCode::OK);
+    let (st_pl4, body_pl4) = call_json(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/playlists/{pl4_id}/suggestions"),
+        None,
+    )
+    .await;
+    assert_eq!(st_pl4, StatusCode::OK);
+    assert!(
+        !body_pl4["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["track_id"].as_i64() == Some(3) || x["title"].as_str() == Some("Local Via Also On")),
+        "dismissing qobuz:track:6666 must exclude open.qobuz.com/track/6666 in compat_also_on: {body_pl4}"
     );
 }
