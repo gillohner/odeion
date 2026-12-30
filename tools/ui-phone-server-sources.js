@@ -411,6 +411,8 @@ const TINY_PNG = Buffer.from(
     await page.locator('.menu [role="menuitem"]').filter({ hasText: /Download to this phone/ }).first().click();
     await until(() => downloadsStarted.some((d) => d.svc === 'plex' && d.id === 'album:500'));
     check(downloadsStarted.some((d) => d.svc === 'plex' && d.id === 'album:500'), 'Plex album menu triggers POST /sources/plex/downloads');
+    // Wait for the menu's popTransient() history.go(-1) to finish before calling page.goto().
+    await until(() => page.evaluate(() => !(history.state && history.state.transient) && !document.querySelector('#amenu[aria-busy="true"]')), 5000);
     await sleep(50);
 
     // 3. Untrusted plain http:// server state after roaming shows warning + one-tap "Yes, trust this network" button.
