@@ -32,6 +32,9 @@ pub struct Info {
     /// What the last scan did, and the files it could not read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_scan: Option<LastScan>,
+    /// Whether this node keeps a cleared zone queue briefly so Undo can restore it atomically.
+    #[serde(default)]
+    pub queue_undo: bool,
 }
 
 /// The last library scan, for "your library is up to date" and the files it skipped.

@@ -2508,3 +2508,501 @@ fn a_skip_is_a_song_left_before_its_half() {
     assert!(crate::state::was_skipped(None, Duration::from_secs(10)));
     assert!(!crate::state::was_skipped(None, Duration::from_secs(40)));
 }
+
+#[tokio::test]
+async fn clear_queue_undo_restores_shuffled_order_and_second_undo_is_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("short.wav");
+    write_wav(&wav, 44_100 * 5);
+    let s = state(dir.path(), None).await;
+    let app = router(s.clone());
+    let (st, info) = call(&app, "GET", "/v1/info", None).await;
+    assert_eq!(st, StatusCode::OK, "{info}");
+    assert_eq!(info["queue_undo"], true, "node advertises queue_undo capability");
+
+    let (_, zones) = call(&app, "GET", "/v1/zones", None).await;
+    let zid = zones[0]["id"].as_str().unwrap().to_string();
+    let items: Vec<_> = (0..6)
+        .map(|i| serde_json::json!({"uri": wav.to_string_lossy(), "title": format!("t{i}")}))
+        .collect();
+    let original: Vec<String> = (0..6).map(|i| format!("t{i}")).collect();
+    let titles = |z: &serde_json::Value| -> Vec<String> {
+        z["queue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["title"].as_str().unwrap_or_default().to_string())
+            .collect()
+    };
+
+    let (st, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/zones/{zid}/load"),
+        Some(serde_json::json!({
+            "items": items,
+            "index": 2,
+            "transport": "paused",
+            "repeat": "all",
+            "radio": true,
+            "shuffle": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (_, before) = call(&app, "GET", &format!("/v1/zones/{zid}"), None).await;
+    let shuffled_titles = titles(&before);
+    let before_idx = before["queue_index"].as_u64().unwrap();
+    assert_eq!(before["shuffle"], true);
+
+    let (st, _) = call(&app, "DELETE", &format!("/v1/zones/{zid}/queue"), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (_, empty_q) = call(&app, "GET", &format!("/v1/zones/{zid}/queue"), None).await;
+    assert_eq!(empty_q.as_array().unwrap().len(), 0);
+
+    // First Undo restores exact shuffled play order, place, and modes while staying stopped
+    let (st, restored) = call(&app, "POST", &format!("/v1/zones/{zid}/queue/undo"), None).await;
+    assert_eq!(st, StatusCode::OK, "{restored}");
+    assert_eq!(titles(&restored), shuffled_titles);
+    assert_eq!(restored["queue_index"], before_idx);
+    assert_eq!(restored["shuffle"], true);
+    assert_eq!(restored["repeat"], "all");
+    assert_eq!(restored["radio"], true);
+    assert_eq!(restored["transport"], "stopped");
+    assert!(restored["now_playing"].is_null());
+    let ver1 = restored["queue_version"].as_u64().unwrap();
+
+    // Second Undo does no harm and does not reload or bump queue_version
+    let (st, second) = call(&app, "POST", &format!("/v1/zones/{zid}/queue/undo"), None).await;
+    assert_eq!(st, StatusCode::OK, "{second}");
+    assert_eq!(second["queue_version"], ver1);
+    assert_eq!(titles(&second), shuffled_titles);
+
+    // Turning Shuffle off restores the original unshuffled order
+    let (st, unshuffled) = call(
+        &app,
+        "PUT",
+        &format!("/v1/zones/{zid}/shuffle"),
+        Some(serde_json::json!({"shuffle": false})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{unshuffled}");
+    assert_eq!(unshuffled["shuffle"], false);
+    assert_eq!(titles(&unshuffled), original);
+
+    // After another change following Undo, repeating Undo refuses with 409
+    let (st, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/zones/{zid}/queue"),
+        Some(serde_json::json!({"items": [{"uri": wav.to_string_lossy(), "title": "extra"}]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, conflict) = call(&app, "POST", &format!("/v1/zones/{zid}/queue/undo"), None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{conflict}");
+}
+
+#[tokio::test]
+async fn clear_queue_undo_refuses_with_409_when_queue_changed_meanwhile() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("short.wav");
+    write_wav(&wav, 441);
+    let s = state(dir.path(), None).await;
+    let app = router(s.clone());
+    let (_, zones) = call(&app, "GET", "/v1/zones", None).await;
+    let zid = zones[0]["id"].as_str().unwrap().to_string();
+
+    // Nothing cleared yet -> 409
+    let (st, _) = call(&app, "POST", &format!("/v1/zones/{zid}/queue/undo"), None).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    let (st, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/zones/{zid}/queue"),
+        Some(serde_json::json!({"items": [
+            {"uri": wav.to_string_lossy(), "title": "a"},
+            {"uri": wav.to_string_lossy(), "title": "b"}
+        ]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(&app, "DELETE", &format!("/v1/zones/{zid}/queue"), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    // Another controller adds a song between clear and Undo
+    let (st, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/zones/{zid}/queue"),
+        Some(serde_json::json!({"items": [{"uri": wav.to_string_lossy(), "title": "newcomer"}]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, body) = call(&app, "POST", &format!("/v1/zones/{zid}/queue/undo"), None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    let (_, q) = call(&app, "GET", &format!("/v1/zones/{zid}/queue"), None).await;
+    let titles: Vec<_> = q
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["newcomer"], "newly added song must stay untouched");
+}
+
+#[tokio::test]
+async fn clear_queue_undo_same_rights_for_owner_and_listener() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("short.wav");
+    write_wav(&wav, 441);
+    let s = state(dir.path(), Some("s3cret")).await;
+    let app = router(s.clone());
+    let key = "tbepfp8fisyiqpskbmxsmpub47gxb7xdsh5x9ut9qrb97gcq9phy";
+    let people = serde_json::json!({"people": [
+        {"key": key, "access": "music", "music_enabled": true, "added_at": 1}]});
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting("people", &people.to_string()).unwrap();
+    }
+    let tok = accounts::mint(&s, key).unwrap();
+
+    let (_, zones) = call_auth(&app, "GET", "/v1/zones", "s3cret").await;
+    let open_zid = zones[0]["id"].as_str().unwrap().to_string();
+    let out_id = zones[0]["output"].as_str().unwrap().to_string();
+    let (st, closed_z) = as_who(
+        &app,
+        "POST",
+        "/v1/zones".to_string(),
+        "s3cret",
+        Some(serde_json::json!({"name": "Closed", "output": out_id})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{closed_z}");
+    let closed_zid = closed_z["id"].as_str().unwrap().to_string();
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            "accounts.listener_zones",
+            &serde_json::json!([open_zid]).to_string(),
+        )
+        .unwrap();
+
+    // Owner queues a local file, listener queues a public link on open_zid
+    let (st, _) = as_who(
+        &app,
+        "POST",
+        format!("/v1/zones/{open_zid}/queue"),
+        "s3cret",
+        Some(serde_json::json!({"items": [{"uri": wav.to_string_lossy(), "title": "owner-file"}]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = as_who(
+        &app,
+        "POST",
+        format!("/v1/zones/{open_zid}/queue"),
+        &tok,
+        Some(serde_json::json!({"items": [{"uri": "https://example.com/a.mp3", "title": "listener-url"}]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Listener clears and undoes on open_zid: both items return with their original `by`
+    let (st, _) = as_who(&app, "DELETE", format!("/v1/zones/{open_zid}/queue"), &tok, None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, restored) = as_who(
+        &app,
+        "POST",
+        format!("/v1/zones/{open_zid}/queue/undo"),
+        &tok,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{restored}");
+    let q = restored["queue"].as_array().unwrap();
+    assert_eq!(q.len(), 2);
+    assert_eq!(q[0]["title"], "owner-file");
+    assert!(q[0]["by"].is_null(), "owner item keeps by=None: {q:?}");
+    assert_eq!(q[1]["title"], "listener-url");
+    assert_eq!(q[1]["by"], key, "listener item keeps listener's key: {q:?}");
+
+    // Closed zone refuses listener Clear and Undo with 403
+    let (st, _) = as_who(
+        &app,
+        "POST",
+        format!("/v1/zones/{closed_zid}/queue"),
+        "s3cret",
+        Some(serde_json::json!({"items": [{"uri": wav.to_string_lossy(), "title": "private"}]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = as_who(
+        &app,
+        "DELETE",
+        format!("/v1/zones/{closed_zid}/queue"),
+        &tok,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = as_who(
+        &app,
+        "POST",
+        format!("/v1/zones/{closed_zid}/queue/undo"),
+        &tok,
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn clear_queue_undo_expires_after_ttl() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("short.wav");
+    write_wav(&wav, 441);
+    let s = state(dir.path(), None).await;
+    let app = router(s.clone());
+    let (_, zones) = call(&app, "GET", "/v1/zones", None).await;
+    let zid = zones[0]["id"].as_str().unwrap().to_string();
+
+    let (st, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/zones/{zid}/queue"),
+        Some(serde_json::json!({"items": [{"uri": wav.to_string_lossy(), "title": "a"}]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(&app, "DELETE", &format!("/v1/zones/{zid}/queue"), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    {
+        let mut map = s.cleared_queues.lock().unwrap();
+        let entry = map.get_mut(&zid).unwrap();
+        entry.cleared_at -= crate::state::CLEAR_UNDO_TTL + std::time::Duration::from_secs(1);
+    }
+    let (st, _) = call(&app, "POST", &format!("/v1/zones/{zid}/queue/undo"), None).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn clear_queue_undo_stopped_zone_keeps_selected_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("tone.wav");
+    write_wav(&wav, 44_100 * 5);
+    let s = state(dir.path(), None).await;
+    let app = router(s.clone());
+    let (_, zones) = call(&app, "GET", "/v1/zones", None).await;
+    let zid = zones[0]["id"].as_str().unwrap().to_string();
+
+    let items: Vec<_> = (0..3)
+        .map(|i| serde_json::json!({"uri": wav.to_string_lossy(), "title": format!("t{i}")}))
+        .collect();
+    let (st, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/zones/{zid}/queue"),
+        Some(serde_json::json!({"items": items})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Play index 1, then stop; stopped zone retains queue_index = 1
+    let zone = s.zones.get(&ZoneId::new(&zid)).unwrap();
+    let mut events = zone.subscribe();
+    let (st, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/zones/{zid}/transport"),
+        Some(serde_json::json!({"action": "play", "index": 1})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Ok(ev) = events.recv().await {
+            if matches!(ev, pm_zones::ZoneEvent::TrackStarted { index: 1, .. }) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("track 1 started");
+    let (st, stopped) = call(
+        &app,
+        "POST",
+        &format!("/v1/zones/{zid}/transport"),
+        Some(serde_json::json!({"action": "stop"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(stopped["transport"], "stopped");
+    assert_eq!(stopped["queue_index"], 1);
+
+    let (st, _) = call(&app, "DELETE", &format!("/v1/zones/{zid}/queue"), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    let (st, restored) = call(&app, "POST", &format!("/v1/zones/{zid}/queue/undo"), None).await;
+    assert_eq!(st, StatusCode::OK, "{restored}");
+    assert_eq!(restored["transport"], "stopped");
+    assert!(restored["now_playing"].is_null());
+    assert_eq!(
+        restored["queue_index"], 1,
+        "stopped zone must keep its selected place after Undo: {restored}"
+    );
+    // Pressing Play starts at the restored place
+    let mut events = s.zones.get(&ZoneId::new(&zid)).unwrap().subscribe();
+    let (st, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/zones/{zid}/transport"),
+        Some(serde_json::json!({"action": "play"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Ok(ev) = events.recv().await {
+            if matches!(ev, pm_zones::ZoneEvent::TrackStarted { index: 1, .. }) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("Play after Undo starts at restored index 1");
+}
+
+#[tokio::test]
+async fn clear_queue_undo_removed_and_recreated_zone_refuses_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("tone.wav");
+    write_wav(&wav, 441);
+    let s = state(dir.path(), None).await;
+    let app = router(s.clone());
+    let (_, zones) = call(&app, "GET", "/v1/zones", None).await;
+    let zid = zones[0]["id"].as_str().unwrap().to_string();
+
+    // Enqueue 1 song (version 1) and clear (cleared_version = 2)
+    let (st, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/zones/{zid}/queue"),
+        Some(serde_json::json!({"items": [{"uri": wav.to_string_lossy(), "title": "old"}]})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(&app, "DELETE", &format!("/v1/zones/{zid}/queue"), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let old_snapshot = s.cleared_queues.lock().unwrap().get(&zid).cloned().unwrap();
+    for _ in 0..100 {
+        let empty = s
+            .library
+            .lock()
+            .unwrap()
+            .get_setting(&format!("queue.{zid}"))
+            .ok()
+            .flatten()
+            .is_some_and(|j| j.contains("\"items\":[]"));
+        if empty {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    // Remove the zone via NodeState::remove_zone (as endpoints & listen-along groups do)
+    // and register a fresh zone with the same ID, reaching version 2.
+    assert!(s.remove_zone(&ZoneId::new(&zid)).is_some());
+    assert!(
+        s.cleared_queues.lock().unwrap().is_empty(),
+        "remove_zone must purge cleared_queues centrally"
+    );
+    s.zones_for_all_outputs();
+    for title in ["new-1", "new-2"] {
+        let (st, _) = call(
+            &app,
+            "POST",
+            &format!("/v1/zones/{zid}/queue"),
+            Some(serde_json::json!({"items": [{"uri": wav.to_string_lossy(), "title": title}]})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+    }
+
+    let (st, body) = call(&app, "POST", &format!("/v1/zones/{zid}/queue/undo"), None).await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "recreated zone with same id and version must refuse Undo: {body}"
+    );
+    // Even if a snapshot from the previous zone instance lingered, instance mismatch still refuses Undo
+    s.cleared_queues.lock().unwrap().insert(zid.clone(), old_snapshot);
+    let (st, body) = call(&app, "POST", &format!("/v1/zones/{zid}/queue/undo"), None).await;
+    assert_eq!(
+        st,
+        StatusCode::CONFLICT,
+        "stale zone_instance snapshot must refuse Undo even when id and version match: {body}"
+    );
+    assert!(s.cleared_queues.lock().unwrap().is_empty());
+    let (_, q) = call(&app, "GET", &format!("/v1/zones/{zid}/queue"), None).await;
+    let titles: Vec<_> = q
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["new-1", "new-2"]);
+}
+
+#[tokio::test]
+async fn clear_queue_undo_sends_no_transport_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav = dir.path().join("tone.wav");
+    write_wav(&wav, 44_100 * 5);
+    let s = state(dir.path(), None).await;
+    let app = router(s.clone());
+    let (_, zones) = call(&app, "GET", "/v1/zones", None).await;
+    let zid = zones[0]["id"].as_str().unwrap().to_string();
+
+    let items: Vec<_> = (0..3)
+        .map(|i| serde_json::json!({"uri": wav.to_string_lossy(), "title": format!("t{i}")}))
+        .collect();
+    let (st, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/zones/{zid}/load"),
+        Some(serde_json::json!({
+            "items": items,
+            "index": 1,
+            "transport": "paused"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, _) = call(&app, "DELETE", &format!("/v1/zones/{zid}/queue"), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+
+    let zone = s.zones.get(&ZoneId::new(&zid)).unwrap();
+    let mut events = zone.subscribe();
+    while events.try_recv().is_ok() {}
+
+    let (st, restored) = call(&app, "POST", &format!("/v1/zones/{zid}/queue/undo"), None).await;
+    assert_eq!(st, StatusCode::OK, "{restored}");
+    assert_eq!(restored["transport"], "stopped");
+    assert!(restored["now_playing"].is_null());
+    assert_eq!(restored["queue_index"], 1);
+
+    zone.wait_acked().await;
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    let mut saw_queue_changed = false;
+    while let Ok(ev) = events.try_recv() {
+        match ev {
+            pm_zones::ZoneEvent::QueueChanged => saw_queue_changed = true,
+            other => panic!("Undo must not send transport commands, saw event: {other:?}"),
+        }
+    }
+    assert!(saw_queue_changed, "Undo must notify queue change");
+}

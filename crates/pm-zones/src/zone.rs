@@ -43,6 +43,16 @@ impl fmt::Display for ZoneId {
     }
 }
 
+/// What [`Zone::clear_saving`] saved before clearing the queue, so an atomic undo can
+/// restore items, selected place, modes and shuffle order if the queue stayed untouched.
+#[derive(Debug, Clone)]
+pub struct ClearedQueue {
+    pub snapshot: QueueSnapshot,
+    pub index: Option<usize>,
+    /// `queue.version()` immediately after clearing.
+    pub cleared_version: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Transport {
@@ -157,9 +167,11 @@ pub enum ZoneEvent {
 /// handle stops the audio thread.
 /// How many of a queue's items shuffle weighs (play history, skips).
 const HINTED: usize = 5_000;
+static NEXT_ZONE_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
 pub struct Zone {
     id: ZoneId,
+    instance_id: u64,
     name: String,
     output: Arc<dyn Output>,
     queue: Arc<Mutex<Queue>>,
@@ -265,6 +277,7 @@ impl Zone {
         );
         Self {
             id,
+            instance_id: NEXT_ZONE_INSTANCE.fetch_add(1, Ordering::Relaxed),
             name: name.to_string(),
             output,
             queue,
@@ -295,6 +308,10 @@ impl Zone {
 
     pub fn id(&self) -> &ZoneId {
         &self.id
+    }
+
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
     }
 
     pub fn name(&self) -> &str {
@@ -462,6 +479,68 @@ impl Zone {
     /// What is saved per zone, from one look at the queue ([`Queue::snapshot`]).
     pub fn queue_snapshot(&self) -> QueueSnapshot {
         self.queue.lock().expect("queue poisoned").snapshot()
+    }
+
+    pub fn queue_version(&self) -> u64 {
+        self.queue.lock().expect("queue poisoned").version()
+    }
+
+    /// Stop playback and clear the queue in one queue lock, returning what was cleared (if
+    /// anything) along with the post-clear `queue_version` so a later undo can verify nothing
+    /// changed in between.
+    pub fn clear_saving(&self) -> Option<ClearedQueue> {
+        let mut q = self.queue.lock().expect("queue poisoned");
+        let np_index = self.state.borrow().now_playing.as_ref().map(|np| np.index);
+        if q.is_empty() {
+            drop(q);
+            self.send(Command::Stop);
+            return None;
+        }
+        let snapshot = q.snapshot();
+        let index = q.current_index().or(np_index);
+        q.clear();
+        let cleared_version = q.version();
+        self.send(Command::Stop);
+        self.send(Command::QueueChanged);
+        Some(ClearedQueue {
+            snapshot,
+            index,
+            cleared_version,
+        })
+    }
+
+    /// Restore `items`, modes, shuffle order and selected place only if `queue.version()` still
+    /// equals `expected_version`. Returns `Ok(new_version)` or `Err(actual_version)` without
+    /// altering the queue or sending any transport command.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_if_version(
+        &self,
+        expected_version: u64,
+        items: Vec<QueueItem>,
+        repeat: Repeat,
+        radio: bool,
+        shuffle: bool,
+        order: &[usize],
+        current: Option<usize>,
+    ) -> Result<u64, u64> {
+        let mut q = self.queue.lock().expect("queue poisoned");
+        let actual = q.version();
+        if actual != expected_version {
+            return Err(actual);
+        }
+        q.set_repeat(repeat);
+        q.set_radio(radio);
+        q.set_shuffle(false, 0);
+        let len = q.add(items, Insert::End).len();
+        if shuffle {
+            q.restore_shuffle(order);
+        }
+        if let Some(i) = current.filter(|i| *i < len) {
+            q.set_current(Some(i));
+        }
+        let new_version = q.version();
+        self.send(Command::QueueChanged);
+        Ok(new_version)
     }
 
     /// Shuffle on again from a saved queue ([`Queue::restore_shuffle`]).

@@ -453,3 +453,4 @@ ui-bookmarks-undo.js bookmarks-undo-shots
 ui-service-import-open.js service-import-open-shots
 ui-my-music-menu.js my-music-menu-shots
 ui-song-identity-save.js song-identity-save-shots
+ui-clear-queue-undo.js clear-queue-undo-shots

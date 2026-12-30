@@ -294,6 +294,7 @@ fn v1_routes() -> access::Routes {
         .route("/zones", get(zones).post(create_zone))
         .route("/zones/{id}", get(zone).delete(delete_zone))
         .route("/zones/{id}/queue", get(queue).post(enqueue).delete(clear_queue))
+        .route("/zones/{id}/queue/undo", post(undo_clear_queue))
         .route(
             "/zones/{id}/queue/{item}",
             axum::routing::delete(remove_item).put(move_item),
@@ -1337,6 +1338,7 @@ async fn info(
         outputs: s.outputs.len(),
         scanning: s.is_scanning(),
         last_scan,
+        queue_undo: true,
     }))
 }
 
@@ -2125,15 +2127,137 @@ async fn enqueue(
     Ok(Json(Enqueued { ids }))
 }
 
-async fn clear_queue(
-    State(s): State<Arc<NodeState>>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
+fn schedule_clear_undo_eviction(s: &Arc<NodeState>) {
+    if s.clear_undo_gc.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let weak = Arc::downgrade(s);
+    tokio::spawn(async move {
+        loop {
+            let wait = {
+                let Some(s) = weak.upgrade() else {
+                    break;
+                };
+                let mut map = s.cleared_queues.lock().expect("cleared queues poisoned");
+                map.retain(|_, v| v.cleared_at.elapsed() < crate::state::CLEAR_UNDO_TTL);
+                let next = map
+                    .values()
+                    .map(|v| crate::state::CLEAR_UNDO_TTL.saturating_sub(v.cleared_at.elapsed()))
+                    .min();
+                if next.is_none() {
+                    s.clear_undo_gc.store(false, std::sync::atomic::Ordering::Release);
+                    break;
+                }
+                next
+            };
+            if let Some(d) = wait {
+                tokio::time::sleep(d.max(std::time::Duration::from_millis(50))).await;
+            }
+        }
+    });
+}
+
+async fn clear_queue(State(s): State<Arc<NodeState>>, Path(id): Path<String>) -> Result<Response, ApiError> {
     let zone = zone_of(&s, &id)?;
-    zone.stop();
-    zone.clear();
+    let cleared = zone.clear_saving();
+    let count = cleared.as_ref().map_or(0, |c| c.snapshot.items.len());
+    let has_saved = {
+        let mut map = s.cleared_queues.lock().expect("cleared queues poisoned");
+        map.retain(|_, v| v.cleared_at.elapsed() < crate::state::CLEAR_UNDO_TTL);
+        if let Some(cleared) = cleared {
+            if s.zones
+                .get(zone.id())
+                .is_some_and(|cur| cur.instance_id() == zone.instance_id())
+            {
+                map.insert(
+                    id,
+                    crate::state::SavedClearedQueue {
+                        cleared_at: std::time::Instant::now(),
+                        zone_instance: zone.instance_id(),
+                        cleared,
+                        restored: false,
+                        restored_version: None,
+                    },
+                );
+            }
+        }
+        !map.is_empty()
+    };
+    if has_saved {
+        schedule_clear_undo_eviction(&s);
+    }
     settle(&zone).await;
-    Ok(StatusCode::NO_CONTENT)
+    Ok((
+        StatusCode::NO_CONTENT,
+        [(
+            axum::http::HeaderName::from_static("x-cleared-count"),
+            count.to_string(),
+        )],
+    )
+        .into_response())
+}
+
+async fn undo_clear_queue(State(s): State<Arc<NodeState>>, Path(id): Path<String>) -> ApiResult<ZoneState> {
+    let _ = zone_of(&s, &id)?;
+    let undo_lock = {
+        let mut locks = s.zone_undo_locks.lock().expect("zone undo locks poisoned");
+        locks
+            .entry(id.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    };
+    let _guard = undo_lock.lock().await;
+    let zone = zone_of(&s, &id)?;
+    let saved = {
+        let mut map = s.cleared_queues.lock().expect("cleared queues poisoned");
+        map.retain(|_, v| v.cleared_at.elapsed() < crate::state::CLEAR_UNDO_TTL);
+        let Some(entry) = map.get(&id).cloned() else {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Nothing to undo: that cleared queue is no longer kept",
+            ));
+        };
+        if entry.zone_instance != zone.instance_id() {
+            map.remove(&id);
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Nothing to undo: that cleared queue is no longer kept",
+            ));
+        }
+        entry
+    };
+    if saved.restored {
+        if Some(zone.queue_version()) == saved.restored_version {
+            return Ok(Json(zone.state()));
+        }
+        return Err(ApiError::new(StatusCode::CONFLICT, "The queue changed meanwhile"));
+    }
+    let c = saved.cleared;
+    let restored_version = zone
+        .restore_if_version(
+            c.cleared_version,
+            c.snapshot.items,
+            c.snapshot.repeat,
+            c.snapshot.radio,
+            c.snapshot.shuffle,
+            &c.snapshot.order,
+            c.index,
+        )
+        .map_err(|_| ApiError::new(StatusCode::CONFLICT, "The queue changed meanwhile"))?;
+    {
+        let mut map = s.cleared_queues.lock().expect("cleared queues poisoned");
+        if let Some(entry) = map.get_mut(&id) {
+            if entry.zone_instance == zone.instance_id() && entry.cleared.cleared_version == c.cleared_version
+            {
+                entry.restored = true;
+                entry.restored_version = Some(restored_version);
+            }
+        }
+    }
+    let st = tokio::time::timeout(std::time::Duration::from_secs(2), zone.wait_acked())
+        .await
+        .unwrap_or_else(|_| zone.state());
+    Ok(Json(st))
 }
 
 /// Wait (bounded) until the engine has applied every command sent so far,

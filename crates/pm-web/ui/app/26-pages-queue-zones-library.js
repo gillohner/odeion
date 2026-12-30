@@ -313,7 +313,132 @@
           // on its way made a second playlist, and one the node hasn't answered yet says so. Named
           // first, as from Collections; the page stays, and the message opens the new collection.)
           const saveQueue = (zid) => saveQueueNamed(zid, { open: true });
-          const clearQueue = async (zid) => { try { await zoneOp(zid, (t) => api('DELETE', `/zones/${encodeURIComponent(zid)}/queue`, undefined, { signal: t.signal })); refreshQueue(); } catch (e) { toast(e.message, 'error'); } };
+          const canUndoClear = () => !!(state.info && (state.info.queue_undo || (Array.isArray(state.info.capabilities) && state.info.capabilities.includes('queue-undo'))));
+          const restoreClearedQueue = async (zid, expectedCount = 0, retryAt = 0) => {
+            const hadToastFocus = focusLeft();
+            if (!needZone(zid)) return;
+            const waitMsg = 'Restoring queue…';
+            let waitTimer = setTimeout(() => { waitTimer = null; toast(waitMsg, 'wait'); }, 400);
+            try {
+              const waitMs = retryAt > Date.now() ? Math.min(60000, retryAt - Date.now()) : 0;
+              if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+              const st = await zoneOp(zid, async (t) => {
+                const ev0 = evOf(zid);
+                const res = await api('POST', `/zones/${encodeURIComponent(zid)}/queue/undo`, undefined, { signal: t.signal });
+                applyAnswer(res, ev0);
+                return res;
+              });
+              if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; } else toastDone(waitMsg);
+              if (st && Array.isArray(st.queue) && state.zone === zid) {
+                state.queue = st.queue;
+                state.queueZone = zid;
+                state.queueError = null;
+              }
+              await (state.view === 'queue' && state.zone === zid ? render() : refreshQueue());
+              renderBar();
+              if (hadToastFocus && focusLeft() && state.view === 'queue' && state.zone === zid) {
+                const vis = (el) => el && el.getClientRects().length > 0;
+                const qcNow = $('#qclear', main); const qmNow = $('#qmenu', main); const h2Now = $('.page-head h2', main);
+                const to = vis(qcNow) ? qcNow : vis(qmNow) ? qmNow : h2Now;
+                if (to) { if (to === h2Now) to.tabIndex = -1; to.focus(); }
+              }
+              const n = (st && Array.isArray(st.queue) && st.queue.length) || expectedCount;
+              toast(n ? `Restored ${countOf(n, 'songs')} to queue` : 'Restored queue');
+            } catch (e) {
+              if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; } else toastDone(waitMsg);
+              if (e && e.status === 409) {
+                await (state.view === 'queue' && state.zone === zid ? render() : refreshQueue());
+                renderBar();
+                if (hadToastFocus && focusLeft() && state.view === 'queue' && state.zone === zid) {
+                  const fall = $('#qmine', main) || $('#qradio', main) || $('.page-head h2', main);
+                  if (fall) { if (fall.matches('h2')) fall.tabIndex = -1; fall.focus(); }
+                }
+                const why = e.raw && /no longer kept|nothing to undo/i.test(e.raw)
+                  ? e.message
+                  : `Couldn’t put ${expectedCount ? countOf(expectedCount, 'songs') : 'the cleared songs'} back: the queue changed meanwhile`;
+                toast(why, 'error');
+                return;
+              }
+              const retryable = !e || !e.status || e.status === 0 || e.status === 408 || e.status === 429 || e.status >= 500;
+              const nextRetryAt = e && e.retryAfterMs ? Date.now() + e.retryAfterMs : 0;
+              const ub = toast(`Couldn’t restore the queue: ${e.message}`, 'error', retryable ? {
+                label: 'Try again',
+                run: () => restoreClearedQueue(zid, expectedCount, nextRetryAt),
+              } : null);
+              if (hadToastFocus && ub) focusUndo(ub);
+            }
+          };
+          const clearQueue = async (zid) => {
+            const zNow = state.zones[zid];
+            const hadCount = (state.queueZone === zid && state.queue.length) || (zNow && Array.isArray(zNow.queue) && zNow.queue.length) || 0;
+            const offerUndo = canUndoClear();
+            const showCleared = async (count) => {
+              const ub = offerUndo
+                ? toast(count > 0 ? `Cleared ${countOf(count, 'songs')} from queue` : 'Cleared queue', '', {
+                  label: 'Undo',
+                  run: () => restoreClearedQueue(zid, count),
+                })
+                : null;
+              await (state.view === 'queue' && state.zone === zid ? render() : refreshQueue());
+              renderBar();
+              focusUndo(ub);
+            };
+            const checkOrRetryClear = async (origErr) => {
+              try {
+                const curQ = await api('GET', `/zones/${encodeURIComponent(zid)}/queue`);
+                if (Array.isArray(curQ) && curQ.length === 0) {
+                  await showCleared(hadCount);
+                  return;
+                }
+                if (Array.isArray(curQ) && curQ.length > 0) {
+                  await clearQueue(zid);
+                  return;
+                }
+              } catch (reErr) {
+                toast(`Couldn’t clear the queue: ${reErr.message}`, 'error', {
+                  label: 'Try again',
+                  run: () => checkOrRetryClear(reErr),
+                });
+                return;
+              }
+              toast(origErr.message, 'error');
+            };
+            try {
+              let clearedCount = null;
+              await zoneOp(zid, (t) => api('DELETE', `/zones/${encodeURIComponent(zid)}/queue`, undefined, {
+                signal: t.signal,
+                onHeaders: (h) => {
+                  const c = h.get('x-cleared-count');
+                  if (c != null && c !== '') clearedCount = Number(c);
+                },
+              }));
+              if (offerUndo && clearedCount === 0) {
+                await (state.view === 'queue' && state.zone === zid ? render() : refreshQueue());
+                renderBar();
+                toast('The queue is already empty');
+                return;
+              }
+              await showCleared(Number.isFinite(clearedCount) ? clearedCount : hadCount);
+            } catch (e) {
+              const lostAnswer = offerUndo && (!e || !e.status || e.status === 0 || e.status === 408 || e.status >= 500);
+              if (lostAnswer) {
+                try {
+                  const curQ = await api('GET', `/zones/${encodeURIComponent(zid)}/queue`);
+                  if (Array.isArray(curQ) && curQ.length === 0) {
+                    await showCleared(hadCount);
+                    return;
+                  }
+                } catch {
+                  toast(`Couldn’t clear the queue: ${e.message}`, 'error', {
+                    label: 'Try again',
+                    run: () => checkOrRetryClear(e),
+                  });
+                  return;
+                }
+              }
+              toast(e.message, 'error');
+            }
+          };
           const qaskBtn = $('#qask'); if (qaskBtn) qaskBtn.onclick = () => openAskDialog();
           const qundoBtn = $('#qundo'); if (qundoBtn) qundoBtn.onclick = forDrawn((ev) => busy(qundoBtn, () => undoAiQueue(drawnZone), ev));
           const qtagBtn = $('#qtag'); if (qtagBtn) qtagBtn.onclick = () => openTagProposalsDialog(q, { scope: 'queue', title: 'Queue' });

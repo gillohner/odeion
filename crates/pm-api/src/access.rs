@@ -569,6 +569,7 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Get, "/zones/{id}/queue"),
             (Post, "/zones/{id}/queue"),
             (Delete, "/zones/{id}/queue"),
+            (Post, "/zones/{id}/queue/undo"),
             (Delete, "/zones/{id}/queue/{item}"),
             (Put, "/zones/{id}/queue/{item}"),
             (Post, "/zones/{id}/transport"),
