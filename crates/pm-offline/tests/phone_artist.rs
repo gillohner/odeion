@@ -40,6 +40,14 @@ struct Service {
     cut: std::sync::atomic::AtomicBool,
     /// The first album has nothing Qobuz streams, and the others' reads fail.
     no_albums: std::sync::atomic::AtomicBool,
+    /// Return one release credited to Band (`a21`) and two appearances credited to Someone Else (`a22`, `a23`).
+    with_appearances: std::sync::atomic::AtomicBool,
+    /// Make the release credited to Band (`a21`) have only an unstreamable track.
+    own_unstreamable: std::sync::atomic::AtomicBool,
+    /// Make the release credited to Band (`a21`) fail with 500.
+    own_fails: std::sync::atomic::AtomicBool,
+    /// Make the first appearance (`a22`) fail with 500.
+    first_appearance_fails: std::sync::atomic::AtomicBool,
     go: tokio::sync::Notify,
     asked: Mutex<Vec<String>>,
     albums_now: AtomicUsize,
@@ -110,14 +118,25 @@ async fn qobuz(
     match path.as_str() {
         "artist/get" if s.ended.load(Ordering::SeqCst) => refused(),
         "artist/get" => {
-            let items: Vec<Value> = RELEASES
-                .iter()
-                .filter(|_| !s.no_releases.load(Ordering::SeqCst))
-                .map(|(id, kind, year)| {
-                    json!({"id": format!("a{id}"), "title": format!("Release {id}"), "product_type": kind,
-                           "release_date_original": format!("{year}-01-01"), "artist": {"id": 99, "name": "Band"}})
-                })
-                .collect();
+            let items: Vec<Value> = if s.with_appearances.load(Ordering::SeqCst) {
+                vec![
+                    json!({"id": "a21", "title": "Own Release", "product_type": "album",
+                           "release_date_original": "2025-01-01", "artist": {"id": 99, "name": "Band"}}),
+                    json!({"id": "a22", "title": "Guest Appearance", "product_type": "album",
+                           "release_date_original": "2024-01-01", "artist": {"id": 88, "name": "Someone Else"}}),
+                    json!({"id": "a23", "title": "Second Appearance", "product_type": "album",
+                           "release_date_original": "2023-01-01", "artist": {"id": 88, "name": "Someone Else"}}),
+                ]
+            } else {
+                RELEASES
+                    .iter()
+                    .filter(|_| !s.no_releases.load(Ordering::SeqCst))
+                    .map(|(id, kind, year)| {
+                        json!({"id": format!("a{id}"), "title": format!("Release {id}"), "product_type": kind,
+                               "release_date_original": format!("{year}-01-01"), "artist": {"id": 99, "name": "Band"}})
+                    })
+                    .collect()
+            };
             Json(json!({"id": 99, "name": "Band", "albums": {"total": items.len(), "items": items}}))
                 .into_response()
         }
@@ -152,6 +171,20 @@ async fn qobuz(
                 };
             }
             let id = q["album_id"].clone();
+            if id == "a21" && s.own_fails.load(Ordering::SeqCst) {
+                return failure();
+            }
+            if id == "a22" && s.first_appearance_fails.load(Ordering::SeqCst) {
+                return failure();
+            }
+            if id == "a21" && s.own_unstreamable.load(Ordering::SeqCst) {
+                return Json(
+                    json!({"id": id, "title": "Own Release", "artist": {"name": "Band"},
+                    "tracks": {"items": [
+                        {"id": 211, "title": "21 Off", "track_number": 1, "streamable": false}]}}),
+                )
+                .into_response();
+            }
             let n: u32 = id[1..].parse().unwrap();
             Json(json!({"id": id, "title": format!("Release {n}"), "artist": {"name": "Band"},
                 "tracks": {"items": [
@@ -549,4 +582,45 @@ async fn a_double_press_reads_everything_once() {
     assert_eq!(f.service.count("artist/get"), 1);
     assert_eq!(f.service.count("album/get"), 3);
     assert_eq!(f.service.albums_peak.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn appearances_play_only_when_credited_releases_have_no_playable_songs() {
+    // Credited release has a playable song: do not read or mix in appearances.
+    let f = Fixture::new(Top::None).await;
+    f.service.with_appearances.store(true, Ordering::SeqCst);
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 200, "{play}");
+    assert_eq!(uris(&play), ["qobuz:track:211"]);
+    assert_eq!(f.service.count("album/get"), 1);
+    drop(f);
+
+    // Credited release has no playable song: fall back across appearances.
+    let f = Fixture::new(Top::None).await;
+    f.service.with_appearances.store(true, Ordering::SeqCst);
+    f.service.own_unstreamable.store(true, Ordering::SeqCst);
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 200, "{play}");
+    assert_eq!(uris(&play), ["qobuz:track:221", "qobuz:track:231"]);
+    assert_eq!(f.service.count("album/get"), 3);
+    drop(f);
+
+    // Credited release fails: surface the error instead of playing appearances.
+    let f = Fixture::new(Top::None).await;
+    f.service.with_appearances.store(true, Ordering::SeqCst);
+    f.service.own_fails.store(true, Ordering::SeqCst);
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 502, "{play}");
+    assert_eq!(f.service.count("album/get"), 1);
+    drop(f);
+
+    // Credited release has no playable song and the first appearance fails: keep trying the next appearance.
+    let f = Fixture::new(Top::None).await;
+    f.service.with_appearances.store(true, Ordering::SeqCst);
+    f.service.own_unstreamable.store(true, Ordering::SeqCst);
+    f.service.first_appearance_fails.store(true, Ordering::SeqCst);
+    let (status, play) = f.get(&format!("{}?play=1", qobuz_page())).await;
+    assert_eq!(status, 200, "{play}");
+    assert_eq!(uris(&play), ["qobuz:track:231"]);
+    assert_eq!(f.service.count("album/get"), 3);
 }

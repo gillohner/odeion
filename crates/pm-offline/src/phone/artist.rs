@@ -213,7 +213,15 @@ async fn from_releases(
 ) -> Result<(Vec<Value>, bool), SourceError> {
     let mut songs = Vec::new();
     let mut failed = None;
+    let mut credited_songs = false;
+    let mut credited_failed = false;
     for r in pm_sources::releases::to_play(&a.albums, &a.name, RELEASES) {
+        let is_credited = pm_sources::releases::credited(r, &a.name);
+        // Only fall back to appearances when credited releases finished cleanly with no playable songs.
+        if !is_credited && (credited_songs || credited_failed) {
+            break;
+        }
+        let before = songs.len();
         match tokio::time::timeout(RELEASE_FOR, item::read_item(p, svc, &r.hit.id)).await {
             Ok(Ok(it)) => {
                 songs.extend(
@@ -222,9 +230,22 @@ async fn from_releases(
                         .filter_map(|t| hit_of(t, &it))
                         .map(|h| row(&h, &a.name)),
                 );
+                if is_credited && songs.len() > before {
+                    credited_songs = true;
+                }
             }
-            Ok(Err(e)) => failed = failed.or(Some(e)),
-            Err(_) => failed = failed.or(Some(too_late(svc))),
+            Ok(Err(e)) => {
+                if is_credited {
+                    credited_failed = true;
+                }
+                failed = failed.or(Some(e));
+            }
+            Err(_) => {
+                if is_credited {
+                    credited_failed = true;
+                }
+                failed = failed.or(Some(too_late(svc)));
+            }
         }
         if songs.len() >= SONGS {
             break;

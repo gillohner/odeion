@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-30
+
+- **In phone mode, playing an artist when they have no top songs still falls back to releases they appear on if their own credited release has no playable songs, without mixing in appearances when a credited release plays.** Tests: `crates/pm-sources/src/releases.rs` (`play_takes_the_artists_own_releases_before_others`), `crates/pm-offline/tests/phone_artist.rs` (`appearances_play_only_when_credited_releases_have_no_playable_songs`).
+
 ### 2026-12-29
 
 - **On narrow or text-zoomed phones, failed-read notices and homeserver connection prompts wrap long addresses, keys, and action buttons cleanly inside the page instead of running off the side.** Long unbroken error details (such as homeserver URLs or keys) and wide notice buttons (*Connect your homeserver* on *Bookmarks* and *Your tags*) stay within the screen at 320–360 px and 200% text size. Test: `tools/ui-failed-reads.js` (and `tools/ui-phone-webview-layers.js` made deterministic on the `.view-in` transition check).

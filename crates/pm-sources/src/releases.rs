@@ -170,7 +170,7 @@ pub fn sort_releases(releases: &mut [ArtistRelease]) {
 }
 
 /// Whether a release is credited to `artist` (alone or among others); one that names nobody counts.
-fn credited(r: &ArtistRelease, artist: &str) -> bool {
+pub fn credited(r: &ArtistRelease, artist: &str) -> bool {
     let artist = artist.trim().to_lowercase();
     r.hit.creator.as_deref().is_none_or(|by| {
         let by = by.to_lowercase();
@@ -179,19 +179,20 @@ fn credited(r: &ArtistRelease, artist: &str) -> bool {
 }
 
 /// The releases the Play of `artist` takes songs from when the service gives no top songs, at most
-/// `max`: albums first, then EPs and singles, then the rest (compilations last), each in the list's
-/// order. A service may also list releases of others the artist only appears on: those only when
-/// none is credited to the artist.
+/// `max`: releases credited to the artist first, then releases of others they only appear on (so one
+/// credited release without playable songs does not block appearances), each group sorted albums
+/// first, then EPs and singles, then the rest (compilations last) in the list's order.
 pub fn to_play<'a>(releases: &'a [ArtistRelease], artist: &str, max: usize) -> Vec<&'a ArtistRelease> {
-    let mut out: Vec<&ArtistRelease> = releases.iter().filter(|r| credited(r, artist)).collect();
-    if out.is_empty() {
-        out = releases.iter().collect();
-    }
-    out.sort_by_key(|r| match r.release.release_type.as_deref() {
-        _ if r.release.compilation => 3,
-        Some("album") => 0,
-        Some(_) => 1,
-        None => 2,
+    let mut out: Vec<&ArtistRelease> = releases.iter().collect();
+    out.sort_by_key(|r| {
+        let group = u8::from(!credited(r, artist));
+        let kind = match r.release.release_type.as_deref() {
+            _ if r.release.compilation => 3,
+            Some("album") => 0,
+            Some(_) => 1,
+            None => 2,
+        };
+        (group, kind)
     });
     out.truncate(max);
     out
@@ -364,6 +365,7 @@ mod tests {
         };
         let list = [
             release("theirs", Some("Someone Else"), "album"),
+            release("feat_single", Some("Someone Else"), "single"),
             release("single", Some("Band"), "single"),
             release("shared", Some("Someone Else, band"), "album"),
             release("unnamed", None, "album"),
@@ -373,9 +375,21 @@ mod tests {
             let out = to_play(l, "Band", max);
             out.iter().map(|r| r.hit.title.clone()).collect::<Vec<_>>()
         };
-        assert_eq!(titles(&list, 9), ["shared", "unnamed", "single"]);
+        assert_eq!(
+            titles(&list, 9),
+            ["shared", "unnamed", "single", "theirs", "near", "feat_single"]
+        );
         assert_eq!(titles(&list, 1), ["shared"]);
+        // A compilation credited to them still comes ahead of an album they only appear on
+        let comp_first = [
+            release("guest_album", Some("Someone Else"), "album"),
+            ArtistRelease {
+                release: super::kind(Some("album"), None, true),
+                ..release("own_comp", Some("Band"), "album")
+            },
+        ];
+        assert_eq!(titles(&comp_first, 3), ["own_comp", "guest_album"]);
         // None credited to them: what the service lists
-        assert_eq!(titles(&list[..1], 3), ["theirs"]);
+        assert_eq!(titles(&list[..2], 3), ["theirs", "feat_single"]);
     }
 }
