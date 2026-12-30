@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-30
+
+- **Undoing *Tag these* keeps keyboard focus in place instead of dropping back to the top of the page.** Activating *Undo* from the confirmation toast, Queue, or Library ideas returns focus to Queue's *Tag these* button, *Now playing* (*More*, an open phone sheet tab, or *Close*), or the page heading on *Library ideas* and album pages, and leaves focus alone if you clicked elsewhere while Undo finished. Test: `tools/ui-ai-tags.js`.
+
 ### 2026-12-29
 
 - **On narrow or text-zoomed phones, failed-read notices and homeserver connection prompts wrap long addresses, keys, and action buttons cleanly inside the page instead of running off the side.** Long unbroken error details (such as homeserver URLs or keys) and wide notice buttons (*Connect your homeserver* on *Bookmarks* and *Your tags*) stay within the screen at 320–360 px and 200% text size. Test: `tools/ui-failed-reads.js` (and `tools/ui-phone-webview-layers.js` made deterministic on the `.view-in` transition check).

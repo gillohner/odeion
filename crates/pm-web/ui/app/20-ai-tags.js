@@ -13,15 +13,55 @@
     const nt = $('#nptagai'); if (nt) nt.hidden = !show;
   };
 
-  const undoAiTagBatch = async (batch = state.aiTagUndo) => {
+  const undoAiTagBatch = async (batch = state.aiTagUndo, opts = null) => {
     if (!batch || !Array.isArray(batch.pairs) || !batch.pairs.length || state.aiTagUndo !== batch || signedOut() || accountForgotten) return null;
-    const res = await api('POST', '/ai/tags/undo', { pairs: batch.pairs });
-    if (state.aiTagUndo === batch) state.aiTagUndo = null;
-    invalidateTagCaches();
-    syncAiTagControls();
-    if (typeof batch.onUndo === 'function') batch.onUndo(res);
-    toast(`Removed ${countOf(res.removed, 'tags')}`);
-    return res;
+    const fa = document.activeElement;
+    const btn = fa && (fa.id === 'qtagundo' || fa.id === 'ideas-tag-undo') ? fa : null;
+    const had = !!(btn || (opts && opts.fromToast && (lostFocus() || (fa && fa.closest && fa.closest('#toast')))));
+    const gen = navGen;
+    const act = watchAct(had, btn);
+    const focusLive = (el) => {
+      if (!el || !el.isConnected || el.disabled || el.hidden || !shown(el) || el.closest('[inert]')) return false;
+      el.focus({ preventScroll: true });
+      return document.activeElement === el;
+    };
+    const restoreAfterUndo = () => {
+      if (!had || act.acted() || gen !== navGen || !lostFocus()) return;
+      const np = $('#nowplaying');
+      if (np && !np.hidden) {
+        if (batch.openerInNp && typeof batch.restoreFocus === 'function' && batch.restoreFocus()) return;
+        if (focusLive($('#npmore', np))) return;
+        const sheet = $('#npbsheet', np);
+        if (sheet && !sheet.hidden && !sheet.closest('[inert]')) {
+          for (const sel of ['.np-stab.on', '#npgrab']) {
+            if (focusLive($(sel, sheet))) return;
+          }
+        }
+        focusLive($('#npclose', np));
+        return;
+      }
+      if (!batch.openerInNp && typeof batch.restoreFocus === 'function' && batch.restoreFocus()) return;
+      for (const sel of ['#qtag', '#pltagai', '#smtagai', '#ideas-ai-run']) {
+        if (focusLive($(sel))) return;
+      }
+      focusPage();
+    };
+    try {
+      const res = await api('POST', '/ai/tags/undo', { pairs: batch.pairs });
+      if (state.aiTagUndo === batch) state.aiTagUndo = null;
+      invalidateTagCaches();
+      syncAiTagControls();
+      // Restore before async onUndo so keepPlace() captures the target, and again after in case
+      // onUndo replaces #main synchronously (e.g. Library ideas).
+      restoreAfterUndo();
+      if (typeof batch.onUndo === 'function') await batch.onUndo(res);
+      restoreAfterUndo();
+      toast(`Removed ${countOf(res.removed, 'tags')}`);
+      return res;
+    } finally {
+      act.stop();
+      restoreAfterUndo();
+    }
   };
 
   const normalizeTagTargets = (rawItems, coverMap = null) => {
@@ -100,7 +140,7 @@
       ? null
       : (opts.opener && opts.opener.isConnected ? opts.opener : (document.activeElement && document.activeElement !== document.body ? document.activeElement : null));
     const openerId = rawOpener && rawOpener.id ? rawOpener.id : null;
-    const openerInNp = !!(rawOpener && rawOpener.closest && rawOpener.closest('#nowplaying'));
+    const openerInNp = opts.scope === 'now-playing' || !!(rawOpener && rawOpener.closest && rawOpener.closest('#nowplaying'));
     const resolveOpener = () => {
       if (typeof opts.opener === 'function') return opts.opener();
       if (rawOpener && rawOpener.isConnected) return rawOpener;
@@ -110,7 +150,11 @@
     };
     const restoreOpener = () => {
       const target = resolveOpener();
-      if (target && target.isConnected && !target.disabled && shown(target)) target.focus({ preventScroll: true });
+      if (target && target.isConnected && !target.disabled && !target.hidden && shown(target) && !target.closest('[inert]')) {
+        target.focus({ preventScroll: true });
+        return document.activeElement === target;
+      }
+      return false;
     };
 
     const tr = { open: () => d.open, close: (fromBack) => done(fromBack, false) };
@@ -315,6 +359,8 @@
         scope: opts.scope || 'songs',
         title,
         onUndo: onRefresh,
+        openerInNp,
+        restoreFocus: restoreOpener,
       };
       state.aiTagUndo = batch;
       syncAiTagControls();
@@ -323,7 +369,7 @@
         ? `Published ${countOf(added.length, 'tags')} (${skipped} already present)`
         : `Published ${countOf(added.length, 'tags')}`;
       done(undefined, true);
-      const ub = toast(msg, '', { label: 'Undo', run: () => undoAiTagBatch(batch) });
+      const ub = toast(msg, '', { label: 'Undo', run: () => undoAiTagBatch(batch, { fromToast: true }) });
       focusUndo(ub);
       if (lostFocus()) restoreOpener();
     }, ev);
