@@ -2032,6 +2032,11 @@ html[data-shell="phone"] .copytotals > #copyretot { flex: none; }
 .ctname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ctmeta { flex: none; white-space: nowrap; }
 .ctwait { padding: var(--sp-1) var(--sp-2h) var(--sp-1) calc(10px + var(--lvl, 0) * 20px); }
+/* On a phone a folder row is a 44 px target and so is its caret: a thumb opening a folder hit the
+   20 px caret or ticked the folder instead. The caret's own width takes the place of the row's
+   start padding, so the boxes stay in one column. */
+html[data-shell="phone"] .ctrow { min-height: 44px; padding-block: 0; padding-left: calc(var(--lvl, 0) * 20px); }
+html[data-shell="phone"] .ctcaret { width: 44px; height: 44px; margin-right: calc(-1 * var(--sp-1)); }
 .cplist { max-height: min(46vh, 400px); overflow: auto; margin-top: var(--sp-2); }
 .cpitem { width: 100%; text-align: left; background: none; border: 0; border-radius: var(--r-sm); cursor: pointer; }
 .cpitem.on { background: var(--accent-soft); color: var(--accent-strong); }
