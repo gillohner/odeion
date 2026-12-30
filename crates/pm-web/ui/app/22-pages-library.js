@@ -1194,10 +1194,18 @@
           const pubBox = isOwner() && (genres.length || songs !== 0 || pubOn) ? `<div class="set-rows genre-pub"><div class="set-row"><div class="set-label"><div class="set-name" id="genretags-name">Publish my files’ genres as tags</div><p class="set-help">Public on Pubky, on songs that are matched.</p></div><div class="set-ctl"><input type="checkbox" class="switch" role="switch" id="genretags" ${pubOn ? 'checked' : ''} aria-labelledby="genretags-name"></div></div></div>` : '';
           // (the chips alone: drawn again in place once turning the switch on has made the genres tags)
           const myTags = (list, unread) => {
-            const byLabel = new Map(); for (const t of list) byLabel.set(t.label, (byLabel.get(t.label) || 0) + 1);
-            const chips = byLabel.size ? `<div class="chips">${[...byLabel.entries()].sort((a, b) => b[1] - a[1]).map(([l, n]) => tagChip(l, { own: true, count: n, attrs: `data-mytag="${esc(l)}"`, title: `Your tag · ${countOf(n, 'items')}` })).join('')}</div>` : '';
+            const byLabel = new Map();
+            for (const t of list) {
+              const l = cleanTag(t && t.label);
+              if (!l) continue;
+              let entry = byLabel.get(l);
+              if (!entry) { entry = { uris: new Set(), n: 0 }; byLabel.set(l, entry); }
+              if (t.uri) entry.uris.add(t.uri); else entry.n++;
+            }
+            const counts = [...byLabel.entries()].map(([l, e]) => [l, e.uris.size + e.n]).sort((a, b) => b[1] - a[1]);
+            const chips = counts.length ? `<div class="chips">${counts.map(([l, n]) => tagChip(l, { own: true, count: n, attrs: `data-mytag="${esc(l)}"`, title: `Your tag · ${countOf(n, 'items')}` })).join('')}</div>` : '';
             const fail = unread && canTag() ? failedHtml({ message: `Couldn’t read your Pubky tags: ${unread.message || unread}` }) : '';
-            return chips || fail ? chips + fail : '<p class="muted small">No tags yet. Add them on any song, album or artist page.</p>';
+            return chips || fail ? chips + fail : '<p class="muted small">No tags yet. Use ⋯ › Tag… on a song, album or artist, or + Tag… on a collection page.</p>';
           };
           const newerTags = genreSaves.latestTags && genreSaves.latestTags.n > tagsSeq ? genreSaves.latestTags.tags : null;
           const newerErr = genreSaves.tagsError && genreSaves.tagsError.n > tagsSeq ? genreSaves.tagsError.error : null;
