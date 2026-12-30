@@ -101,9 +101,14 @@
       // A song only known by its link: the resolver finds where it plays (with the mode asked for, and
       // where it was asked: next, at the end, or in place of the queue)
       const left = o.fromSelect ? slice.length - 1 : 0;
-      const ok = await discoverPlay({ uri: discTarget.page, page: discTarget.page, title: discTarget.title, artist: discTarget.artist, image: discTarget.image }, null, anchorEl, { ...o, how, left });
-      if (ok && left) {
-        toast(add ? `Added to queue (${countOf(left, 'songs')} left out)` : `${countOf(left, 'songs')} that can’t join this queue left out`);
+      const discLeft = [
+        ...(o.leftOut ? [o.leftOut] : []),
+        ...(left ? [add ? countOf(left, 'songs') : `${countOf(left, 'songs')} that can’t join this queue`] : []),
+      ];
+      const ok = await discoverPlay({ uri: discTarget.page, page: discTarget.page, title: discTarget.title, artist: discTarget.artist, image: discTarget.image }, null, anchorEl, { ...o, how, left, ...(add && discLeft.length ? { quiet: true } : {}) });
+      if (ok && discLeft.length && (add || !overtaken(o.ask))) {
+        const msg = `${discLeft.join(', ')} left out`;
+        toast(add ? `${how === 'next' ? 'Playing next' : 'Added to queue'} (${msg})` : msg);
       }
       return ok;
     }
