@@ -506,6 +506,11 @@ impl Drop for IsrcCacheInner {
 
 impl IsrcCacheInner {
     fn write_snapshot_now(&self) {
+        let _io = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.write_snapshot_locked();
+    }
+
+    fn write_snapshot_locked(&self) {
         if self.unreadable {
             return;
         }
@@ -516,7 +521,6 @@ impl IsrcCacheInner {
             };
             b
         };
-        let _io = self.io_lock.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(parent) = self.path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -580,6 +584,8 @@ impl IsrcCache {
     pub(crate) fn flush(&self) {
         if self.inner.dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
             self.inner.write_snapshot_now();
+        } else {
+            let _io = self.inner.io_lock.lock().unwrap_or_else(|e| e.into_inner());
         }
     }
 
@@ -605,7 +611,18 @@ impl IsrcCache {
         rt.spawn(async move {
             tokio::time::sleep(Duration::from_millis(120)).await;
             loop {
-                if !inner.dirty.swap(false, Ordering::AcqRel) {
+                let inner_w = inner.clone();
+                let wrote = tokio::task::spawn_blocking(move || {
+                    let _io = inner_w.io_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if !inner_w.dirty.swap(false, Ordering::AcqRel) {
+                        return false;
+                    }
+                    inner_w.write_snapshot_locked();
+                    true
+                })
+                .await
+                .unwrap_or(false);
+                if !wrote && !inner.dirty.load(Ordering::Acquire) {
                     inner.flush_scheduled.store(false, Ordering::Release);
                     if inner.dirty.load(Ordering::Acquire)
                         && inner
@@ -617,11 +634,6 @@ impl IsrcCache {
                     }
                     break;
                 }
-                let inner_w = inner.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    inner_w.write_snapshot_now();
-                })
-                .await;
                 if !inner.dirty.load(Ordering::Acquire) {
                     inner.flush_scheduled.store(false, Ordering::Release);
                     if inner.dirty.load(Ordering::Acquire)
@@ -1098,6 +1110,9 @@ impl IsrcCache {
             return true;
         };
         let recs = self.recs_of_in(local, &norm_i);
+        if recs.is_empty() && !self.has_recs(&norm_i) {
+            return false;
+        }
         if !rec_allowed(&recs, want) {
             return false;
         }
@@ -1278,7 +1293,7 @@ fn rec_allowed(recs: &[String], want: &str) -> bool {
 }
 
 pub(crate) enum IsrcSearchOutcome {
-    Found(Box<pm_model::SourceMeta>),
+    Found,
     Empty,
     Unfinished,
 }
@@ -1326,7 +1341,7 @@ pub(crate) async fn search_qobuz_by_isrc(p: &Arc<Phone>, isrc: &str, timeout: Du
         p.isrc_cache.record_isrc_search_empty(isrc, "qobuz");
         return IsrcSearchOutcome::Empty;
     };
-    let Some((_, "track", sid)) = item::service_item_of_url(&it.url) else {
+    let Some((_, "track", _)) = item::service_item_of_url(&it.url) else {
         p.isrc_cache.record_isrc_search_empty(isrc, "qobuz");
         return IsrcSearchOutcome::Empty;
     };
@@ -1340,8 +1355,7 @@ pub(crate) async fn search_qobuz_by_isrc(p: &Arc<Phone>, isrc: &str, timeout: Du
     };
     p.isrc_cache.save_link(&it.url, Some(isrc), None, Some(&meta));
     p.isrc_cache.clear_isrc_search_empty(isrc, "qobuz");
-    let sm = source_meta_for_service_track("qobuz", &sid, it.url, &meta);
-    IsrcSearchOutcome::Found(Box::new(sm))
+    IsrcSearchOutcome::Found
 }
 
 pub(crate) async fn search_tidal_by_isrc(p: &Arc<Phone>, isrc: &str, timeout: Duration) -> IsrcSearchOutcome {
@@ -1364,7 +1378,7 @@ pub(crate) async fn search_tidal_by_isrc(p: &Arc<Phone>, isrc: &str, timeout: Du
         p.isrc_cache.record_isrc_search_empty(isrc, "tidal");
         return IsrcSearchOutcome::Empty;
     };
-    let Some((_, "track", sid)) = item::service_item_of_url(&hit.url) else {
+    let Some((_, "track", _)) = item::service_item_of_url(&hit.url) else {
         p.isrc_cache.record_isrc_search_empty(isrc, "tidal");
         return IsrcSearchOutcome::Empty;
     };
@@ -1378,8 +1392,7 @@ pub(crate) async fn search_tidal_by_isrc(p: &Arc<Phone>, isrc: &str, timeout: Du
     };
     p.isrc_cache.save_link(&hit.url, Some(isrc), None, Some(&meta));
     p.isrc_cache.clear_isrc_search_empty(isrc, "tidal");
-    let sm = source_meta_for_service_track("tidal", &sid, hit.url, &meta);
-    IsrcSearchOutcome::Found(Box::new(sm))
+    IsrcSearchOutcome::Found
 }
 
 pub(crate) async fn search_service_by_isrc_net(
@@ -1448,7 +1461,6 @@ pub(crate) struct ResolvedSong {
     pub searched_qobuz: bool,
     pub unfinished_links: Vec<String>,
     pub unfinished_svcs: Vec<(String, bool, Option<String>)>,
-    pub svc_hits: Vec<(String, pm_model::SourceMeta)>,
 }
 
 impl ResolvedSong {
@@ -1570,7 +1582,6 @@ struct LoopScratch {
     tried: HashSet<String>,
     rec_info_results: HashMap<String, (Vec<String>, CachedLinkMeta)>,
     link_isrc_results: HashMap<String, Vec<String>>,
-    svc_hits: HashMap<(String, String), pm_model::SourceMeta>,
     svc_empty: HashSet<(String, String)>,
     unfinished_links: HashSet<String>,
     unfinished_svcs: HashSet<(String, String)>,
@@ -1831,7 +1842,6 @@ fn resolve_song_step(
     let (mut searched_tidal, mut searched_qobuz) = (false, false);
     let mut first_svc_lookup: Option<NextLookup> = None;
     let mut unfinished_svcs: Vec<(String, bool, Option<String>)> = Vec::new();
-    let mut svc_hits: Vec<(String, pm_model::SourceMeta)> = Vec::new();
 
     for svc in play_order
         .iter()
@@ -1866,12 +1876,6 @@ fn resolve_song_step(
                 && p.isrc_cache
                     .can_search_isrc_on_network(local, isrc, want_rec.as_deref())
             {
-                if let Some(hit) = scratch.and_then(|s| s.svc_hits.get(&(isrc.clone(), svc.clone()))) {
-                    merge_source_meta(&mut sources, hit.clone());
-                    svc_hits.push((isrc.clone(), hit.clone()));
-                    matched_svc = true;
-                    break;
-                }
                 if scratch.is_some_and(|s| s.svc_empty.contains(&(isrc.clone(), svc.clone())))
                     || p.isrc_cache.is_isrc_search_empty(isrc, svc)
                 {
@@ -2002,7 +2006,6 @@ fn resolve_song_step(
         searched_qobuz,
         unfinished_links,
         unfinished_svcs,
-        svc_hits,
     }))
 }
 
@@ -2054,41 +2057,6 @@ fn pick_next_lookup(
         }
     }
     None
-}
-
-/// Re-validate a previously async-resolved song against a newer `data.json` + cache + active
-/// snapshot (e.g., after a `buffer_unordered` batch finishes).
-pub(crate) fn recheck_resolved_song(
-    p: &Phone,
-    local: LocalSnapshot<'_>,
-    id: &SongIdentity,
-    play_order: &[String],
-    active: super::ActiveSources,
-    prev: &ResolvedSong,
-) -> ResolvedSong {
-    let mut fresh = resolve_song_cached(p, local, id, play_order, active);
-    if local.is_unreadable() || p.isrc_cache.is_unreadable() {
-        return fresh;
-    }
-    fresh.searched_tidal |= prev.searched_tidal;
-    fresh.searched_qobuz |= prev.searched_qobuz;
-    for (isrc, sm) in &prev.svc_hits {
-        if fresh.isrcs.contains(isrc)
-            && active.has(&sm.service)
-            && !fresh
-                .sources
-                .iter()
-                .any(|s| s.service == sm.service && s.available)
-            && p.isrc_cache
-                .can_search_isrc_on_network(local, isrc, fresh.recording.as_deref())
-        {
-            merge_source_meta(&mut fresh.sources, sm.clone());
-            merge_cached_link_meta(&mut fresh.meta, &meta_from_source(sm));
-            fresh.svc_hits.push((isrc.clone(), sm.clone()));
-        }
-    }
-    sort_sources_by_play_order(&mut fresh.sources, play_order);
-    fresh
 }
 
 /// Unified synchronous resolver for any song's identity against persisted/in-memory phone caches.
@@ -2172,9 +2140,7 @@ pub(crate) async fn resolve_song_until(
             NextLookup::ServiceIsrc { isrc, svc } => {
                 scratch.tried.insert(format!("s:{svc}:{isrc}"));
                 match search_service_by_isrc_net(p, &isrc, &svc, rem).await {
-                    IsrcSearchOutcome::Found(sm) => {
-                        scratch.svc_hits.insert((isrc, svc), *sm);
-                    }
+                    IsrcSearchOutcome::Found => {}
                     IsrcSearchOutcome::Empty => {
                         scratch.svc_empty.insert((isrc, svc));
                     }
@@ -2875,9 +2841,9 @@ pub(crate) fn keys_can_join(
     p: &Phone,
     local: LocalSnapshot<'_>,
     existing_rec: Option<&str>,
-    existing_uris: &[String],
+    _existing_uris: &[String],
     incoming_rec: Option<&str>,
-    incoming_uris: &[String],
+    _incoming_uris: &[String],
     shared_key: &str,
 ) -> bool {
     let rec_ok = match (existing_rec, incoming_rec) {
@@ -2889,18 +2855,7 @@ pub(crate) fn keys_can_join(
     }
     if let Some(isrc) = shared_key.strip_prefix("isrc:") {
         if p.isrc_cache.is_ambiguous_isrc_in(local, isrc) {
-            if existing_rec.is_some() != incoming_rec.is_some() {
-                return false;
-            }
-            let is_isrc_only = |uris: &[String]| {
-                !uris.is_empty()
-                    && uris
-                        .iter()
-                        .all(|u| matches!(MusicUri::parse(u.trim()), Ok(MusicUri::Isrc { .. })))
-            };
-            if is_isrc_only(existing_uris) != is_isrc_only(incoming_uris) {
-                return false;
-            }
+            return existing_rec.is_some() && existing_rec == incoming_rec;
         }
     }
     true

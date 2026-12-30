@@ -1236,14 +1236,14 @@ async fn play_from_resolved(
             .iter()
             .find(|s| super::song_ids::local_song_matches_uri(p, local_snap, s, &it.uri));
         let item_id = make_item_id(it);
-        let resolved = resolved_map
+        let mut resolved = super::song_ids::resolve_song_cached(p, local_snap, &item_id, &stored, active);
+        if let Some(prev) = resolved_map
             .remove(&index)
-            .map(|prev| {
-                super::song_ids::recheck_resolved_song(p, local_snap, &item_id, &stored, active, &prev)
-            })
-            .unwrap_or_else(|| {
-                super::song_ids::resolve_song_cached(p, local_snap, &item_id, &stored, active)
-            });
+            .filter(|_| !local_snap.is_unreadable() && !p.isrc_cache.is_unreadable())
+        {
+            resolved.searched_tidal |= prev.searched_tidal;
+            resolved.searched_qobuz |= prev.searched_qobuz;
+        }
         let mut sources: Vec<pm_model::SourceMeta> = Vec::new();
 
         if let Some(s) = matched_song {
