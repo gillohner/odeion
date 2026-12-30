@@ -398,7 +398,7 @@ pub(crate) async fn page(
                 };
                 let fallback = SourceArtist {
                     source: svc.into(),
-                    id: id.into(),
+                    id: format!("artist:{aid}"),
                     name,
                     image: None,
                     url,
