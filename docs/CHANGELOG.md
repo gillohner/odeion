@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-30
+
+- **In the app without a node, your collections and followed collections show album covers for cached streaming songs too, and pinning a suggested song into a synced smart collection keeps it on your homeserver.** Mixed collections of local and streaming songs show up to four distinct covers across *Collections*, collection pages, and *Add to collection…*, and pinning a song into a smart collection (other than *Suggested*) queues a homeserver sync so other devices see it too. Tests: `crates/pm-offline/tests/phone_social.rs` (`phone_collections_and_following_include_cached_service_covers`, `phone_smart_pin_queues_homeserver_sync_except_suggested`).
+
 ### 2026-12-29
 
 - **Opening or returning to a collection, album, or song page no longer lets the compact sticky Play bar cover *Back* at the top of the page.** Test: `tools/ui-sticky-focus.js` (and `tools/ui-collection-suggestions-none.js` gives the *Collections* round-trip its own wait).
