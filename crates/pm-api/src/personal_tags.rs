@@ -764,6 +764,7 @@ async fn sync_copy_inner(
                 && (c.unread
                     || c.needs_closed_clean
                     || !crate::personal_collections::closed_deleted_uris(s, key).is_empty())),
+        older_grant: false,
     };
     Ok((c, state))
 }

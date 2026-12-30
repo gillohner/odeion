@@ -84,6 +84,7 @@ pub mod people;
 pub(crate) mod person_store;
 pub mod personal;
 pub mod personal_collections;
+pub mod personal_listens;
 pub mod personal_smart;
 pub mod personal_tags;
 pub mod pinakes_reader;
@@ -2975,33 +2976,62 @@ async fn album_tracks(State(s): State<Arc<NodeState>>, Path(id): Path<i64>) -> A
     Ok(Json(Tracks::songs(songs)))
 }
 
-async fn history(State(s): State<Arc<NodeState>>, Query(p): Query<Limit>) -> ApiResult<History> {
+async fn history(
+    State(s): State<Arc<NodeState>>,
+    axum::Extension(c): axum::Extension<accounts::Caller>,
+    Query(p): Query<Limit>,
+) -> ApiResult<History> {
     let limit = p.limit.unwrap_or(100).min(1000);
+    if let accounts::Who::Listener(key) = accounts::Who::of(&c) {
+        let plays = personal_listens::history_entries(&s, &key, limit as usize)?;
+        return Ok(Json(History { plays }));
+    }
     let plays = s.library.lock().expect("library poisoned").history(limit)?;
     Ok(Json(History { plays }))
 }
 
 /// Clients that play by themselves (the native app's local zone, a browser)
 /// report their plays here; node zones are recorded automatically.
-async fn record_play(State(s): State<Arc<NodeState>>, Json(req): Json<RecordPlay>) -> ApiResult<History> {
+async fn record_play(
+    State(s): State<Arc<NodeState>>,
+    axum::Extension(c): axum::Extension<accounts::Caller>,
+    Json(req): Json<RecordPlay>,
+) -> ApiResult<History> {
+    if let accounts::Who::Listener(key) = accounts::Who::of(&c) {
+        return personal_listens::record_http_play(&s, &key, req).await;
+    }
     let lib = s.library.lock().expect("library poisoned");
-    if lib.get_track(TrackId(req.track_id))?.is_none() {
-        return Err(ApiError::not_found(format!("track {}", req.track_id)));
-    }
-    match req.played_at {
-        Some(at) => {
-            lib.record_play_at(TrackId(req.track_id), req.zone.as_deref(), at)?;
+    if let Some(track_id) = req.track_id {
+        if lib.get_track(TrackId(track_id))?.is_none() {
+            return Err(ApiError::not_found(format!("track {track_id}")));
         }
-        None => {
-            lib.record_play(TrackId(req.track_id), req.zone.as_deref())?;
+        match req.played_at {
+            Some(at) => {
+                lib.record_play_at(TrackId(track_id), req.zone.as_deref(), at)?;
+            }
+            None => {
+                lib.record_play(TrackId(track_id), req.zone.as_deref())?;
+            }
         }
+        let plays = lib.history(1)?;
+        return Ok(Json(History { plays }));
     }
-    let plays = lib.history(1)?;
-    Ok(Json(History { plays }))
+    let Some(uri) = req.uri.as_deref().map(str::trim).filter(|u| !u.is_empty()) else {
+        return Err(ApiError::bad_request("track_id or uri is required"));
+    };
+    listens::record_zone_play(&lib, uri, req.duration_ms);
+    Ok(Json(History { plays: Vec::new() }))
 }
 
-async fn home(State(s): State<Arc<NodeState>>, Query(p): Query<Limit>) -> ApiResult<HomePage> {
+async fn home(
+    State(s): State<Arc<NodeState>>,
+    axum::Extension(c): axum::Extension<accounts::Caller>,
+    Query(p): Query<Limit>,
+) -> ApiResult<HomePage> {
     let limit = p.limit.unwrap_or(12).min(100);
+    if let accounts::Who::Listener(key) = accounts::Who::of(&c) {
+        return listener_home(&s, &key, limit).await;
+    }
     let lib = s.library.lock().expect("library poisoned");
     let favs = bookmarks::collect(&lib)?;
     let bookmarked_albums: Vec<_> = favs.albums.into_iter().take(limit as usize).collect();
@@ -3029,9 +3059,162 @@ async fn home(State(s): State<Arc<NodeState>>, Query(p): Query<Limit>) -> ApiRes
         bookmarked_albums,
         recently_added: lib.recent_albums(0, limit)?,
         recently_played: lib.recently_played_albums(limit)?,
+        recently_played_items: None,
         most_played_albums: lib.most_played_albums(limit)?,
         most_played: lib.most_played_tracks(limit)?,
         history: lib.history(limit)?,
+        stats: lib.stats()?,
+    }))
+}
+
+async fn listener_home(s: &NodeState, key: &str, limit: u32) -> ApiResult<HomePage> {
+    let limit_usize = limit as usize;
+    let (bm_uris, _bm_state) = personal::bookmark_uris(s, key).await?;
+    let (plays, by_track, by_uri) = personal_listens::last_played_maps(s, key)?;
+
+    let lib = s.library.lock().expect("library poisoned");
+    let mut favs = Bookmarks::default();
+    bookmarks::join(&lib, bm_uris.into_iter(), &mut favs)?;
+    let bookmarked_albums: Vec<_> = favs.albums.into_iter().take(limit_usize).collect();
+
+    let cutoff = pm_library::db::now_unix() - 60 * 86_400;
+    let mut forgotten: Vec<(i64, pm_model::Track)> = favs
+        .tracks
+        .into_iter()
+        .filter_map(|t| {
+            let last =
+                t.id.and_then(|id| by_track.get(&id.0).copied())
+                    .or_else(|| t.publishable_uri().and_then(|u| by_uri.get(&u.to_url()).copied()))
+                    .unwrap_or(0);
+            (last < cutoff).then_some((last, t))
+        })
+        .collect();
+    forgotten.sort_by_key(|(last, _)| *last);
+    let forgotten: Vec<pm_model::Track> = forgotten.into_iter().map(|(_, t)| t).take(limit_usize).collect();
+
+    // Build recently_played / recently_played_items / most_played / most_played_albums from listener's own plays.
+    let mut seen_recent_albums = std::collections::HashSet::new();
+    let mut seen_recent_items = std::collections::HashSet::new();
+    let mut recently_played = Vec::new();
+    let mut recently_played_items = Vec::new();
+    let mut track_counts: std::collections::HashMap<String, (pm_model::Track, u64, i64)> = Default::default();
+    let mut album_counts: std::collections::HashMap<i64, (pm_model::Album, u64)> = Default::default();
+    let mut history = Vec::with_capacity(limit_usize.min(plays.len()));
+
+    for p in &plays {
+        let pe = personal_listens::to_play_entry(&lib, p);
+        if let Some(ref al) = pe.track.album {
+            if let Some(aid) = al.id {
+                if seen_recent_albums.insert(aid) && recently_played.len() < limit_usize {
+                    recently_played.push(al.clone());
+                }
+                if seen_recent_items.insert(format!("a:{aid}")) && recently_played_items.len() < limit_usize {
+                    recently_played_items.push(RecentlyPlayedItem {
+                        kind: "album".into(),
+                        id: Some(format!("lib-{aid}")),
+                        album_id: Some(aid),
+                        track_id: None,
+                        uri: None,
+                        page: None,
+                        playable: None,
+                        title: al.title.clone(),
+                        artist: al.album_artist.clone(),
+                        album: None,
+                        year: al.year,
+                        image: Some(format!("/v1/library/albums/{aid}/cover")),
+                        duration_ms: None,
+                    });
+                }
+                album_counts
+                    .entry(aid)
+                    .and_modify(|e| e.1 += 1)
+                    .or_insert_with(|| (al.clone(), 1));
+            }
+        }
+        if pe.track.album.as_ref().and_then(|al| al.id).is_none() {
+            let item_key = p
+                .track_id
+                .map(|id| format!("t:{id}"))
+                .unwrap_or_else(|| format!("u:{}", p.uri));
+            if seen_recent_items.insert(item_key) && recently_played_items.len() < limit_usize {
+                let page = pm_sources::pages::page_of_queue_uri(&p.uri)
+                    .or_else(|| p.uri.starts_with("http").then(|| p.uri.clone()));
+                let playable = if let Some((svc, kind, id)) = pm_sources::pages::service_link(&p.uri) {
+                    Some(format!("{svc}:{kind}:{id}"))
+                } else {
+                    Some(p.uri.clone())
+                };
+                let artist = (!pe.track.artists.is_empty()).then(|| {
+                    pe.track
+                        .artists
+                        .iter()
+                        .map(|a| a.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                });
+                recently_played_items.push(RecentlyPlayedItem {
+                    kind: "track".into(),
+                    id: p.track_id.map(|id| format!("lib-{id}")),
+                    album_id: None,
+                    track_id: p.track_id,
+                    uri: Some(p.uri.clone()),
+                    page,
+                    playable,
+                    title: pe.track.title.clone(),
+                    artist,
+                    album: pe.track.album.as_ref().map(|a| a.title.clone()),
+                    year: None,
+                    image: p.image.clone(),
+                    duration_ms: pe.track.duration_ms,
+                });
+            }
+        }
+        let tk_key = p
+            .track_id
+            .map(|id| format!("t:{id}"))
+            .unwrap_or_else(|| format!("u:{}", p.uri));
+        track_counts
+            .entry(tk_key)
+            .and_modify(|e| {
+                e.1 += 1;
+                e.2 = e.2.max(p.played_at);
+            })
+            .or_insert_with(|| (pe.track.clone(), 1, p.played_at));
+        if history.len() < limit_usize {
+            history.push(pe);
+        }
+    }
+
+    let mut most_played_albums: Vec<(pm_model::Album, u64)> = album_counts.into_values().collect();
+    most_played_albums.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.title.cmp(&b.0.title)));
+    let most_played_albums = most_played_albums
+        .into_iter()
+        .take(limit_usize)
+        .map(|(a, _)| a)
+        .collect();
+
+    let mut most_played_pairs: Vec<(pm_model::Track, u64, i64)> = track_counts.into_values().collect();
+    most_played_pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.title.cmp(&b.0.title)));
+    let most_played = most_played_pairs
+        .into_iter()
+        .take(limit_usize)
+        .map(|(track, plays, last_played_at)| pm_library::PlayedTrack {
+            track,
+            plays,
+            last_played_at,
+        })
+        .collect();
+
+    Ok(Json(HomePage {
+        forgotten,
+        favourite_albums: bookmarked_albums.clone(),
+        bookmarked_albums,
+        recently_added: lib.recent_albums(0, limit)?,
+        recently_played,
+        recently_played_items: Some(recently_played_items),
+        most_played_albums,
+        most_played,
+        history,
         stats: lib.stats()?,
     }))
 }
@@ -5687,6 +5870,7 @@ mod tests {
     mod qobuz_flows;
     mod scrobblers;
     mod sign_in_ways;
+    mod song_identity_save;
     mod streaming_services;
     mod suggested_tags;
     mod tidal_flows;

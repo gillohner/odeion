@@ -33,63 +33,69 @@ pub(crate) async fn page(
     Path((source, kind)): Path<(String, String)>,
     Query(q): Query<PageQuery>,
 ) -> ApiResult<Page> {
-    let kind =
-        Kind::parse(&kind).ok_or_else(|| ApiError::not_found("tracks, albums, artists, playlists or new"))?;
-    let who = asking();
-    // New releases take many calls (up to ~150 on TIDAL's official API): one read at a time per
-    // person and service (a second ask waits for it and takes its answer), kept a while; one that
-    // failed answers the same for a few minutes
-    // (per service account too, the sign-in looked at first: after a sign-out none are shown, after
-    // another sign-in not the last account's)
-    let account = if kind == Kind::New {
-        signed_in_account(&s, &who, &source).await
-    } else {
-        None
-    };
-    let new_key = new_key(&source, &who.tag(), account.as_deref()).unwrap_or_default();
-    let _new_turn = if kind == Kind::New && account.is_some() {
-        let turn = new_turn(&new_key).lock_owned().await;
-        if let Some((at, p)) = new_cache().lock().expect("new cache").get(&new_key) {
-            if at.elapsed() < NEW_TTL {
-                return Ok(Json(p.clone()));
+    let who = asking().own();
+    crate::accounts::ASKING
+        .scope(who.clone(), async move {
+            let kind = Kind::parse(&kind)
+                .ok_or_else(|| ApiError::not_found("tracks, albums, artists, playlists or new"))?;
+            // New releases take many calls (up to ~150 on TIDAL's official API): one read at a time per
+            // person and service (a second ask waits for it and takes its answer), kept a while; one that
+            // failed answers the same for a few minutes
+            // (per service account too, the sign-in looked at first: after a sign-out none are shown, after
+            // another sign-in not the last account's)
+            let account = if kind == Kind::New {
+                signed_in_account(&s, &who, &source).await
+            } else {
+                None
+            };
+            let new_key = new_key(&source, &who.tag(), account.as_deref()).unwrap_or_default();
+            let _new_turn = if kind == Kind::New && account.is_some() {
+                let turn = new_turn(&new_key).lock_owned().await;
+                if let Some((at, p)) = new_cache().lock().expect("new cache").get(&new_key) {
+                    if at.elapsed() < NEW_TTL {
+                        return Ok(Json(p.clone()));
+                    }
+                }
+                if let Some((at, status, message)) =
+                    new_failed().lock().expect("new failed").get(&new_key).cloned()
+                {
+                    if at.elapsed() < NEW_RETRY {
+                        return Err(ApiError::new(status, message));
+                    }
+                }
+                Some(turn)
+            } else {
+                None
+            };
+            let page = page_from(&s, &who, &source, kind, &q).await;
+            if kind == Kind::New && account.is_some() {
+                // (a missing or refused sign-in is not kept: signing in shows the row at once)
+                if let Err(e) = &page {
+                    if !matches!(e.status.as_u16(), 401 | 403 | 412) {
+                        let mut failed = new_failed().lock().expect("new failed");
+                        failed.retain(|_, (at, _, _)| at.elapsed() < NEW_RETRY);
+                        failed.insert(
+                            new_key.clone(),
+                            (std::time::Instant::now(), e.status, e.message.clone()),
+                        );
+                    }
+                }
             }
-        }
-        if let Some((at, status, message)) = new_failed().lock().expect("new failed").get(&new_key).cloned() {
-            if at.elapsed() < NEW_RETRY {
-                return Err(ApiError::new(status, message));
+            let page = page?;
+            let lib = s.library.lock().expect("library poisoned");
+            let mut page = page;
+            for h in page.items.iter_mut() {
+                crate::streaming::mark_library(&lib, h);
             }
-        }
-        Some(turn)
-    } else {
-        None
-    };
-    let page = page_from(&s, &who, &source, kind, &q).await;
-    if kind == Kind::New && account.is_some() {
-        // (a missing or refused sign-in is not kept: signing in shows the row at once)
-        if let Err(e) = &page {
-            if !matches!(e.status.as_u16(), 401 | 403 | 412) {
-                let mut failed = new_failed().lock().expect("new failed");
-                failed.retain(|_, (at, _, _)| at.elapsed() < NEW_RETRY);
-                failed.insert(
-                    new_key.clone(),
-                    (std::time::Instant::now(), e.status, e.message.clone()),
-                );
+            if kind == Kind::New && account.is_some() {
+                new_cache()
+                    .lock()
+                    .expect("new cache")
+                    .insert(new_key, (std::time::Instant::now(), page.clone()));
             }
-        }
-    }
-    let page = page?;
-    let lib = s.library.lock().expect("library poisoned");
-    let mut page = page;
-    for h in page.items.iter_mut() {
-        crate::streaming::mark_library(&lib, h);
-    }
-    if kind == Kind::New && account.is_some() {
-        new_cache()
-            .lock()
-            .expect("new cache")
-            .insert(new_key, (std::time::Instant::now(), page.clone()));
-    }
-    Ok(Json(page))
+            Ok(Json(page))
+        })
+        .await
 }
 
 /// What new releases are kept under: per service, person and service account (`account`: the id
@@ -179,7 +185,7 @@ const SAVED_MAX: u32 = 500;
 /// [`SAVED_WAIT`] in all: a slow service never holds a collection up, and a preview dropped by the
 /// next key press doesn't drop the read.
 pub(crate) async fn saved_tracks(s: &Arc<NodeState>) -> SavedTracks {
-    let who = asking();
+    let who = asking().own();
     let until = tokio::time::Instant::now() + SAVED_WAIT;
     let mut wanted: Vec<(&str, Option<String>)> = Vec::new();
     for src in ["tidal", "qobuz"] {
@@ -610,79 +616,81 @@ fn official_playlist_hit(inc: &tidal::Included<'_>, p: &Value) -> Option<SourceH
 /// signed in that way, else their full-tracks session.
 pub(crate) async fn tidal_playlist(s: &NodeState, id: &str) -> Result<SourceItem, ApiError> {
     let id = plain_id(id)?;
-    let who = asking();
-    if tidal::load_user(s, &who).is_none() {
-        if let Some(sess) = crate::tidal_unofficial::session_of(s, &who).await {
-            let v1 = tidal::endpoints(s).v1_base;
-            return pm_sources::tidal::library::playlist(&s.http_client(), &v1, &sess, id)
-                .await
-                .map_err(ApiError::from);
-        }
-    }
-    let cc = tidal::country(s);
-    let v = tidal::get_json(
-        s,
-        &format!("/playlists/{id}"),
-        &[("countryCode", cc.clone()), ("include", "coverArt".into())],
-    )
-    .await?;
-    let inc = tidal::included(&v);
-    let hit = official_playlist_hit(&inc, &v["data"]);
-    // The playlist's songs in its order, repeats kept; a video is not a song
-    let ids = playlist_track_ids(s, id, &cc).await?;
-    let mut unique: Vec<String> = Vec::new();
-    for t in &ids {
-        if !unique.contains(t) {
-            unique.push(t.clone());
-        }
-    }
-    let mut found = std::collections::HashMap::new();
-    for chunk in unique.chunks(20) {
-        for h in tidal::track_hits(s, chunk).await?.0 {
-            if let Some((_, tid)) = h.id.split_once(':') {
-                found.insert(tid.to_string(), h);
+    let who = asking().own();
+    crate::accounts::ASKING
+        .scope(who.clone(), async move {
+            if tidal::load_user(s, &who).is_none() {
+                if let Some(sess) = crate::tidal_unofficial::session_of(s, &who).await {
+                    let v1 = tidal::endpoints(s).v1_base;
+                    return pm_sources::tidal::library::playlist(&s.http_client(), &v1, &sess, id)
+                        .await
+                        .map_err(ApiError::from);
+                }
             }
-        }
-    }
-    let hits: Vec<SourceHit> = ids.iter().filter_map(|t| found.get(t).cloned()).collect();
-    let mut tracks = Vec::new();
-    {
-        for h in hits {
-            tracks.push(SourceTrack {
-                title: h.title,
-                track_no: None,
-                disc_no: None,
-                duration_ms: h.duration_ms,
-                format: "TIDAL".into(),
-                url: h.uri.unwrap_or_default(),
-                artist: h.creator,
-                image: h.image,
-                album: h.album,
-                album_url: h.album_url,
-            });
-        }
-    }
-    tracks.retain(|t| !t.url.is_empty());
-    Ok(SourceItem {
-        source: "tidal".into(),
-        id: format!("playlist:{id}"),
-        title: v["data"]["attributes"]["name"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string(),
-        creator: None,
-        year: None,
-        description: v["data"]["attributes"]["description"]
-            .as_str()
-            .filter(|d| !d.is_empty())
-            .map(str::to_string),
-        licence: None,
-        image: hit.and_then(|h| h.image),
-        url: format!("https://tidal.com/browse/playlist/{id}"),
-        tracks,
-        library_album_id: None,
-        ..Default::default()
-    })
+            let cc = tidal::country(s);
+            let v = tidal::get_json(
+                s,
+                &format!("/playlists/{id}"),
+                &[("countryCode", cc.clone()), ("include", "coverArt".into())],
+            )
+            .await?;
+            let inc = tidal::included(&v);
+            let hit = official_playlist_hit(&inc, &v["data"]);
+            // The playlist's songs in its order, repeats kept; a video is not a song
+            let ids = playlist_track_ids(s, id, &cc).await?;
+            let mut unique: Vec<String> = Vec::new();
+            for t in &ids {
+                if !unique.contains(t) {
+                    unique.push(t.clone());
+                }
+            }
+            let mut found = std::collections::HashMap::new();
+            for chunk in unique.chunks(20) {
+                for h in tidal::track_hits(s, chunk).await?.0 {
+                    if let Some((_, tid)) = h.id.split_once(':') {
+                        found.insert(tid.to_string(), h);
+                    }
+                }
+            }
+            let hits: Vec<SourceHit> = ids.iter().filter_map(|t| found.get(t).cloned()).collect();
+            let mut tracks = Vec::new();
+            for h in hits {
+                tracks.push(SourceTrack {
+                    title: h.title,
+                    track_no: None,
+                    disc_no: None,
+                    duration_ms: h.duration_ms,
+                    format: "TIDAL".into(),
+                    url: h.uri.unwrap_or_default(),
+                    artist: h.creator,
+                    image: h.image,
+                    album: h.album,
+                    album_url: h.album_url,
+                });
+            }
+            tracks.retain(|t| !t.url.is_empty());
+            Ok(SourceItem {
+                source: "tidal".into(),
+                id: format!("playlist:{id}"),
+                title: v["data"]["attributes"]["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
+                creator: None,
+                year: None,
+                description: v["data"]["attributes"]["description"]
+                    .as_str()
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_string),
+                licence: None,
+                image: hit.and_then(|h| h.image),
+                url: format!("https://tidal.com/browse/playlist/{id}"),
+                tracks,
+                library_album_id: None,
+                ..Default::default()
+            })
+        })
+        .await
 }
 
 /// The track ids of a playlist (official API), in its order, at most 1000; other items (videos)
@@ -729,60 +737,64 @@ pub(crate) async fn discover(
     if source != "tidal" {
         return Err(ApiError::not_found("Discover reads TIDAL"));
     }
-    let who = asking();
-    // The sign-in first: the week's copy is the TIDAL account's, and none shows once signed out
-    enum Way {
-        Official(Option<String>),
-        Full(pm_sources::tidal::full::Session),
-    }
-    let way = if let Some(u) = tidal::load_user(&s, &who) {
-        Way::Official(u.user_id)
-    } else if let Some(sess) = crate::tidal_unofficial::session_of(&s, &who).await {
-        Way::Full(sess)
-    } else {
-        return Err(ApiError::new(
-            StatusCode::PRECONDITION_FAILED,
-            "sign in to TIDAL under Settings › Music services first",
-        ));
-    };
-    let account = match &way {
-        Way::Official(u) => u.clone().unwrap_or_default(),
-        Way::Full(sess) => sess.user_id.clone().unwrap_or_default(),
-    };
-    let key = format!("{source}|{}|{account}|{}", who.tag(), pm_sources::library::week());
-    // One read at a time per person and account (a second ask, another tab, waits for it and
-    // takes its answer: dozens of TIDAL calls are not made twice)
-    let _turn = new_turn(&format!("discover|{key}")).lock_owned().await;
-    if let Some(p) = discover_kept().lock().expect("discover kept").get(&key) {
-        return Ok(Json(p.clone()));
-    }
-    // A Discover that found nothing or failed a moment ago (TIDAL busy or rate-limited) answers
-    // the same for a few minutes: each Home visit would otherwise ask TIDAL the same dozens of
-    // pages again
-    if let Some(r) = discover_recent().get(&key) {
-        return r.map(Json).map_err(ApiError::from);
-    }
-    let picks = match way {
-        Way::Official(_) => official_discover(&s).await,
-        Way::Full(sess) => {
-            let v1 = tidal::endpoints(&s).v1_base;
-            pm_sources::tidal::library::discover(&s.http_client(), &v1, &sess)
-                .await
-                .map_err(ApiError::from)
-        }
-    };
-    let picks = picks.map_err(|e| pm_sources::SourceError::new(e.status, e.message));
-    discover_recent().note(&key, &picks);
-    let picks = picks.map_err(ApiError::from)?;
-    // (one read from part of the saved songs is kept only a while: see discover_recent)
-    if !picks.items.is_empty() && !picks.partial {
-        let mut kept = discover_kept().lock().expect("discover kept");
-        // (last week's go)
-        let week = format!("|{}", pm_sources::library::week());
-        kept.retain(|k, _| k.ends_with(&week));
-        kept.insert(key, picks.clone());
-    }
-    Ok(Json(picks))
+    let who = asking().own();
+    crate::accounts::ASKING
+        .scope(who.clone(), async move {
+            // The sign-in first: the week's copy is the TIDAL account's, and none shows once signed out
+            enum Way {
+                Official(Option<String>),
+                Full(pm_sources::tidal::full::Session),
+            }
+            let way = if let Some(u) = tidal::load_user(&s, &who) {
+                Way::Official(u.user_id)
+            } else if let Some(sess) = crate::tidal_unofficial::session_of(&s, &who).await {
+                Way::Full(sess)
+            } else {
+                return Err(ApiError::new(
+                    StatusCode::PRECONDITION_FAILED,
+                    "sign in to TIDAL under Settings › Music services first",
+                ));
+            };
+            let account = match &way {
+                Way::Official(u) => u.clone().unwrap_or_default(),
+                Way::Full(sess) => sess.user_id.clone().unwrap_or_default(),
+            };
+            let key = format!("{source}|{}|{account}|{}", who.tag(), pm_sources::library::week());
+            // One read at a time per person and account (a second ask, another tab, waits for it and
+            // takes its answer: dozens of TIDAL calls are not made twice)
+            let _turn = new_turn(&format!("discover|{key}")).lock_owned().await;
+            if let Some(p) = discover_kept().lock().expect("discover kept").get(&key) {
+                return Ok(Json(p.clone()));
+            }
+            // A Discover that found nothing or failed a moment ago (TIDAL busy or rate-limited) answers
+            // the same for a few minutes: each Home visit would otherwise ask TIDAL the same dozens of
+            // pages again
+            if let Some(r) = discover_recent().get(&key) {
+                return r.map(Json).map_err(ApiError::from);
+            }
+            let picks = match way {
+                Way::Official(_) => official_discover(&s).await,
+                Way::Full(sess) => {
+                    let v1 = tidal::endpoints(&s).v1_base;
+                    pm_sources::tidal::library::discover(&s.http_client(), &v1, &sess)
+                        .await
+                        .map_err(ApiError::from)
+                }
+            };
+            let picks = picks.map_err(|e| pm_sources::SourceError::new(e.status, e.message));
+            discover_recent().note(&key, &picks);
+            let picks = picks.map_err(ApiError::from)?;
+            // (one read from part of the saved songs is kept only a while: see discover_recent)
+            if !picks.items.is_empty() && !picks.partial {
+                let mut kept = discover_kept().lock().expect("discover kept");
+                // (last week's go)
+                let week = format!("|{}", pm_sources::library::week());
+                kept.retain(|k, _| k.ends_with(&week));
+                kept.insert(key, picks.clone());
+            }
+            Ok(Json(picks))
+        })
+        .await
 }
 
 pub(crate) type DiscoverKept =

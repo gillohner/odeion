@@ -161,12 +161,24 @@ pub(crate) async fn list(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery>)
 
 /// `PUT /v1/tags { uri?, track_id?, label }`.
 pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -> Response {
-    let url = match data::item_url(&p, body.uri.as_deref(), body.track_id) {
+    let raw_url = match data::item_url(&p, body.uri.as_deref(), body.track_id) {
         Ok(u) => u,
         Err(e) => return source_err(e),
     };
-    if let Some(post_id) = data::own_post_id(&p, &url) {
-        let l = match data::load(&p) {
+    let url = if body.track_id.is_none()
+        && pm_pubky::schemas::post_uri(&raw_url).is_none()
+        && data::own_post_id(&p, &raw_url).is_none()
+    {
+        super::song_ids::resolve_save_target(&p, &raw_url).await.url
+    } else {
+        raw_url
+    };
+    put_resolved(&p, url, body.label).await
+}
+
+async fn put_resolved(p: &Arc<Phone>, url: String, raw_label: String) -> Response {
+    if let Some(post_id) = data::own_post_id(p, &url) {
+        let l = match data::load(p) {
             Ok(l) => l,
             Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
         };
@@ -213,7 +225,7 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -
             }
         }
     }
-    let label = match normal_label(&body.label) {
+    let label = match normal_label(&raw_label) {
         Ok(l) => l,
         Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
     };
@@ -223,7 +235,7 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -
     };
     let mut need_suggested = false;
     let shown_for_target = take_phone_shown(&url);
-    if let Err(e) = data::change(&p, |l| {
+    if let Err(e) = data::change(p, |l| {
         l.tags.insert(
             id.clone(),
             data::StoredTag {
@@ -256,10 +268,10 @@ pub(crate) async fn put(State(p): State<Arc<Phone>>, Json(body): Json<PutTag>) -
     }
     p.data_soon();
     if need_suggested {
-        super::suggested::spawn_if_idle(&p);
+        super::suggested::spawn_if_idle(p);
     }
-    let tags = data::load(&p)
-        .map(|l| entries_for(&p, &l, &url))
+    let tags = data::load(p)
+        .map(|l| entries_for(p, &l, &url))
         .unwrap_or_default();
     Json(json!({ "uri": url, "tags": tags, "synced": false })).into_response()
 }
@@ -388,7 +400,8 @@ pub(crate) async fn batch_apply(p: &Arc<Phone>, pairs: &[pm_pubky::ai::TagBatchP
         );
     }
 
-    let mut normalized = Vec::with_capacity(pairs.len());
+    let mut parsed_pairs = Vec::with_capacity(pairs.len());
+    let mut raw_urls = Vec::with_capacity(pairs.len());
     for pair in pairs {
         let (uri, track_id) = pm_pubky::ai::parse_synthetic_track_uri(pair.uri.as_deref(), pair.track_id);
         let url = match data::item_url(p, uri.as_deref(), track_id) {
@@ -399,8 +412,16 @@ pub(crate) async fn batch_apply(p: &Arc<Phone>, pairs: &[pm_pubky::ai::TagBatchP
             Ok(l) => l,
             Err(e) => return err(StatusCode::UNPROCESSABLE_ENTITY, &e),
         };
-        normalized.push((url, label));
+        raw_urls.push(url);
+        parsed_pairs.push(label);
     }
+    let resolved_urls =
+        super::song_ids::resolve_save_targets_bounded(p, &raw_urls, std::time::Duration::from_secs(4)).await;
+    let normalized: Vec<(String, String)> = resolved_urls
+        .into_iter()
+        .zip(parsed_pairs)
+        .map(|(res, label)| (res.url, label))
+        .collect();
 
     let local = match data::load(p) {
         Ok(l) => l,
@@ -423,15 +444,7 @@ pub(crate) async fn batch_apply(p: &Arc<Phone>, pairs: &[pm_pubky::ai::TagBatchP
             skipped_existing += 1;
             continue;
         }
-        let resp = put(
-            State(p.clone()),
-            Json(PutTag {
-                uri: Some(url.clone()),
-                track_id: None,
-                label: label.clone(),
-            }),
-        )
-        .await;
+        let resp = put_resolved(p, url.clone(), label.clone()).await;
         if !resp.status().is_success() {
             if !added.is_empty() {
                 let _ = undo_pairs(p, &added).await;
@@ -551,10 +564,16 @@ pub(crate) async fn bulk(State(p): State<Arc<Phone>>, Json(body): Json<BulkTag>)
             Err(_) => skipped_no_identity += 1,
         }
     }
-    for raw in body.uris {
-        if let Ok(u) = data::item_url(&p, Some(&raw), None) {
-            urls.push(u);
-        }
+    let raw_urls: Vec<String> = body
+        .uris
+        .iter()
+        .filter_map(|raw| data::item_url(&p, Some(raw), None).ok())
+        .collect();
+    if !raw_urls.is_empty() {
+        let resolved =
+            super::song_ids::resolve_save_targets_bounded(&p, &raw_urls, std::time::Duration::from_secs(4))
+                .await;
+        urls.extend(resolved.into_iter().map(|r| r.url));
     }
     let mut tagged = 0usize;
     let mut already = 0usize;

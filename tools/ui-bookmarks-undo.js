@@ -63,6 +63,9 @@ async function setupBookmarks(browser, width, opts = {}) {
     failGetStatus: null,
     failPutStatus: null,
     failNextGet: null,
+    holdNextGet: null,
+    holdGets: [],
+    abortedGets: 0,
     missingTrackIds: new Set(opts.missingTrackIds || []),
     puts: [],
     deletes: [],
@@ -115,7 +118,7 @@ async function setupBookmarks(browser, width, opts = {}) {
     role: opts.role || 'owner',
     tracks,
     fixtures: {
-      '/me': { body: { role: opts.role || 'owner', key: opts.role === 'listener' ? 'pk_listener' : null, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] } },
+      '/me': { body: { role: opts.role || 'owner', key: opts.role === 'listener' ? 'pk_listener' : null, zones: opts.zones ?? null, can: opts.role === 'listener' ? ['artwork', 'session', 'library', 'zone_list', 'zone_use', 'own', 'own_play', 'own_sign_in_state', 'own_sign_in', 'tags', 'bookmarks', 'collections', 'listens'] : ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] } },
       '/library/albums': { body: [ALBUM] },
       '/library/albums/7': { body: { ...ALBUM, tracks, artists: fx.artists } },
       '/sources': { body: [{ id: 'soundcloud', name: 'SoundCloud', enabled: true, status: 'signed in' }] },
@@ -143,6 +146,13 @@ async function setupBookmarks(browser, width, opts = {}) {
     }
     if (m === 'GET') {
       stateRef.gets++;
+      if (stateRef.holdNextGet) {
+        const h = stateRef.holdNextGet;
+        stateRef.holdNextGet = null;
+        await h;
+      } else if (stateRef.holdGets.length) {
+        await stateRef.holdGets.shift();
+      }
       const st = stateRef.failGetStatus || (stateRef.failNextGet && (() => { const x = stateRef.failNextGet; stateRef.failNextGet = null; return x; })());
       if (st) return r.fulfill({ status: st, contentType: 'application/json', body: JSON.stringify({ error: `HTTP ${st}` }) });
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(buildPayload()) });
@@ -186,6 +196,10 @@ async function setupBookmarks(browser, width, opts = {}) {
       return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'hs1', url: 'pubkyring://ok' }) });
     });
   }
+
+  run.page.on('requestfailed', (req) => {
+    if (/\/v1\/(?:favourites|bookmarks)(?:\?.*)?$/.test(req.url()) && req.method() === 'GET') stateRef.abortedGets++;
+  });
 
   return { ...run, ref: stateRef };
 }
@@ -543,6 +557,122 @@ async function setupBookmarks(browser, width, opts = {}) {
         await until(async () => page.locator('#isongs [data-tid="1"] [data-sfav]').evaluate((el) => el.classList.contains('on')), 'Undo restores song 1 after failed refresh');
         assert.deepEqual(state.errors, []);
       } finally { await context.close(); }
+    });
+
+    await check('1280: listener on node removes bookmark on Home + Undo, never sees owner My music or closed zone', async () => {
+      const z1 = { id: 'z1', name: 'Open Room', output: 'upnp:o', transport: 'stopped', now_playing: null, queue: [], queue_index: null, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 0, volume: { percent: 40 } };
+      const z2 = { id: 'z2', name: 'Owner Study', output: 'upnp:s', transport: 'stopped', now_playing: null, queue: [], queue_index: null, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 0, volume: { percent: 40 } };
+      const { page, context, state, ref } = await setupBookmarks(browser, 1280, {
+        role: 'listener',
+        zones: ['z1'],
+        fixtures: {
+          '/me': { body: { role: 'listener', key: 'pk_listener', zones: ['z1'], can: ['artwork', 'session', 'library', 'zone_list', 'zone_use', 'own', 'own_play', 'own_sign_in_state', 'own_sign_in', 'tags', 'bookmarks', 'collections', 'listens'] } },
+          '/me/homeserver': { body: { connected: true, lost: false, older_grant: false, pending: 0, stale: false } },
+          '/me/prefs': { body: { saved_on: 'node', home_layout: { value: { order: [], hidden: [] }, applies: 'node default' }, discover_layout: { value: { order: [], hidden: [] }, applies: 'node default' }, play_order: { value: ['library'], applies: 'yours' }, quality: {}, appearance: { colour_from: { value: 'source', applies: 'node default' } } } },
+          '/me/first-steps': { body: { show: false, hidden: true, steps: [] } },
+          '/library/home': { body: { bookmarked_albums: [], favourite_albums: [], recently_added: [], recently_played: [], most_played_albums: [], most_played: [], history: [], forgotten: [track1], stats: { tracks: 3, albums: 1, artists: 2 } } },
+          '/zones': { body: [z1, z2] },
+        },
+      });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [z1, z2] }));
+      });
+      try {
+        await fx.go(page, '/');
+        await page.waitForSelector('#h-forgotten [data-tid="1"] [data-sfav].on');
+        await page.click('#h-forgotten [data-tid="1"] [data-sfav]');
+        await until(async () => !(await page.locator('#h-forgotten [data-tid="1"] [data-sfav]').evaluate((el) => el.classList.contains('on'))), 'Home forgotten heart off');
+        await until(async () => (await toastInfo(page)).btn === 'Undo', 'Home Undo toast shown');
+        await page.click('#toast .toast-act');
+        await until(async () => page.locator('#h-forgotten [data-tid="1"] [data-sfav]').evaluate((el) => el.classList.contains('on')), 'Home forgotten heart restored by Undo');
+        assert.deepEqual(ref.puts[0], { track_id: 1 });
+
+        await page.click('#zonebtn');
+        await page.waitForSelector('#zonepop:not([hidden])');
+        const zoneNames = await page.locator('#zonepop [data-zone]').allInnerTexts();
+        assert.ok(zoneNames.some((n) => /Open Room/.test(n)), `listener sees open zone (${JSON.stringify(zoneNames)})`);
+        assert.ok(!zoneNames.some((n) => /Owner Study/.test(n)), `listener never sees owner-only zone (${JSON.stringify(zoneNames)})`);
+        await page.keyboard.press('Escape');
+
+        await fx.go(page, '/library');
+        await page.waitForSelector('#libpanel');
+        assert.equal(await page.locator('#mmlist, [data-mmore]').count(), 0, 'listener never sees owner My music actions');
+        assert.ok(!state.hits.some((h) => h.v === '/me/music'), 'listener never requests /me/music');
+        assert.deepEqual(state.errors, []);
+      } finally { await context.close(); }
+    });
+
+    await check('1280: stalled refresh after menu Remove shows Undo toast around 1.5s, aborts GET, cleans menu, and allows in-app navigation', async () => {
+      const heldGet = fx.held();
+      const { page, context, state, ref } = await setupBookmarks(browser, 1280);
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favsongs .track[data-tid="2"] [data-act="more"]');
+        ref.holdNextGet = heldGet.wait;
+        const t0 = Date.now();
+        await page.click('#favsongs .track[data-tid="2"] [data-act="more"]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        await until(async () => {
+          const t = await toastInfo(page);
+          return t.shown && /Removed from Bookmarks/.test(t.words) && t.btn === 'Undo';
+        }, 'Undo toast shown despite stalled GET /favourites', 2500);
+        const elapsed = Date.now() - t0;
+        assert.ok(elapsed >= 1300 && elapsed <= 2500, `expected Undo toast around 1.5s (got ${elapsed}ms)`);
+        await until(async () => ref.abortedGets >= 1, 'stalled GET /favourites aborted', 1500);
+        await until(async () => page.evaluate(() => {
+          const btn = document.querySelector('#favsongs .track[data-tid="2"] [data-act="more"]');
+          const menu = document.querySelector('.popover.menu');
+          return (!menu || menu.hidden) && (!btn || (!btn.disabled && btn.getAttribute('aria-busy') !== 'true')) && !document.querySelector('[aria-busy="true"]');
+        }), 'menu hidden and opener busy state cleared', 1500);
+        await page.click('.nav-item[data-view="playlists"]');
+        await until(async () => page.evaluate(() => location.pathname === '/playlists' && !!document.querySelector('#main h2')), 'in-app navigation to /playlists stayed put', 3000);
+        assert.deepEqual(state.errors, []);
+      } finally {
+        heldGet.go();
+        await context.close();
+      }
+    });
+
+    await check('1280: superseded refresh followed by hung load still shows Undo toast within 1.5s and allows in-app navigation', async () => {
+      const heldA = fx.held();
+      const heldB = fx.held();
+      const { page, context, state, ref } = await setupBookmarks(browser, 1280, {
+        initial: [{ key: 'track:2', track: track2, at: 20 }],
+      });
+      try {
+        await fx.go(page, '/album/lib-7');
+        await page.waitForSelector('#isongs [data-tid="2"] [data-smore]');
+        const getsBefore = ref.gets;
+        ref.holdGets.push(heldA.wait, heldB.wait);
+        await page.click('#isongs [data-tid="2"] [data-smore]');
+        await page.locator('.popover.menu .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        await until(async () => ref.gets === getsBefore + 1, 'bounded refresh A started', 2000);
+        const t0 = Date.now();
+        // Start an unbounded refresh B before A finishes (liking Track 1 awaits loadFavourites()).
+        await page.click('#isongs [data-tid="1"] [data-sfav]');
+        await until(async () => ref.gets === getsBefore + 2, 'unbounded refresh B started', 2000);
+        // Settle A immediately while B remains hung indefinitely.
+        heldA.go();
+        await until(async () => {
+          const t = await toastInfo(page);
+          return t.shown && /Removed from Bookmarks/.test(t.words) && t.btn === 'Undo';
+        }, 'Undo toast shown despite superseded hung refresh B', 2500);
+        const elapsed = Date.now() - t0;
+        assert.ok(elapsed >= 1300 && elapsed <= 2500, `expected Undo toast around 1.5s (got ${elapsed}ms)`);
+        await until(async () => page.evaluate(() => {
+          const btn = document.querySelector('#isongs [data-tid="2"] [data-smore]');
+          const menu = document.querySelector('.popover.menu');
+          return (!menu || menu.hidden) && (!btn || (!btn.disabled && btn.getAttribute('aria-busy') !== 'true'));
+        }), 'menu hidden and opener busy state cleared after superseded load', 1500);
+        await page.click('.nav-item[data-view="playlists"]');
+        await until(async () => page.evaluate(() => location.pathname === '/playlists' && !!document.querySelector('#main h2')), 'in-app navigation to /playlists stayed put', 3000);
+        assert.deepEqual(state.errors, []);
+      } finally {
+        heldA.go();
+        heldB.go();
+        await context.close();
+      }
     });
   } finally {
     await browser.close();

@@ -246,6 +246,13 @@ pub fn decide(s: &NodeState, caller: &Caller, cap: Option<Capability>, at: &At<'
         // whose source can't be read
         _ if own_source && at.source.is_some_and(|x| !PER_PERSON.contains(&x)) => Some(OWNERS),
         _ if own_source && at.names_source && at.source.is_none() => Some(OWNERS),
+        // Public catalogue browse/search/items/artists are limited to per-person & public catalogues
+        _ if cap == Capability::Library
+            && at.names_source
+            && !at.source.is_some_and(crate::streaming::listener_may_browse) =>
+        {
+            Some(OWNERS)
+        }
         // The node plays through its own sign-ins: a listener can't sign in to their own (what
         // they had stays; their own status, signing out, plays and streams go on)
         Capability::OwnSignIn if node_sign_ins_only(s) => Some(crate::accounts::NODE_SOURCES_ONLY),
@@ -549,7 +556,14 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Get, "/discover/tag/{label}"),
             (Get, "/home/tag"),
             (Get, "/discover/friends/{viewer}"),
+            (Get, "/sources"),
+            (Get, "/sources/{source}/search"),
+            (Get, "/sources/{source}/items/{id}"),
+            (Get, "/sources/{source}/artists/{id}"),
+            (Get, "/library/new-releases"),
             (Get, "/discover/layout"),
+            (Get, "/home/layout"),
+            (Post, "/discover/describe"),
             (Get, "/library/artists/{id}/similar"),
             (Get, "/radio/search"),
             (Get, "/podcasts/search"),
@@ -653,6 +667,18 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Put, "/playlists/{id}/visibility"),
             (Get, "/me/prefs"),
             (Put, "/me/prefs"),
+            (Get, "/library/home"),
+            (Get, "/home/location"),
+            (Put, "/home/location"),
+            (Get, "/home/{section}"),
+            (Get, "/library/history"),
+            (Post, "/library/history"),
+            (Get, "/me/listens"),
+            (Delete, "/me/listens"),
+            (Get, "/me/listens/stats"),
+            (Get, "/me/listens/settings"),
+            (Put, "/me/listens/settings"),
+            (Post, "/me/listens/visibility"),
             (Get, "/me/presence"),
             (Put, "/me/presence"),
             (Get, "/presence"),
@@ -697,6 +723,8 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
         &[
             (Get, "/sources/tidal/stream/{id}"),
             (Get, "/sources/qobuz/stream/{id}"),
+            (Get, "/sources/{source}/library/{kind}"),
+            (Get, "/sources/{source}/discover"),
             (Get, "/sources/spotify/devices"),
             (Post, "/sources/spotify/play"),
         ],
@@ -739,11 +767,7 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
         OwnerMusic,
         &[
             (Get, "/me/music"),
-            (Get, "/library/new-releases"),
             (Post, "/library/new-releases/refresh"),
-            (Get, "/library/history"),
-            (Post, "/library/history"),
-            (Get, "/library/home"),
             (Delete, "/collections/{id}/local/{index}"),
             (Get, "/collections/{id}/play-from"),
             (Put, "/collections/{id}/order"),
@@ -767,19 +791,8 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Post, "/shared/{user}/playlists/{id}/copy"),
             (Post, "/shared/{user}/collections/{id}/duplicate"),
             (Get, "/cards"),
-            (Post, "/discover/describe"),
-            (Get, "/home/location"),
-            (Put, "/home/location"),
-            (Get, "/home/layout"),
             (Put, "/home/layout"),
             (Put, "/discover/layout"),
-            (Get, "/home/{section}"),
-            (Get, "/sources"),
-            (Get, "/sources/{source}/search"),
-            (Get, "/sources/{source}/items/{id}"),
-            (Get, "/sources/{source}/library/{kind}"),
-            (Get, "/sources/{source}/discover"),
-            (Get, "/sources/{source}/artists/{id}"),
             (Get, "/sources/tidal/collection"),
             (Get, "/sources/deezer/stream/{id}"),
             (Get, "/sources/jamendo/stream/{id}"),
@@ -840,12 +853,6 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Put, "/podcasts/progress/{id}"),
             (Put, "/profiles/{id}/follow"),
             (Delete, "/profiles/{id}/follow"),
-            (Get, "/me/listens"),
-            (Delete, "/me/listens"),
-            (Get, "/me/listens/stats"),
-            (Get, "/me/listens/settings"),
-            (Put, "/me/listens/settings"),
-            (Post, "/me/listens/visibility"),
         ],
     ),
     (
@@ -1561,12 +1568,53 @@ mod tests {
                                         | "/smart/{id}/suggestions"
                                         | "/smart/{id}/suggestions/dismiss"
                                 );
+                                // Listen history & play counts belong to each listener individually
+                                // (`personal_listens.rs`).
+                                let opened_history = matches!(
+                                    *route,
+                                    "/library/history"
+                                        | "/me/listens"
+                                        | "/me/listens/stats"
+                                        | "/me/listens/settings"
+                                        | "/me/listens/visibility"
+                                );
+                                // Listeners have Home, location, layouts, new releases and
+                                // discover/describe per person (`personal_listens`, `home`, `prefs`).
+                                let opened_home = matches!(
+                                    (verb, *route),
+                                    (Verb::Get, "/library/home")
+                                        | (Verb::Get, "/library/new-releases")
+                                        | (Verb::Get, "/home/location")
+                                        | (Verb::Put, "/home/location")
+                                        | (Verb::Get, "/home/layout")
+                                        | (Verb::Get, "/home/{section}")
+                                        | (Verb::Post, "/discover/describe")
+                                );
+                                // Streaming sources list & public/per-person catalogue browse and
+                                // personal TIDAL/Qobuz libraries (`streaming`, `service_library`).
+                                let opened_sources = *route == "/sources"
+                                    || (matches!(
+                                        *route,
+                                        "/sources/{source}/search"
+                                            | "/sources/{source}/items/{id}"
+                                            | "/sources/{source}/artists/{id}"
+                                    ) && crate::streaming::listener_may_browse(source))
+                                    || (matches!(
+                                        *route,
+                                        "/sources/{source}/library/{kind}" | "/sources/{source}/discover"
+                                    ) && PER_PERSON.contains(source));
                                 if closed {
                                     assert!(was.is_none() && now.is_some(), "listener: {ctx}");
                                 } else if sign_out {
                                     assert_eq!(was, Some(crate::accounts::NODE_SOURCES_ONLY), "{ctx}");
                                     assert_eq!(now, None, "listener: {ctx}");
-                                } else if opened_tags || opened_ai || opened_smart {
+                                } else if opened_tags
+                                    || opened_ai
+                                    || opened_smart
+                                    || opened_history
+                                    || opened_home
+                                    || opened_sources
+                                {
                                     assert!(was.is_some() && now.is_none(), "listener opened: {ctx}");
                                 } else {
                                     assert_eq!(

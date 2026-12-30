@@ -913,22 +913,168 @@ enum DescribeMode {
     Full,
 }
 
-fn local_cached_describe(lib: &Library, u: &str, now: i64) -> Option<DiscoverItem> {
-    lib.get_setting(&format!("describe2.{u}"))
+/// Streaming service URLs that hold private/personal scope (playlists, mixes, private Pubky
+/// paths, search links): never sent to Pinakes and never stored in the shared `describe2.*` cache.
+fn is_personal_url(u: &str) -> bool {
+    let t = u.trim();
+    if crate::activity::is_search_link(t) {
+        return true;
+    }
+    let Ok(parsed) = url::Url::parse(t) else {
+        return false;
+    };
+    if parsed.scheme() == "pubky" && parsed.path().contains("/priv/") {
+        return true;
+    }
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    let Some(host) = parsed.host_str().map(str::to_ascii_lowercase) else {
+        return false;
+    };
+    let bare = host
+        .trim_start_matches("www.")
+        .trim_start_matches("open.")
+        .trim_start_matches("play.")
+        .trim_start_matches("listen.")
+        .trim_start_matches("music.")
+        .trim_start_matches("m.");
+    let streaming = matches!(
+        bare,
+        "tidal.com"
+            | "qobuz.com"
+            | "spotify.com"
+            | "deezer.com"
+            | "youtube.com"
+            | "youtu.be"
+            | "soundcloud.com"
+            | "bandcamp.com"
+            | "apple.com"
+    ) || bare.ends_with(".bandcamp.com");
+    if !streaming {
+        return false;
+    }
+    let segs = parsed.path_segments().into_iter().flatten().any(|s| {
+        matches!(
+            s.to_ascii_lowercase().as_str(),
+            "playlist"
+                | "playlists"
+                | "mix"
+                | "mixes"
+                | "library"
+                | "collection"
+                | "collections"
+                | "favorites"
+                | "favourites"
+        )
+    });
+    segs || parsed.query_pairs().any(|(k, _)| k == "list")
+}
+
+fn personal_service_of(u: &str) -> Option<&'static str> {
+    if let Some(l) = service_link(u, false) {
+        return crate::access::PER_PERSON
+            .contains(&l.service)
+            .then_some(l.service);
+    }
+    let parsed = url::Url::parse(u.trim()).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let bare = host
+        .trim_start_matches("www.")
+        .trim_start_matches("open.")
+        .trim_start_matches("play.")
+        .trim_start_matches("listen.");
+    match bare {
+        "tidal.com" => Some("tidal"),
+        "qobuz.com" => Some("qobuz"),
+        "spotify.com" => Some("spotify"),
+        _ => None,
+    }
+}
+
+fn caller_account_tag(lib: &Library, who: &crate::accounts::Who, svc: &str) -> Option<String> {
+    match svc {
+        "qobuz" => crate::qobuz::account_tag(lib, who),
+        "tidal" => crate::tidal::account_tag(lib, who),
+        "spotify" => crate::spotify::account_tag(lib, who),
+        _ => None,
+    }
+}
+
+fn personal_describe_key(lib: &Library, who: &crate::accounts::Who, svc: &str, u: &str) -> Option<String> {
+    let acct = caller_account_tag(lib, who, svc)?;
+    match who {
+        crate::accounts::Who::Owner => Some(format!("describe2.owner.{svc}.{acct}.{u}")),
+        crate::accounts::Who::Listener(z) => Some(format!(
+            "{}{}.describe2.own.{svc}.{acct}.{u}",
+            crate::accounts::PERSON_PREFIX,
+            z.trim_start_matches("pubky")
+        )),
+        crate::accounts::Who::ListenerOnNode(z) => Some(format!(
+            "{}{}.describe2.node.{svc}.{acct}.{u}",
+            crate::accounts::PERSON_PREFIX,
+            z.trim_start_matches("pubky")
+        )),
+        crate::accounts::Who::Nobody => None,
+    }
+}
+
+fn is_shared_cacheable(u: &str, it: &DiscoverItem) -> bool {
+    if is_personal_url(u) {
+        return false;
+    }
+    if it.kind == "playlist" && (it.pinakes_id.is_none() || post_author_of(Some(u), it).is_none()) {
+        return false;
+    }
+    true
+}
+
+fn local_cached_describe_for(
+    lib: &Library,
+    who: &crate::accounts::Who,
+    u: &str,
+    now: i64,
+    enforce_ttl: bool,
+) -> Option<DiscoverItem> {
+    let decode = |raw: String| -> Option<DiscoverItem> {
+        let (at, mut it) = serde_json::from_str::<(i64, DiscoverItem)>(&raw).ok()?;
+        if enforce_ttl {
+            let ttl = if it.pinakes_id.is_some() { 86_400 } else { 600 };
+            if now - at >= ttl {
+                return None;
+            }
+        }
+        if only_the_site(u, it.title.as_deref()) {
+            it.title = None;
+        }
+        Some(it)
+    };
+    if let Some(svc) = personal_service_of(u) {
+        if let Some(pkey) = personal_describe_key(lib, who, svc, u) {
+            if let Some(it) = lib.get_setting(&pkey).ok().flatten().and_then(decode) {
+                return Some(it);
+            }
+        }
+    }
+    if is_personal_url(u) {
+        return None;
+    }
+    let it = lib
+        .get_setting(&format!("describe2.{u}"))
         .ok()
         .flatten()
-        .and_then(|j| serde_json::from_str::<(i64, DiscoverItem)>(&j).ok())
-        .filter(|(at, it)| {
-            let ttl = if it.pinakes_id.is_some() { 86_400 } else { 600 };
-            now - *at < ttl
-        })
-        .map(|(_, mut it)| {
-            // (no title: the page asks for the song's own name next)
-            if only_the_site(u, it.title.as_deref()) {
-                it.title = None;
-            }
-            it
-        })
+        .and_then(decode)?;
+    if !is_shared_cacheable(u, &it) {
+        return None;
+    }
+    if matches!(
+        who,
+        crate::accounts::Who::Listener(_) | crate::accounts::Who::ListenerOnNode(_)
+    ) && it.pinakes_id.is_none()
+    {
+        return None;
+    }
+    Some(it)
 }
 
 /// `POST /v1/discover/describe {uris}`: a proper row for each music URL
@@ -977,34 +1123,23 @@ async fn pinakes_cached_lookup(
             }
         }
     }
+    let who = crate::accounts::asking();
     {
+        let acc = service_access(s);
         let lib = s.library.lock().expect("library poisoned");
         for u in uris {
-            if let Some((at, it)) = lib
-                .get_setting(&cache_key(u))
-                .ok()
-                .flatten()
-                .and_then(|j| serde_json::from_str::<(i64, DiscoverItem)>(&j).ok())
-            {
-                let mut it = it;
-                if only_the_site(u, it.title.as_deref()) {
-                    it.title = None;
-                }
-                // Rows Pinakes did not know yet are looked at again after ten minutes.
-                let ttl = if it.pinakes_id.is_some() { 86_400 } else { 600 };
-                if now - at < ttl {
-                    found.insert(u.clone(), it);
-                }
+            if let Some(mut it) = local_cached_describe_for(&lib, &who, u, now, true) {
+                let res = resolve(&acc, &it, None);
+                it.plays_from = res.plays_from;
+                it.connect = res.connect;
+                found.insert(u.clone(), it);
             }
         }
     }
-    // An import's search link holds a private playlist's words: never asked of Pinakes (nor read,
-    // nor named); it stays a bare row
+    // Personal URLs and import search links never leave the node for Pinakes.
     let missing: Vec<String> = uris
         .iter()
-        .filter(|u| {
-            !found.contains_key(*u) && !missed_recently.contains(*u) && !crate::activity::is_search_link(u)
-        })
+        .filter(|u| !found.contains_key(*u) && !missed_recently.contains(*u) && !is_personal_url(u))
         .cloned()
         .collect();
     let mut fresh: Vec<(String, DiscoverItem)> = Vec::new();
@@ -1158,17 +1293,15 @@ pub(crate) fn described_before(
     lib: &pm_library::Library,
     uris: &[&str],
 ) -> std::collections::HashMap<String, DiscoverItem> {
+    let who = crate::accounts::asking();
     let mut found = std::collections::HashMap::new();
     for u in uris {
-        let kept = lib
-            .get_setting(&format!("describe2.{}", u.trim()))
-            .ok()
-            .flatten()
-            .and_then(|j| serde_json::from_str::<(i64, DiscoverItem)>(&j).ok());
-        if let Some((_, mut it)) =
-            kept.filter(|(_, it)| it.title.is_some() && !only_the_site(u, it.title.as_deref()))
+        if let Some(mut it) =
+            local_cached_describe_for(lib, &who, u.trim(), 0, false).filter(|it| it.title.is_some())
         {
             it.in_library = None;
+            it.plays_from = None;
+            it.connect.clear();
             found.insert((*u).to_string(), it);
         }
     }
@@ -1215,12 +1348,21 @@ async fn describe_uris_with(s: &Arc<NodeState>, uris: &[String], mode: DescribeM
         .filter(|u| !u.is_empty())
         .take(500)
         .collect();
+    let who = crate::accounts::asking();
     if mode == DescribeMode::CachedOnly {
         let now = pm_library::db::now_unix();
+        let acc = service_access(s);
         let lib = s.library.lock().expect("library poisoned");
         return uris
             .iter()
-            .map(|u| local_cached_describe(&lib, u, now).unwrap_or_else(|| bare_item(u)))
+            .map(|u| {
+                let mut it =
+                    local_cached_describe_for(&lib, &who, u, now, true).unwrap_or_else(|| bare_item(u));
+                let res = resolve(&acc, &it, None);
+                it.plays_from = res.plays_from;
+                it.connect = res.connect;
+                it
+            })
             .collect();
     }
     let (mut found, missing, now) = if mode == DescribeMode::Full {
@@ -1231,7 +1373,7 @@ async fn describe_uris_with(s: &Arc<NodeState>, uris: &[String], mode: DescribeM
         let mut hit = std::collections::HashMap::new();
         let mut miss = Vec::new();
         for u in &uris {
-            if let Some(it) = local_cached_describe(&lib, u, now) {
+            if let Some(it) = local_cached_describe_for(&lib, &who, u, now, true) {
                 hit.insert(u.clone(), it);
             } else {
                 miss.push(u.clone());
@@ -1245,7 +1387,7 @@ async fn describe_uris_with(s: &Arc<NodeState>, uris: &[String], mode: DescribeM
         if found.contains_key(u) {
             continue;
         }
-        if mode == DescribeMode::Full {
+        if mode == DescribeMode::Full && !is_personal_url(u) {
             unknown_to_pinakes.push(u.clone());
         }
         if let Some(it) = describe_from_provider(s, u).await {
@@ -1272,15 +1414,23 @@ async fn describe_uris_with(s: &Arc<NodeState>, uris: &[String], mode: DescribeM
     }
     drop(named);
     // Ask Pinakes to read them (paced), so their groups and tags come next time.
-    if mode == DescribeMode::Full {
+    if mode == DescribeMode::Full && !unknown_to_pinakes.is_empty() {
         crate::pinakes_reader::resolve_later(s, unknown_to_pinakes);
     }
     {
         let lib = s.library.lock().expect("library poisoned");
-        let cache_key = |u: &str| format!("describe2.{u}");
         for (u, it) in &fresh {
-            if let Ok(j) = serde_json::to_string(&(now, it)) {
-                let _ = lib.set_setting(&cache_key(u), &j);
+            let key_opt = if let Some(svc) = personal_service_of(u) {
+                personal_describe_key(&lib, &who, svc, u)
+            } else if is_shared_cacheable(u, it) {
+                Some(format!("describe2.{u}"))
+            } else {
+                None
+            };
+            if let Some(key) = key_opt {
+                if let Ok(j) = serde_json::to_string(&(now, it)) {
+                    let _ = lib.set_setting(&key, &j);
+                }
             }
         }
     }

@@ -29,6 +29,8 @@ pub struct Fake {
     pub connected: Mutex<HashSet<String>>,
     /// Keys whose grant does not include `PREFS_CAPABILITY` (`/priv/pubky.music/prefs.json:rw`).
     pub no_prefs: Mutex<HashSet<String>>,
+    /// Keys whose grant does not include `LISTENS_CAPABILITY` (`/{priv,pub}/music/v1/posts/:rw`).
+    pub no_listens: Mutex<HashSet<String>>,
     /// Their grant was revoked: every call is refused.
     pub refused: Mutex<HashSet<String>>,
     /// The homeserver doesn't answer.
@@ -274,6 +276,12 @@ impl PersonalHomeserver for Fake {
     }
     async fn may_prefs(&self, key: &str) -> bool {
         !self.no_prefs.lock().unwrap().contains(key)
+    }
+    async fn may_listens(&self, key: &str) -> bool {
+        !self.no_listens.lock().unwrap().contains(key)
+    }
+    async fn older_grant(&self, key: &str) -> bool {
+        self.no_prefs.lock().unwrap().contains(key) || self.no_listens.lock().unwrap().contains(key)
     }
 }
 

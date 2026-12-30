@@ -328,6 +328,18 @@ fn collect_with(
 }
 
 /// Bookmarked URIs (their stored form) joined to the library where it has them: songs, albums
+/// Bookmarked URIs (their stored form) joined to the library where it has them: songs, albums
+/// and artists; posts and the rest merged by exact song identity and play order.
+pub(crate) fn join(
+    lib: &Library,
+    uris: impl Iterator<Item = String>,
+    out: &mut Bookmarks,
+) -> Result<(), ApiError> {
+    let order = crate::play_from::global_order(lib);
+    join_with(lib, None, &order, uris, out)
+}
+
+/// Bookmarked URIs (their stored form) joined to the library where it has them: songs, albums
 /// and artists; posts and the rest merged by exact song identity and play order.
 fn join_with(
     lib: &Library,
@@ -345,7 +357,6 @@ fn join_with(
 
     let mut pending_songs: Vec<(SongKeys, PendingSong)> = Vec::new();
     let lib_pos = order.iter().position(|s| s == "library").unwrap_or(usize::MIN);
-
     for stored in uris {
         out.uris.push(stored.clone());
         let Ok(uri) = MusicUri::parse(&stored) else {
@@ -643,6 +654,20 @@ pub(crate) async fn delete(
 /// A bookmark set or cleared: on the owner's (the library, then their sync), or on a
 /// listener's own homeserver.
 async fn change(s: &Arc<NodeState>, c: &Caller, r: &ItemRef, on: bool) -> Result<Response, ApiError> {
+    let resolved_ref = if on && r.track_id.is_none() && r.album_id.is_none() && r.artist_id.is_none() {
+        if let Some(u) = r.uri.as_deref().filter(|u| !u.trim().is_empty()) {
+            let res = crate::song_identity::resolve_save_target(s, u).await;
+            Some(ItemRef {
+                uri: Some(res.url),
+                ..r.clone()
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let r = resolved_ref.as_ref().unwrap_or(r);
     if let Some(key) = listener(c) {
         let uri = listener_uri(&s.library.lock().expect("library poisoned"), r)?;
         if on {

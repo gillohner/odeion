@@ -411,12 +411,13 @@ pub(crate) async fn resolve_playlist(s: &Arc<NodeState>, p: &Playlist) -> (Vec<S
     // library file's, else MusicBrainz's for a recording). Qobuz is asked only when it would play
     // the song, so nothing known already plays it from further up in the order; then a service's
     // own link (a song saved from TIDAL) says its ISRC too.
-    let jobs: Vec<(usize, String, Option<String>, Vec<String>)> = described
+    let jobs: Vec<_> = described
         .iter()
         .zip(&tracks)
         .enumerate()
         .filter(|(_, (_, t))| t.is_none())
         .filter_map(|(k, (it, t))| {
+            let item = &p.items[k];
             let has = |svc: &str| {
                 if svc == "library" {
                     return it.in_library.is_some();
@@ -425,6 +426,10 @@ pub(crate) async fn resolve_playlist(s: &Arc<NodeState>, p: &Playlist) -> (Vec<S
                     .iter()
                     .any(|v| discover::service_link(&v.url, false).is_some_and(|l| l.service == svc))
                     || discover::service_link(&it.uri, false).is_some_and(|l| l.service == svc)
+                    || item
+                        .source
+                        .as_ref()
+                        .is_some_and(|pin| pin.service == svc && pin.uri.is_some())
             };
             let mut skip: Vec<String> = Vec::new();
             if discover::access(&acc, "tidal") != Access::Full || has("tidal") {
@@ -448,30 +453,67 @@ pub(crate) async fn resolve_playlist(s: &Arc<NodeState>, p: &Playlist) -> (Vec<S
                 return None;
             }
             let isrc = isrc_of(&it.uri, t.as_ref());
-            if isrc.is_some() || it.uri.starts_with("https://musicbrainz.org/recording/") {
-                return Some((k, it.uri.clone(), isrc, skip));
+            let pin_u = item.source.as_ref().and_then(|pin| pin.uri.clone());
+            if isrc.is_some() || it.uri.starts_with("https://musicbrainz.org/recording/") || pin_u.is_some() {
+                return Some((k, it.uri.clone(), pin_u, isrc, skip));
             }
             // (a service's own link: only Qobuz is asked, as the others were not before)
-            (ask_qobuz && service_track(&it.uri).is_some())
-                .then(|| (k, it.uri.clone(), None, vec!["tidal".into(), "spotify".into()]))
+            (ask_qobuz && service_track(&it.uri).is_some()).then(|| {
+                (
+                    k,
+                    it.uri.clone(),
+                    None,
+                    None,
+                    vec!["tidal".into(), "spotify".into()],
+                )
+            })
         })
         .collect();
     let lookups = crate::qobuz::Lookups::default();
     let found: Vec<(usize, Vec<Version>)> =
-        futures_util::stream::iter(jobs.into_iter().map(|(k, uri, isrc, skip)| {
+        futures_util::stream::iter(jobs.into_iter().map(|(k, uri, pin_uri, isrc, skip)| {
             let (s, order, lookups) = (s.clone(), &order, &lookups);
             async move {
-                let of_service = service_track(&uri);
-                // (such a link is here for Qobuz alone: its ISRC is a request of its own)
-                if isrc.is_none() && of_service.is_some() && !lookups.begin() {
-                    return (k, Vec::new());
-                }
+                let of_service =
+                    service_track(&uri).or_else(|| pin_uri.as_deref().and_then(pin_service_track));
+                let mb_or_cached_isrc = || async {
+                    if let Some(m) = discover::mb_recording(&s, &uri).await {
+                        if let Some(first) = m.isrcs.into_iter().next() {
+                            return Some(first);
+                        }
+                    }
+                    let lib = s.library.lock().expect("library poisoned");
+                    if let Ok(pm_model::MusicUri::Recording { mbid }) = pm_model::MusicUri::parse(uri.trim())
+                    {
+                        if let Some(i) = crate::song_identity::cached_recording_isrcs(&lib, &mbid.to_string())
+                            .into_iter()
+                            .next()
+                        {
+                            return Some(i);
+                        }
+                    }
+                    crate::song_identity::cached_link_identity(&lib, &uri).isrc
+                };
                 let isrc = match (isrc, of_service) {
                     (Some(i), _) => Some(i),
-                    (None, Some((svc, id))) => crate::item::service_isrc(&s, svc, &id).await,
-                    (None, None) => discover::mb_recording(&s, &uri)
-                        .await
-                        .and_then(|m| m.isrcs.into_iter().next()),
+                    (None, None) => mb_or_cached_isrc().await,
+                    (None, Some((svc, id))) => {
+                        let from_mb = if uri.starts_with("https://musicbrainz.org/recording/") {
+                            mb_or_cached_isrc().await
+                        } else {
+                            None
+                        };
+                        match from_mb {
+                            Some(i) => Some(i),
+                            None => {
+                                // (such a link is here for Qobuz alone: its ISRC is a request of its own)
+                                if !lookups.begin() {
+                                    return (k, Vec::new());
+                                }
+                                crate::item::service_isrc(&s, svc, &id).await
+                            }
+                        }
+                    }
                 };
                 let Some(isrc) = isrc else {
                     return (k, Vec::new());
@@ -575,6 +617,13 @@ async fn provider_name(s: &NodeState, url: &str) -> Option<DiscoverItem> {
 fn service_track(uri: &str) -> Option<(&'static str, String)> {
     discover::service_link(uri, false)
         .filter(|l| l.kind == "track" && matches!(l.service, "tidal" | "deezer" | "spotify"))
+        .map(|l| (l.service, l.id))
+}
+
+/// Service track on any ISRC-bearing service, including Qobuz, when reading a pinned source URI.
+fn pin_service_track(uri: &str) -> Option<(&'static str, String)> {
+    discover::service_link(uri, false)
+        .filter(|l| l.kind == "track" && matches!(l.service, "tidal" | "deezer" | "spotify" | "qobuz"))
         .map(|l| (l.service, l.id))
 }
 

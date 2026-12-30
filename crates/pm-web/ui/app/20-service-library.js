@@ -144,7 +144,7 @@
   // the page it is drawn on (a page left meanwhile is not touched). `onDone(any)`: whether some
   // service has music now.
   const loadSvcLib = async (main, view, onDone) => {
-    if (!(phoneMode() || can('owner_music')) || !offers('service-library') || isOffline()) { if (onDone) onDone(false); return; }
+    if (!(phoneMode() || can('own_play') || can('owner_music')) || !offers('service-library') || isOffline()) { if (onDone) onDone(false); return; }
     const one = async ([svc, name]) => {
       const key = svcLibKey(svc);
       if (Date.now() - (svcLibReadAt[key] || 0) < SVC_LIB_FRESH_MS) return svcLibKept(svc);
@@ -288,7 +288,7 @@
   // The services' answers, one after the other's first (TIDAL's first, then Qobuz's, alternating)
   const interleave = (lists) => { const out = []; for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length) out.push(l[i]); return out; };
   const loadSvcHome = (main, view, rows = SVC_HOME_ROWS.map(([k]) => k), done, prefix = 'h-', waitFor) => {
-    if (!(phoneMode() || can('owner_music')) || !offers('service-library') || isOffline()) {
+    if (!(phoneMode() || can('own_play') || can('owner_music')) || !offers('service-library') || isOffline()) {
       for (const k of rows) { const box = $(`#${svcSecId(k, prefix)}`, main); if (box && !box.hidden) box.remove(); }
       if (done) done();
       return;
@@ -337,7 +337,7 @@
   };
   // Service bookmarks kept cached for Home's Recently added
   const loadSvcRecentBookmarks = (onReady) => {
-    if (!(phoneMode() || can('owner_music')) || !offers('service-library') || isOffline()) return Promise.resolve([]);
+    if (!(phoneMode() || can('own_play') || can('owner_music')) || !offers('service-library') || isOffline()) return Promise.resolve([]);
     const cached = svcHomeKept('svc-tracks') || [];
     const key = svcHomeKey('svc-tracks');
     return Promise.all(SVC_LIB.map(([svc]) => svcHomeAsk(svc, 'tracks').catch(() => null))).then((lists) => {

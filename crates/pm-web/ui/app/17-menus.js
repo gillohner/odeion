@@ -33,9 +33,16 @@
   const songUriCandidates = (x) => {
     if (!x) return [];
     const seen = new Set(); const out = [];
-    const push = (u) => { if (isValidSongAddr(u) && !seen.has(u)) { seen.add(u); out.push(u); } };
+    const push = (u) => {
+      if (isValidSongAddr(u) && !seen.has(u)) {
+        seen.add(u); out.push(u);
+        const alt = state.savedCanonOf && state.savedCanonOf.get(u);
+        if (isValidSongAddr(alt) && !seen.has(alt)) { seen.add(alt); out.push(alt); }
+      }
+    };
     if (x.track_id != null) push(`track:${x.track_id}`);
     if (x.in_library && x.in_library.id != null) push(`track:${x.in_library.id}`);
+    push(x.song_uri);
     if (Array.isArray(x.entry_uris)) for (const u of x.entry_uris) push(u);
     if (Array.isArray(x.sources)) for (const s of x.sources) { if (s && s.track_id != null) push(`track:${s.track_id}`); if (s && s.url) push(s.url); }
     push(x.page); push(x.uri);

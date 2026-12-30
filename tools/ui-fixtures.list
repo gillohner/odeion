@@ -440,6 +440,7 @@ ui-shared-list-author-link.js shared-list-author-link-shots
 ui-collection-menu-queue.js collection-menu-queue-shots
 ui-phone-radio-sources.js phone-radio-sources-shots
 ui-phone-np-tags-redraw-wrap.js phone-np-tags-redraw-wrap-shots
+ui-listener-home.js listener-home-shots
 ui-phone-webview-layers.js phone-webview-layers-shots
 ui-bookmarks-and-home-routes.js bookmarks-home-routes-shots
 ui-phone-server-sources.js phone-server-sources-shots
@@ -452,3 +453,4 @@ ui-collection-delete-and-contrast.js collection-delete-contrast-shots
 ui-bookmarks-undo.js bookmarks-undo-shots
 ui-service-import-open.js service-import-open-shots
 ui-my-music-menu.js my-music-menu-shots
+ui-song-identity-save.js song-identity-save-shots

@@ -407,6 +407,25 @@ pub(crate) fn load_user(s: &NodeState, who: &Who) -> Option<UserSession> {
     load_user_from(&s.library.lock().expect("library poisoned"), who)
 }
 
+/// Stable short tag identifying `who`'s active TIDAL session (for cache isolation).
+pub(crate) fn account_tag(lib: &pm_library::Library, who: &Who) -> Option<String> {
+    let mut h = blake3::Hasher::new();
+    if let Some(u) = load_user_from(lib, who) {
+        h.update(b"official|");
+        h.update(u.user_id.as_deref().unwrap_or_default().as_bytes());
+        h.update(b"|");
+        h.update(u.access_token.as_bytes());
+        return Some(h.finalize().to_hex()[..16].to_string());
+    }
+    let mode = crate::tidal_unofficial::load(lib, who);
+    let sess = mode.session.filter(|_| mode.enabled)?;
+    h.update(b"unofficial|");
+    h.update(sess.user_id.as_deref().unwrap_or_default().as_bytes());
+    h.update(b"|");
+    h.update(sess.access_token.as_bytes());
+    Some(h.finalize().to_hex()[..16].to_string())
+}
+
 fn store_user(s: &NodeState, who: &Who, u: Option<&UserSession>) -> Result<(), ApiError> {
     let raw = u.map(|u| serde_json::to_string(u).expect("session serializes"));
     who.put(
@@ -2517,9 +2536,16 @@ pub(crate) async fn import_playlist(
             match inc.get(&key).and_then(|t| canonical_track(t)) {
                 Some(u) => {
                     uris.push(u.to_url());
-                    sources.push((keep && key.0 == "tracks").then(|| pm_pubky::ItemSource {
-                        service: SOURCE_ID.into(),
-                        uri: Some(tidal_url("track", &key.1)),
+                    sources.push(Some(if keep && key.0 == "tracks" {
+                        pm_pubky::ItemSource {
+                            service: SOURCE_ID.into(),
+                            uri: Some(tidal_url("track", &key.1)),
+                        }
+                    } else {
+                        pm_pubky::ItemSource {
+                            service: "auto".into(),
+                            uri: None,
+                        }
                     }));
                 }
                 None => skipped += 1,

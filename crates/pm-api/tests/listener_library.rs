@@ -259,7 +259,7 @@ async fn a_listener_reaches_only_their_own_bookmark_routes() {
         ("GET", "/v1/radio/stations"),
         ("POST", "/v1/playlists/import"),
         ("PUT", "/v1/collections"),
-        ("GET", "/v1/me/listens"),
+        ("GET", "/v1/activity"),
     ] {
         let (st, v) = call(
             &app,

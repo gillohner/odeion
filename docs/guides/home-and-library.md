@@ -22,8 +22,8 @@ at once; nothing is imported.
 
 ## Home
 
-Home is yours: everything you already listen to, collected or follow, in the browser and in the
-app without a node:
+Home is yours: everything you already listen to, collected or follow, on your node (as the owner or a
+listener) and in the app without a node:
 
 - **Listening now** (on a node): other people listening on the node's speakers.
 - **Recently played**: albums and songs you played lately (on a node, your library; on a phone

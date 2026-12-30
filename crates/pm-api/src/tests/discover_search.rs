@@ -6432,7 +6432,7 @@ async fn discover_explore_serves_trending_concerts_podcasts_new_and_dedups_owned
     assert_eq!(oc["needs"], "location");
     let (st, lc) = get("/v1/discover/explore/concerts", &l_tok).await;
     assert_eq!(st, StatusCode::OK, "{lc}");
-    assert!(lc["needs"].is_null(), "listener has no Set city prompt: {lc}");
+    assert_eq!(lc["needs"], "location", "listener can set their own city: {lc}");
 }
 
 #[tokio::test]

@@ -47,6 +47,17 @@ pub fn load(lib: &pm_library::Library, who: &Who) -> ModeState {
         .unwrap_or_default()
 }
 
+/// Stable short tag identifying `who`'s active Qobuz session (for cache isolation).
+pub(crate) fn account_tag(lib: &pm_library::Library, who: &Who) -> Option<String> {
+    let st = load(lib, who);
+    let sess = st.session.filter(|_| st.enabled)?;
+    let mut h = blake3::Hasher::new();
+    h.update(sess.user_id.as_deref().unwrap_or_default().as_bytes());
+    h.update(b"|");
+    h.update(sess.token.as_bytes());
+    Some(h.finalize().to_hex()[..16].to_string())
+}
+
 fn save(lib: &pm_library::Library, who: &Who, st: &ModeState) {
     let _ = who.put(
         lib,
@@ -243,8 +254,20 @@ impl StreamingService for Qobuz {
         // A bad id is said before anything about the sign-in (as before the move)
         if let Some(aid) = id.strip_prefix("album:") {
             album_id(aid)?;
-        } else if let Some(tid) = id.strip_prefix("track:").or_else(|| id.strip_prefix("playlist:")) {
+        } else if let Some(tid) = id.strip_prefix("track:") {
             numeric(tid)?;
+        } else if let Some(pid) = id.strip_prefix("playlist:") {
+            numeric(pid)?;
+            // Playlists are always personal: never read the owner's under SourcePolicy::Node.
+            let who = crate::accounts::asking().own();
+            return crate::accounts::ASKING
+                .scope(who.clone(), async move {
+                    let (app, sess) = ready(s, &who)?;
+                    pm_sources::qobuz::item(&s.http_client(), &app, &sess.token, id)
+                        .await
+                        .map_err(|e| failed(s, e))
+                })
+                .await;
         } else {
             return Err(ApiError::bad_request(
                 "a Qobuz item is album:<id>, track:<id> or playlist:<id>",
@@ -283,7 +306,11 @@ fn missed() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::
 /// signs nobody out, a slow answer is given up, and one without an answer isn't asked again for a
 /// while.
 pub(crate) async fn item_quietly(s: &NodeState, id: &str) -> Result<SourceItem, ApiError> {
-    let who = crate::accounts::asking();
+    let who = if id.starts_with("playlist:") {
+        crate::accounts::asking().own()
+    } else {
+        crate::accounts::asking()
+    };
     let (app, sess) = ready(s, &who)?;
     let key = |what: &str| {
         let account = sess.user_id.as_deref().unwrap_or_default();
@@ -1293,5 +1320,45 @@ async fn stream_with_query(
                 _ => ApiError::new(StatusCode::BAD_GATEWAY, words),
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn item_quietly_playlist_never_uses_owner_token_for_listener_on_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        {
+            let lib = s.library.lock().unwrap();
+            lib.set_setting(
+                APP_KEY,
+                &serde_json::json!({"id": "100000000", "secret": "s3cret"}).to_string(),
+            )
+            .unwrap();
+            Who::Owner
+                .put(
+                    &lib,
+                    STATE_KEY,
+                    Some(
+                        &serde_json::json!({
+                            "enabled": true,
+                            "session": {"token": "owner-qobuz-tok", "user_id": "1", "hires": true}
+                        })
+                        .to_string(),
+                    ),
+                )
+                .unwrap();
+        }
+        let err = crate::accounts::ASKING
+            .scope(
+                Who::ListenerOnNode("bo-key".into()),
+                item_quietly(&s, "playlist:123"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::PRECONDITION_FAILED);
     }
 }

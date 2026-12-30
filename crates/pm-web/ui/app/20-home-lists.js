@@ -282,7 +282,7 @@
   ];
   const DISCOVER_ROW_IDS = DISCOVER_ROW_DEFS.map(([k]) => k);
   const discoverDefs = () => {
-    const svcOk = (phoneMode() || can('owner_music')) && offers('service-library');
+    const svcOk = (phoneMode() || can('own_play') || can('owner_music')) && offers('service-library');
     const ownerNode = !phoneMode() && can('owner_music');
     return DISCOVER_ROW_DEFS.filter(([k]) => (!phoneMode() || k !== 'concerts') && (!k.startsWith('svc-') || svcOk) && (k !== 'lb' || ownerNode));
   };
@@ -1132,15 +1132,28 @@
       if (ar && ar.id != null) rememberFavMeta({ artist_id: ar.id }, favMeta({ title: ar.name, kind: 'artist' }));
     }
   };
-  const loadFavourites = () => {
-    const p = favLoad = api('GET', '/favourites?merge=1').then((f) => {
+  const loadFavourites = (opts = {}) => {
+    const sig = opts && opts.signal;
+    const p = favLoad = api('GET', '/favourites?merge=1', undefined, sig ? { signal: sig } : undefined).then((f) => {
       if (p !== favLoad) return favLoad;
       cacheFavouritesMeta(f);
       state.favUris = new Set(f.uris || []); paintHearts(); return f;
-    }, (e) => { if (p !== favLoad) return favLoad; throw e; });
+    }, (e) => { if (p !== favLoad && !(sig && sig.aborted)) return favLoad; throw e; });
     // (`error`: the latest answer was a failure, so a page can say so instead of "none")
     p.then(() => { p.done = true; }, (e) => { p.done = true; p.error = e; });
     return p;
+  };
+  const refreshFavouritesQuiet = () => {
+    const ac = new AbortController();
+    let timer = 0;
+    const load = loadFavourites({ signal: ac.signal }).catch(() => {});
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(() => { ac.abort(); resolve(); }, 1500);
+    });
+    return Promise.race([load, deadline]).finally(() => {
+      if (timer) clearTimeout(timer);
+      timer = 0;
+    });
   };
   const ensureFavourites = () => {
     if (favLoad && !favLoad.done) return favLoad.catch(() => {});
@@ -1163,12 +1176,19 @@
   // the latest, so it can't put them back
   const clearFavourites = () => {
     const p = favLoad = Promise.resolve({ uris: [], albums: [], tracks: [], artists: [], other: [] }); p.done = true;
+    favMetaCache.clear();
     favEntryUrisCache.clear();
+    if (state.savedCanonOf) state.savedCanonOf.clear();
     state.favUris = new Set(); paintHearts();
   };
-  const putFavourite = (ref, meta) => {
+  const putFavourite = async (ref, meta) => {
     const body = phoneMode() && meta && meta.title ? { ...ref, ...meta } : ref;
-    return api('PUT', '/favourites', body);
+    const r = await api('PUT', '/favourites', body);
+    if (ref && ref.uri && r && r.uri && r.uri !== ref.uri) {
+      if (!state.savedCanonOf) state.savedCanonOf = new Map();
+      state.savedCanonOf.set(ref.uri, r.uri);
+    }
+    return r;
   };
   const favRefIn = (ref, f) => {
     if (!ref || !f) return false;
@@ -1383,7 +1403,7 @@
       } else {
         const k = favRefKey(ref); if (k) state.favUris.delete(k);
         paintHearts();
-        await loadFavourites().catch(() => {});
+        await refreshFavouritesQuiet();
         const useMeta = meta || favMetaCache.get(favRefKey(ref)) || null;
         bookmarkUndoToast(
           [{ refs: [ref], meta: useMeta, name: (useMeta && useMeta.title) || '', tid: ref.track_id ?? null }],
@@ -1430,7 +1450,7 @@
         const k = favRefKey(r); if (k) state.favUris.delete(k);
       }
       paintHearts();
-      await loadFavourites().catch(() => {});
+      await refreshFavouritesQuiet();
       const useMeta = meta || targets.map((r) => favMetaCache.get(favRefKey(r))).find(Boolean) || null;
       const undoItems = [{
         refs: removed,

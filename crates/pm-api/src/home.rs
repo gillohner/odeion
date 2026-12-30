@@ -268,6 +268,29 @@ pub(crate) async fn set_discover_layout(
     write_layout(&s, DISCOVER_LAYOUT_KEY, l)
 }
 
+fn location_key(caller: &crate::accounts::Caller) -> String {
+    match (caller.role, caller.key.as_deref()) {
+        (crate::accounts::Role::Listener, Some(k)) => {
+            format!(
+                "{}{}.home.location",
+                crate::accounts::PERSON_PREFIX,
+                crate::sync::raw_key(k)
+            )
+        }
+        _ => LOCATION_KEY.to_string(),
+    }
+}
+
+pub(crate) fn location_for(s: &NodeState, caller: &crate::accounts::Caller) -> Option<HomeLocation> {
+    s.library
+        .lock()
+        .expect("library poisoned")
+        .get_setting(&location_key(caller))
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str(&j).ok())
+}
+
 pub(crate) fn location(s: &NodeState) -> Option<HomeLocation> {
     s.library
         .lock()
@@ -720,10 +743,7 @@ async fn build_for(
             true,
         ),
         "concerts" => {
-            let Some(loc) = location(s) else {
-                if caller.role == crate::accounts::Role::Listener {
-                    return note("No concerts near you.");
-                }
+            let Some(loc) = location_for(s, caller) else {
                 return HomeSection {
                     needs: Some("location".into()),
                     note: Some("Set your city to see concerts near you.".into()),
@@ -937,8 +957,11 @@ async fn build_for(
 }
 
 /// `GET /v1/home/location`.
-pub(crate) async fn get_location(State(s): State<Arc<NodeState>>) -> ApiResult<Option<HomeLocation>> {
-    Ok(Json(location(&s)))
+pub(crate) async fn get_location(
+    State(s): State<Arc<NodeState>>,
+    axum::Extension(c): axum::Extension<crate::accounts::Caller>,
+) -> ApiResult<Option<HomeLocation>> {
+    Ok(Json(location_for(&s, &c)))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -956,8 +979,16 @@ pub struct SetLocation {
 /// `PUT /v1/home/location {city}` (or `{lat, lon}`); `{}` clears it.
 pub(crate) async fn set_location(
     State(s): State<Arc<NodeState>>,
+    axum::Extension(c): axum::Extension<crate::accounts::Caller>,
     Json(body): Json<SetLocation>,
 ) -> ApiResult<Option<HomeLocation>> {
+    let listener_key = matches!(c.role, crate::accounts::Role::Listener)
+        .then(|| c.key.as_deref())
+        .flatten()
+        .map(str::to_string);
+    let started = listener_key
+        .as_ref()
+        .map(|_| crate::personal::request_started(&s));
     let loc = match (
         body.lat,
         body.lon,
@@ -971,20 +1002,29 @@ pub(crate) async fn set_location(
         (_, _, Some(city)) => Some(geocode(&s, city).await?),
         _ => None,
     };
-    {
+    let setting = location_key(&c);
+    if let (Some(key), Some(st)) = (listener_key.as_deref(), started) {
+        let roster = s.roster.lock().await;
+        crate::personal::require_access(&s, key, st)?;
         let lib = s.library.lock().expect("library poisoned");
         match &loc {
-            Some(l) => lib.set_setting(LOCATION_KEY, &serde_json::to_string(l).expect("serializes"))?,
+            Some(l) => lib.set_setting(&setting, &serde_json::to_string(l).expect("serializes"))?,
             None => {
-                lib.delete_setting(LOCATION_KEY)?;
+                lib.delete_setting(&setting)?;
+            }
+        }
+        drop(lib);
+        drop(roster);
+    } else {
+        let lib = s.library.lock().expect("library poisoned");
+        match &loc {
+            Some(l) => lib.set_setting(&setting, &serde_json::to_string(l).expect("serializes"))?,
+            None => {
+                lib.delete_setting(&setting)?;
             }
         }
     }
-    {
-        let mut st = cache().lock().expect("home cache");
-        st.gen_no = st.gen_no.wrapping_add(1);
-        st.sections.retain(|k, _| !k.starts_with("concerts|"));
-    }
+    invalidate_caller(&s, listener_key.as_deref(), &["concerts"]);
     Ok(Json(loc))
 }
 

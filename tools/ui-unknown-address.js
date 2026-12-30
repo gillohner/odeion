@@ -78,7 +78,7 @@ const cases = [
         check(state.errors.length === 0, `${at}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
-    // A listener (no Home): a dead address opens their first page, Albums, and says so
+    // A listener: a dead address opens Home and says so
     {
       const { context, page, state } = await fx.create(browser, 360, { mobile: true, role: 'listener' });
       try {
@@ -86,7 +86,7 @@ const cases = [
         await page.waitForFunction(() => history.state && history.state.v && document.querySelector('#main > *'), null, { timeout: 8000 }).catch(() => {});
         await page.waitForTimeout(400);
         const got = await page.evaluate(() => ({ v: history.state && history.state.v, toast: document.querySelector('#toast.show') ? document.querySelector('#toast').textContent.trim() : '' }));
-        check(got.v === 'albums' && got.toast.startsWith('No page at /nope'), `listener-360 /nope: Albums, says "No page at /nope" (${got.v}, ${got.toast || 'nothing'})`);
+        check(got.v === 'home' && got.toast.startsWith('No page at /nope'), `listener-360 /nope: Home, says "No page at /nope" (${got.v}, ${got.toast || 'nothing'})`);
         check(state.errors.length === 0, `listener-360: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
