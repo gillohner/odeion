@@ -695,8 +695,10 @@
   const albumElFav = (el) => !!el.closest('#favalbums') || albumFav({ id: Number(el.dataset.album), release_mbid: el.dataset.mbid || null, release_group_mbid: el.dataset.rgmbid || null });
   let cardMenuSeq = 0;
   const openCardMenu = async (el, kind, id, title, goItem) => {
-    const canBm = offers('bookmarks') && !signedOut() && !accountForgotten;
-    if (!canTag() && !canBm) return;
+    const signed = !signedOut() && !accountForgotten;
+    const canBm = offers('bookmarks') && signed;
+    const canCol = kind === 'album' && offers('collections') && signed;
+    if (!canTag() && !canBm && !canCol) return;
     const gen = navGen; const seq = ++cardMenuSeq;
     const fl = canBm ? ensureFavourites() : null;
     if (fl) {
@@ -733,6 +735,24 @@
     showMenu(el, [
       { title },
       goItem,
+      ...(canCol ? [{
+        label: 'Add to collection…',
+        icon: 'playlist',
+        run: () => keepMenuRowFocus(el, focusOpts, async () => {
+          const gen0 = navGen;
+          let r;
+          try {
+            [r] = await Promise.all([api('GET', `/library/albums/${id}/tracks`), readPlaylists(), pubkyUser()]);
+          } catch (er) { toast(er.message, 'error'); return; }
+          if (gen0 !== navGen || signedOut() || accountForgotten) return;
+          const tracks = ((r && Array.isArray(r.tracks)) ? r.tracks : []).map((t) => (t && typeof t.id === 'number' && t.track_id == null ? { ...t, track_id: t.id, id: trackPageId(t) } : t));
+          const albUri = el.dataset.mbid ? `https://musicbrainz.org/release/${el.dataset.mbid}` : el.dataset.rgmbid ? `https://musicbrainz.org/release-group/${el.dataset.rgmbid}` : null;
+          const col = collectionItems(tracks, albUri);
+          if (!col.added) { toast('None of these songs has a link to add yet'); return; }
+          const colCheck = col.trackIds.length === 1 ? { has_track_id: col.trackIds[0] } : col.uris.length === 1 ? { has_uri: col.uris[0] } : null;
+          return playlistPicker((pl) => addCollectionItems(pl, col), title || 'New collection', async (name) => { try { await createCollectionWith(name, col, true); } catch (er) { toast(er.message, 'error'); } }, colCheck ? { check: colCheck } : {});
+        }),
+      }] : []),
       ...(canBm ? [{
         label: faved ? 'Remove from Bookmarks' : 'Add to Bookmarks',
         icon: faved ? 'bookmark-fill' : 'bookmark',
@@ -770,7 +790,8 @@
     $$('.tile[data-album]', main).forEach((el) => {
       el.onclick = () => setView('album', Number(el.dataset.album));
       el.oncontextmenu = (e) => {
-        if ((!canTag() && !(offers('bookmarks') && !signedOut() && !accountForgotten)) || e.target.closest('[data-tileplay]')) return;
+        const signed = !signedOut() && !accountForgotten;
+        if ((!canTag() && !(offers('bookmarks') && signed) && !(offers('collections') && signed)) || e.target.closest('[data-tileplay]')) return;
         e.preventDefault();
         if (isTouchContext(e)) haptic('long_press');
         const id = Number(el.dataset.album);
