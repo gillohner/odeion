@@ -206,6 +206,25 @@ function listenerHomePayload() {
       await page.waitForTimeout(250);
       assert.ok(historyPosts.some((p) => p.uri === 'https://tidal.com/track/778' || p.title === 'Tidal Stream Song'), `${width}: listener streaming play posts /v1/library/history (${JSON.stringify(historyPosts)})`);
 
+      // URI-only streaming play appears in Home -> Recently played via recently_played_items even when recently_played is empty
+      const posted = historyPosts.find((p) => p.uri === 'https://tidal.com/track/778' || p.title === 'Tidal Stream Song');
+      homePayload = {
+        ...listenerHomePayload(),
+        recently_played: [],
+        recently_played_items: [{
+          kind: 'track',
+          uri: posted.uri,
+          page: posted.uri,
+          playable: 'tidal:track:778',
+          title: posted.title || 'Tidal Stream Song',
+          artist: posted.artist || 'TIDAL Artist',
+          image: posted.image || null,
+          duration_ms: posted.duration_ms || 190000,
+        }],
+      };
+      await go(page, '/');
+      await page.locator('#h-played').getByText('Tidal Stream Song').waitFor({ timeout: 5000 });
+
       // 6. New page on an older node (403 on /library/home): still opens Home gracefully without error toast
       homeStatus = 403;
       await go(page, '/');

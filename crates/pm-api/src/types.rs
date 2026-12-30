@@ -622,6 +622,35 @@ impl BookmarkChanged {
     }
 }
 
+/// Mixed Home `Recently played` entry (library album, library track, or URI-only streaming track).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecentlyPlayedItem {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playable: Option<String>,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
 /// What the Home screen shows: the Roon-style landing page.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HomePage {
@@ -632,6 +661,8 @@ pub struct HomePage {
     pub favourite_albums: Vec<Album>,
     pub recently_added: Vec<Album>,
     pub recently_played: Vec<Album>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recently_played_items: Option<Vec<RecentlyPlayedItem>>,
     pub most_played_albums: Vec<Album>,
     pub most_played: Vec<pm_library::PlayedTrack>,
     pub history: Vec<pm_library::PlayEntry>,

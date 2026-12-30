@@ -3059,6 +3059,7 @@ async fn home(
         bookmarked_albums,
         recently_added: lib.recent_albums(0, limit)?,
         recently_played: lib.recently_played_albums(limit)?,
+        recently_played_items: None,
         most_played_albums: lib.most_played_albums(limit)?,
         most_played: lib.most_played_tracks(limit)?,
         history: lib.history(limit)?,
@@ -3091,9 +3092,11 @@ async fn listener_home(s: &NodeState, key: &str, limit: u32) -> ApiResult<HomePa
     forgotten.sort_by_key(|(last, _)| *last);
     let forgotten: Vec<pm_model::Track> = forgotten.into_iter().map(|(_, t)| t).take(limit_usize).collect();
 
-    // Build recently_played / most_played / most_played_albums from listener's own plays.
+    // Build recently_played / recently_played_items / most_played / most_played_albums from listener's own plays.
     let mut seen_recent_albums = std::collections::HashSet::new();
+    let mut seen_recent_items = std::collections::HashSet::new();
     let mut recently_played = Vec::new();
+    let mut recently_played_items = Vec::new();
     let mut track_counts: std::collections::HashMap<String, (pm_model::Track, u64, i64)> = Default::default();
     let mut album_counts: std::collections::HashMap<i64, (pm_model::Album, u64)> = Default::default();
     let mut history = Vec::with_capacity(limit_usize.min(plays.len()));
@@ -3105,10 +3108,65 @@ async fn listener_home(s: &NodeState, key: &str, limit: u32) -> ApiResult<HomePa
                 if seen_recent_albums.insert(aid) && recently_played.len() < limit_usize {
                     recently_played.push(al.clone());
                 }
+                if seen_recent_items.insert(format!("a:{aid}")) && recently_played_items.len() < limit_usize {
+                    recently_played_items.push(RecentlyPlayedItem {
+                        kind: "album".into(),
+                        id: Some(format!("lib-{aid}")),
+                        album_id: Some(aid),
+                        track_id: None,
+                        uri: None,
+                        page: None,
+                        playable: None,
+                        title: al.title.clone(),
+                        artist: al.album_artist.clone(),
+                        album: None,
+                        year: al.year,
+                        image: Some(format!("/v1/library/albums/{aid}/cover")),
+                        duration_ms: None,
+                    });
+                }
                 album_counts
                     .entry(aid)
                     .and_modify(|e| e.1 += 1)
                     .or_insert_with(|| (al.clone(), 1));
+            }
+        }
+        if pe.track.album.as_ref().and_then(|al| al.id).is_none() {
+            let item_key = p
+                .track_id
+                .map(|id| format!("t:{id}"))
+                .unwrap_or_else(|| format!("u:{}", p.uri));
+            if seen_recent_items.insert(item_key) && recently_played_items.len() < limit_usize {
+                let page = pm_sources::pages::page_of_queue_uri(&p.uri)
+                    .or_else(|| p.uri.starts_with("http").then(|| p.uri.clone()));
+                let playable = if let Some((svc, kind, id)) = pm_sources::pages::service_link(&p.uri) {
+                    Some(format!("{svc}:{kind}:{id}"))
+                } else {
+                    Some(p.uri.clone())
+                };
+                let artist = (!pe.track.artists.is_empty()).then(|| {
+                    pe.track
+                        .artists
+                        .iter()
+                        .map(|a| a.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                });
+                recently_played_items.push(RecentlyPlayedItem {
+                    kind: "track".into(),
+                    id: p.track_id.map(|id| format!("lib-{id}")),
+                    album_id: None,
+                    track_id: p.track_id,
+                    uri: Some(p.uri.clone()),
+                    page,
+                    playable,
+                    title: pe.track.title.clone(),
+                    artist,
+                    album: pe.track.album.as_ref().map(|a| a.title.clone()),
+                    year: None,
+                    image: p.image.clone(),
+                    duration_ms: pe.track.duration_ms,
+                });
             }
         }
         let tk_key = p
@@ -3153,6 +3211,7 @@ async fn listener_home(s: &NodeState, key: &str, limit: u32) -> ApiResult<HomePa
         bookmarked_albums,
         recently_added: lib.recent_albums(0, limit)?,
         recently_played,
+        recently_played_items: Some(recently_played_items),
         most_played_albums,
         most_played,
         history,

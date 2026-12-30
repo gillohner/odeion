@@ -727,3 +727,53 @@ async fn describe_personal_provider_cache_and_legacy_playlists_do_not_leak() {
         "personal URLs must never be sent to Pinakes: {sent:?}"
     );
 }
+
+#[tokio::test]
+async fn listener_home_recently_played_items_includes_uri_only_streaming_plays() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _fake, ann, bo) = node(dir.path());
+    let app = router(s.clone());
+
+    // Ann plays a URI-only TIDAL streaming track in This browser (no library album id)
+    let (st, hist_post) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/library/history",
+        Some(serde_json::json!({
+            "uri": "https://tidal.com/track/778",
+            "title": "Tidal Stream Song",
+            "artist": "TIDAL Artist",
+            "album": "Tidal Stream Album",
+            "image": "https://img/tidal-778.jpg",
+            "duration_ms": 190000,
+            "zone": "browser"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "streaming play post: {hist_post}");
+
+    // Real Home response must include the URI-only streaming play in recently_played_items
+    let (st, ann_home) = call(&app, &ann, "GET", "/v1/library/home?limit=12", None).await;
+    assert_eq!(st, StatusCode::OK, "ann home: {ann_home}");
+    let items = ann_home["recently_played_items"]
+        .as_array()
+        .expect("recently_played_items must be present on listener Home");
+    assert_eq!(items.len(), 1, "expected streaming play item: {ann_home}");
+    assert_eq!(items[0]["kind"], "track");
+    assert_eq!(items[0]["title"], "Tidal Stream Song");
+    assert_eq!(items[0]["artist"], "TIDAL Artist");
+    assert_eq!(items[0]["page"], "https://tidal.com/track/778");
+    assert_eq!(items[0]["playable"], "tidal:track:778");
+    assert_eq!(items[0]["image"], "https://img/tidal-778.jpg");
+
+    // Bo's Home must not see Ann's streaming play
+    let (st, bo_home) = call(&app, &bo, "GET", "/v1/library/home?limit=12", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(
+        bo_home["recently_played_items"]
+            .as_array()
+            .is_some_and(|a| a.is_empty()),
+        "Ann's streaming play leaked to Bo: {bo_home}"
+    );
+}
