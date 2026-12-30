@@ -817,6 +817,52 @@ function installAiTagRoutes(page, opts = {}) {
           tag: document.activeElement?.tagName,
         }));
         check(albUndoFocus.inMain && albUndoFocus.tag === 'H1', `${tag} toast Undo after Album selection Tag these focuses H1 via focusPage() (${JSON.stringify(albUndoFocus)})`);
+
+        // Smart collection (/smart/sm1) #smtagai -> Publish -> toast Undo while GET /smart/sm1/tracks
+        // is slow (loading() wipes #main to skeleton): focus must return to #smtagai after redraw, not BODY.
+        let releaseSlowSmart = null;
+        await p.route('**/v1/smart/sm1/tracks', async (r) => {
+          if (releaseSlowSmart) {
+            await new Promise((res) => { const old = releaseSlowSmart; releaseSlowSmart = () => { old(); res(); }; });
+          }
+          return r.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              playlist: { id: 'sm1', name: 'Dub tags', tags: ['dub'], reach: 'me', match: 'any', items: 2 },
+              items: [
+                { uri: REAL_TRACKS[0].canonical_uri, title: REAL_TRACKS[0].title, artist: 'Augustus Pablo', track_id: 1, plays_from: { service: 'library', label: 'Your library' } },
+                { uri: REAL_TRACKS[1].canonical_uri, title: REAL_TRACKS[1].title, artist: 'Kiasmos', track_id: 2, plays_from: { service: 'library', label: 'Your library' } },
+              ],
+              matched: 2,
+              partial: false,
+            }),
+          });
+        });
+        await fx.go(p, '/smart/sm1');
+        await p.locator('#smtagai').waitFor({ state: 'visible' });
+        await p.locator('#smtagai').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        releaseSlowSmart = () => {};
+        const smToastUndo = p.locator('.toast .toast-act');
+        await smToastUndo.waitFor({ state: 'visible' });
+        await smToastUndo.focus();
+        await p.keyboard.press('Enter');
+        await p.waitForSelector('#main .skeleton', { timeout: 3000 });
+        await new Promise((r) => setTimeout(r, 80));
+        releaseSlowSmart();
+        releaseSlowSmart = null;
+        await p.locator('#smtagai').waitFor({ state: 'visible' });
+        await p.waitForFunction(() => document.activeElement?.id === 'smtagai', null, { timeout: 3000 }).catch(() => {});
+        const smUndoFocus = await p.evaluate(() => ({
+          id: document.activeElement?.id || '',
+          tag: document.activeElement?.tagName || '',
+        }));
+        check(smUndoFocus.id === 'smtagai', `${tag} toast Undo on Smart collection waits for redraw and restores focus to #smtagai (${JSON.stringify(smUndoFocus)})`);
       }
 
       check(errors.length === 0, `${tag} zero page errors (${errors.join('; ')})`);
