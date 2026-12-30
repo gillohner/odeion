@@ -151,13 +151,22 @@ const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: pa
         const at = `${at0} ${kind} ${act === 'no' ? 'last dismissed' : act === 'add' ? 'last added' : 'Show others to none'}`;
         const sel = kind === 'smart' ? '#smsuggest' : '#plsuggest';
         let answer = page1(1, act === 'others');
+        let holdSug = null;
+        let holdTracks = null;
         const writes = [];
         const opts = kind === 'smart'
-          ? { mobile, tracks: [fx.track, fx.track2], fixtures: smartFixtures }
+          ? { mobile, tracks: [fx.track, fx.track2] }
           : { mobile, tracks: [fx.track, fx.track2], collections: [fx.summary], fixtures: { ...fx.twoSongs } };
         const { context, page, state } = await fx.create(browser, width, opts);
-        await page.route(`**/v1/${kind}/${id}/suggestions*`, (route) => {
+        if (kind === 'smart') {
+          await page.route(`**/v1/smart/${id}/tracks`, async (route) => {
+            if (holdTracks) await holdTracks.wait;
+            return json(route, smartFixtures['/smart/sm-1/tracks'].body);
+          });
+        }
+        await page.route(`**/v1/${kind}/${id}/suggestions*`, async (route) => {
           const off = Number(new URL(route.request().url()).searchParams.get('offset') || 0);
+          if (holdSug) await holdSug.wait;
           return json(route, act === 'others' && off > 0 ? EMPTY : answer);
         });
         await page.route(`**/v1/${kind}/${id}/suggestions/dismiss`, (route) => { writes.push('dismiss'); answer = EMPTY; return json(route, {}); });
@@ -170,13 +179,43 @@ const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: pa
           const target = act === 'others' ? `${sel} #sgsothers:not([hidden])` : `${sel} [data-sg${act}="0"]`;
           await waitFor(page, (t) => !!document.querySelector(t), target, `${at}: ${target}`);
           await page.focus(target);
+          holdSug = fx.held();
+          if (kind === 'smart' && act === 'add') holdTracks = fx.held();
+          const nextReq = page.waitForRequest((r) => r.method() === 'GET' && r.url().includes(`/v1/${kind}/${id}/suggestions`) && (act !== 'others' || /offset=10/.test(r.url()))
+            && !/suggestions\/dismiss/.test(r.url()), { timeout: 12000 });
           const next = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().includes(`/v1/${kind}/${id}/suggestions`) && (act !== 'others' || /offset=10/.test(r.url()))
             && !/suggestions\/dismiss/.test(r.url()), { timeout: 12000 });
           await page.keyboard.press('Enter');
+          if (holdTracks) {
+            const trReq = page.waitForRequest((r) => r.method() === 'GET' && new URL(r.url()).pathname === `/v1/smart/${id}/tracks`, { timeout: 12000 });
+            await trReq;
+            const skelDuring = await page.evaluate(() => document.querySelectorAll('#main .skeleton').length);
+            check(skelDuring === 0, `${at}: Smart collection redraw skips loading skeleton while tracks load`);
+            holdTracks.go();
+            holdTracks = null;
+          }
+          await nextReq;
+          if (act !== 'others') {
+            await waitFor(page, (t) => /Finding songs/.test(document.querySelector(t)?.textContent || ''), sel, `${at}: Finding songs while held`);
+            const midFocus = await page.evaluate((s) => {
+              const a = document.activeElement;
+              const sec = document.querySelector(s);
+              return { tag: a?.tagName || '', inside: !!(sec && a && sec.contains(a)), nav: !!a?.hasAttribute('data-navfocus') };
+            }, sel);
+            check(midFocus.inside && midFocus.tag === 'H3' && midFocus.nav, `${at}: focus stays on heading during Finding songs (${JSON.stringify(midFocus)})`);
+          }
+          holdSug.go();
+          holdSug = null;
           await next;
           await waitFor(page, (t) => /No suggested songs/.test(document.querySelector(t)?.textContent || ''), sel, `${at}: No suggested songs`);
           const b = await box(page, sel);
           check(b.seen && b.heading && b.none && b.rows === 0, `${at}: "No suggested songs right now." stays (${JSON.stringify(b)})`);
+          const endFocus = await page.evaluate((s) => {
+            const a = document.activeElement;
+            const sec = document.querySelector(s);
+            return { tag: a?.tagName || '', inside: !!(sec && a && sec.contains(a)), nav: !!a?.hasAttribute('data-navfocus') };
+          }, sel);
+          check(endFocus.inside && endFocus.tag === 'H3' && endFocus.nav, `${at}: focus stays on heading when No suggested songs arrives (${JSON.stringify(endFocus)})`);
           check((await overflowX(page)) <= 0, `${at}: no sideways scroll`);
           check(act === 'others' ? writes.length === 0 : writes.join() === act.replace('no', 'dismiss'), `${at}: what was sent (${writes.join() || 'nothing'})`);
           await shot(page, `${kind}-${act}-${width}`);
@@ -210,6 +249,68 @@ const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: pa
           check(!b.seen && !b.heading && !b.none && !b.mainText, `${at}: no Suggested songs section (${JSON.stringify(b)})`);
           check((await overflowX(page)) <= 0, `${at}: no sideways scroll`);
           await shot(page, `smart-empty-${width}`);
+          check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ') || 'none'})`);
+        } finally { await context.close(); }
+      }
+
+      // 5. Dismissing one of two suggestions when the refresh comes back empty falls back to heading,
+      //    and dismissing the last suggestion when has_more brings another moves from heading to the new +.
+      for (const [kind, id] of [['playlists', 'c1'], ['smart', 'sm-1']]) {
+        const at = `${at0} ${kind} 2->0 fallback`;
+        const sel = kind === 'smart' ? '#smsuggest' : '#plsuggest';
+        let answer = page1(2, false);
+        const opts = kind === 'smart'
+          ? { mobile, tracks: [fx.track, fx.track2], fixtures: smartFixtures }
+          : { mobile, tracks: [fx.track, fx.track2], collections: [fx.summary], fixtures: { ...fx.twoSongs } };
+        const { context, page, state } = await fx.create(browser, width, opts);
+        await page.route(`**/v1/${kind}/${id}/suggestions*`, (route) => json(route, answer));
+        await page.route(`**/v1/${kind}/${id}/suggestions/dismiss`, (route) => { answer = EMPTY; return json(route, {}); });
+        try {
+          await fx.go(page, kind === 'smart' ? `/smart/${id}` : `/playlist/${id}`);
+          await waitFor(page, (s) => document.querySelectorAll(`${s} [data-sgno]`).length === 2, sel, `${at}: two suggestions`);
+          await page.focus(`${sel} [data-sgno="0"]`);
+          const next = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().includes(`/v1/${kind}/${id}/suggestions`), { timeout: 12000 });
+          await page.keyboard.press('Enter');
+          await next;
+          await waitFor(page, (s) => /No suggested songs/.test(document.querySelector(s)?.textContent || ''), sel, `${at}: No suggested songs`);
+          const endFocus = await page.evaluate((s) => {
+            const a = document.activeElement;
+            const sec = document.querySelector(s);
+            return { tag: a?.tagName || '', inside: !!(sec && a && sec.contains(a)), nav: !!a?.hasAttribute('data-navfocus') };
+          }, sel);
+          check(endFocus.inside && endFocus.tag === 'H3' && endFocus.nav, `${at}: focus falls back to heading (${JSON.stringify(endFocus)})`);
+          check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ') || 'none'})`);
+        } finally { await context.close(); }
+      }
+
+      {
+        const at = `${at0} playlists 1(has_more)->1 heading->add`;
+        let answer = page1(1, true);
+        let holdSug = null;
+        const { context, page, state } = await fx.create(browser, width, { mobile, tracks: [fx.track, fx.track2], collections: [fx.summary], fixtures: { ...fx.twoSongs } });
+        await page.route('**/v1/playlists/c1/suggestions*', async (route) => {
+          if (holdSug) await holdSug.wait;
+          return json(route, answer);
+        });
+        await page.route('**/v1/playlists/c1/suggestions/dismiss', (route) => { answer = { items: [sug(9)], total: 2, offset: 0, has_more: true, next_offset: 10 }; return json(route, {}); });
+        try {
+          await fx.go(page, '/playlist/c1');
+          await waitFor(page, () => !!document.querySelector('#plsuggest [data-sgno="0"]'), null, `${at}: suggestion`);
+          await page.focus('#plsuggest [data-sgno="0"]');
+          holdSug = fx.held();
+          const nextReq = page.waitForRequest((r) => r.method() === 'GET' && /\/v1\/playlists\/c1\/suggestions/.test(new URL(r.url()).pathname), { timeout: 12000 });
+          const nextRes = page.waitForResponse((r) => r.request().method() === 'GET' && /\/v1\/playlists\/c1\/suggestions/.test(new URL(r.url()).pathname), { timeout: 12000 });
+          await page.keyboard.press('Enter');
+          await nextReq;
+          await waitFor(page, () => /Finding songs/.test(document.querySelector('#plsuggest')?.textContent || ''), null, `${at}: Finding songs`);
+          const midFocus = await page.evaluate(() => document.activeElement?.tagName === 'H3' && document.querySelector('#plsuggest')?.contains(document.activeElement));
+          check(midFocus, `${at}: focus waits on heading during Finding songs`);
+          holdSug.go();
+          holdSug = null;
+          await nextRes;
+          await waitFor(page, () => !!document.querySelector('#plsuggest [data-sgadd="0"]'), null, `${at}: new suggestion`);
+          const nextFocus = await page.evaluate(() => document.activeElement?.getAttribute('data-sgadd') === '0' && document.querySelector('#plsuggest')?.contains(document.activeElement));
+          check(nextFocus, `${at}: focus moves from heading to new suggestion + even when has_more is true`);
           check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ') || 'none'})`);
         } finally { await context.close(); }
       }
