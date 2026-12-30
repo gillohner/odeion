@@ -101,12 +101,13 @@
       // A song only known by its link: the resolver finds where it plays (with the mode asked for, and
       // where it was asked: next, at the end, or in place of the queue)
       const left = o.fromSelect ? slice.length - 1 : 0;
-      const discLeft = [
+      const ownDiscLeft = !o.discLeft;
+      const discLeft = o.discLeft || [
         ...(o.leftOut ? [o.leftOut] : []),
         ...(left ? [add ? countOf(left, 'songs') : `${countOf(left, 'songs')} that can’t join this queue`] : []),
       ];
-      const ok = await discoverPlay({ uri: discTarget.page, page: discTarget.page, title: discTarget.title, artist: discTarget.artist, image: discTarget.image }, null, anchorEl, { ...o, how, left, ...(add && discLeft.length ? { quiet: true } : {}) });
-      if (ok && discLeft.length && (add || !overtaken(o.ask))) {
+      const ok = await discoverPlay({ uri: discTarget.page, page: discTarget.page, title: discTarget.title, artist: discTarget.artist, image: discTarget.image }, null, anchorEl, { ...o, how, left, discLeft, ...(add && discLeft.length ? { quiet: true } : {}) });
+      if (ownDiscLeft && ok && discLeft.length && (add || !overtaken(o.ask))) {
         const msg = `${discLeft.join(', ')} left out`;
         toast(add ? `${how === 'next' ? 'Playing next' : 'Added to queue'} (${msg})` : msg);
       }
@@ -114,7 +115,7 @@
     }
     // (o.leftOut: what the caller left out before, said in the same toast as what was added)
     const leftParts = [
-      ...(o.leftOut ? [o.leftOut] : []),
+      ...(!o.discLeft && o.leftOut ? [o.leftOut] : []),
       ...(spOnly ? [`${countOf(spOnly, 'songs')} only on Spotify`] : []),
       ...(skipped ? [`${countOf(skipped, 'songs')} that can’t join this queue`] : []),
     ];
@@ -166,7 +167,10 @@
       }
     } catch (e) { if (add || !overtaken(o.ask)) toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
     const leftMsg = leftParts.length ? `${leftParts.join(', ')} left out` : '';
-    if (ok && leftMsg && (add || !overtaken(o.ask))) toast(add ? `${addedCount === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(addedCount, 'songs')} added`} (${leftMsg})` : leftMsg);
+    if (ok && leftParts.length) {
+      if (o.discLeft) o.discLeft.push(...leftParts);
+      else if (!o.quiet && (add || !overtaken(o.ask))) toast(add ? `${addedCount === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(addedCount, 'songs')} added`} (${leftMsg})` : leftMsg);
+    }
     return ok;
   };
   const copyLink = (path) => copyWithToast(location.origin + path);
@@ -383,7 +387,8 @@
     const og = npOpenGen;
     const stale = () => gen !== navGen || signedOut() || accountForgotten || (npWasOpen && (npEl.hidden || npOpenGen !== og));
     const playlistsP = skipRead ? Promise.resolve() : readPlaylists();
-    const info = await trackCheck(tid);
+    // (and whether collections go to a homeserver, for stayNote: asked alongside, each read ends in 15 s)
+    const [info] = await Promise.all([trackCheck(tid), pubkyUser()]);
     if (stale()) return;
     if (info.gone) { toast('This song isn’t in the library any more', 'error'); return; }
     await playlistsP;
@@ -504,7 +509,7 @@
         if (song && song.track_id != null) return pickTrackCollection(song.track_id, song.title || o.title, { skipRead: true, uri: song.page || song.uri });
         return playlistPicker(addTo, o.title || 'New collection', async (name) => { try { await createCollectionWith(name, col); } catch (e) { toast(e.message, 'error'); } }, colCheck ? { check: colCheck } : {});
       }) }] : []),
-      ...(canTag() && (tagTarget || tagRows.length) ? [{ label: tagCount ? `Tag ${tagCount}…` : 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || tagRows, tagCount ? (o.title ? `${tagCount} in ${o.title}` : tagCount) : o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres' || state.view === 'tag')) render(); } })) }] : []),
+      ...(canTag() && (tagTarget || tagRows.length) ? [{ label: tagCount ? `Tag ${tagCount}…` : 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || tagRows, tagCount ? (o.title ? `${tagCount} in ${o.title}` : tagCount) : o.title || songTitle(o), { onDone: redrawAfterTag() })) }] : []),
       ...(o.dl ? dlItem(o.dl.kind, o.dl.id, o.title, o.dl.sub, o.dl.online, o.dl.songs) : song && song.track_id != null ? dlItem('track', song.track_id, song.title, song.artist) : []),
       ...(o.svcDl ? svcDlItems(o.svcDl, o.title) : song ? svcDlItems(svcRefOf(song.uri), song.title) : []),
       ...(song && !pageHeart && (song.track_id != null || songUri || favRefsOf(song).length) && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'bookmark-fill' : 'bookmark', run: () => keepItemFocus(async () => { try { const meta = favMeta({ title: song.title || o.title, artist: song.artist || o.artistName, image: song.image, kind: 'track', site: serviceOfUrl(songUri || '') }); const ok = singleFav ? await removeFavourites(removeFavRefsOf(song), true, false, meta) : await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri || favRefsOf(song)[0].uri }, true, true, false, meta); if (ok) { if (['favourites', 'item', 'smart', 'tag'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : []),
@@ -891,26 +896,51 @@
         });
         if (what === 'playlist') {
           return runSel('playlist', e, async (job) => {
-            const col = collectionItems(picked);
-            if (!col.added) { const n = rowsNoun(picked); toast(`Nothing here can be added to a collection: ${picked.length === 1 ? `this ${n.slice(0, -1)} has` : `these ${n} have`} no address yet`); return; }
+            if (!collectionItems(picked).added) { const n = rowsNoun(picked); toast(`Nothing here can be added to a collection: ${picked.length === 1 ? `this ${n.slice(0, -1)} has` : `these ${n} have`} no address yet`); return; }
             const gen = navGen;
-            await readPlaylists();
+            // (whether collections go to a homeserver too, asked alongside: the toast's stayNote says so only then)
+            await Promise.all([readPlaylists(), pubkyUser()]);
             if (gen !== navGen || !selOn() || selNow.page !== job.page || selNow.where !== job.where || signedOut() || accountForgotten) return;
+            const col = collectionItems(picked);
             const add = async (pl) => { try { await addCollectionItems(pl, col, true); closeSame(job); } catch (er) { toast(er.message, 'error'); } };
             return playlistPicker(add, 'New collection', async (name) => { try { await createCollectionWith(name, col); closeSame(job); } catch (er) { toast(er.message, 'error'); } });
           }, false);
         }
         if (what === 'tag' || what === 'tag-ai') {
           if (!toTag.length) { toast('Nothing to tag: links and posts can’t be tagged'); return; }
+          const finishSelTag = async (job, onDone) => {
+            closeSame(job);
+            const p = onDone(true);
+            if (!p) return;
+            await p;
+            if (!job.tf || !job.tf.ok() || signedOut() || accountForgotten) return;
+            // If keepPlace unhid a .selone Select button across an in-place redraw (e.g. a smart
+            // collection shrinking to 1 song), restore .selone and hand focus to the remaining row.
+            const sec = lostFocus() ? null : selFind(job.where);
+            const oneBtn = sec && document.activeElement && sec.contains(document.activeElement)
+              && document.activeElement.matches('[data-selstart]')
+              && $$('.srow:not(.filtered), .track:not(.filtered)', sec).length < 2 ? document.activeElement : null;
+            if (oneBtn) oneBtn.classList.add('selone');
+            if (oneBtn || lostFocus()) focusSelReturn(sec, job.where, job.page);
+          };
           if (what === 'tag-ai') {
             return runSel('tag-ai', e, async (job) => {
-              const didTag = await openTagProposalsDialog(toTag, { scope: 'selection', title: countOf(toTag.length, rowsNoun(toTag)) });
-              if (didTag) closeSame(job);
+              const view0 = state.view; const gen0 = navGen;
+              const onDone = redrawAfterTag(view0, gen0);
+              const didTag = await openTagProposalsDialog(toTag, {
+                scope: 'selection',
+                title: countOf(toTag.length, rowsNoun(toTag)),
+                onUndo: () => {
+                  if (gen0 === navGen && state.view === view0 && ['item', 'playlist', 'smart', 'tags', 'tag', 'genres'].includes(state.view)) return render();
+                },
+              });
+              if (didTag) await finishSelTag(job, onDone);
             }, false);
           }
           return runSel('tag', e, async (job) => {
+            const onDone = redrawAfterTag();
             const didTag = await openTagDialog(toTag, countOf(toTag.length, rowsNoun(toTag)));
-            if (didTag) closeSame(job);
+            if (didTag) await finishSelTag(job, onDone);
           }, false);
         }
         // (while the songs go, one by one, the bar waits and a redraw meanwhile ends Select rather

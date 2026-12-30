@@ -196,13 +196,13 @@ const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: pa
           }
           await nextReq;
           if (act !== 'others') {
-            await waitFor(page, (t) => /Finding songs/.test(document.querySelector(t)?.textContent || ''), sel, `${at}: Finding songs while held`);
+            await waitFor(page, (t) => /No suggested songs/.test(document.querySelector(t)?.textContent || ''), sel, `${at}: No suggested songs while held (no Finding flash)`);
             const midFocus = await page.evaluate((s) => {
               const a = document.activeElement;
               const sec = document.querySelector(s);
               return { tag: a?.tagName || '', inside: !!(sec && a && sec.contains(a)), nav: !!a?.hasAttribute('data-navfocus') };
             }, sel);
-            check(midFocus.inside && midFocus.tag === 'H3' && midFocus.nav, `${at}: focus stays on heading during Finding songs (${JSON.stringify(midFocus)})`);
+            check(midFocus.inside && midFocus.tag === 'H3' && midFocus.nav, `${at}: focus stays on heading while follow-up read is held (${JSON.stringify(midFocus)})`);
           }
           holdSug.go();
           holdSug = null;

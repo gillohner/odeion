@@ -257,7 +257,7 @@
           // Pinakes matches all of a tag page's labels (match=all), and takes at most 3 that way
           const MATCH_ALL_MAX = 3;
           // (a label written twice in a link counts once)
-          const labels = [...new Set(String(state.viewArg || '').split(',').filter(Boolean))];
+          const labels = [...new Set(String(state.viewArg || '').split(',').map(cleanTag).filter(Boolean))];
           const over = labels.length > MATCH_ALL_MAX;
           // The picked tags, whatever the answer is (loading, an error, nothing found): tap one for
           // only that tag, × takes it out (owner, 2026-11-12: "allow removing tags being looked for")
@@ -295,10 +295,17 @@
           const tagNav = navGen;
           const paintTag = (sc) => {
             sc.items = sc.items || []; sc.tags = sc.tags || [];
-            // Narrowing further only while another label fits
-            const co = labels.length < MATCH_ALL_MAX ? sc.tags.filter(([l]) => !labels.includes(l)).slice(0, 24) : [];
+            // Narrowing further only while another label fits (deduplicated after normalizing case/#)
+            const seenCo = new Map();
+            if (labels.length < MATCH_ALL_MAX) {
+              for (const [l, c] of sc.tags) {
+                const t = cleanTag(l);
+                if (t && !labels.includes(t)) seenCo.set(t, Math.max(seenCo.get(t) || 0, c || 0));
+              }
+            }
+            const co = [...seenCo.entries()].slice(0, 24);
             cot.innerHTML = co.length ? `<div class="chips" style="margin-bottom:14px"><span class="muted small">Also tagged:</span>${co.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-add="${esc(l)}"`, title: `Narrow to ${labels.join(', ')} and ${l}` })).join('')}</div>` : '';
-            $$('[data-tag-add]', cot).forEach((b) => b.onclick = () => setView('tag', [...labels, b.dataset.tagAdd].join(',')));
+            $$('[data-tag-add]', cot).forEach((b) => b.onclick = () => setView('tag', [...labels, cleanTag(b.dataset.tagAdd)].join(',')));
             el.innerHTML = homeBody(sc, 'tag', true); el.classList.add('fadein'); bindHome(el, sc, true);
             retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); fill(hold); }, false);
           };
@@ -502,6 +509,7 @@
           // drawn. Back waits for it before it scrolls to where the page was, 14-routing.js)
           if (state.favOnline) { window.removeEventListener('online', state.favOnline); state.favOnline = null; }
           state.favOther = null;
+          state.favOtherItems = null;
           if (f.other.length) {
             const favFilterText = (it) => `${itemName(it)} ${it.artist || ''} ${(it.site && siteName(it.site)) || ''} ${it.uri || ''}`.toLowerCase();
             const favSvcKey = (it) => (it && (serviceOfUrl(it.uri || it.page || '') || (it.site || '').toLowerCase())) || 'service';
@@ -690,6 +698,7 @@
               const fUri = fRow ? fRow.dataset.uri : null;
               const fSel = act && fRow ? (act.hasAttribute('data-dplay') ? '[data-dplay]' : act.hasAttribute('data-dmore') ? '[data-dmore]' : null) : null;
               items = nextItems;
+              state.favOtherItems = items;
               box.innerHTML = `<div id="favfailbox"></div>${discoverRows(items)}`;
               bindDiscoverRows(items, box);
               otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), favFilterText(it)]);
@@ -835,6 +844,7 @@
                 await waitListFree(() => !!aliveFav(), { allowMenu: true });
                 const box = aliveFav(); if (!box) return;
                 items = coalesceFavItems(got.map(attachGroups));
+                state.favOtherItems = items;
                 const hadBox = box.contains(document.activeElement);
                 const hadRetry = hadBox && !!document.activeElement?.hasAttribute('data-favretry');
                 const back = hadBox ? keepPlace() : null;
@@ -857,6 +867,7 @@
                 await waitListFree(() => !!aliveFav(), { allowMenu: true });
                 const box = aliveFav(); if (!box) return;
                 items = coalesceFavItems(parts.flat().map((it) => attachGroups(it && !it.title && !it.gone && !it.error ? { ...it, loading: true } : it)));
+                state.favOtherItems = items;
                 const hadBox = box.contains(document.activeElement);
                 const hadRetry = hadBox && !!document.activeElement?.hasAttribute('data-favretry');
                 const back = hadBox ? keepPlace() : null;

@@ -139,12 +139,26 @@
       reason: s.reason || '',
     });
 
+    const clearPendingFocus = () => {
+      if (entry.pendingFocus && entry.pendingFocus.act) entry.pendingFocus.act.stop();
+      entry.pendingFocus = null;
+    };
+    const takePendingFocus = () => {
+      const pf = entry.pendingFocus;
+      entry.pendingFocus = null;
+      if (!pf) return null;
+      const acted = !!(pf.act && pf.act.acted());
+      if (pf.act) pf.act.stop();
+      return !acted && pf.nav === navGen ? pf : null;
+    };
+    if (!again && entry.pendingFocus && entry.pendingFocus.nav !== navGen) clearPendingFocus();
+
     const captureFocus = () => {
       const a = document.activeElement;
       if (!a || !box.contains(a)) return null;
+      if (a === $('h3', box)) return a.dataset.sgWait != null ? { kind: 'head' } : { kind: 'heading' };
       if (a.id === 'sgsretry') return { kind: 'retry' };
       if (a.id === 'sgsothers') return { kind: 'others' };
-      if (a.matches('h3') && a.hasAttribute('data-navfocus')) return { kind: 'head' };
       const row = a.closest('[data-srow]');
       const idx = row ? Number(row.dataset.srow) : -1;
       const uri = row && entry.page && entry.page.items && entry.page.items[idx] ? entry.page.items[idx].uri : null;
@@ -154,7 +168,12 @@
     };
 
     const restoreFocus = (had, rows, act = null) => {
-      if (!had || (act && act.acted()) || !lostFocus()) return;
+      if (!had || (act && act.acted()) || (had.act && had.act.acted()) || !lostFocus()) return;
+      if (had.kind === 'heading') {
+        const h = $('h3', box);
+        if (h) focusPage(h);
+        return;
+      }
       const vis = (x) => (x && !x.hidden && x.getClientRects().length ? x : null);
       const othersBtn = vis($('#sgsothers', box));
       let el = null;
@@ -182,40 +201,46 @@
       const hadMore = !!entry.page.has_more;
       entry.page.items = entry.page.items.filter((x) => x.uri !== uri);
       if (!entry.page.items.length) {
-        entry.page = null;
+        const atStart = entry.offset === 0;
         entry.err = null;
-        if (!hadMore && entry.offset > 0) { entry.offset = 0; entry.want = 0; }
+        if (!hadMore && !atStart) { entry.offset = 0; entry.want = 0; }
+        entry.page = !hadMore && atStart
+          ? { items: [], has_more: false, next_offset: null }
+          : null;
       }
     };
 
     const paint = (act = null) => {
       if (!box.isConnected || !isCurrent()) return;
-      const had = captureFocus();
+      const curHad = captureFocus();
       const items = (entry.page && entry.page.items) || [];
       const more = !!(entry.page && entry.page.has_more);
       box.hidden = false;
       const head = `<div class="section-head"><h3>Suggested songs</h3><button type="button" class="btn sm" id="sgsothers"${more ? '' : ' hidden'}>Show others</button></div>`;
       if (!items.length && entry.err) {
+        if (curHad && curHad.kind !== 'head') clearPendingFocus();
         if ($('.sg-note', box)) return;
+        const pending = curHad && curHad.kind !== 'head' ? null : takePendingFocus();
         box.innerHTML = head + '<p class="muted small sg-note" role="status">Couldn’t find songs for this collection. <button type="button" class="link" id="sgsretry">Try again</button></p>';
         const ob = $('#sgsothers', box);
         if (ob) ob.onclick = () => fetchPage(0, ob);
         const rt = $('#sgsretry', box);
         if (rt) rt.onclick = () => fetchPage(entry.offset, rt);
-        if (had && !(act && act.acted()) && lostFocus() && rt) rt.focus({ preventScroll: true });
+        if (((curHad && (curHad.kind === 'others' || curHad.kind === 'heading' || curHad.kind === 'head')) || pending) && !(act && act.acted()) && lostFocus() && rt) rt.focus({ preventScroll: true });
         return;
       }
       if (!entry.page) {
-        const wantHead = had || (entry.pendingFocus && lostFocus() ? entry.pendingFocus : null);
-        entry.pendingFocus = null;
+        const pf = entry.pendingFocus && !(entry.pendingFocus.act && entry.pendingFocus.act.acted()) && entry.pendingFocus.nav === navGen ? entry.pendingFocus : null;
+        const wantHead = curHad || (pf && lostFocus() ? pf : null);
         box.innerHTML = head + '<p class="muted small">Finding songs for this collection…</p>';
         if (wantHead && !(act && act.acted()) && lostFocus()) {
           const h = $('h3', box);
-          if (h) focusPage(h);
+          if (h) { h.dataset.sgWait = ''; focusPage(h); }
         }
         return;
       }
-      entry.pendingFocus = null;
+      if (curHad) clearPendingFocus();
+      const had = curHad || takePendingFocus();
       if (!items.length) {
         // Nothing to suggest, and nothing asked here: no heading over a "none" line at the end of
         // every such collection (a person's empty sections are hidden alike). After an add, a Not
@@ -253,9 +278,10 @@
           if (act) act.stop();
         }
         if (!isCurrent()) return;
-        const hadBefore = had && !(act && act.acted()) && (box.contains(document.activeElement) || lostFocus());
+        const hadOnWrite = captureFocus();
+        clearPendingFocus();
         removeSuggestion(r.rawUri);
-        if (!entry.page && onAdded && hadBefore) entry.pendingFocus = had;
+        if (hadOnWrite) entry.pendingFocus = { ...hadOnWrite, nav: navGen, act: watchAct(true) };
         after(r);
       };
       $$('[data-sgadd]', box).forEach((btn) => {
@@ -266,7 +292,7 @@
             const payload = r.track_id != null && (r.rawUri.startsWith('track:') || r.rawUri.startsWith('library:'))
               ? { track_ids: [r.track_id] }
               : { uris: [r.rawUri] };
-            await api('POST', `/playlists/${encodeURIComponent(id)}/items`, payload);
+            await postPlaylistItems(id, payload);
           }
         }, (r) => {
           toast(kind === 'smart' ? `Pinned “${r.title}”` : `Added “${r.title}”`);
@@ -324,6 +350,8 @@
     fetchPage(entry.want != null ? entry.want : entry.offset);
   };
 
+  const smartGoneOrFailed = (e) => (e && e.status === 404 ? '<div class="notice" role="status" data-gone>This smart collection isn’t here any more.</div>' : failedHtml(e));
+
   const renderSmartPage = async (api) => {
     const sid = state.viewArg;
     const pageKey = `smart:${sid}`;
@@ -342,7 +370,7 @@
       const still = inPage();
       state.drawnPage = null;
       if (state.placeHold) state.placeHold();
-      main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e);
+      main.innerHTML = backBtn('playlists', 'Collections') + smartGoneOrFailed(e);
       if ((still || (had && !act.acted())) && lostFocus()) {
         const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main);
         if (to) to.focus({ preventScroll: true });
@@ -481,7 +509,7 @@
     if (sid && sid !== 'new') {
       loading();
       try { cur = await api('GET', `/smart/${encodeURIComponent(sid)}`); }
-      catch (e) { if (state.view !== 'smart-edit' || state.viewArg !== sid) return; main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); return; }
+      catch (e) { if (state.view !== 'smart-edit' || state.viewArg !== sid) return; main.innerHTML = backBtn('playlists', 'Collections') + smartGoneOrFailed(e); return; }
     }
     if (state.view !== 'smart-edit' || state.viewArg !== sid) return;
     // (`bookmark` is the API's name for the same rule)
@@ -539,6 +567,7 @@
         ...((phone || listener) && cur.exclude && cur.exclude.played_within_days ? ['recently-played exclusion'] : []),
       ];
       const tagDraft = $('#smtagq', main)?.value || '';
+      const seedDraft = $('#smseedq', main)?.value || '';
       main.innerHTML = backBtn('playlists', 'Collections') + pageHead(sid === 'new' ? 'New smart collection' : 'Edit smart collection')
         + `<div class="smartedit"><label class="field"><span>Name</span><input class="input" id="smname" value="${esc(cur.name)}" placeholder="Late-night ambient"></label>
           <div class="field"><span>Songs tagged</span>
@@ -568,7 +597,7 @@
           <details class="smmore" id="smmore"${openMore ? ' open' : ''}>
             <summary>More rules <span class="muted small">${phone ? '(artist, year, bookmark, sort, limit…)' : listener ? '(genre, artist, year, bookmark, sort, limit…)' : '(genre, year, plays, sort, limit…)'}</span></summary>
             <div class="smmore-body">
-              ${phone ? '' : `<div class="field"><span>Start from</span><div class="chips" id="smseeds">${(cur.seeds || []).map((sd, i) => `<span class="chip">${esc(sd.label || `${sd.kind} ${sd.id}`)} <button class="icon-btn" data-smseedrm="${i}" aria-label="Remove ${esc(sd.label || sd.kind)}" title="Remove">${icon('close')}</button></span>`).join('')}<input class="input sm" id="smseedq" placeholder="a song, artist, album or genre…" autocomplete="off" aria-label="Add a seed"></div><div id="smseedhits" class="list"></div><p class="muted small">With seeds, the collection grows from songs like these (same genres, then the same artists); the rules below then narrow it.</p></div>`}
+              ${phone ? '' : `<div class="field"><span>Start from</span><div class="chips" id="smseeds">${(cur.seeds || []).map((sd, i) => `<span class="chip">${esc(sd.label || `${sd.kind} ${sd.id}`)} <button class="icon-btn" data-smseedrm="${i}" aria-label="Remove ${esc(sd.label || sd.kind)}" title="Remove">${icon('close')}</button></span>`).join('')}<input class="input sm" id="smseedq" value="${esc(seedDraft)}" placeholder="a song, artist, album or genre…" autocomplete="off" aria-label="Add a seed"></div><div id="smseedhits" class="list"></div><p class="muted small">With seeds, the collection grows from songs like these (same genres, then the same artists); the rules below then narrow it.</p></div>`}
               <p class="small">Songs that match <select class="input sm" id="smmatch" aria-label="Match"><option value="all" ${cur.matches !== 'any' ? 'selected' : ''}>all</option><option value="any" ${cur.matches === 'any' ? 'selected' : ''}>any</option></select> of these rules:</p>
               <div id="smrules">${cur.rules.map((r, i) => smartRuleRow(r, i)).join('')}</div>
               <button class="btn sm ghost" id="smadd">${icon('plus')} Add a rule</button>
@@ -700,6 +729,14 @@
         tagBox.onkeydown = (e) => {
           if (e.isComposing || e.keyCode === 229) return; // (Enter ends a word of an input method)
           if (e.key === 'Enter' && e.repeat) { e.preventDefault(); return; }
+          if (escKey(e) && (tagBox.value || (tagHits && tagHits.innerHTML))) {
+            e.preventDefault(); e.stopPropagation();
+            clearTimeout(tagTimer);
+            tagBox.value = '';
+            if (tagHits) tagHits.innerHTML = '';
+            paintQuickTags();
+            return;
+          }
           if (e.key === 'Enter' || e.key === ',') {
             e.preventDefault();
             if (addTag(tagBox.value) === 'empty' && e.key === 'Enter') { toast('Enter a tag', 'error'); tagBox.focus({ preventScroll: true }); }
@@ -744,27 +781,46 @@
 
       let st = null;
       const seedBox = $('#smseedq', main);
-      if (seedBox) seedBox.oninput = () => {
-        clearTimeout(st);
-        const q = seedBox.value.trim();
-        const hits = $('#smseedhits');
-        if (q.length < 2) { hits.innerHTML = ''; return; }
-        st = setTimeout(async () => {
-          try {
-            const r = await api('GET', `/library/search?q=${encodeURIComponent(q)}&limit=5`);
-            const live = $('#smseedq', main);
-            if (!$('#smseedhits') || !live || live.value.trim() !== q) return;
-            const cands = [
-              ...(r.artists || []).map((a) => ({ kind: 'artist', id: a.id, label: `${a.name} (artist)` })),
-              ...(r.albums || []).map((a) => ({ kind: 'album', id: a.id, label: `${a.title} (album)` })),
-              ...(r.genres || []).map((g) => ({ kind: 'genre', id: g.id, label: `${g.name} (genre)` })),
-              ...(r.tracks || []).map((t) => ({ kind: 'track', id: t.id, label: `${t.title}${artists(t) ? ' · ' + artists(t) : ''}` })),
-            ].filter((c) => c.id != null).slice(0, 8);
-            hits.innerHTML = cands.map((c, k) => `<button class="list-row clickable" data-smseed="${k}"><div class="grow"><div class="name">${esc(c.label)}</div></div></button>`).join('');
-            $$('[data-smseed]', hits).forEach((b) => b.onclick = () => { sync(); cur.seeds = [...(cur.seeds || []), cands[Number(b.dataset.smseed)]]; draw(shellMode() === 'phone' && !keyedLast ? `[data-smseedrm="${cur.seeds.length - 1}"]` : '#smseedq'); preview(); });
-          } catch { hits.innerHTML = ''; }
-        }, 250);
-      };
+      if (seedBox) {
+        seedBox.onkeydown = (e) => {
+          if (!escKey(e)) return;
+          const hits = $('#smseedhits', main);
+          if (!seedBox.value && !(hits && hits.innerHTML)) return;
+          e.preventDefault(); e.stopPropagation();
+          clearTimeout(st);
+          seedBox.value = '';
+          if (hits) hits.innerHTML = '';
+        };
+        seedBox.oninput = () => {
+          clearTimeout(st);
+          const q = seedBox.value.trim();
+          const curHits = $('#smseedhits', main);
+          if (q.length < 2) { if (curHits) curHits.innerHTML = ''; return; }
+          st = setTimeout(async () => {
+            try {
+              const r = await api('GET', `/library/search?q=${encodeURIComponent(q)}&limit=5`);
+              const live = $('#smseedq', main);
+              const hits = $('#smseedhits', main);
+              if (!hits || !live || live.value.trim() !== q) return;
+              const cands = [
+                ...(r.artists || []).map((a) => ({ kind: 'artist', id: a.id, label: `${a.name} (artist)` })),
+                ...(r.albums || []).map((a) => ({ kind: 'album', id: a.id, label: `${a.title} (album)` })),
+                ...(r.genres || []).map((g) => ({ kind: 'genre', id: g.id, label: `${g.name} (genre)` })),
+                ...(r.tracks || []).map((t) => ({ kind: 'track', id: t.id, label: `${t.title}${artists(t) ? ' · ' + artists(t) : ''}` })),
+              ].filter((c) => c.id != null).slice(0, 8);
+              hits.innerHTML = cands.map((c, k) => `<button class="list-row clickable" data-smseed="${k}"><div class="grow"><div class="name">${esc(c.label)}</div></div></button>`).join('');
+              $$('[data-smseed]', hits).forEach((b) => b.onclick = () => {
+                clearTimeout(st);
+                sync();
+                cur.seeds = [...(cur.seeds || []), cands[Number(b.dataset.smseed)]];
+                const sb = $('#smseedq', main); if (sb) sb.value = '';
+                draw(shellMode() === 'phone' && !keyedLast ? `[data-smseedrm="${cur.seeds.length - 1}"]` : '#smseedq');
+                preview();
+              });
+            } catch { const hits = $('#smseedhits', main); if (hits) hits.innerHTML = ''; }
+          }, 250);
+        };
+      }
       $$('[data-smseedrm]', main).forEach((b) => b.onclick = () => { const i = Number(b.dataset.smseedrm); sync(); cur.seeds.splice(i, 1); draw(cur.seeds.length ? `[data-smseedrm="${Math.min(i, cur.seeds.length - 1)}"]` : '#smseedq'); preview(); });
 
       const runPreview = async (refocus = false) => {

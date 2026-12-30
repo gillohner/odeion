@@ -50,7 +50,9 @@ const closeMenu = async (page) => { await page.keyboard.press('Escape'); await p
 
 async function run(browser, width) {
   const phone = width < 600; const android = width === 360; const at = `${width}${android ? ' Android' : ''}`;
-  const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: {} });
+  // (the node signed in to Pubky: collections go to a homeserver, so the toasts say which songs stay on this node;
+  // each page opened directly, so a Select › Add to collection… asks for that itself)
+  const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: { '/pubky': { body: { user: 'q' + 'k'.repeat(51) } } } });
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
   try {
     // 1. A one-song album, then an artist's one top song: no Select

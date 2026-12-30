@@ -2,7 +2,12 @@
 // homeserver) lists them in its "On this node only" section; the Songs card above them must not
 // say "This collection is empty" under a head that counts those same songs. A collection with no songs
 // at all still says it is empty, and one with both kinds keeps its Songs card.
-// Real UI in Chromium against fixtures (no node), 1280, 1024 and 768 px, plus a 412 px phone.
+// All that is said about a homeserver only when there is one (the node signed in to Pubky): without
+// one nothing is synced, so the songs not identified yet are simply the collection's Songs (or "Not
+// identified yet" under identified ones), with no sync paragraph, and the sentence under the buttons
+// and the Delete dialog don't name a homeserver either.
+// Real UI in Chromium against fixtures (no node), 1280, 1024 and 768 px, plus a 412 px phone, signed in
+// to Pubky; 1280 px and a 360 px phone without.
 //   node tools/ui-playlist-local-only.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs'); const path = require('node:path');
@@ -40,6 +45,9 @@ const look = () => {
     songRows: songs ? [...songs.querySelectorAll('.srow')].filter(vis).length : 0,
     localShown: vis(lo),
     localRows: lo ? [...lo.querySelectorAll('.srow')].filter(vis).length : 0,
+    localHead: lo ? (lo.querySelector('.section-head') || {}).textContent.trim() : '',
+    localNote: lo ? !!lo.querySelector(':scope > p') : false,
+    syncNote: ((document.querySelector('#plsyncnote') || {}).textContent || '').trim(),
     overflow: document.documentElement.scrollWidth > innerWidth,
   };
 };
@@ -165,15 +173,38 @@ async function checkLocalMenuAndIdentify(browser) {
 (async () => {
   const browser = await chromium.launch();
   try {
-    for (const [width, phone] of [[1280, false], [1024, false], [768, false], [412, true]]) {
-      const { context, page } = await fx.create(browser, width, { fixtures, collections: cases.map((c) => c.summary), ...(phone ? { mobile: true, touch: true } : {}) });
+    const HOME = 'q' + 'k'.repeat(51); // (a Pubky key's shape, no one's)
+    for (const [width, phone, home] of [[1280, false, true], [1024, false, true], [768, false, true], [412, true, true], [1280, false, false], [360, true, false]]) {
+      const { context, page } = await fx.create(browser, width, { fixtures: { ...fixtures, '/pubky': { body: { user: home ? HOME : null } } }, collections: cases.map((c) => c.summary), ...(phone ? { mobile: true, touch: true } : {}) });
       const errors = []; page.on('pageerror', (e) => errors.push(String(e)));
       for (const c of cases) {
         await fx.go(page, `/playlist/${c.id}`);
         await page.waitForFunction((id) => (document.querySelector('main h1') || {}).textContent === `List ${id}`, c.id, { timeout: 7000 }).catch(() => {});
         await page.waitForFunction(() => !document.querySelector('#plsongs .skeleton, #plsongs .chip-sk'), null, { timeout: 4000 }).catch(() => {});
-        const tag = `${width} ${c.want}`; const s = await page.evaluate(look);
-        if (c.want === 'local') {
+        const tag = `${width} ${c.want}${home ? '' : ' (no homeserver)'}`; const s = await page.evaluate(look);
+        if (!home) {
+          check(s.syncNote === 'Private on this node.', `${tag}: the sentence under the buttons names no homeserver ("${s.syncNote}")`);
+          check(!s.localNote, `${tag}: no paragraph about syncing`);
+          if (c.want === 'local') {
+            check(!s.songsShown && s.localShown && s.localRows === 3 && s.localHead === 'Songs', `${tag}: the 3 songs are the collection's Songs, head "${s.localHead}"`);
+            check(!s.emptyAnywhere, `${tag}: nothing says empty`);
+            // ⋯ › Delete collection…: the dialog says where it goes from, without a homeserver
+            await page.click('#plmore');
+            await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Delete collection…' }).click();
+            await page.waitForSelector('dialog[open]', { timeout: 5000 });
+            const said = (await page.locator('dialog[open]').innerText()).replace(/\s+/g, ' ');
+            check(/goes from this node\. The songs stay where they are\./.test(said) && !/homeserver/.test(said), `${tag}: Delete names no homeserver ("${said.slice(0, 120)}")`);
+            await page.keyboard.press('Escape');
+            await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 5000 });
+            await page.screenshot({ path: path.join(SHOTS, `${width}-local-only-no-homeserver.png`), fullPage: true });
+          } else if (c.want === 'both') {
+            check(s.songsShown && s.songRows === 1 && s.localShown && s.localRows === 3, `${tag}: Songs lists the identified song, the other 3 below (${s.songRows}, ${s.localRows})`);
+            check(/^Not identified yet/.test(s.localHead) && /3 songs/.test(s.localHead), `${tag}: the other 3 under "Not identified yet" with their count ("${s.localHead}")`);
+          } else {
+            check(s.songsShown && s.emptyShown && !s.localShown, `${tag}: a collection with no songs still says "This collection is empty"`);
+          }
+        } else if (c.want === 'local') {
+          check(/^On this node only/.test(s.localHead) && /saved to your homeserver on the next sync/.test(s.syncNote), `${tag}: with a homeserver, "On this node only" and the next sync are said ("${s.localHead}" / "${s.syncNote}")`);
           check(/3 songs/.test(s.sub), `${tag}: the head counts the 3 songs ("${s.sub.trim()}")`);
           check(!s.emptyAnywhere, `${tag}: no "This collection is empty" over the songs on this node`);
           check(!s.songsShown, `${tag}: no empty Songs card above "On this node only"`);

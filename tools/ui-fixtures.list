@@ -18,6 +18,7 @@ ui-phone-mini-reach.js phone-mini-reach-shots
 ui-phone-along-chip.js phone-along-chip-shots
 ui-busy.js busy-shots
 ui-tag-page.js tag-page-shots
+ui-tag-page-unmatched-row.js tag-page-unmatched-row-shots
 ui-controls-search-check.js controls-search-shots
 ui-search-recovery.js search-recovery-shots
 ui-search-contact.js search-contact-shots
@@ -456,3 +457,6 @@ ui-my-music-menu.js my-music-menu-shots
 ui-collection-remove-undo.js collection-remove-undo-shots
 ui-song-identity-save.js song-identity-save-shots
 ui-clear-queue-undo.js clear-queue-undo-shots
+ui-tag-redraw-views.js tag-redraw-views-shots
+ui-smart-edit-gone-and-tag-norm.js smart-edit-gone-and-tag-norm-shots
+ui-collection-suggestions-focus.js collection-suggestions-focus-shots
