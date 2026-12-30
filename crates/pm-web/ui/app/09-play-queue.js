@@ -948,6 +948,7 @@
   // is still in use (an older answer, a zone switched from, landing late keeps the newer one). A
   // queue fetched for another zone, or before a time in This browser, no longer counts as this one's.
   let queueAsk = 0, queueDropped = false;
+  const invalidateQueueReads = () => { queueAsk += 1; };
   // What the Queue page shows besides which row is the song on. When only the song changes (the next
   // one starts here, the zone moves on), the page is not drawn again: the mark moves to its row, so a
   // focused row button keeps the focus and a drag in progress still lands. Other changes redraw it.
@@ -1164,6 +1165,7 @@
     };
   };
   const clearBrowserQueue = () => {
+    askQueue(BROWSER);
     const snap = snapshotBrowserQueue();
     const cur = snap.index >= 0 ? state.browserQueue[snap.index] : null;
     if (cur && cur.ep_id && podReady()) reportPodcastProgress(cur, browserTime() * 1000, true, false);
@@ -1211,6 +1213,7 @@
       state.browserIndex = -1;
     }
     markBrowserQueue();
+    askQueue(BROWSER);
     saveBrowserQueue();
     renderModes();
     return { ok: true, count: snap.count };

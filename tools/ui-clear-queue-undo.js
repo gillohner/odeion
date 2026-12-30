@@ -87,6 +87,8 @@ async function setupZone(browser, width, opts = {}) {
     undo429Left: 0,
     retryAfterSec: null,
     holdUndoOnce: null,
+    holdQueueGetOnce: null,
+    queueGetsTotal: 0,
     loads: [],
     transports: [],
     deletes: 0,
@@ -135,11 +137,19 @@ async function setupZone(browser, width, opts = {}) {
       return r.abort('failed');
     }
     if (pathname === '/v1/zones/z1/queue' && m === 'GET') {
+      stateRef.queueGetsTotal++;
       if (stateRef.deletes === 0) stateRef.queueGetsBeforeDelete++;
       if (stateRef.undos > 0) stateRef.queueGetsAfterUndo++;
       if (stateRef.failQueueGetOnce) {
         stateRef.failQueueGetOnce = false;
         return r.abort('failed');
+      }
+      if (stateRef.holdQueueGetOnce) {
+        const snapBody = JSON.stringify(items.map((x) => ({ ...x })));
+        const gate = stateRef.holdQueueGetOnce;
+        stateRef.holdQueueGetOnce = null;
+        await gate;
+        return r.fulfill({ status: 200, contentType: 'application/json', body: snapBody });
       }
       return r.fallback();
     }
@@ -644,6 +654,97 @@ async function setupZone(browser, width, opts = {}) {
         assert.equal((await rows(page)).join(','), 'Song 5', `newer WebSocket queue wins over stale Undo (${await rows(page)})`);
         assert.deepEqual(state.errors, [], 'no page errors');
       } finally { await context.close(); }
+    });
+
+    await check('1280: node-zone Undo invalidates older in-flight GET /queue so late pre-Undo response cannot overwrite restored queue', async () => {
+      const { page, context, state, ref, Z } = await setupZone(browser, 1280);
+      try {
+        await page.click('#qclear');
+        await until(async () => ref.deletes === 1 && (await rows(page)).length === 0, 'queue cleared');
+        let releaseQueueGet = null;
+        ref.holdQueueGetOnce = new Promise((r) => { releaseQueueGet = r; });
+        const getsBefore = ref.queueGetsTotal;
+        // DELETE bumped Z.queue_version to 2 while state.zones['z1'] is still at 1, so sending Z triggers a pre-Undo GET /queue without changing cleared_version.
+        ref.sock.send(JSON.stringify({ type: 'zone', seq: 98, state: { ...Z, queue: [] } }));
+        await until(async () => ref.queueGetsTotal > getsBefore, 'pre-Undo GET /queue in flight');
+
+        await page.click('#toast .toast-act');
+        await until(async () => ref.undos === 1 && (await rows(page)).length === 4, 'queue restored via POST /queue/undo');
+        assert.equal(ref.queueGetsAfterUndo, 0, 'Undo skipped extra GET /queue');
+
+        const getRes = page.waitForResponse((res) => new URL(res.url()).pathname === '/v1/zones/z1/queue' && res.request().method() === 'GET');
+        releaseQueueGet();
+        await getRes;
+        await sleep(100);
+        // Trigger queueShown() via a zone event with unchanged queue_version: if state.queue was overwritten with [], Queue turns empty.
+        ref.sock.send(JSON.stringify({ type: 'zone', seq: 99, state: { ...Z } }));
+        await sleep(150);
+        assert.deepEqual(await rows(page), ['Song 1', 'Song 2', 'Song 3', 'Song 4'], 'stale pre-Undo GET /queue did not overwrite restored state.queue');
+        assert.equal(ref.queueGetsAfterUndo, 0, 'no redundant GET /queue triggered after stale pre-Undo response');
+        assert.deepEqual(state.errors, [], 'no page errors');
+      } finally { await context.close(); }
+    });
+
+    await check('1280: This browser Clear invalidates in-flight library/service Play so late response neither starts playback nor blocks Undo', async () => {
+      for (const kind of ['library', 'service']) {
+        const colId = kind === 'library' ? 'c2' : 'c1';
+        const fixtures = {
+          '/info': { body: { name: 'Fixture node', offline: false, capabilities: ['search', 'items', 'bookmarks', 'collections', 'tags', 'songs', 'home'], library: { tracks: baseTracks.length, albums: 1, artists: 2, files: 1, missing_files: 0 }, queue_undo: true } },
+          '/zones': { body: [] },
+          '/outputs': { body: [] },
+          '/playlists': {
+            body: [
+              { id: 'c1', name: 'Tidal List', items: 1, covers: [], visibility: 'private', synced: false, layout: 'list' },
+              { id: 'c2', name: 'Library List', items: 1, covers: [], visibility: 'private', synced: false, layout: 'list' },
+            ],
+          },
+          '/playlists/c1': { body: { summary: { id: 'c1', name: 'Tidal List', items: 1, covers: [], visibility: 'private', synced: false, layout: 'list' }, playlist: { id: 'c1', name: 'Tidal List', items: [{ uri: 'https://tidal.com/track/101' }] }, tracks: [null], entries: [{ kind: 'track', uri: 'https://tidal.com/track/101' }], local_tracks: [] } },
+          '/playlists/c1/play-from': { body: { order: { order: ['tidal'], services: [{ id: 'tidal', name: 'TIDAL', connected: true }] }, own_order: false, items: [{ index: 0, uri: 'https://tidal.com/track/101', title: 'Tidal Tune', artist: 'Artist', album: 'Album', duration_ms: 180000, plays_from: { service: 'tidal', label: 'TIDAL', uri: 'tidal:track:101' }, sources: [] }] } },
+          '/playlists/c2': { body: { summary: { id: 'c2', name: 'Library List', items: 1, covers: [], visibility: 'private', synced: false, layout: 'list' }, playlist: { id: 'c2', name: 'Library List', items: [{ uri: fx.SONG }] }, tracks: [baseTracks[0]], entries: [{ kind: 'track', uri: fx.SONG }], local_tracks: [] } },
+          '/playlists/c2/play-from': { body: { order: { order: ['library'], services: [{ id: 'library', name: 'Your library', connected: true }] }, own_order: false, items: [{ index: 0, uri: fx.SONG, title: baseTracks[0].title, artist: 'Sefa', track_id: baseTracks[0].id, plays_from: { service: 'library', label: 'Your library' }, sources: [] }] } },
+        };
+        const run = await fx.create(browser, 1280, { zone: 'browser', tracks: baseTracks, fixtures });
+        let releasePlay = null;
+        let playHit = false;
+        const holdPat = new RegExp(`\\/v1\\/playlists\\/${colId}\\/play-from$`);
+        await run.page.route(holdPat, async (r) => {
+          playHit = true;
+          if (releasePlay) {
+            const p = new Promise((res) => { const prev = releasePlay; releasePlay = () => { prev(); res(); }; });
+            await p;
+          }
+          return r.fallback();
+        });
+        await run.context.addInitScript((q) => {
+          localStorage.setItem('pm.browserQueue', q);
+          localStorage.setItem('pm.browserAt', JSON.stringify({ index: 1, id: 102, pos: 12 }));
+        }, JSON.stringify(mixedItems));
+        try {
+          await fx.go(run.page, '/playlists');
+          await run.page.waitForSelector(`[data-plplay="${colId}"]`);
+          releasePlay = () => {};
+          await run.page.click(`[data-plplay="${colId}"]`);
+          await until(async () => playHit, `${kind}: delayed Play read in flight`);
+
+          await run.page.click('#np');
+          await run.page.waitForSelector('#npqfull, #npq');
+          await run.page.click(await run.page.locator('#npq').isVisible() ? '#npq' : '#npqfull');
+          await until(async () => (await rows(run.page)).length === 4, `${kind}: Queue page rendered with 4 songs`);
+          await run.page.click('#qclear');
+          await until(async () => (await rows(run.page)).length === 0, `${kind}: browser queue cleared`);
+
+          const resWait = run.page.waitForResponse((res) => holdPat.test(new URL(res.url()).pathname));
+          releasePlay();
+          await resWait;
+          await sleep(150);
+          assert.deepEqual(await rows(run.page), [], `${kind}: late Play response did not repopulate cleared queue`);
+          assert.equal(await run.page.evaluate(() => window.pmPlayer.now().src), '', `${kind}: late Play response did not start playback`);
+
+          await run.page.click('#toast .toast-act');
+          await until(async () => (await rows(run.page)).length === 4, `${kind}: Undo still restores the 4 cleared songs`);
+          assert.deepEqual(run.state.errors, [], `${kind}: no page errors`);
+        } finally { await run.context.close(); }
+      }
     });
 
     await check('1280: This browser Undo after new queue loaded refuses to overwrite and says why', async () => {

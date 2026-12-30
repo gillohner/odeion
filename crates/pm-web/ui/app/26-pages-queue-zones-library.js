@@ -366,6 +366,7 @@
               });
               if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; } else toastDone(waitMsg);
               if (st && Array.isArray(st.queue) && state.zone === zid && evOf(zid) === ev0) {
+                invalidateQueueReads();
                 state.queue = st.queue;
                 state.queueZone = zid;
                 state.queueError = null;
