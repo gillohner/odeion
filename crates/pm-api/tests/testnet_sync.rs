@@ -3379,3 +3379,259 @@ async fn listener_smart_collections_round_trip_on_testnet() {
     assert_eq!(list_b[0]["id"], sc_id);
     assert_eq!(list_b[0]["name"], "Listener Testnet Dub");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adr_0001_saves_reads_back_and_removes_tag_bookmark_and_collection_song() {
+    if !enabled() {
+        eprintln!("PM_TESTNET not set; skipping");
+        return;
+    }
+    use axum::{extract::Path as AxumPath, routing::get, Json, Router};
+
+    let rec1 = "11111111-1111-4111-8111-111111111101";
+    let rec_url = format!("https://musicbrainz.org/recording/{rec1}");
+    let isrc = "GBSIN0000001";
+    let tidal_url = "https://tidal.com/track/101";
+
+    let svc_mock = Router::new()
+        .route(
+            "/tracks/{id}",
+            get(|AxumPath(id): AxumPath<String>| async move {
+                Json(serde_json::json!({
+                    "data": {
+                        "id": id,
+                        "attributes": { "title": "Testnet Song", "duration": "PT3M20S", "isrc": "GBSIN0000001" }
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/v1/oauth2/token",
+            axum::routing::post(|| async {
+                Json(serde_json::json!({ "access_token": "app", "expires_in": 14400 }))
+            }),
+        );
+    let svc_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let svc_base = format!("http://127.0.0.1:{}", svc_l.local_addr().unwrap().port());
+    tokio::spawn(async move { axum::serve(svc_l, svc_mock).await.unwrap() });
+
+    let mb_mock = Router::new().route(
+        "/isrc/{code}",
+        get(|AxumPath(_code): AxumPath<String>| async move {
+            Json(serde_json::json!({
+                "recordings": [{
+                    "id": "11111111-1111-4111-8111-111111111101",
+                    "title": "Testnet Song",
+                    "artist-credit": [{ "artist": { "id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Same Artist" } }]
+                }]
+            }))
+        }),
+    );
+    let mb_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mb_base = format!("http://127.0.0.1:{}", mb_l.local_addr().unwrap().port());
+    tokio::spawn(async move { axum::serve(mb_l, mb_mock).await.unwrap() });
+
+    let pubky = Pubky::testnet().unwrap();
+    let homeserver = NodeHomeserver::from_pubky_on(pubky.clone(), pm_pubky::Network::Testnet);
+    let (session, z32, _raw) = identity(&pubky, "pm-api-adr0001").await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let dir_a = dir.path().join("node_a");
+    let dir_b = dir.path().join("node_b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+
+    let a = node(&dir_a, "a");
+    a.set_contact("test@example.org").unwrap();
+    *a.mb_base.write().unwrap() = mb_base;
+    {
+        let mut ep = a.tidal.write().unwrap();
+        ep.api_base = svc_base.clone();
+        ep.auth_base = svc_base;
+        ep.creds = pm_api::tidal::TidalCredentials {
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            scopes: String::new(),
+        };
+    }
+    a.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            "tidal.user",
+            r#"{"access_token": "tu", "expires_at": 4000000000, "country": "CH"}"#,
+        )
+        .unwrap();
+    let app_a = router(a.clone());
+
+    // 1. Save a tag, a bookmark, and a public collection item from a TIDAL service URL.
+    let (st, tag_r) = call(
+        &app_a,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({ "uri": tidal_url, "label": "testnetcanon" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{tag_r}");
+    assert_eq!(tag_r["uri"], rec_url, "{tag_r}");
+
+    let (st, bm_r) = call(
+        &app_a,
+        "PUT",
+        "/v1/bookmarks",
+        Some(serde_json::json!({ "uri": tidal_url })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{bm_r}");
+    assert_eq!(bm_r["uri"], rec_url, "{bm_r}");
+
+    let (st, col_r) = call(
+        &app_a,
+        "POST",
+        "/v1/collections",
+        Some(serde_json::json!({
+            "name": "Testnet Canon",
+            "uris": [tidal_url],
+            "public": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{col_r}");
+    let pid = col_r["summary"]["id"].as_str().unwrap().to_string();
+    assert_eq!(col_r["playlist"]["items"][0]["uri"], rec_url, "{col_r}");
+    assert_eq!(
+        col_r["playlist"]["items"][0]["source"]["service"], "tidal",
+        "{col_r}"
+    );
+    assert_eq!(
+        col_r["playlist"]["items"][0]["source"]["uri"], tidal_url,
+        "{col_r}"
+    );
+
+    // 2. Sync to homeserver and read back directly + via a fresh node B.
+    let sync_a = Arc::new(PubkySync::from_session(homeserver.clone(), session.clone()));
+    a.set_sync(Some(sync_a.clone()));
+    let rep = sync_a.sync(&a.library).await.unwrap();
+    assert!(rep.errors.is_empty(), "{:?}", rep.errors);
+
+    let (_, _, tag_path) = v1::music_tag(&rec_url, "testnetcanon", 0).unwrap();
+    let tag_bytes = homeserver
+        .get_bytes(&z32, &tag_path, Visibility::Public, None)
+        .await
+        .unwrap();
+    let tag_hs: serde_json::Value = serde_json::from_slice(&tag_bytes).unwrap();
+    assert_eq!(tag_hs["uri"], rec_url);
+
+    let bm_path = v1::bookmark_path(&rec_url).unwrap();
+    let bm_bytes = homeserver
+        .get_bytes(&z32, &bm_path, Visibility::Private, Some(sync_a.session()))
+        .await
+        .unwrap();
+    assert_eq!(
+        v1::music_bookmark(&bm_path, &bm_bytes).map(|(u, _)| u).as_deref(),
+        Some(rec_url.as_str())
+    );
+
+    let public = homeserver
+        .v1_heads(
+            &z32,
+            v1::Root::Pub,
+            v1::SOCIAL_NAMESPACE,
+            None,
+            pm_pubky::homeserver::ListBounds::OWNER,
+        )
+        .await
+        .unwrap()
+        .0;
+    let post_bytes = homeserver
+        .get_bytes(&z32, &public[&pid].path, Visibility::Public, None)
+        .await
+        .unwrap();
+    let post_json: serde_json::Value = serde_json::from_slice(&post_bytes).unwrap();
+    let post_content: serde_json::Value =
+        serde_json::from_str(post_json["content"].as_str().unwrap()).unwrap();
+    assert_eq!(post_content["items"][0]["uri"], rec_url);
+    assert_eq!(
+        post_content["items"][0]["ext"]["music"]["source"]["service"],
+        "tidal"
+    );
+    assert_eq!(
+        post_content["items"][0]["ext"]["music"]["source"]["uri"],
+        tidal_url
+    );
+
+    // Fresh node B restores tag, bookmark, and collection item + pin from homeserver.
+    let b = node(&dir_b, "b");
+    let sync_b = Arc::new(PubkySync::from_session(homeserver.clone(), session));
+    b.set_sync(Some(sync_b.clone()));
+    let rep_b = sync_b.sync(&b.library).await.unwrap();
+    assert!(rep_b.errors.is_empty(), "{:?}", rep_b.errors);
+    let app_b = router(b.clone());
+    let (st, tags_b) = call(&app_b, "GET", "/v1/tags", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(tags_b["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["uri"] == rec_url && t["label"] == "testnetcanon"));
+    let (st, bms_b) = call(&app_b, "GET", "/v1/bookmarks", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(bms_b["uris"].as_array().unwrap().iter().any(|u| u == &rec_url));
+    let (st, col_b) = call(&app_b, "GET", &format!("/v1/playlists/{pid}"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(col_b["playlist"]["items"][0]["uri"], rec_url);
+    assert_eq!(col_b["playlist"]["items"][0]["source"]["uri"], tidal_url);
+
+    // 3. Remove tag, bookmark, and collection song on node A and verify removal on homeserver.
+    let enc_rec: String = url::form_urlencoded::byte_serialize(rec_url.as_bytes()).collect();
+    let (st, _) = call(
+        &app_a,
+        "DELETE",
+        &format!("/v1/tags?uri={enc_rec}&label=testnetcanon"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(&app_a, "DELETE", &format!("/v1/bookmarks?uri={enc_rec}"), None).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(&app_a, "DELETE", &format!("/v1/playlists/{pid}/items/0"), None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    let rep2 = sync_a.sync(&a.library).await.unwrap();
+    assert!(rep2.errors.is_empty(), "{:?}", rep2.errors);
+
+    assert!(
+        homeserver
+            .get_bytes(&z32, &tag_path, Visibility::Public, None)
+            .await
+            .is_err(),
+        "removed tag must be deleted on homeserver"
+    );
+    assert!(
+        homeserver
+            .get_bytes(&z32, &bm_path, Visibility::Private, Some(sync_a.session()))
+            .await
+            .is_err(),
+        "removed bookmark must be deleted on homeserver"
+    );
+    let public2 = homeserver
+        .v1_heads(
+            &z32,
+            v1::Root::Pub,
+            v1::SOCIAL_NAMESPACE,
+            None,
+            pm_pubky::homeserver::ListBounds::OWNER,
+        )
+        .await
+        .unwrap()
+        .0;
+    let post_bytes2 = homeserver
+        .get_bytes(&z32, &public2[&pid].path, Visibility::Public, None)
+        .await
+        .unwrap();
+    let post_json2: serde_json::Value = serde_json::from_slice(&post_bytes2).unwrap();
+    let post_content2: serde_json::Value =
+        serde_json::from_str(post_json2["content"].as_str().unwrap()).unwrap();
+    assert_eq!(post_content2["items"].as_array().unwrap().len(), 0);
+    let _ = isrc;
+}

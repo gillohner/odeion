@@ -375,8 +375,23 @@ pub(crate) async fn list(
 pub(crate) async fn put(
     State(s): State<Arc<NodeState>>,
     Extension(c): Extension<Caller>,
-    Json(r): Json<TagRef>,
+    Json(mut r): Json<TagRef>,
 ) -> Result<Response, ApiError> {
+    if r.track_id.is_none() && r.album_id.is_none() && r.artist_id.is_none() {
+        if let Some(u) = r
+            .uri
+            .as_deref()
+            .filter(|u| !u.trim().is_empty())
+            .map(str::to_string)
+        {
+            let res = crate::song_identity::resolve_save_target(&s, &u).await;
+            r.uri = Some(res.url);
+        }
+    }
+    put_resolved(s, c, r).await
+}
+
+async fn put_resolved(s: Arc<NodeState>, c: Caller, r: TagRef) -> Result<Response, ApiError> {
     let label = r.label.clone().unwrap_or_default();
     if let Some(key) = listener(&c) {
         let url = {
@@ -720,13 +735,35 @@ pub(crate) async fn batch_apply(
         )));
     }
 
-    let mut normalized = Vec::with_capacity(pairs.len());
+    let mut parsed_pairs = Vec::with_capacity(pairs.len());
+    let mut remote_uris = Vec::new();
     for pair in pairs {
         let (uri, track_id) = pm_pubky::ai::parse_synthetic_track_uri(pair.uri.as_deref(), pair.track_id);
         if uri.is_none() && track_id.is_none() {
             return Err(ApiError::bad_request("each pair needs uri or track_id"));
         }
         let label = normal_label(&pair.label)?;
+        if track_id.is_none() {
+            if let Some(u) = uri.as_deref() {
+                remote_uris.push(u.to_string());
+            }
+        }
+        parsed_pairs.push((uri, track_id, label));
+    }
+    let resolved_remote = crate::song_identity::resolve_save_targets_bounded(
+        s,
+        &remote_uris,
+        std::time::Duration::from_secs(4),
+    )
+    .await;
+    let mut remote_iter = resolved_remote.into_iter();
+    let mut normalized = Vec::with_capacity(parsed_pairs.len());
+    for (mut uri, track_id, label) in parsed_pairs {
+        if track_id.is_none() && uri.is_some() {
+            if let Some(res) = remote_iter.next() {
+                uri = Some(res.url);
+            }
+        }
         normalized.push((uri, track_id, label));
     }
 
@@ -767,17 +804,17 @@ pub(crate) async fn batch_apply(
                 skipped_existing += 1;
                 continue;
             }
-            let resp = match put(
-                State(s.clone()),
-                Extension(c.clone()),
-                Json(TagRef {
+            let resp = match put_resolved(
+                s.clone(),
+                c.clone(),
+                TagRef {
                     uri: Some(url.clone()),
                     track_id: None,
                     album_id: None,
                     artist_id: None,
                     label: Some(label.clone()),
                     include_pending: None,
-                }),
+                },
             )
             .await
             {
@@ -846,17 +883,17 @@ pub(crate) async fn batch_apply(
                 skipped_existing += 1;
                 continue;
             }
-            let resp = match put(
-                State(s.clone()),
-                Extension(c.clone()),
-                Json(TagRef {
+            let resp = match put_resolved(
+                s.clone(),
+                c.clone(),
+                TagRef {
                     uri: canon_uri.clone(),
                     track_id: eff_tid,
                     album_id: None,
                     artist_id: None,
                     label: Some(label.clone()),
                     include_pending: None,
-                }),
+                },
             )
             .await
             {

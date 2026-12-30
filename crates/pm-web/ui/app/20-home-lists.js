@@ -1166,9 +1166,14 @@
     favEntryUrisCache.clear();
     state.favUris = new Set(); paintHearts();
   };
-  const putFavourite = (ref, meta) => {
+  const putFavourite = async (ref, meta) => {
     const body = phoneMode() && meta && meta.title ? { ...ref, ...meta } : ref;
-    return api('PUT', '/favourites', body);
+    const r = await api('PUT', '/favourites', body);
+    if (ref && ref.uri && r && r.uri && r.uri !== ref.uri) {
+      if (!state.savedCanonOf) state.savedCanonOf = new Map();
+      state.savedCanonOf.set(ref.uri, r.uri);
+    }
+    return r;
   };
   const favRefIn = (ref, f) => {
     if (!ref || !f) return false;

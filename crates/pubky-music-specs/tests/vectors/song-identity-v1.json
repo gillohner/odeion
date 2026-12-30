@@ -1,0 +1,101 @@
+{
+  "description": "pubky-music-specs canonical song address selection and ext.music.source version pins. Every writer selects the address in order: recording MBID (only when single/unambiguous) -> ISRC -> normalized service link (or source link when the music has no id).",
+  "addresses": [
+    {
+      "about": "single MusicBrainz recording promotes a TIDAL track to recording/<mbid> and keeps ext.music.source",
+      "recordings": ["11111111-1111-4111-8111-111111111101"],
+      "isrc": "GBSIN0000001",
+      "input_uri": "https://tidal.com/track/101",
+      "expected_uri": "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111101",
+      "expected_source": {
+        "service": "tidal",
+        "uri": "https://tidal.com/track/101"
+      }
+    },
+    {
+      "about": "duplicate copies of the same recording MBID deduplicate to recording/<mbid>",
+      "recordings": [
+        "11111111-1111-4111-8111-111111111101",
+        "11111111-1111-4111-8111-111111111101"
+      ],
+      "isrc": "GBSIN0000001",
+      "input_uri": "https://tidal.com/track/101",
+      "expected_uri": "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111101",
+      "expected_source": {
+        "service": "tidal",
+        "uri": "https://tidal.com/track/101"
+      }
+    },
+    {
+      "about": "album track on Qobuz sharing the same ISRC + recording MBID resolves to the exact same canonical URL",
+      "recordings": ["11111111-1111-4111-8111-111111111101"],
+      "isrc": "gb-sin-00-00001",
+      "input_uri": "https://open.qobuz.com/track/201",
+      "expected_uri": "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111101",
+      "expected_source": {
+        "service": "qobuz",
+        "uri": "https://open.qobuz.com/track/201"
+      }
+    },
+    {
+      "about": "remix carrying a distinct ISRC & recording MBID stays separate from the original",
+      "recordings": ["11111111-1111-4111-8111-111111111102"],
+      "isrc": "GBREM0000002",
+      "input_uri": "https://tidal.com/track/102",
+      "expected_uri": "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111102",
+      "expected_source": {
+        "service": "tidal",
+        "uri": "https://tidal.com/track/102"
+      }
+    },
+    {
+      "about": "ISRC shared by multiple MusicBrainz recordings never picks one arbitrarily and stays on isrc/<ISRC>",
+      "recordings": [
+        "11111111-1111-4111-8111-111111111101",
+        "11111111-1111-4111-8111-111111111102"
+      ],
+      "isrc": "GBA000000001",
+      "input_uri": "https://tidal.com/track/301",
+      "expected_uri": "https://musicbrainz.org/isrc/GBA000000001",
+      "expected_source": {
+        "service": "tidal",
+        "uri": "https://tidal.com/track/301"
+      }
+    },
+    {
+      "about": "ISRC known when MusicBrainz has no recording yet falls back to isrc/<ISRC>",
+      "recordings": [],
+      "isrc": "GBNEW2600001",
+      "input_uri": "https://open.qobuz.com/track/551",
+      "expected_uri": "https://musicbrainz.org/isrc/GBNEW2600001",
+      "expected_source": {
+        "service": "qobuz",
+        "uri": "https://open.qobuz.com/track/551"
+      }
+    },
+    {
+      "about": "service track with no ISRC keeps its normalized service URL",
+      "recordings": [],
+      "isrc": null,
+      "input_uri": "https://tidal.com/track/103",
+      "expected_uri": "https://tidal.com/track/103",
+      "expected_source": null
+    },
+    {
+      "about": "SoundCloud DJ set without standard id keeps its own link",
+      "recordings": [],
+      "isrc": null,
+      "input_uri": "https://soundcloud.com/dj/late-night-set",
+      "expected_uri": "https://soundcloud.com/dj/late-night-set",
+      "expected_source": null
+    },
+    {
+      "about": "YouTube upload without verified id keeps its own link",
+      "recordings": [],
+      "isrc": null,
+      "input_uri": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "expected_uri": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "expected_source": null
+    }
+  ]
+}

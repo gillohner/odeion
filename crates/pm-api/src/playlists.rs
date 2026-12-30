@@ -590,15 +590,36 @@ fn summaries_where(
     Ok(out)
 }
 
+pub(crate) async fn resolve_uris_for_save(
+    s: &Arc<NodeState>,
+    uris: &[String],
+    sources: &[Option<pm_pubky::ItemSource>],
+) -> Result<Vec<PlaylistItem>, ApiError> {
+    let _ = parse_uris(uris)?;
+    let resolved =
+        crate::song_identity::resolve_save_targets_bounded(s, uris, std::time::Duration::from_secs(4)).await;
+    let mut items = Vec::with_capacity(resolved.len());
+    for (idx, res) in resolved.into_iter().enumerate() {
+        let mut parsed = pm_pubky::collections_util::parse_item_uris(std::slice::from_ref(&res.url))
+            .map_err(ApiError::bad_request)?;
+        if let Some(mut it) = parsed.pop() {
+            it.source = match sources.get(idx).and_then(Clone::clone) {
+                Some(s) if s.service.trim().eq_ignore_ascii_case("auto") => None,
+                Some(s) => Some(s),
+                None => res.pin,
+            };
+            items.push(it);
+        }
+    }
+    Ok(items)
+}
+
 pub(crate) async fn create(
     State(s): State<Arc<NodeState>>,
     Json(body): Json<CreatePlaylist>,
 ) -> ApiResult<PlaylistDetail> {
+    let mut items = resolve_uris_for_save(&s, &body.uris, &body.sources).await?;
     let lib = s.library.lock().expect("library poisoned");
-    let mut items = parse_uris(&body.uris)?;
-    for (it, src) in items.iter_mut().zip(&body.sources) {
-        it.source = src.clone();
-    }
     let (more, local) = split_tracks(&lib, &body.track_ids)?;
     items.extend(more);
     let mut playlist = Playlist::new(body.name, body.description, body.image, items);
@@ -707,32 +728,60 @@ pub(crate) async fn from_queue(
             "Queue".to_string(),
         ),
     };
-    let (items, local, skipped) = {
+    let (pending_remote, sync_items, local, mut skipped) = {
         let lib = s.library.lock().expect("library poisoned");
-        let mut items = Vec::with_capacity(entries.len());
+        let mut sync_items: Vec<(usize, PlaylistItem)> = Vec::new();
+        let mut pending_remote: Vec<(usize, String)> = Vec::new();
         let mut skipped = Vec::new();
         let mut local = Vec::new();
-        for (uri, label) in &entries {
-            match canonical_for_queue_uri(&lib, uri) {
-                Some(m) => items.push(PlaylistItem::new(&m)),
-                // A library song not identified yet stays in the playlist on this node (owner only).
-                None => {
-                    if listener_key.is_none() {
-                        if let Some(n) = uri
-                            .strip_prefix(crate::sources::TRACK_SCHEME)
-                            .and_then(|r| r.parse::<i64>().ok())
-                            .filter(|n| lib.get_track(TrackId(*n)).ok().flatten().is_some())
-                        {
-                            local.push(n);
-                            continue;
+        for (idx, (uri, label)) in entries.iter().enumerate() {
+            let is_local =
+                uri.starts_with(crate::sources::TRACK_SCHEME) || std::path::Path::new(uri).is_absolute();
+            if is_local {
+                match canonical_for_queue_uri(&lib, uri) {
+                    Some(m) => sync_items.push((idx, PlaylistItem::new(&m))),
+                    // A library song not identified yet stays in the playlist on this node (owner only).
+                    None => {
+                        if listener_key.is_none() {
+                            if let Some(n) = uri
+                                .strip_prefix(crate::sources::TRACK_SCHEME)
+                                .and_then(|r| r.parse::<i64>().ok())
+                                .filter(|n| lib.get_track(TrackId(*n)).ok().flatten().is_some())
+                            {
+                                local.push(n);
+                                continue;
+                            }
                         }
+                        skipped.push(label.clone());
                     }
-                    skipped.push(label.clone());
                 }
+            } else {
+                pending_remote.push((idx, uri.clone()));
             }
         }
-        (items, local, skipped)
+        (pending_remote, sync_items, local, skipped)
     };
+    let mut all_indexed: Vec<(usize, PlaylistItem)> = sync_items;
+    if !pending_remote.is_empty() {
+        let remote_uris: Vec<String> = pending_remote.iter().map(|(_, u)| u.clone()).collect();
+        let resolved = crate::song_identity::resolve_save_targets_bounded(
+            &s,
+            &remote_uris,
+            std::time::Duration::from_secs(4),
+        )
+        .await;
+        for ((idx, _), res) in pending_remote.into_iter().zip(resolved) {
+            if let Ok(m) = MusicUri::parse(&res.url) {
+                let mut it = PlaylistItem::new(&m);
+                it.source = res.pin;
+                all_indexed.push((idx, it));
+            } else if let Some((_, label)) = entries.get(idx) {
+                skipped.push(label.clone());
+            }
+        }
+    }
+    all_indexed.sort_by_key(|(idx, _)| *idx);
+    let items: Vec<PlaylistItem> = all_indexed.into_iter().map(|(_, it)| it).collect();
     if items.is_empty() && local.is_empty() {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -744,21 +793,8 @@ pub(crate) async fn from_queue(
         ));
     }
     let name = body.name.filter(|n| !n.trim().is_empty()).unwrap_or(default_name);
-    if listener_key.is_some() {
-        let uris: Vec<String> = items.into_iter().map(|it| it.uri).collect();
-        let create_body = CreatePlaylist {
-            name,
-            description: None,
-            image: None,
-            track_ids: Vec::new(),
-            uris,
-            sources: Vec::new(),
-            public: None,
-            layout: None,
-            original: None,
-        };
-        let resp =
-            crate::personal_collections::create(State(s), axum::Extension(caller), Json(create_body)).await?;
+    if let Some(key) = listener_key {
+        let resp = crate::personal_collections::create_with_items(&s, &key, name, items, local).await?;
         if resp.status() != StatusCode::OK {
             return Ok(resp);
         }
@@ -827,9 +863,9 @@ pub(crate) async fn add_items(
     Path(id): Path<String>,
     Json(body): Json<AddPlaylistItems>,
 ) -> ApiResult<PlaylistDetail> {
+    let mut items = resolve_uris_for_save(&s, &body.uris, &body.sources).await?;
     let lib = s.library.lock().expect("library poisoned");
     let (row, mut p) = load(&lib, &id)?;
-    let mut items = parse_uris(&body.uris)?;
     let (more, local) = split_tracks(&lib, &body.track_ids)?;
     items.extend(more);
     if items.is_empty() && local.is_empty() {

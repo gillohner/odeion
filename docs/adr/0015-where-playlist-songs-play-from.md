@@ -51,3 +51,9 @@ item from its resolved source.
 - Re-resolution happens on every page load (accounts may have changed); per-link ISRC/MBID/metadata lookups (`isrc.of.link.*` on nodes and permanent `isrc-cache.json` on phones) are kept per link and fetched incrementally in the background so pages render without waiting and without jumping under a held finger.
 - Hand-made collections intentionally keep separate entries; `Add to collection…` checks `?has_track_id=`/`?has_uri=` (`already_has` / `already_in`) to note when the song is already present without deduplicating items.
 - A per-zone order is out of scope (owner: one provider order for the node).
+- Adding a service track URL to a collection promotes its `uri` to its ADR 0001 song address
+  when resolved within a short wait and preserves the picked `{ service, uri }` in
+  `ext.music.source` (`sources: [{ service: "auto" }]` keeps it unpinned). Phone mode also resolves
+  `recording/<mbid>` and `isrc/<ISRC>` songs across collections, smart collections, `/v1/item`, and
+  `describe` via TIDAL and Qobuz ISRC searches, falling back across services when a pinned service
+  is unavailable and reporting which connected service lacked the song. (2026-12-30)

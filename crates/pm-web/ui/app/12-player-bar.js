@@ -673,9 +673,16 @@
     const songPage = npPageId(it.uri) || (it.page ? idOf(it.page) : null);
     const pageUri = songPage && !/^lib-/.test(songPage) ? uriOf('song', songPage) : null;
     let t = null;
-    const favNow = () => (t ? isFav(t) : tid != null ? state.favUris.has(`track:${tid}`) : pageUri ? state.favUris.has(pageUri) : false);
+    const pageCanon = () => (pageUri && state.savedCanonOf && state.savedCanonOf.get(pageUri)) || null;
+    const favNow = () => (t ? isFav(t) : tid != null ? state.favUris.has(`track:${tid}`) : pageUri ? (state.favUris.has(pageUri) || !!(pageCanon() && state.favUris.has(pageCanon()))) : false);
     let fav = favNow();
-    const ref = () => (tid != null ? { track_id: Number(tid) } : pageUri ? { uri: pageUri } : null);
+    const ref = () => {
+      if (tid != null) return { track_id: Number(tid) };
+      if (!pageUri) return null;
+      const sc = pageCanon();
+      if (sc && state.favUris.has(sc) && !state.favUris.has(pageUri)) return { uri: sc };
+      return { uri: pageUri };
+    };
     const drawHeart = () => {
       const h = $('#npheart', overlay); if (!h || !live()) return;
       if (!ref() || !offers('bookmarks')) { h.innerHTML = ''; return; }
