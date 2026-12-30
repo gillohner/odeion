@@ -367,6 +367,8 @@
     const pageKey = `smart:${sid}`;
     const again = redrawing(pageKey);
     const navAt = navGen;
+    const smartDraw = state.smartDraw = (state.smartDraw || 0) + 1;
+    const isAlive = () => state.view === 'smart' && state.viewArg === sid && navGen === navAt && state.smartDraw === smartDraw;
     const libGen = state.libGen || 0;
     const focusRetry = state.undoFocusRetry === navAt;
     if (focusRetry) state.undoFocusRetry = null;
@@ -377,15 +379,14 @@
     try { d = await api('GET', `/smart/${encodeURIComponent(sid)}/tracks`); }
     catch (e) {
       act.stop();
-      if (state.view !== 'smart' || state.viewArg !== sid || navGen !== navAt) return;
+      if (!isAlive()) return;
       showSmartLoadError(e, had, act, smartInPage(), focusRetry);
       return;
     }
     act.stop();
-    if (state.view !== 'smart' || state.viewArg !== sid || navGen !== navAt) return;
+    if (!isAlive()) return;
     state.itemTitle = d.playlist.name;
     // (already here in full: Play must not read them one by one again)
-    const isAlive = () => state.view === 'smart' && state.viewArg === sid && navGen === navAt;
     const drawSmart = (res) => {
       rememberTracks(res.tracks, libGen); rememberTracks((res.items || []).map((r) => r.track), libGen);
       const songs = smartSongsOf(res, libGen);
@@ -496,7 +497,7 @@
       kind: 'smart',
       id: sid,
       again,
-      isCurrent: () => navGen === navAt && state.view === 'smart' && state.viewArg === sid,
+      isCurrent: isAlive,
       onAdded: () => { if (state.view === 'smart' && state.viewArg === sid) return render(); },
     });
     state.drawnPage = pageKey;
@@ -1005,12 +1006,19 @@
         const p = (async () => {
           try {
             const saved = sid === 'new' ? await api('POST', '/smart', body()) : await api('PUT', `/smart/${encodeURIComponent(sid)}`, body());
-            toast(`Saved “${saved.name}”`); // (busyEdit stays: the editor stands until Back has come, and saves no second time)
-            if (editor()) {
+            const stayedAway = !editor();
+            const onSaved = stayedAway && saved && saved.id && state.view === 'smart' && String(state.viewArg) === String(saved.id);
+            const openSmart = stayedAway && !onSaved && saved && saved.id
+              ? { label: 'Open collection', run: () => setView('smart', saved.id) }
+              : null;
+            toast(`Saved “${saved.name}”`, '', openSmart); // (busyEdit stays: the editor stands until Back has come, and saves no second time)
+            if (!stayedAway) {
               // Replace the new-collection editor so Back returns to where it was opened (never the empty form);
               // when editing an existing one from its page, pop back to that page instead of stacking a duplicate.
               if (sid !== 'new' && saved.id === sid && navDepth > 0 && history.state?.fromPath === pathFor('smart', saved.id)) goBack('playlists');
               else setView('smart', saved.id, 'replace');
+            } else if (onSaved || state.view === 'playlists') {
+              render();
             }
           } catch (e) { failEdit(e, '#smsave', had, wa); } finally { if (wa) wa.stop(); }
         })();
@@ -1040,7 +1048,13 @@
           const had = document.activeElement === del;
           const wa = had ? watchAct(true, '#smdel') : null;
           const p = (async () => {
-            try { await api('DELETE', `/smart/${encodeURIComponent(sid)}`); toast('Smart collection deleted'); if (editor()) setView('playlists'); }
+            try {
+              await api('DELETE', `/smart/${encodeURIComponent(sid)}`);
+              toast('Smart collection deleted');
+              if (editor()) setView('playlists');
+              else if (state.view === 'playlists') render();
+              else if (state.view === 'smart' && String(state.viewArg) === String(sid)) setView('playlists', undefined, 'replace');
+            }
             catch (e) {
               if (del.isConnected) { delete del.dataset.armed; del.innerHTML = `${icon('trash')} Delete`; }
               failEdit(e, '#smdel', had, wa);
