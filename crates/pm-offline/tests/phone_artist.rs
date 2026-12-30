@@ -696,12 +696,14 @@ async fn play_uses_top_songs_when_the_artist_read_fails() {
     assert_eq!(uris(&play), ["qobuz:track:501", "qobuz:track:503"]);
     assert_eq!(play["title"], "Band");
     assert_eq!(play["plays_from"]["service"], "qobuz");
+    assert_eq!(play["open_on"][0]["id"], "artist:99");
 
     let (status, play_tidal) = f.get(&format!("{TIDAL_PAGE}?play=1")).await;
     assert_eq!(status, 200, "{play_tidal}");
     assert_eq!(uris(&play_tidal), ["tidal:track:701", "tidal:track:703"]);
     assert_eq!(play_tidal["title"], "Band");
     assert_eq!(play_tidal["plays_from"]["service"], "tidal");
+    assert_eq!(play_tidal["open_on"][0]["id"], "artist:9");
 
     drop(f);
 
