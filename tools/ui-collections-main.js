@@ -1325,7 +1325,7 @@ const ZONES = [{
       dState.fixtures['/playlists/c1'] = dupDetail([it1, it2, it1], [fx.track, fx.track2, fx.track]);
       dState.fixtures['/playlists/c1/play-from'] = dupPf([it1, it2, it1]);
       ws.send(JSON.stringify({ type: 'library_changed' }));
-      await page.locator('#plsongs [data-smore="2"]').waitFor({ timeout: 10000 });
+      await page.waitForFunction(() => document.querySelectorAll('#plsongs .srow').length === 3 && !document.querySelector('#plsongs .skeleton') && !!document.querySelector('#plsongs [data-smore="2"]'), null, { timeout: 10000 });
       const plHoldPhone = fx.held();
       dState.delay = (v, m) => (v === '/playlists' && m === 'GET' && dState.holdList ? plHoldPhone.wait : 0);
       dState.holdList = true; g0 = gets0();
@@ -1358,7 +1358,7 @@ const ZONES = [{
       dState.fixtures['/playlists/c1'] = dupDetail([it1], [fx.track], { local: [fx.track] });
       dState.fixtures['/playlists/c1/play-from'] = dupPf([it1]);
       ws.send(JSON.stringify({ type: 'library_changed' }));
-      await page.locator('#pllocal [data-smore="0"]').waitFor({ timeout: 10000 });
+      await page.waitForFunction((wantNp) => !!document.querySelector('#pllocal [data-smore="0"]') && document.querySelectorAll('#plsongs .srow').length === 1 && document.querySelector('#plsongs .srow')?.dataset.np === wantNp && !document.querySelector('#plsongs .skeleton'), 'track:1', { timeout: 10000 });
       dState.holdList = true; g0 = gets0();
       await page.evaluate(() => { window.oldSongsMore = document.querySelector('#plsongs [data-smore="0"]'); });
       await page.locator('#plsongs [data-smore="0"]').click();
@@ -1366,19 +1366,26 @@ const ZONES = [{
       dState.fixtures['/playlists/c1'] = dupDetail([it2], [fx.track2], { local: [fx.track] });
       dState.fixtures['/playlists/c1/play-from'] = dupPf([it2]);
       ws.send(JSON.stringify({ type: 'library_changed' }));
-      await page.waitForFunction(() => !window.oldSongsMore.isConnected && !!document.querySelector('#plsongs [data-smore="0"]'), null, { timeout: 10000 });
+      await page.waitForFunction((wantNp) => !window.oldSongsMore.isConnected && document.querySelector('#plsongs .srow')?.dataset.np === wantNp && !!document.querySelector('#plsongs [data-smore="0"]'), 'track:2', { timeout: 10000 });
+      const listDone2 = page.waitForResponse((r) => new URL(r.url()).pathname === '/v1/playlists' && r.request().method() === 'GET');
       plHold2.go();
-      await page.waitForTimeout(200);
+      await listDone2;
+      await page.waitForTimeout(150);
       const jumpedSection = await page.evaluate(() => {
         const m = document.querySelector('.popover.menu:not([hidden])');
-        if (!m) return { open: false };
-        const loc = document.querySelector('#pllocal [data-smore="0"]')?.getBoundingClientRect();
-        return { open: true, nearLocal: !!loc && Math.abs(m.getBoundingClientRect().right - loc.right) <= 8 };
+        const locBtn = document.querySelector('#pllocal [data-smore="0"]');
+        const locExp = locBtn?.getAttribute('aria-expanded') || null;
+        if (!m) return { open: false, locExp, nearLocal: false };
+        const mr = m.getBoundingClientRect();
+        const loc = locBtn?.getBoundingClientRect();
+        const nearLocal = !!loc && Math.abs(mr.right - loc.right) <= 8 && mr.top <= loc.bottom + 20 && mr.bottom >= loc.top - 20;
+        return { open: true, locExp, nearLocal };
       });
-      check(!jumpedSection.nearLocal, `liveMore does not leave #plsongs for #pllocal when the song leaves #plsongs (${JSON.stringify(jumpedSection)})`);
+      check(!jumpedSection.open && !jumpedSection.nearLocal && jumpedSection.locExp !== 'true', `liveMore does not leave #plsongs for #pllocal when the song leaves #plsongs (${JSON.stringify(jumpedSection)})`);
       if (jumpedSection.open) { await page.keyboard.press('Escape'); await page.waitForFunction(() => !!document.querySelector('.popover.menu')?.hidden); }
 
       // 3) #plmore redrawn while itemMenu reads /playlists opens at new #plmore with new page's options
+      await page.waitForFunction(() => !document.querySelector('#plsongs .skeleton'), null, { timeout: 10000 });
       const plHold3 = fx.held();
       dState.delay = (v, m) => (v === '/playlists' && m === 'GET' && dState.holdList ? plHold3.wait : 0);
       dState.holdList = true; g0 = gets0();
