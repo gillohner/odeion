@@ -1128,10 +1128,10 @@
               ? `${d.summary.public_kept ? 'The public copy is still up. ' : ''}Sync paused: ${esc(phoneSyncErr)} <button type="button" class="link" id="plsyncretry">Try again</button>`
               : pub
                 ? (d.summary.synced ? 'Public on Pubky. Anyone with the link can open it.' : 'Sharing… pushing public copy to your homeserver.')
-                : (d.summary.synced ? 'Private on your homeserver.' : d.summary.public_kept ? 'Private on this phone; the public copy goes on the next sync.' : 'Private on this phone; updating your homeserver…'))
+                : (d.summary.synced ? 'Private on your homeserver.' : d.summary.public_kept ? 'Private on this phone; the public copy goes on the next sync.' : toHomeserver() ? 'Private on this phone; updating your homeserver…' : 'Private on this phone.'))
             : pub
               ? (d.summary.synced ? 'Public on Pubky. Anyone with the link can open it.' : mine ? 'Public copy pending: shared once your homeserver answers.' : 'Public copy pending: shared on the next sync with your homeserver.')
-              : (d.summary.synced ? 'Private on your homeserver.' : d.summary.public_kept ? (mine ? 'Private on this node; the public copy goes once your homeserver answers.' : 'Private on this node; the public copy goes on the next sync.') : mine ? 'Private; it waits on this node until your homeserver answers.' : 'Private on this node; saved to your homeserver on the next sync.');
+              : (d.summary.synced ? 'Private on your homeserver.' : d.summary.public_kept ? (mine ? 'Private on this node; the public copy goes once your homeserver answers.' : 'Private on this node; the public copy goes on the next sync.') : mine ? 'Private; it waits on this node until your homeserver answers.' : toHomeserver() ? 'Private on this node; saved to your homeserver on the next sync.' : 'Private on this node.');
           // (a song's control that had focus before this draw: put back on that same song wherever it
           // is now, or passed on, plFocusIn, never by its place in the list (keepPlace's way): another
           // device removing or moving a song above it would put it on another song's ×, Move or row)
@@ -1155,7 +1155,9 @@
             // An empty one leads to the songs, as empty Bookmarks do (favWayOn: Open Songs, or Add music
             // while the library has none); no "import a file": an import always makes a new collection
             + `<section class="section" id="plsongs"${!songs.length && localSongs.length ? ' hidden' : ''}><div class="section-head"><h3>Songs</h3></div>${summaryBar}${pfNote}${songs.length ? songRows(songs, { numbers: 'index', rowClass: (t) => `${t.unavailable ? 'unavail' : ''}${filt && !t.pending && rowSrcKey(t) !== filt ? ' filtered' : ''}`, extra: (t, k) => `${sourceChip(t, k)}<span class="row-actions q-actions"><button class="icon-btn" data-pup="${k}" data-wd="up" title="Move up" aria-label="${esc(rowWords.up(t.title))}" ${k === 0 ? 'disabled' : ''}>${icon('chevron', 'ic up')}</button><button class="icon-btn" data-pdown="${k}" data-wd="down" title="Move down" aria-label="${esc(rowWords.down(t.title))}" ${k === songs.length - 1 ? 'disabled' : ''}>${icon('chevron')}</button><button class="icon-btn" data-rm="${k}" data-wd="unlist" title="Remove" aria-label="${esc(rowWords.unlist(t.title))}">${icon('close')}</button></span>` }) : emptyState('playlist', 'This collection is empty', 'Add songs from any ⋯\u00a0menu.', favWayOn(), true)}</section>`
-            + (localSongs.length ? `<section class="section" id="pllocal"><div class="section-head"><h3>On this node only</h3><span class="muted small">${countOf(localSongs.length, 'songs')}</span></div><p class="muted small">Not identified yet, so they stay on this node and aren't synced. Pick which song each one is (⋯ › Which song is this?…) and it joins the collection on your homeserver.</p>${songRows(localSongs, { numbers: 'index', extra: (t, k) => `<button class="icon-btn" data-lrm="${k}" title="Remove from this collection" aria-label="Remove ${esc(t.title)} from this collection">${icon('close')}</button>` })}</section>` : '')
+            // Songs not identified yet stay here when the collection goes to a homeserver: their own section says
+            // so. Without a homeserver nothing goes anywhere: no sync to explain, and alone they are the Songs.
+            + (localSongs.length ? `<section class="section" id="pllocal"><div class="section-head"><h3>${!toHomeserver() ? (songs.length ? 'Not identified yet' : 'Songs') : phoneMode() ? 'On this phone only' : 'On this node only'}</h3>${!toHomeserver() && !songs.length ? '' : `<span class="muted small">${countOf(localSongs.length, 'songs')}</span>`}</div>${toHomeserver() ? `<p class="muted small">Not identified yet, so they stay on ${phoneMode() ? 'this phone' : 'this node'} and aren't synced. Pick which song each one is (⋯ › Which song is this?…) and it joins the collection on your homeserver.</p>` : ''}${songRows(localSongs, { numbers: 'index', extra: (t, k) => `<button class="icon-btn" data-lrm="${k}" title="Remove from this collection" aria-label="Remove ${esc(t.title)} from this collection">${icon('close')}</button>` })}</section>` : '')
             // (no description, no Description section: adding one is ⋯ › Add a description…)
             + (d.playlist.description ? `<section class="section" id="pldescsec"><div class="section-head"><h3>Description</h3><button class="link" id="pldesc" aria-label="Edit description">Edit</button></div><p>${esc(d.playlist.description)}</p></section>` : '')
             + '<section class="section" id="plsuggest"></section>';
@@ -1515,7 +1517,7 @@
               let deleted = false; let closed = false;
               const ok = await choiceDialog({
                 title: 'Delete this collection?',
-                text: `“${d.summary.name}” goes from ${phoneMode() ? 'this phone' : 'this node'} and your homeserver. The songs stay where they are.`,
+                text: `“${d.summary.name}” goes from ${phoneMode() ? 'this phone' : 'this node'}${toHomeserver() ? ' and your homeserver' : ''}. The songs stay where they are.`,
                 choices: [{ label: 'Delete', value: true, primary: true, danger: true }],
                 onPick: async () => { if (!(await deleteCollection(true))) return false; deleted = true; if (closed) finishDelete(); },
               });

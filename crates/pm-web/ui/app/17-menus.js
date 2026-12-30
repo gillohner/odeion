@@ -395,10 +395,17 @@
   // Play on… on the page of a song, album, artist or collection: the zone in use is marked, the one picked is
   // used from now on and `play` starts there (its promise keeps the button busy). For everyone: a zone can have any name
   const playOnMenu = (btn, play, gen = navGen) => showMenu(btn, [{ title: 'Play on' }, ...zoneList().map((z) => ({ label: z.name, icon: 'zone', on: z.id === state.zone, run: () => { if (z.id !== BROWSER && !needZone(z.id, { gen, opener: btn && btn.id ? `#${CSS.escape(btn.id)}` : undefined })) return; selectZone(z.id, true); renderZoneName(); renderBar(); return play(); } }))], { all: true });
+  // Whether collections are kept on a homeserver too: the same test as the Collections tiles' "not synced yet"
+  // (pubkyUser() leaves state.pubkyUser unset on a node without Pubky, so only a known user counts)
+  const toHomeserver = () => isListener() || !!state.pubkyUser;
   // Songs not identified yet go in too, kept on this node until they are: the toast says how many
   // of the n songs, after an add to a playlist picked or a new one. A song from a page (itemMenu)
   // comes as { id, local }: its page id says whether it is matched.
+  // (only where collections go to a homeserver at all: a listener's always do, the owner's once the node is
+  // signed in to Pubky, phone mode's once this phone is. Without one, every song stays here anyway, so the
+  // note would only promise a homeserver that isn't there)
   const stayNote = (tracks) => {
+    if (!toHomeserver()) return '';
     const n = tracks.length; const localN = tracks.filter((t) => t && ('local' in t ? t.local : !trackHasId(t))).length;
     return localN ? `. ${localN === n ? (n === 1 ? 'It stays' : 'They stay') : `${localN} ${localN === 1 ? 'stays' : 'stay'}`} on this node until you pick which song ${localN === 1 ? 'it is' : 'each is'} (⋯ › Which song is this?…).` : '';
   };
