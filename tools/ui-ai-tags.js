@@ -102,6 +102,8 @@ function installAiTagRoutes(page, opts = {}) {
   let configured = opts.configured !== false;
   let holdProposal = opts.holdProposal || null;
   let failProposal = opts.failProposal || null;
+  let holdUndo = opts.holdUndo || null;
+  let failUndo = opts.failUndo || null;
 
   return page.route('**/*', async (route) => {
     const req = route.request();
@@ -208,8 +210,12 @@ function installAiTagRoutes(page, opts = {}) {
       });
     }
     if (url.pathname === '/v1/ai/tags/undo' && m === 'POST') {
+      if (holdUndo && holdUndo.wait) await holdUndo.wait();
       const body = JSON.parse(req.postData() || '{}');
       undoCalls.push(body);
+      if (failUndo) {
+        return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: failUndo }) });
+      }
       let removed = 0;
       for (const pair of (body.pairs || [])) {
         const key = pair.uri || `track:${pair.track_id}`;
@@ -233,7 +239,15 @@ function installAiTagRoutes(page, opts = {}) {
       });
     }
     return route.fallback();
-  }).then(() => ({ applyCalls, undoCalls, stopCalls, tagGetCalls }));
+  }).then(() => ({
+    applyCalls,
+    undoCalls,
+    stopCalls,
+    tagGetCalls,
+    setFailProposal: (v) => { failProposal = v; },
+    setHoldUndo: (v) => { holdUndo = v; },
+    setFailUndo: (v) => { failUndo = v; },
+  }));
 }
 
 (async () => {
@@ -604,6 +618,205 @@ function installAiTagRoutes(page, opts = {}) {
         const tagGetsAfterPub = routes.tagGetCalls.slice(tagGetsBeforePub);
         const npTags = await p.locator('#nppubky .ptag').allTextContents();
         check(tagGetsAfterPub.length === 0 && npTags.some((t) => /^dub\b/i.test(t.trim())) && !npTags.some((t) => /ambient-techno|techno|jungle/i.test(t)), `${tag} Publish after track switch with #nppubky open does not refresh or overwrite track 1 tags (${tagGetsAfterPub.length} /tags GET, ${JSON.stringify(npTags)})`);
+        await p.locator('#nowplaying #npgrab').click();
+        await p.locator('#nowplaying #npbsheet').waitFor({ state: 'hidden' });
+
+        // Toast Undo after Publishing from #npmore restores focus to #npmore instead of body
+        const npUndoToast = p.locator('.toast .toast-act');
+        await npUndoToast.waitFor({ state: 'visible' });
+        await npUndoToast.focus();
+        const npUndoDone = p.waitForResponse((res) => new URL(res.url()).pathname === '/v1/ai/tags/undo' && res.request().method() === 'POST', { timeout: 5000 });
+        await p.keyboard.press('Enter');
+        await npUndoDone;
+        await p.waitForFunction(() => document.activeElement?.id === 'npmore', null, { timeout: 3000 }).catch(() => {});
+        const npUndoFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+        check(npUndoFocus === 'npmore', `${tag} toast Undo after #npmore Tag these restores focus to #npmore (got ${npUndoFocus})`);
+
+        // Opening #npbsheet while toast is up marks #npmore inert; toast Undo must land inside #npbsheet (never BODY)
+        await p.locator('#nowplaying #npmore').click();
+        await p.locator('.popover.menu .pop-item', { hasText: 'Tag these' }).click();
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').click();
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        await p.locator('#nowplaying .np-dock [data-npsheet="more"]').click();
+        await p.locator('#nowplaying #npbsheet').waitFor({ state: 'visible' });
+        const sheetToast = p.locator('.toast .toast-act');
+        await sheetToast.waitFor({ state: 'visible' });
+        await sheetToast.focus();
+        const sheetTagsDone = p.waitForResponse((res) => new URL(res.url()).pathname === '/v1/tags' && res.request().method() === 'GET', { timeout: 5000 });
+        const sheetUndoDone = p.waitForResponse((res) => new URL(res.url()).pathname === '/v1/ai/tags/undo' && res.request().method() === 'POST', { timeout: 5000 });
+        await p.keyboard.press('Enter');
+        await sheetUndoDone;
+        await sheetTagsDone;
+        await p.evaluate(() => new Promise((r) => queueMicrotask(() => setTimeout(r, 0))));
+        await p.waitForFunction(() => document.activeElement?.closest('#npbsheet') !== null, null, { timeout: 3000 }).catch(() => {});
+        const sheetUndoFocus = await p.evaluate(() => ({
+          inSheet: !!document.activeElement?.closest('#npbsheet'),
+          id: document.activeElement?.id || '',
+          tag: document.activeElement?.tagName || '',
+        }));
+        check(sheetUndoFocus.inSheet, `${tag} toast Undo with #npbsheet open (#npmore inert) focuses inside #npbsheet (${JSON.stringify(sheetUndoFocus)})`);
+        await p.locator('#nowplaying #npgrab').click();
+        await p.locator('#nowplaying #npbsheet').waitFor({ state: 'hidden' });
+        await p.locator('#npclose').click();
+
+        // Queue #qtagundo and toast Undo keep keyboard focus on #qtag (never body), including when Undo fails
+        await p.evaluate(() => {
+          window.history.pushState({ v: 'queue' }, '', '/queue');
+          window.dispatchEvent(new PopStateEvent('popstate', { state: { v: 'queue' } }));
+        });
+        await p.locator('#qtag').waitFor({ state: 'visible' });
+        await p.locator('#qtag').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        await p.locator('#qtagundo').waitFor({ state: 'visible' });
+        await p.locator('#qtagundo').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('#qtagundo').waitFor({ state: 'hidden' });
+        await p.waitForFunction(() => document.activeElement?.id === 'qtag', null, { timeout: 3000 }).catch(() => {});
+        const qUndoFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+        check(qUndoFocus === 'qtag', `${tag} #qtagundo restores focus to #qtag (got ${qUndoFocus})`);
+
+        // Toast Undo on Queue (both error and success) restores focus to #qtag; user acting mid-flight keeps focus
+        await p.locator('#qtag').click();
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').click();
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        routes.setFailUndo('undo failed');
+        const qToastFail = p.locator('.toast .toast-act');
+        await qToastFail.waitFor({ state: 'visible' });
+        await qToastFail.focus();
+        await p.keyboard.press('Enter');
+        await p.waitForFunction(() => document.activeElement?.id === 'qtag', null, { timeout: 3000 }).catch(() => {});
+        const qToastFailFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+        check(qToastFailFocus === 'qtag', `${tag} failed toast Undo on Queue restores focus to #qtag (got ${qToastFailFocus})`);
+        routes.setFailUndo(null);
+        await p.locator('#qtagundo').waitFor({ state: 'visible' });
+        let releaseSlowUndo;
+        const slowUndoP = new Promise((res) => { releaseSlowUndo = res; });
+        routes.setHoldUndo({ wait: () => slowUndoP });
+        await p.locator('#qtagundo').focus();
+        await p.keyboard.press('Enter');
+        // Paired guard alongside positive restore checks above: clicking non-focusable bottomnav padding
+        // while Undo is in flight drops focus to BODY, so watchAct must not steal it back to #qtag.
+        await p.locator('#bottomnav').click({ position: { x: 2, y: 2 } });
+        releaseSlowUndo();
+        await p.locator('#qtagundo').waitFor({ state: 'hidden' });
+        const keptUserActed = await p.evaluate(() => document.activeElement?.tagName || '');
+        check(keptUserActed === 'BODY', `${tag} #qtagundo does not steal focus when user clicks elsewhere while Undo is in flight (got ${keptUserActed})`);
+        routes.setHoldUndo(null);
+
+        await p.locator('#qtag').click();
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').click();
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        const qToastOk = p.locator('.toast .toast-act');
+        await qToastOk.waitFor({ state: 'visible' });
+        await qToastOk.focus();
+        await p.keyboard.press('Enter');
+        await p.locator('#qtagundo').waitFor({ state: 'hidden' });
+        await p.waitForFunction(() => document.activeElement?.id === 'qtag', null, { timeout: 3000 }).catch(() => {});
+        const qToastOkFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+        check(qToastOkFocus === 'qtag', `${tag} toast Undo on Queue restores focus to #qtag (got ${qToastOkFocus})`);
+
+        // Library ideas (#ideas-tag-undo) keeps focus inside #main across redraw instead of body
+        await p.route('**/v1/ai/library-review', async (r) => {
+          if (r.request().method() === 'GET') {
+            return r.fulfill({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify({
+                summary: { tracks: 2, albums: 1, artists: 1, tags: [] },
+                groups: [],
+                missing_albums: [],
+                untagged_groups: [{
+                  key: 'untagged:1',
+                  title: 'Untagged Dubs',
+                  reason: '2 songs',
+                  tracks: [REAL_TRACKS[0]],
+                }],
+                dismissed_items: [],
+              }),
+            });
+          }
+          return r.fallback();
+        });
+        await fx.go(p, '/ideas');
+        await p.locator('[data-untaggedai="0"]').waitFor({ state: 'visible' });
+        await p.locator('[data-untaggedai="0"]').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        await p.locator('#ideas-tag-undo').waitFor({ state: 'visible' });
+        await p.locator('#ideas-tag-undo').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('#ideas-tag-undo').waitFor({ state: 'hidden' });
+        await p.waitForFunction(() => document.activeElement && document.activeElement !== document.body && document.querySelector('#main')?.contains(document.activeElement), null, { timeout: 3000 }).catch(() => {});
+        const ideasUndoFocus = await p.evaluate(() => ({
+          inMain: !!document.querySelector('#main')?.contains(document.activeElement),
+          tag: document.activeElement?.tagName,
+          id: document.activeElement?.id || '',
+        }));
+        check(ideasUndoFocus.inMain && ideasUndoFocus.tag !== 'BODY', `${tag} #ideas-tag-undo keeps focus inside #main (${JSON.stringify(ideasUndoFocus)})`);
+
+        // Album page (/album/lib-1) Selection bar -> Tag these -> Publish -> toast Undo uses focusPage() (H1, not BODY)
+        await p.route('**/v1/item/album/lib-1', (r) => r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            kind: 'album',
+            id: 'lib-1',
+            source: 'Your library',
+            source_id: 'library',
+            connect: [],
+            reading: false,
+            pending: false,
+            versions: [],
+            also_on: [],
+            open_on: [],
+            related: [],
+            concerts: [],
+            albums: [],
+            about: [],
+            target: { album_id: 1 },
+            title: 'King Tubby Meets Rockers Uptown',
+            artist: { name: 'Augustus Pablo', id: 'lib-1' },
+            album: null,
+            year: 1976,
+            image: '/v1/art/1.svg',
+            plays_from: { service: 'library', kind: 'album', id: '1', label: 'Your library', url: null, mode: 'full' },
+            total_ms: 504000,
+            songs: [
+              { no: 1, title: REAL_TRACKS[0].title, artist: 'Augustus Pablo', duration_ms: 198000, uri: null, track_id: 1, page: null, image: '/v1/art/1.svg', id: 'lib-1', artist_id: 'lib-1', album: 'King Tubby Meets Rockers Uptown', album_id: 'lib-1', versions: [] },
+              { no: 2, title: REAL_TRACKS[1].title, artist: 'Kiasmos', duration_ms: 306000, uri: null, track_id: 2, page: null, image: '/v1/art/1.svg', id: 'lib-2', artist_id: 'lib-2', album: 'King Tubby Meets Rockers Uptown', album_id: 'lib-1', versions: [] },
+            ],
+            section: 'albums',
+          }),
+        }));
+        await fx.go(p, '/album/lib-1');
+        const albSel = p.locator('#isongs button', { hasText: 'Select' }).first();
+        await albSel.waitFor({ state: 'visible' });
+        await albSel.click();
+        await p.locator('#isongs .selbox input').first().check();
+        await p.locator('.selbar [data-sel="tag-ai"]').click();
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').click();
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        const albToastUndo = p.locator('.toast .toast-act');
+        await albToastUndo.waitFor({ state: 'visible' });
+        await albToastUndo.focus();
+        await p.keyboard.press('Enter');
+        await p.waitForFunction(() => document.activeElement && document.activeElement !== document.body && document.querySelector('#main')?.contains(document.activeElement), null, { timeout: 3000 }).catch(() => {});
+        const albUndoFocus = await p.evaluate(() => ({
+          inMain: !!document.querySelector('#main')?.contains(document.activeElement),
+          tag: document.activeElement?.tagName,
+        }));
+        check(albUndoFocus.inMain && albUndoFocus.tag === 'H1', `${tag} toast Undo after Album selection Tag these focuses H1 via focusPage() (${JSON.stringify(albUndoFocus)})`);
       }
 
       check(errors.length === 0, `${tag} zero page errors (${errors.join('; ')})`);
