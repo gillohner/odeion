@@ -150,7 +150,12 @@
     if (!full) return groups.map(([, h]) => h).join('') + partialLine(sec);
     groups.sort(([a], [b]) => KIND_ORDER.indexOf(a) - KIND_ORDER.indexOf(b));
     const named = groups.reduce((acc, [l, h]) => { const last = acc[acc.length - 1]; if (last && last[0] === l) last[1] += h; else acc.push([l, h]); return acc; }, []);
-    if (named.length < 2) return named.map(([, h]) => h).join('') + partialLine(sec);
+    if (named.length < 2) {
+      if (named.length === 1 && named[0][0] === 'Songs' && (songs.length > 1 || (selOn() && selOn().where === 'hsongs'))) {
+        return `<section class="section" id="hsongs"><div class="section-head"></div>${named[0][1]}</section>` + partialLine(sec);
+      }
+      return named.map(([, h]) => h).join('') + partialLine(sec);
+    }
     return named.map(([l, h]) => `<section class="section hkind"${l === 'Songs' ? ' id="hsongs"' : ''}><div class="section-head"><h3>${esc(l)}</h3></div>${h}</section>`).join('')
       + partialLine(sec);
   };

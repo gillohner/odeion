@@ -59,6 +59,19 @@ const tagAnswer = {
   ],
   tags: [['ambient', 3], ['chill', 2]],
 };
+const songsOnlyTagAnswer = {
+  items: [
+    { kind: 'track', title: 'Journey Through Time', artist: 'Sefa', uri: fx.SONG },
+    { kind: 'track', title: 'MB Recording', artist: 'Someone', uri: MB2 },
+  ],
+  tags: [['ambient', 2]],
+};
+const oneSongTagAnswer = {
+  items: [
+    { kind: 'track', title: 'Journey Through Time', artist: 'Sefa', uri: fx.SONG },
+  ],
+  tags: [],
+};
 
 const localTrack2 = { ...fx.track2, id: 2, mbid: null, canonical_uri: null };
 const mixedSummary = { ...fx.summary, id: 'c1', name: 'Music and notes', items: 2 };
@@ -97,6 +110,7 @@ const localOnlyDetail = {
           [`/profiles/${PK}`]: { body: person },
           [`/shared/${PK}/playlists`]: { body: [] },
           '/home/tag': { body: tagAnswer },
+          '/discover/explore/trending-songs': { body: songsOnlyTagAnswer },
           '/playlists/c1': { body: mixedDetail },
           '/playlists/c1/play-from': { body: { ...fx.pf2, items: [fx.pf2.items[0]] } },
           '/playlists/c2': { body: localOnlyDetail },
@@ -104,6 +118,11 @@ const localOnlyDetail = {
         },
       });
       try {
+        await page.route(/\/v1\/home\/tag(\?|$)/, (r) => {
+          const labels = new URL(r.request().url()).searchParams.get('labels') || '';
+          const body = labels === 'songs-only' ? songsOnlyTagAnswer : labels === 'one-song' ? oneSongTagAnswer : tagAnswer;
+          return r.fulfill({ json: body });
+        });
         await page.route(/\/v1\/tags(\/tracks)?(\?|$)/, (r) => {
           const u = new URL(r.request().url());
           if (r.request().method() === 'POST' && u.pathname.endsWith('/tags/tracks')) {
@@ -183,6 +202,64 @@ const localOnlyDetail = {
         await until(() => Promise.resolve(colAdds.some((c) => c.path === '/v1/playlists/c1/items')), 'tag page Add to collection POST');
         const tagAdd = colAdds.find((c) => c.path === '/v1/playlists/c1/items');
         check(!!tagAdd && tagAdd.body.uris.length === 2, `${at}: Tag page Select › Collection adds both songs (${JSON.stringify(tagAdd)})`);
+
+        // 2b. Songs-only Tag page & Songs-only Discover section: Select in #hsongs without kind heading
+        await fx.go(page, '/tag/songs-only');
+        await until(() => page.evaluate(() => document.querySelectorAll('#tagbody [data-srow]').length === 2), 'songs-only tag rows');
+        const soInfo = await page.evaluate(() => {
+          const hs = document.querySelector('#tagbody #hsongs');
+          const sel = hs && hs.querySelector('[data-selstart]');
+          const sr = sel ? sel.getBoundingClientRect() : null;
+          const row0 = hs && hs.querySelector('[data-srow="0"]');
+          const rr = row0 ? row0.getBoundingClientRect() : null;
+          return {
+            hasHs: !!hs,
+            headings: document.querySelectorAll('#tagbody h3, #tagbody .hkind').length,
+            hasSel: !!sel && sel.getClientRects().length > 0 && !sel.classList.contains('selone'),
+            selH: sr ? sr.height : 0,
+            clearsRow0: !sr || !rr || sr.bottom <= rr.top + 1,
+            wide: Math.max(document.documentElement.scrollWidth - innerWidth, (document.querySelector('#main')?.scrollWidth || 0) - (document.querySelector('#main')?.clientWidth || 0)),
+          };
+        });
+        check(soInfo.hasHs && soInfo.headings === 0 && soInfo.hasSel, `${at}: songs-only Tag page has #hsongs Select without kind heading (${JSON.stringify(soInfo)})`);
+        if (mobile) check(soInfo.selH >= 44, `${at}: songs-only Tag page Select touch height >= 44 px (${soInfo.selH.toFixed(0)})`);
+        check(soInfo.clearsRow0 && soInfo.wide <= 0, `${at}: songs-only Tag page Select clears row 0 and has no horizontal overflow (${JSON.stringify(soInfo)})`);
+        if (soInfo.hasSel) {
+          await page.click('#hsongs [data-selstart]');
+          await until(() => page.evaluate(() => !!document.querySelector('.selbar [data-sel="all"]')), 'songs-only tag selection toolbar');
+          await page.click('.selbar [data-sel="all"]');
+          await page.screenshot({ path: path.join(SHOTS, `after-songs-only-tag-select-${at}.png`) });
+          await page.click('.selbar [data-sel="tag"]');
+          await until(() => page.evaluate(() => !!document.querySelector('.tagdialog #tdinput')), 'songs-only tag dialog');
+          await page.fill('.tagdialog #tdinput', 'solo');
+          await page.click('.tagdialog #tdadd');
+          await until(() => page.evaluate(() => !document.querySelector('.tagdialog')), 'songs-only tag dialog closes');
+          const soPuts = puts.filter((p) => p.label === 'solo');
+          check(soPuts.some((p) => p.uri === fx.SONG) && soPuts.some((p) => p.uri === MB2), `${at}: songs-only Tag Select › Tag… tags both songs (${JSON.stringify(soPuts)})`);
+        }
+
+        // Single-song Tag page keeps Select hidden/absent
+        await fx.go(page, '/tag/one-song');
+        await until(() => page.evaluate(() => document.querySelectorAll('#tagbody [data-srow]').length === 1), 'one-song tag row');
+        const oneSel = await page.evaluate(() => {
+          const sel = document.querySelector('#tagbody [data-selstart]');
+          return !!sel && sel.getClientRects().length > 0 && !sel.classList.contains('selone');
+        });
+        check(!oneSel, `${at}: single-song Tag page hides Select`);
+
+        // Songs-only Discover section page: Select in #hsfull #hsongs without kind heading
+        await fx.go(page, '/home/trending-songs');
+        await until(() => page.evaluate(() => document.querySelectorAll('#hsfull [data-srow]').length === 2), 'songs-only Discover section rows');
+        const discInfo = await page.evaluate(() => {
+          const hs = document.querySelector('#hsfull #hsongs');
+          const sel = hs && hs.querySelector('[data-selstart]');
+          return {
+            hasHs: !!hs,
+            headings: document.querySelectorAll('#hsfull h3, #hsfull .hkind').length,
+            hasSel: !!sel && sel.getClientRects().length > 0 && !sel.classList.contains('selone'),
+          };
+        });
+        check(discInfo.hasHs && discInfo.headings === 0 && discInfo.hasSel, `${at}: songs-only Discover section has #hsongs Select without kind heading (${JSON.stringify(discInfo)})`);
 
         // 3. Collection ⋯ includes On this node only (local_tracks) songs
         await fx.go(page, '/playlist/c1');

@@ -581,6 +581,7 @@ html[data-shell="phone"] .dialog:has(> #dfbox)[open] > #dfmsg:empty { margin-top
 .eyebrow { font-size: var(--fs-xs); font-weight: var(--fw-semibold); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
 .section { }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: var(--sp-3); }
+#hsongs:not(.hkind) > .section-head { justify-content: flex-end; }
 /* The count sits beside the title and a button (Select) at the end, all on one baseline (owner, 2026-11-04):
    a button's baseline is its words', not its icon's */
 .section-head > h3 + .muted { margin: 0 auto 0 var(--sp-3); }
