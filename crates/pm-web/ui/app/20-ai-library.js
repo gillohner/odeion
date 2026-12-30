@@ -143,23 +143,33 @@
     const focusInfo = opts && opts.focus ? opts.focus : null;
     const restoreOk = () => !!(focusInfo && focusInfo.had && !(focusInfo.act && focusInfo.act.acted()) && focusInfo.gen === navGen && state.view === 'ideas' && lostFocus());
     const stopFocus = () => { if (focusInfo && focusInfo.act) focusInfo.act.stop(); };
+    const again = redrawing('ideas') && !(focusInfo && focusInfo.kind === 'retry') && !!$('#ideas-body', main);
+    const inBody = () => !!(again && $('#ideas-body', main)?.contains(document.activeElement));
+    const hadInBody = !focusInfo && inBody();
+    const bodyAct = watchAct(hadInBody);
 
-    main.innerHTML = backBtn('playlists', 'Collections')
-      + pageHead('Library ideas')
-      + `<div id="ideas-body"><div class="ai-loading" role="status"><span class="spin" aria-hidden="true"></span><span>Checking your library…</span></div></div>`;
+    if (!again) {
+      main.innerHTML = backBtn('playlists', 'Collections')
+        + pageHead('Library ideas')
+        + `<div id="ideas-body"><div class="ai-loading" role="status"><span class="spin" aria-hidden="true"></span><span>Checking your library…</span></div></div>`;
 
-    const bindBack = () => {
-      const bb = $('[data-back]', main);
-      if (bb) bb.onclick = () => goBack('playlists');
-    };
-    bindBack();
+      const bindBack = () => {
+        const bb = $('[data-back]', main);
+        if (bb) bb.onclick = () => goBack('playlists');
+      };
+      bindBack();
+    }
 
     let rev;
     try {
       rev = await apiCall('GET', '/ai/library-review');
       state.aiReviewCache = rev;
     } catch (er) {
+      bodyAct.stop();
       if (reqGen !== navGen || state.view !== 'ideas') { stopFocus(); return; }
+      const stillInBody = inBody();
+      state.drawnPage = null;
+      if (state.placeHold) state.placeHold();
       const bodyEl = $('#ideas-body', main);
       if (bodyEl) {
         bodyEl.innerHTML = `<div class="notice warn retry" role="alert">${esc((er && er.message) || 'Could not inspect library.')} <button class="btn sm ghost" type="button" id="ideas-retry">Try again</button></div>`;
@@ -170,12 +180,13 @@
             const act = watchAct(had, '#ideas-retry');
             return renderIdeasPage(main, apiCall, { focus: { had, act, gen: navGen, kind: 'retry' } });
           };
-          if (restoreOk()) rb.focus({ preventScroll: true });
+          if (restoreOk() || (!focusInfo && (stillInBody || (hadInBody && !bodyAct.acted())) && lostFocus())) rb.focus({ preventScroll: true });
         }
       }
       stopFocus();
       return;
     }
+    bodyAct.stop();
     if (reqGen !== navGen || state.view !== 'ideas') { stopFocus(); return; }
 
     const sum = rev.summary || {};
@@ -331,7 +342,8 @@
       : '';
 
     const bodyEl = $('#ideas-body', main);
-    if (!bodyEl) return;
+    if (!bodyEl) { stopFocus(); return; }
+    const place = again ? keepPlace(!!focusInfo) : null;
     bodyEl.innerHTML = summaryHtml + aiSectionHtml + (nonAiSections || nothingYet);
 
     const bindNotThis = (root) => {
@@ -418,11 +430,11 @@
           scope: 'library-review',
           onApplied: () => {
             invalidateAiReviewCache();
-            if (state.view === 'ideas') renderIdeasPage(main, apiCall);
+            if (state.view === 'ideas') return renderIdeasPage(main, apiCall);
           },
           onUndo: () => {
             invalidateAiReviewCache();
-            if (state.view === 'ideas') renderIdeasPage(main, apiCall);
+            if (state.view === 'ideas') return renderIdeasPage(main, apiCall);
           },
         });
       };
@@ -436,7 +448,7 @@
           onDone: (changed) => {
             if (changed) {
               invalidateAiReviewCache();
-              if (state.view === 'ideas') renderIdeasPage(main, apiCall);
+              if (state.view === 'ideas') return renderIdeasPage(main, apiCall);
             }
           },
         });
@@ -684,6 +696,8 @@
     };
     paintAiResult();
 
+    state.drawnPage = 'ideas';
+    if (place) place();
     if (focusInfo) {
       if (restoreOk()) {
         const pickFrom = (sel, i) => {

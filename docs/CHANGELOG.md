@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-30
+
+- **Redrawing a smart collection or *Library ideas* stays in place, and keyboard focus stays on *Suggested songs* when pinning or dismissing the last suggestion.** Tagging or undoing tags from *Tag these*, pinning a suggested song, or tagging an untagged group on *Library ideas* updates the page in place without flashing a loading screen or jumping back to the top, and adding or dismissing the last suggested song on a collection or smart collection keeps keyboard focus on the *Suggested songs* heading (or moves it to the next suggestion) instead of dropping to the page. Tests: `tools/ui-smart-everywhere.js`, `tools/ui-collection-suggestions-none.js`, `tools/ui-collection-suggestions-quiet.js`, `tools/ui-ai-library.js`.
+
 ### 2026-12-29
 
 - **Opening or returning to a collection, album, or song page no longer lets the compact sticky Play bar cover *Back* at the top of the page.** Test: `tools/ui-sticky-focus.js` (and `tools/ui-collection-suggestions-none.js` gives the *Collections* round-trip its own wait).

@@ -309,6 +309,7 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
             plays_from: { service: 'library', kind: 'track', id: '1', label: 'Your library' },
           }],
         });
+        let holdTracks = null;
         const { context, page, state } = await fx.create(browser, width, {
           mobile,
           fixtures: {
@@ -317,13 +318,29 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
                 name: 'Phone',
                 mode: 'phone',
                 offline: false,
-                capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'home', 'suggested-tags'],
+                capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'home', 'suggested-tags', 'ai'],
               },
             },
             '/smart': { body: [phoneSmart] },
             '/tags': { body: { tags: [{ label: 'dub', count: 1 }] } },
             '/search/tags': { body: { mine: [{ label: 'dub', count: 1 }], others: [] } },
+            '/ai/status': { body: { available: true, enabled: true, configured: true, model: 'library-model', running: false, disclosure: 'Sends song details.' } },
           },
+        });
+        await page.route('**/v1/ai/**', (r) => {
+          const u = new URL(r.request().url()).pathname;
+          if (u === '/v1/ai/tag-proposals') {
+            return r.fulfill({ json: { reply: 'Proposed tags.', items: [{ uri: fx.SONG, track_id: 1, title: fx.track.title, artist: 'Sefa', existing_tags: [], proposed: [{ label: 'dub', reason: 'genre', grounded: true }] }] } });
+          }
+          if (u === '/v1/ai/tags/apply') {
+            const b = JSON.parse(r.request().postData() || '{}');
+            return r.fulfill({ json: { added: b.pairs || [], skipped_existing: 0 } });
+          }
+          if (u === '/v1/ai/tags/undo') {
+            const b = JSON.parse(r.request().postData() || '{}');
+            return r.fulfill({ json: { removed: (b.pairs || []).length } });
+          }
+          return r.fallback();
         });
         await page.route(/\/v1\/smart\b/, async (r) => {
           const req = r.request();
@@ -331,7 +348,10 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
           const m = req.method();
           if (u === '/smart/preview') return r.fulfill({ json: tracksPhone({ ...phoneSmart, ...req.postDataJSON() }) });
           if (m === 'GET' && u === '/smart/s-phone') return r.fulfill({ json: savedPhone || phoneSmart });
-          if (m === 'GET' && u === '/smart/s-phone/tracks') return r.fulfill({ json: tracksPhone(savedPhone || phoneSmart) });
+          if (m === 'GET' && u === '/smart/s-phone/tracks') {
+            if (holdTracks) await holdTracks.wait;
+            return r.fulfill({ json: tracksPhone(savedPhone || phoneSmart) });
+          }
           if (m === 'PUT' && u === '/smart/s-phone') {
             savedPhone = { ...phoneSmart, ...req.postDataJSON(), id: 's-phone' };
             return r.fulfill({ json: savedPhone });
@@ -344,6 +364,39 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
         const pNote = await page.locator('#smunusable').innerText();
         check(/genre rule/.test(pNote) && /times played rule/.test(pNote) && /play-order sort/.test(pNote) && /seeds/.test(pNote) && /excluded genres/.test(pNote) && /recently-played exclusion/.test(pNote), `${at} phone smart page explains every unusable item (${pNote})`);
         if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `phone-mode-smart-${width}.png`), fullPage: true });
+
+        // #smtagai Publish + Undo redraw without skeleton and preserve scroll
+        await page.waitForSelector('#smtagai');
+        await page.evaluate(() => {
+          const m = document.getElementById('main');
+          const filler = document.createElement('div');
+          filler.style.height = '1200px';
+          m.appendChild(filler);
+          m.scrollTop = 140;
+        });
+        await page.locator('#smtagai').click();
+        await page.waitForSelector('.aitag-dialog #aitagpub');
+        holdTracks = fx.held();
+        const applyReq = page.waitForRequest((r) => r.method() === 'GET' && new URL(r.url()).pathname === '/v1/smart/s-phone/tracks', { timeout: 10000 });
+        const applyRes = page.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/v1/smart/s-phone/tracks', { timeout: 10000 });
+        await page.locator('.aitag-dialog #aitagpub').click();
+        await applyReq;
+        const skelApply = await page.evaluate(() => document.querySelectorAll('#main .skeleton').length);
+        holdTracks.go();
+        holdTracks = null;
+        await applyRes;
+        await page.waitForSelector('#toast .toast-act');
+        holdTracks = fx.held();
+        const undoReq = page.waitForRequest((r) => r.method() === 'GET' && new URL(r.url()).pathname === '/v1/smart/s-phone/tracks', { timeout: 10000 });
+        const undoRes = page.waitForResponse((r) => r.request().method() === 'GET' && new URL(r.url()).pathname === '/v1/smart/s-phone/tracks', { timeout: 10000 });
+        await page.locator('#toast .toast-act').click();
+        await undoReq;
+        const skelUndo = await page.evaluate(() => document.querySelectorAll('#main .skeleton').length);
+        holdTracks.go();
+        holdTracks = null;
+        await undoRes;
+        const scrollAfterUndo = await page.evaluate(() => document.getElementById('main')?.scrollTop || 0);
+        check(skelApply === 0 && skelUndo === 0 && scrollAfterUndo >= 120, `${at} phone #smtagai Publish and Undo redraw without skeleton and keep scroll (${JSON.stringify({ skelApply, skelUndo, scrollAfterUndo })})`);
 
         await page.click('#smedit');
         await page.waitForSelector('#smmore[open]');

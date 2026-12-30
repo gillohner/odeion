@@ -116,6 +116,7 @@
     const entry = state.colSugg[key] || (state.colSugg[key] = { offset: 0, want: null, page: null, err: null, reqSeq: 0 });
     if (!again) {
       entry.err = null;
+      entry.pendingFocus = null;
       // (opened again after Show others reached an empty end: from the first page, not that end again)
       if (entry.offset > 0 && entry.page && !(entry.page.items || []).length && !entry.page.has_more) { entry.offset = 0; entry.want = null; entry.page = null; }
     }
@@ -143,6 +144,7 @@
       if (!a || !box.contains(a)) return null;
       if (a.id === 'sgsretry') return { kind: 'retry' };
       if (a.id === 'sgsothers') return { kind: 'others' };
+      if (a.matches('h3') && a.hasAttribute('data-navfocus')) return { kind: 'head' };
       const row = a.closest('[data-srow]');
       const idx = row ? Number(row.dataset.srow) : -1;
       const uri = row && entry.page && entry.page.items && entry.page.items[idx] ? entry.page.items[idx].uri : null;
@@ -158,6 +160,8 @@
       let el = null;
       if (had.kind === 'retry') {
         el = othersBtn || $('[data-sgadd="0"]', box);
+      } else if (had.kind === 'head') {
+        el = vis($('[data-sgadd="0"]', box)) || othersBtn;
       } else if (had.kind === 'others') {
         el = othersBtn;
       } else if (rows.length) {
@@ -166,7 +170,7 @@
         el = vis($(`[data-${had.kind === 'add' ? 'sgadd' : 'sgno'}="${idx}"]`, box));
       }
       if (!el) el = othersBtn || $('[data-sgadd="0"]', box);
-      if (!el && (had.kind === 'retry' || had.kind === 'others')) {
+      if (!el) {
         const h = $('h3', box);
         if (h) { focusPage(h); return; }
       }
@@ -198,13 +202,20 @@
         if (ob) ob.onclick = () => fetchPage(0, ob);
         const rt = $('#sgsretry', box);
         if (rt) rt.onclick = () => fetchPage(entry.offset, rt);
-        if (had && had.kind === 'others' && !(act && act.acted()) && lostFocus() && rt) rt.focus({ preventScroll: true });
+        if (had && !(act && act.acted()) && lostFocus() && rt) rt.focus({ preventScroll: true });
         return;
       }
       if (!entry.page) {
+        const wantHead = had || (entry.pendingFocus && lostFocus() ? entry.pendingFocus : null);
+        entry.pendingFocus = null;
         box.innerHTML = head + '<p class="muted small">Finding songs for this collection…</p>';
+        if (wantHead && !(act && act.acted()) && lostFocus()) {
+          const h = $('h3', box);
+          if (h) focusPage(h);
+        }
         return;
       }
+      entry.pendingFocus = null;
       if (!items.length) {
         // Nothing to suggest, and nothing asked here: no heading over a "none" line at the end of
         // every such collection (a person's empty sections are hidden alike). After an add, a Not
@@ -231,14 +242,20 @@
         if (!r || !r.rawUri) return;
         entry.usedNav = navGen;
         entry.reqSeq++;
+        const had = captureFocus();
+        const act = had ? watchAct(true) : null;
         try {
           await fn(r);
         } catch (er) {
           if (entry.want !== entry.offset) entry.want = null;
           throw er;
+        } finally {
+          if (act) act.stop();
         }
         if (!isCurrent()) return;
+        const hadBefore = had && !(act && act.acted()) && (box.contains(document.activeElement) || lostFocus());
         removeSuggestion(r.rawUri);
+        if (!entry.page && onAdded && hadBefore) entry.pendingFocus = had;
         after(r);
       };
       $$('[data-sgadd]', box).forEach((btn) => {
@@ -253,11 +270,9 @@
           }
         }, (r) => {
           toast(kind === 'smart' ? `Pinned “${r.title}”` : `Added “${r.title}”`);
+          paint();
           if (onAdded) onAdded(r);
-          else {
-            paint();
-            fetchPage(entry.want != null ? entry.want : entry.offset);
-          }
+          else fetchPage(entry.want != null ? entry.want : entry.offset);
         });
       });
       $$('[data-sgno]', box).forEach((btn) => {
@@ -310,14 +325,32 @@
   };
 
   const renderSmartPage = async (api) => {
-    loading();
     const sid = state.viewArg;
+    const pageKey = `smart:${sid}`;
+    const again = redrawing(pageKey);
+    if (!again) loading();
     const navAt = navGen;
     const libGen = state.libGen || 0;
+    const inPage = () => main.contains(document.activeElement) && document.activeElement !== main;
+    const had = again && inPage();
+    const act = watchAct(had);
     let d;
     try { d = await api('GET', `/smart/${encodeURIComponent(sid)}/tracks`); }
-    catch (e) { main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); return; }
-    if (state.view !== 'smart' || state.viewArg !== sid) return;
+    catch (e) {
+      act.stop();
+      if (state.view !== 'smart' || state.viewArg !== sid || navGen !== navAt) return;
+      const still = inPage();
+      state.drawnPage = null;
+      if (state.placeHold) state.placeHold();
+      main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e);
+      if ((still || (had && !act.acted())) && lostFocus()) {
+        const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main);
+        if (to) to.focus({ preventScroll: true });
+      }
+      return;
+    }
+    act.stop();
+    if (state.view !== 'smart' || state.viewArg !== sid || navGen !== navAt) return;
     state.itemTitle = d.playlist.name;
     // (already here in full: Play must not read them one by one again)
     const isAlive = () => state.view === 'smart' && state.viewArg === sid && navGen === navAt;
@@ -332,6 +365,7 @@
     };
     let { songs, playable, covers } = drawSmart(d);
     const smartWhat = smartSummary(d.playlist);
+    const place = again ? keepPlace() : null;
     main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(covers, d.playlist.name)}<div><div class="eyebrow">Smart collection · updates automatically</div><h1>${esc(d.playlist.name)}</h1><p class="sub" id="smcounts">${countOf(songs.length, 'songs')}${d.matched > songs.length ? ` of ${d.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${esc(smartWhat)}` : ''}</p>${smartMetaLine(d.playlist, d)}
         <div class="actions" style="margin-top:12px"><button class="btn primary" id="smplay" ${playable.length ? '' : `disabled title="${esc(songs.length ? 'None of these songs is on your services' : 'Nothing to play yet')}"`}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="smshuffle">${icon('shuffle')} Shuffle</button>` : ''}<button class="btn sm" id="smtagai" data-empty="${songs.length ? '0' : '1'}"${aiReady() && songs.length && canTag() ? '' : ' hidden'}>${icon('tag')} Tag these</button><button class="btn ghost" id="smedit">${icon('settings')} Edit</button></div></div></div>`
       + `<section class="section" id="smsongs"><div class="section-head"><h3>Songs</h3></div>${songs.length ? songRows(songs, { numbers: 'index', badge: true, under: smartRowUnder(songs) }) : '<p class="muted small">No song matches these rules right now.</p>'}</section>`
@@ -376,8 +410,8 @@
     if (smTagAi) smTagAi.onclick = () => openTagProposalsDialog(songs, {
       scope: 'smart collection',
       title: d.playlist.name,
-      onApplied: () => { if (state.view === 'smart' && state.viewArg === sid) render(); },
-      onUndo: () => { if (state.view === 'smart' && state.viewArg === sid) render(); },
+      onApplied: () => { if (state.view === 'smart' && state.viewArg === sid) return render(); },
+      onUndo: () => { if (state.view === 'smart' && state.viewArg === sid) return render(); },
     });
     $('#smedit').onclick = () => setView('smart-edit', sid);
     const sig = navCtl ? navCtl.signal : null;
@@ -429,10 +463,12 @@
       box: $('#smsuggest', main),
       kind: 'smart',
       id: sid,
-      again: false,
+      again,
       isCurrent: () => navGen === navAt && state.view === 'smart' && state.viewArg === sid,
-      onAdded: () => render(),
+      onAdded: () => { if (state.view === 'smart' && state.viewArg === sid) return render(); },
     });
+    state.drawnPage = pageKey;
+    if (place) place();
   };
 
   const renderSmartEdit = async (api) => {

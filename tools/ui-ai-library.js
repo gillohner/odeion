@@ -229,6 +229,7 @@ function installLibraryRoutes(page, opts = {}) {
   const enabled = opts.enabled !== false;
   const configured = opts.configured !== false;
   const holdAsk = opts.holdAsk || null;
+  let holdReview = opts.holdReview || null;
 
   return page.route('**/*', async (route) => {
     const req = route.request();
@@ -262,6 +263,7 @@ function installLibraryRoutes(page, opts = {}) {
     }
     if (url.pathname === '/v1/ai/library-review' && m === 'GET') {
       reviewCalls.push(url.search || '');
+      if (holdReview && holdReview.wait) await holdReview.wait;
       const body = opts.reviewBody ? opts.reviewBody(dismissed, notThisList) : sampleReviewBody(dismissed, notThisList);
       return route.fulfill({
         status: 200,
@@ -473,6 +475,7 @@ function installLibraryRoutes(page, opts = {}) {
     tagUndoCalls,
     isDismissed: () => dismissed,
     notThisList: () => [...notThisList],
+    setHoldReview: (h) => { holdReview = h; },
   }));
 }
 
@@ -703,6 +706,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
 
       // Save AI smart collection
       await p.locator('[data-aicol="0"]').click();
+      await p.locator('.toast').filter({ hasText: 'Dub, 1975 to 1985' }).waitFor({ timeout: 5000 });
       check(tr.smartCreates.length === 1 && tr.smartCreates[0].name === 'Dub, 1975 to 1985' && tr.smartCreates[0].limit === 1000, `${tag} Save AI smart collection`);
 
       // Open PR 2 Tag proposals dialog from AI tag group -> Publish -> Undo
@@ -719,6 +723,46 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       await p.locator('#ideas-tag-undo').click();
       await p.locator('#ideas-tag-undo').waitFor({ state: 'hidden' });
       check(tr.tagUndoCalls.length === 1, `${tag} Undo last tags works from /ideas`);
+
+      // [data-untaggedai] Publish & Undo redraw /ideas in place without flashing loading skeleton or losing scroll
+      await p.evaluate(() => {
+        const b = document.querySelector('[data-untaggedai="0"]');
+        if (b) b.scrollIntoView({ block: 'center', behavior: 'instant' });
+      });
+      const scrollBeforeUntagged = await p.evaluate(() => document.querySelector('#main')?.scrollTop || 0);
+      const revBeforeApply = tr.reviewCalls.length;
+      const holdApplyRev = fx.held();
+      tr.setHoldReview(holdApplyRev);
+      await p.locator('[data-untaggedai="0"]').click();
+      await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+      const applyRevReq = p.waitForRequest((r) => r.method() === 'GET' && new URL(r.url()).pathname === '/v1/ai/library-review', { timeout: 10000 });
+      await p.locator('.aitag-dialog #aitagpub').click();
+      await applyRevReq;
+      const midApply = await p.evaluate(() => ({
+        checking: /Checking your library/.test(document.querySelector('#ideas-body')?.textContent || ''),
+        top: document.querySelector('#main')?.scrollTop || 0,
+      }));
+      holdApplyRev.go();
+      tr.setHoldReview(null);
+      await p.locator('#ideas-tag-undo').waitFor({ state: 'visible' });
+      const afterApplyTop = await p.evaluate(() => document.querySelector('#main')?.scrollTop || 0);
+      check(!midApply.checking && tr.reviewCalls.length > revBeforeApply && afterApplyTop >= Math.max(0, scrollBeforeUntagged - 4), `${tag} [data-untaggedai] Publish redraws /ideas in place without loading flash and keeps scroll (${JSON.stringify({ midApply, afterApplyTop, scrollBeforeUntagged })})`);
+
+      const revBeforeUndo = tr.reviewCalls.length;
+      const holdUndoRev = fx.held();
+      tr.setHoldReview(holdUndoRev);
+      const undoRevReq = p.waitForRequest((r) => r.method() === 'GET' && new URL(r.url()).pathname === '/v1/ai/library-review', { timeout: 10000 });
+      await p.locator('#toast .toast-act').click();
+      await undoRevReq;
+      const midUndo = await p.evaluate(() => ({
+        checking: /Checking your library/.test(document.querySelector('#ideas-body')?.textContent || ''),
+      }));
+      holdUndoRev.go();
+      tr.setHoldReview(null);
+      await p.locator('#ideas-tag-undo').waitFor({ state: 'hidden' });
+      await p.locator('[data-untaggedai="0"]').waitFor({ state: 'visible' });
+      const afterUndoTop = await p.evaluate(() => document.querySelector('#main')?.scrollTop || 0);
+      check(!midUndo.checking && tr.reviewCalls.length > revBeforeUndo && afterUndoTop >= Math.max(0, scrollBeforeUntagged - 4), `${tag} [data-untaggedai] Undo redraws /ideas in place without loading flash and keeps scroll (${JSON.stringify({ midUndo, afterUndoTop, scrollBeforeUntagged })})`);
 
       // Not this on AI missing music hides it cleanly
       await p.locator('[data-aimiss="0"] [data-ideanotthis]').click();
@@ -835,6 +879,17 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
           untagged_groups: base.untagged_groups.map((u) => ({ ...u, tracks: [{ uri: fx.SONG, track_id: 1, title: REAL_TRACKS[0].title, artist: 'Augustus Pablo' }] })),
         };
       };
+      let tagList = [];
+      await p.route('**/v1/tags**', (route) => {
+        const u = new URL(route.request().url());
+        if (u.pathname === '/v1/tags' && route.request().method() === 'GET') return route.fulfill({ json: { uri: fx.SONG, tags: tagList, homeserver: { connected: true, lost: false, stale: false, pending: 0 } } });
+        if (u.pathname === '/v1/tags/bulk' && route.request().method() === 'PUT') return route.fulfill({ json: { added: 1, skipped: 0, errors: [] } });
+        if (u.pathname === '/v1/tags' && route.request().method() === 'PUT') {
+          tagList = [{ id: 't-dub', uri: fx.SONG, label: 'dub', created_at: 1, synced_at: 1 }];
+          return route.fulfill({ json: { uri: fx.SONG, label: 'dub', tagged: true, synced: true } });
+        }
+        return route.fallback();
+      });
       await p.route('**/v1/ai/**', async (route) => {
         const url = new URL(route.request().url());
         if (url.pathname === '/v1/ai/library-review') {
@@ -1019,6 +1074,17 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       await p.locator('[data-aimiss]').waitFor({ state: 'detached' });
       await p.waitForTimeout(50);
       check(await p.evaluate(() => document.activeElement?.id === 'ideas-ai-run'), '360px /ideas dismissing last AI card overall moves focus to #ideas-ai-run');
+
+      // Failed in-place redraw after [data-untaggedman] Tag… moves focus to #ideas-retry instead of body
+      await p.locator('[data-untaggedman="0"]').focus();
+      await p.keyboard.press('Enter');
+      await p.locator('.tagdialog #tdinput').waitFor({ state: 'visible' });
+      await p.fill('.tagdialog #tdinput', 'dub');
+      reviewStatus = 500;
+      await p.locator('.tagdialog #tdadd').click();
+      await p.locator('.tagdialog').waitFor({ state: 'detached' });
+      await p.locator('#ideas-retry').waitFor({ state: 'visible' });
+      check(await p.evaluate(() => document.activeElement?.id === 'ideas-retry'), '360px /ideas failed in-place redraw moves focus to #ideas-retry');
 
       check(errors.length === 0, `360px /ideas zero page errors (${errors.join('; ')})`);
       await run.context.close();
