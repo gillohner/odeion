@@ -413,12 +413,15 @@
   // the next row when it left the list. Not after a tap or click, nor when the focus went elsewhere meanwhile.
   // The action's own promise is returned: the ⋯ is busy, and its menu in the history, until the request is done,
   // not until a slow page is drawn again (so an action calls render() without waiting for it)
+  let menuFocusHold = 0;
   const keepMenuRowFocus = (anchor, opts, fn) => {
     const target = liveMenuAnchor(anchor);
     const gen = navGen; const view = state.view;
     const tid = opts && opts.tid != null ? String(opts.tid) : null;
     const qkey = opts && opts.qkey != null ? opts.qkey : null;
-    const listBox = target && target.closest ? target.closest('[data-list], #sresults, #favother, #plsongs, #pllocal, #isongs, #srcsongs, #smsongs, #shsongs, #mmlist, .src-tracks, #tagbody, #hsfull, #h-lb, .hbody, [data-svckind="tracks"]') : null;
+    const artId = opts && opts.artistId != null ? String(opts.artistId) : (target && target.matches && target.matches('[data-artist]') ? target.dataset.artist : null);
+    const albId = opts && opts.albumId != null ? String(opts.albumId) : (target && target.matches && target.matches('.tile[data-album]') ? target.dataset.album : null);
+    const listBox = target && target.closest ? target.closest('[data-list], #sresults, #favother, #favalbums, #favartists, #albumgrid, #artistlist, #plsongs, #pllocal, #isongs, #srcsongs, #smsongs, #shsongs, #mmlist, .src-tracks, #tagbody, #hsfull, #h-lb, .hbody, [data-svckind="tracks"]') : null;
     const listKey = listBox && listBox.dataset && listBox.dataset.list;
     const listId = listBox && listBox.id;
     const hSec = listBox && listBox.classList && listBox.classList.contains('hbody') ? listBox.closest('[id]') : null;
@@ -427,13 +430,17 @@
     const rowSel = '.track[data-i], .srow[data-srow], .list-row[data-ditem], .list-row.mrow';
     const row = target && target.closest ? target.closest(`${rowSel}, [data-qrow]`) : null;
     const visRowIdx = row && listBox ? $$(rowSel, listBox).filter(shown).indexOf(row) : -1;
+    const cardSel = artId != null ? '[data-artist]' : albId != null ? '.tile[data-album]' : null;
+    const visCardIdx = cardSel && listBox ? $$(cardSel, listBox).filter(shown).indexOf(target) : -1;
     const isQueue = !!(target && target.matches && target.matches('[data-qmore]'));
     const qIdx = isQueue ? Number(target.dataset.qmore) : -1;
     const isSearch = !!(target && target.matches && target.matches('[data-smore]') && (target.closest('#sresults') || view === 'search'));
     const sIdx = isSearch ? $$('#sresults [data-smore]', main).filter(shown).indexOf(target) : -1;
     const act = watchAct(true, 'dialog, .menu');
+    const hold = keyedLast;
+    if (hold) menuFocusHold++;
     let out;
-    try { out = fn(); } catch (e) { act.stop(); throw e; }
+    try { out = fn(); } catch (e) { if (hold) menuFocusHold--; act.stop(); throw e; }
     const place = async () => {
       try {
         if (!keyedLast) return;
@@ -444,7 +451,7 @@
           p = state.favOther; await p.catch(() => {});
         }
         while (view === 'library' && state.view === 'library' && state.mineSt && state.mineSt.loadP) { const p = state.mineSt.loadP; await p.catch(() => {}); if (!state.mineSt || state.mineSt.loadP === p) break; }
-      } finally { act.stop(); }
+      } finally { if (hold) menuFocusHold = Math.max(0, menuFocusHold - 1); act.stop(); }
       if (!keyedLast || act.acted() || navGen !== gen || !lostFocus()) return;
       const vis = (el) => !!el && !el.disabled && shown(el);
       const rowTarget = (r) => r && ['[data-act="more"]', '[data-smore]', '[data-cmore]', '[data-dmore]', '[data-mmore]', '[data-amore1]', '[data-mdel]', '[data-act="song"]', '[data-ssong]'].map((s) => $(s, r)).find(vis);
@@ -461,6 +468,16 @@
         const atIdx = visRowIdx >= 0 ? $$(rowSel, scope).filter(shown)[visRowIdx] : null;
         const same = (atIdx && atIdx.matches && atIdx.matches(tidSel) && atIdx) || $(tidSel, scope) || (!listSel ? $(tidSel, main) : null);
         if (same) to = rowTarget(same);
+      }
+      if (!to && cardSel) {
+        const scope = (listSel && $(listSel, main)) || main;
+        const idSel = artId != null ? `[data-artist="${CSS.escape(artId)}"]` : `.tile[data-album="${CSS.escape(albId)}"]`;
+        const same = $(idSel, scope);
+        if (vis(same)) to = same;
+        else {
+          const cards = $$(cardSel, scope).filter(vis);
+          if (visCardIdx >= 0 && cards.length) to = cards[Math.min(visCardIdx, cards.length - 1)];
+        }
       }
       if (!to && isQueue && state.view === 'queue') {
         const list = state.qDrawn || (isBrowser() ? state.browserQueue : state.queue) || [];
@@ -482,11 +499,15 @@
       if (!to && view === 'favourites' && state.view === 'favourites') {
         to = listId === 'favother'
           ? (findVisibleRow($('#favother', main)) || ['#favsongs [data-act="more"]', '#favartists [data-artist]', '#favalbums [data-album]', '.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown))
-          : (findVisibleRow($('#favsongs', main)) || ['#favother [data-dmore]', '#favartists [data-artist]', '#favalbums [data-album]', '.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown));
+          : listId === 'favartists'
+            ? (['#favsongs [data-act="more"]', '#favother [data-dmore]', '#favalbums [data-album]', '.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown))
+            : listId === 'favalbums'
+              ? (['#favartists [data-artist]', '#favsongs [data-act="more"]', '#favother [data-dmore]', '.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown))
+              : (findVisibleRow($('#favsongs', main)) || ['#favother [data-dmore]', '#favartists [data-artist]', '#favalbums [data-album]', '.empty > .btn', '.page-head h2'].flatMap((s) => $$(s, main)).find(shown));
       }
       if (!to && state.view === view) {
         const box = listSel ? $(listSel, main) : null;
-        to = findVisibleRow(box) || (target && target.id && vis($(`#${CSS.escape(target.id)}`, main)) ? $(`#${CSS.escape(target.id)}`, main) : null) || ['.empty > .btn', '[data-libup]', '.page-head h2', 'h1'].flatMap((s) => $$(s, main)).find(shown);
+        to = findVisibleRow(box) || (target && target.id && vis($(`#${CSS.escape(target.id)}`, main)) ? $(`#${CSS.escape(target.id)}`, main) : null) || ['.empty > .btn', '[data-libup]', '[data-lfav]', '.page-head h2', 'h1'].flatMap((s) => $$(s, main)).find(shown);
       }
       if (!to) { if (state.view === view) focusPage(); return; }
       if (to.tagName === 'H1' || to.tagName === 'H2') focusPage(to);
@@ -606,20 +627,63 @@
   };
   const albumGrid = (albums) => `<div class="grid">${albums.map(tile).join('')}</div>`;
   // An artist the same way wherever a list of them shows (Library › Artists, Bookmarks): initials, name and how
-  // much of them is here. A click opens the artist (the page's [data-artist] binding); a right click has Tag….
-  const artistRow = (a) => `<div class="list-row clickable" data-artist="${a.id}"><div class="avatar" style="background:hsl(${hue(a.name)} 35% 28%)">${esc(initials(a.name))}</div><div class="grow"><div class="name">${esc(a.name)}</div><div class="sub">${[a.albums ? countOf(a.albums, 'albums') : '', a.tracks != null ? countOf(a.tracks, 'songs') : ''].filter(Boolean).join(' · ')}</div></div>${icon('chevron', 'ic right')}</div>`;
+  // much of them is here. A click opens the artist (the page's [data-artist] binding); a right click has
+  // Bookmarks and Tag….
+  const artistRow = (a) => `<div class="list-row clickable" data-artist="${a.id}"${a.mbid ? ` data-mbid="${esc(a.mbid)}"` : ''}><div class="avatar" style="background:hsl(${hue(a.name)} 35% 28%)">${esc(initials(a.name))}</div><div class="grow"><div class="name">${esc(a.name)}</div><div class="sub">${[a.albums ? countOf(a.albums, 'albums') : '', a.tracks != null ? countOf(a.tracks, 'songs') : ''].filter(Boolean).join(' · ')}</div></div>${icon('chevron', 'ic right')}</div>`;
+  const artistElFav = (el) => !!el.closest('#favartists') || !!(state.favUris && (state.favUris.has(`artist:${el.dataset.artist}`) || (el.dataset.mbid && state.favUris.has(`https://musicbrainz.org/artist/${el.dataset.mbid}`))));
+  const albumElFav = (el) => !!el.closest('#favalbums') || albumFav({ id: Number(el.dataset.album), release_mbid: el.dataset.mbid || null, release_group_mbid: el.dataset.rgmbid || null });
+  let cardMenuSeq = 0;
+  const openCardMenu = async (el, kind, id, title, goItem) => {
+    const canBm = offers('bookmarks') && !signedOut() && !accountForgotten;
+    if (!canTag() && !canBm) return;
+    const gen = navGen; const seq = ++cardMenuSeq;
+    const fl = canBm ? ensureFavourites() : null;
+    if (fl) {
+      await fl;
+      if (seq !== cardMenuSeq || gen !== navGen || !el.isConnected || signedOut() || accountForgotten) return;
+    }
+    const faved = canBm && (kind === 'artist' ? artistElFav(el) : albumElFav(el));
+    const target = kind === 'artist' ? { artist_id: id } : { album_id: id };
+    const focusOpts = kind === 'artist' ? { artistId: id } : { albumId: id };
+    const toggleFav = async () => {
+      if (kind === 'album' && faved) {
+        const relUri = el.dataset.mbid ? `https://musicbrainz.org/release/${el.dataset.mbid}` : null;
+        const rgUri = el.dataset.rgmbid ? `https://musicbrainz.org/release-group/${el.dataset.rgmbid}` : null;
+        const hasRg = !!(rgUri && state.favUris && state.favUris.has(rgUri));
+        const hasLocalOrRel = !!(el.closest('#favalbums') || (state.favUris && (state.favUris.has(`album:${id}`) || (relUri && state.favUris.has(relUri)))));
+        if (hasRg && hasLocalOrRel) {
+          if (!(await setFavourite({ uri: rgUri }, false, true, true))) return false;
+          return setFavourite(target, false);
+        }
+        if (hasRg) return setFavourite({ uri: rgUri }, false);
+      }
+      return setFavourite(target, !faved);
+    };
+    showMenu(el, [
+      { title },
+      goItem,
+      ...(canBm ? [{
+        label: faved ? 'Remove from Bookmarks' : 'Add to Bookmarks',
+        icon: faved ? 'bookmark-fill' : 'bookmark',
+        run: () => keepMenuRowFocus(el, focusOpts, async () => {
+          try {
+            if (await toggleFav()) {
+              if (state.view === 'favourites' || (kind === 'album' && state.view === 'albums' && listPref('albums').fav)) await render();
+            }
+          } catch (er) { toast(er.message, 'error'); }
+        }),
+      }] : []),
+      ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepMenuRowFocus(el, focusOpts, () => openTagDialog(target, title)) }] : []),
+    ]);
+  };
   const bindArtistRows = (box) => $$('[data-artist]', box).forEach((el) => {
     el.onclick = () => setView('artist', Number(el.dataset.artist));
     el.oncontextmenu = (e) => {
-      if (!canTag()) return;
+      if (!canTag() && !(offers('bookmarks') && !signedOut() && !accountForgotten)) return;
       e.preventDefault();
       const id = Number(el.dataset.artist);
       const title = $('.name', el)?.textContent || 'Artist';
-      showMenu(el, [
-        { title },
-        { label: 'Go to artist', icon: 'artist', run: () => setView('artist', id) },
-        { label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog({ artist_id: id }, title) },
-      ]);
+      openCardMenu(el, 'artist', id, title, { label: 'Go to artist', icon: 'artist', run: () => setView('artist', id) });
     };
   });
   const strip = (title, albums, more) => (!albums || !albums.length) ? '' : `<section class="section"><div class="section-head"><h3>${esc(title)}</h3>${more ? `<button class="link" data-more="${more}">See all</button>` : ''}</div><div class="strip">${albums.map(tile).join('')}</div></section>`;
@@ -634,15 +698,11 @@
     $$('.tile[data-album]', main).forEach((el) => {
       el.onclick = () => setView('album', Number(el.dataset.album));
       el.oncontextmenu = (e) => {
-        if (!canTag() || e.target.closest('[data-tileplay]')) return;
+        if ((!canTag() && !(offers('bookmarks') && !signedOut() && !accountForgotten)) || e.target.closest('[data-tileplay]')) return;
         e.preventDefault();
         const id = Number(el.dataset.album);
         const title = el.getAttribute('title') || 'Album';
-        showMenu(el, [
-          { title },
-          { label: 'Go to album', icon: 'disc', run: () => setView('album', id) },
-          { label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog({ album_id: id }, title) },
-        ]);
+        openCardMenu(el, 'album', id, title, { label: 'Go to album', icon: 'disc', run: () => setView('album', id) });
       };
     });
     $$('[data-more]', main).forEach((b) => b.onclick = () => setView(b.dataset.more));

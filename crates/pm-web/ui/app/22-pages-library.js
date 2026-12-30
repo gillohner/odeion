@@ -457,7 +457,7 @@
             place();
             if (oldFilter && fEl && fEl.value && document.activeElement === fEl) { try { fEl.setSelectionRange(oldFilter.selectionStart, oldFilter.selectionEnd, oldFilter.selectionDirection || 'none'); } catch { /* no caret */ } }
           }
-          if (hadFocus && lostFocus()) focusFavFallback();
+          if (hadFocus && lostFocus() && !menuFocusHold) focusFavFallback();
           // (an older draw's answer that comes after a newer draw's is not put in)
           // (the keyboard on one of those rows stays on it when the new ones come)
           // (not waited for: it can take long, and Remove holds the list and the selection's bar until the page is
