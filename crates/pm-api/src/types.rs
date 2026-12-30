@@ -1100,6 +1100,8 @@ pub struct AddPlaylistItems {
     pub uris: Vec<String>,
     #[serde(default)]
     pub track_ids: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Option<pm_pubky::ItemSource>>,
     /// Insert position; end when omitted.
     #[serde(default)]
     pub at: Option<usize>,

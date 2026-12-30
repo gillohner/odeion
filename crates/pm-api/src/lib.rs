@@ -5870,6 +5870,7 @@ mod tests {
     mod qobuz_flows;
     mod scrobblers;
     mod sign_in_ways;
+    mod song_identity_save;
     mod streaming_services;
     mod suggested_tags;
     mod tidal_flows;

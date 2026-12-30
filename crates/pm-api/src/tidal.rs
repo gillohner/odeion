@@ -2536,9 +2536,16 @@ pub(crate) async fn import_playlist(
             match inc.get(&key).and_then(|t| canonical_track(t)) {
                 Some(u) => {
                     uris.push(u.to_url());
-                    sources.push((keep && key.0 == "tracks").then(|| pm_pubky::ItemSource {
-                        service: SOURCE_ID.into(),
-                        uri: Some(tidal_url("track", &key.1)),
+                    sources.push(Some(if keep && key.0 == "tracks" {
+                        pm_pubky::ItemSource {
+                            service: SOURCE_ID.into(),
+                            uri: Some(tidal_url("track", &key.1)),
+                        }
+                    } else {
+                        pm_pubky::ItemSource {
+                            service: "auto".into(),
+                            uri: None,
+                        }
                     }));
                 }
                 None => skipped += 1,

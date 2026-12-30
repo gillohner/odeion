@@ -40,3 +40,9 @@ confidence; nothing under `Confidence::PUBLISH_THRESHOLD` (0.85) is published.
 - Join with Nexus by URL (`uri` plus `details.aliases`), never by a Pinakes id (answers §5).
 - Pinakes step 8 will type music cards (`MusicRecording`, `MusicAlbum`, `MusicGroup`) and add
   `also_on`; the node's client types carry those fields as optional today.
+- Saving new tags, bookmarks, and collection items resolves service track URLs within a short wait
+  in ADR order (`recording/<mbid>` when unambiguous, else `isrc/<ISRC>`, else the normalized
+  service link) while keeping the ISRC privately alongside any saved MBID so MusicBrainz merges do
+  not strand saved items, keeping the picked track as a collection pin (`ext.music.source`), leaving
+  existing public objects untouched, and keeping music without an identifier (SoundCloud sets,
+  YouTube videos, podcasts, radio) on its own link. (2026-12-30)

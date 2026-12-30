@@ -654,6 +654,20 @@ pub(crate) async fn delete(
 /// A bookmark set or cleared: on the owner's (the library, then their sync), or on a
 /// listener's own homeserver.
 async fn change(s: &Arc<NodeState>, c: &Caller, r: &ItemRef, on: bool) -> Result<Response, ApiError> {
+    let resolved_ref = if on && r.track_id.is_none() && r.album_id.is_none() && r.artist_id.is_none() {
+        if let Some(u) = r.uri.as_deref().filter(|u| !u.trim().is_empty()) {
+            let res = crate::song_identity::resolve_save_target(s, u).await;
+            Some(ItemRef {
+                uri: Some(res.url),
+                ..r.clone()
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let r = resolved_ref.as_ref().unwrap_or(r);
     if let Some(key) = listener(c) {
         let uri = listener_uri(&s.library.lock().expect("library poisoned"), r)?;
         if on {

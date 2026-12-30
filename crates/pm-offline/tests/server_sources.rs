@@ -2572,7 +2572,9 @@ async fn media_server_album_title_and_account_switch_do_not_poison_isrc_cache() 
     let key = phone.key().to_string();
     let hc = http.clone();
     let a_meta_task = tokio::spawn(async move { hc.get(&pf_url).bearer_auth(&key).send().await });
-    slow_song_started.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), slow_song_started.notified())
+        .await
+        .expect("slow track metadata request never started");
 
     assert_eq!(
         http.put(format!("{base}/v1/sources/subsonic/server"))

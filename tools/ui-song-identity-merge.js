@@ -283,6 +283,28 @@ async function runAt(browser, width, opts = {}) {
     assert.ok(/Complete Album/.test(firstText), `merged row shows winning Qobuz album (${firstText})`);
     const badgeLabel = await page.locator('#smsongs .srow').first().locator('.src-badge.cover').getAttribute('title');
     assert.ok(/Qobuz/i.test(badgeLabel || ''), `winning cover badge says Qobuz (${badgeLabel})`);
+    const tagChipBox = await page.evaluate(() => {
+      const el = document.querySelector('.hero .ptag-l');
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      const textRect = r.getBoundingClientRect();
+      const boxRect = el.getBoundingClientRect();
+      return {
+        fontSize: parseFloat(cs.fontSize),
+        lineHeight: parseFloat(cs.lineHeight),
+        clientH: el.clientHeight,
+        scrollH: el.scrollHeight,
+        boxBottom: boxRect.bottom,
+        textBottom: textRect.bottom,
+      };
+    });
+    assert.ok(tagChipBox, '.hero .ptag-l exists');
+    assert.ok(
+      tagChipBox.lineHeight >= tagChipBox.fontSize * 1.2 && tagChipBox.scrollH <= tagChipBox.clientH && tagChipBox.boxBottom >= tagChipBox.textBottom - 0.5,
+      `tag label must not clip descenders (${JSON.stringify(tagChipBox)})`,
+    );
     await page.screenshot({ path: path.join(shots, `smart-${width}.png`) });
 
     // Open ⋯ -> Sources… lists Qobuz and TIDAL
@@ -396,7 +418,10 @@ async function runAt(browser, width, opts = {}) {
     assert.ok(await page.locator('#smplay').isDisabled(), 'sm2 #smplay starts disabled when 0 playable');
     assert.equal(await page.locator('#smshuffle').count(), 0, 'sm2 #smshuffle starts hidden when <= 1 playable');
     assert.equal(await page.locator('.hero > .art img').count(), 0, 'sm2 hero starts without images before resolve');
-    await sm2Poll2Wait;
+    await Promise.race([
+      sm2Poll2Wait,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('sm2 second poll request timed out')), 8000)),
+    ]);
     await page.click('#smsongs [data-selstart]');
     await page.waitForSelector('[data-sel="cancel"]');
     releaseSm2Poll2();

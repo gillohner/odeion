@@ -1178,11 +1178,17 @@
     const p = favLoad = Promise.resolve({ uris: [], albums: [], tracks: [], artists: [], other: [] }); p.done = true;
     favMetaCache.clear();
     favEntryUrisCache.clear();
+    if (state.savedCanonOf) state.savedCanonOf.clear();
     state.favUris = new Set(); paintHearts();
   };
-  const putFavourite = (ref, meta) => {
+  const putFavourite = async (ref, meta) => {
     const body = phoneMode() && meta && meta.title ? { ...ref, ...meta } : ref;
-    return api('PUT', '/favourites', body);
+    const r = await api('PUT', '/favourites', body);
+    if (ref && ref.uri && r && r.uri && r.uri !== ref.uri) {
+      if (!state.savedCanonOf) state.savedCanonOf = new Map();
+      state.savedCanonOf.set(ref.uri, r.uri);
+    }
+    return r;
   };
   const favRefIn = (ref, f) => {
     if (!ref || !f) return false;
@@ -1362,7 +1368,7 @@
       label: 'Undo',
       run: () => restoreBookmarks(undoItems, opts),
     });
-    if (keyedLast && !opts.deferFocus) focusUndo(ub);
+    if (keyedLast && !opts.deferFocus && opts.opener) focusUndo(ub);
     return ub;
   };
   // A song not identified yet is a favourite on this node only until "Which song is this?".

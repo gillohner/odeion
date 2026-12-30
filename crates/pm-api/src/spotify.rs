@@ -1444,12 +1444,18 @@ pub(crate) async fn import_playlist(
         match canonical_track(&it["track"]) {
             Some(u) => {
                 uris.push(u.to_url());
-                sources.push(keep.then(|| it["track"]["id"].as_str()).flatten().map(|tid| {
-                    pm_pubky::ItemSource {
-                        service: SOURCE_ID.into(),
-                        uri: Some(format!("https://open.spotify.com/track/{tid}")),
-                    }
-                }));
+                sources.push(Some(
+                    keep.then(|| it["track"]["id"].as_str())
+                        .flatten()
+                        .map(|tid| pm_pubky::ItemSource {
+                            service: SOURCE_ID.into(),
+                            uri: Some(format!("https://open.spotify.com/track/{tid}")),
+                        })
+                        .unwrap_or_else(|| pm_pubky::ItemSource {
+                            service: "auto".into(),
+                            uri: None,
+                        }),
+                ));
             }
             // A local file in the playlist (no Spotify id): kept as a search for its words. An
             // episode or anything else unnamed is left out (it isn't a recording to search for)
