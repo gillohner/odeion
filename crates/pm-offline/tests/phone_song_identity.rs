@@ -45,6 +45,7 @@ struct StandIn {
     qobuz_search_calls: AtomicUsize,
     pinakes_calls: AtomicUsize,
     lookup_uris: Mutex<Vec<String>>,
+    lookup_cards: Mutex<Vec<Value>>,
     tag_cards: Mutex<Vec<Value>>,
 }
 
@@ -113,6 +114,17 @@ async fn tidal(
                 "streamReady": true,
                 "audioQuality": "LOSSLESS",
                 "album": { "id": 5101, "title": "Dawn Single", "cover": "1111-1111" },
+                "artists": [{ "id": 9, "name": "Same Artist" }]
+            })]
+        } else if term.contains("Remix") {
+            vec![json!({
+                "id": 102,
+                "title": "Dawn Song",
+                "duration": 200,
+                "isrc": ISRC_REMIX,
+                "streamReady": true,
+                "audioQuality": "LOSSLESS",
+                "album": { "id": 5102, "title": "Club Remixes", "cover": "1111-2222" },
                 "artists": [{ "id": 9, "name": "Same Artist" }]
             })]
         } else {
@@ -273,7 +285,8 @@ async fn pinakes_lookup(State(s): State<Arc<StandIn>>, Json(body): Json<Value>) 
             g.push(u.to_string());
         }
     }
-    Json(json!([])).into_response()
+    let cards = s.lookup_cards.lock().unwrap().clone();
+    Json(Value::Array(cards)).into_response()
 }
 
 async fn pinakes_by_uri(State(s): State<Arc<StandIn>>, Query(q): Query<HashMap<String, String>>) -> Response {
@@ -385,6 +398,30 @@ impl Fx {
         let st = r.status().as_u16();
         let text = r.text().await.unwrap();
         (st, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    async fn search_hits(&self, q: &str, scope: &str) -> Vec<Value> {
+        let client = reqwest::Client::new();
+        let r = client
+            .get(format!("{}/v1/search", self.base))
+            .query(&[("q", q), ("in", scope)])
+            .bearer_auth(self.phone.key())
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 200);
+        let text = r.text().await.unwrap();
+        let mut hits = Vec::new();
+        for line in text.lines().filter(|l| !l.trim().is_empty()) {
+            let v: Value = serde_json::from_str(line).unwrap();
+            if v["status"] == "ok" {
+                if let Some(arr) = v["hits"].as_array() {
+                    hits.extend(arr.iter().cloned());
+                }
+            }
+        }
+        hits
     }
 }
 
@@ -2020,4 +2057,191 @@ async fn phone_saves_under_adr_0001_with_pin_short_wait_and_preserves_old_data()
         merged_list.iter().any(|v| v == ISRC_SHARED) && merged_list.iter().any(|v| v == "GBALT0000099"),
         "phone save_recording_isrcs must merge without overwriting pre-existing ISRCs: {merged_json}"
     );
+}
+
+#[tokio::test]
+async fn phone_tag_search_and_suggested_use_isrc_cache_and_stream_uris() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = Fx::new(dir).await;
+
+    // 1. Searching TIDAL caches tracks 101 and 102 in `isrc-cache.json` without populating
+    // `bookmark-names.json` or the in-memory `track_cache` (same state as after tagging from Search
+    // or restarting the app).
+    let hits_dawn = fx.search_hits("Dawn", "tidal").await;
+    assert!(
+        hits_dawn.iter().any(|h| h["id"] == "tidal-101"),
+        "expected TIDAL search hit 101: {hits_dawn:#?}"
+    );
+    let hits_remix = fx.search_hits("Remix", "tidal").await;
+    assert!(
+        hits_remix.iter().any(|h| h["id"] == "tidal-102"),
+        "expected TIDAL search hit 102: {hits_remix:#?}"
+    );
+
+    let tidal_101 = "https://tidal.com/track/101";
+    let tidal_102 = "https://tidal.com/track/102";
+    let expected_rec2 = format!("https://musicbrainz.org/recording/{REC_2}");
+
+    // 2. Populate Pinakes suggested tag `#chill` on 102 (saved under ADR 0001 `expected_rec2`),
+    // then remove 102's own user tag and disconnect TIDAL / take StandIn offline so `102` has
+    // `own == false` and `service_lookup == None`.
+    // Tag `102` BEFORE `101` so `102` enters the first Pinakes pass cleanly while `suggested_busy` is false.
+    *fx.stand.lookup_cards.lock().unwrap() = vec![json!({
+        "id": "pk-102",
+        "uri": expected_rec2,
+        "status": "ok",
+        "type": "MusicRecording",
+        "labels": ["chill"],
+        "credits": []
+    })];
+    let (st, tag102) = fx
+        .req(
+            "PUT",
+            "/v1/tags",
+            Some(json!({ "uri": tidal_102, "label": "night" })),
+        )
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(tag102["uri"], expected_rec2, "{tag102}");
+    let (st, sc) = fx
+        .req(
+            "POST",
+            "/v1/smart",
+            Some(json!({ "name": "ChillSuggested", "reach": "suggested", "tags": ["chill"] })),
+        )
+        .await;
+    assert!(st == 200 || st == 201, "{sc}");
+    let sid = sc["id"].as_str().unwrap();
+    let mut primed = false;
+    let mut last_v = Value::Null;
+    for _ in 0..50 {
+        let (st, v) = fx.req("GET", &format!("/v1/smart/{sid}/tracks"), None).await;
+        assert_eq!(st, 200, "{v}");
+        if v["items"].as_array().is_some_and(|a| {
+            a.iter()
+                .any(|it| it["uri"] == tidal_102 || it["uri"] == expected_rec2)
+        }) {
+            primed = true;
+            break;
+        }
+        last_v = v;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(primed, "suggested_cache must populate #chill for 102: {last_v}");
+
+    // Also add user tag `#chill` on 101, then delete `#night` from 102 so `102` has zero user tags.
+    let (st, _) = fx
+        .req(
+            "PUT",
+            "/v1/tags",
+            Some(json!({ "uri": tidal_101, "label": "chill" })),
+        )
+        .await;
+    assert_eq!(st, 200);
+
+    let (st, del) = fx
+        .req(
+            "DELETE",
+            &format!("/v1/tags?uri=https%3A%2F%2Fmusicbrainz.org%2Frecording%2F{REC_2}&label=night"),
+            None,
+        )
+        .await;
+    assert_eq!(st, 200, "{del}");
+    assert_eq!(del["tags"].as_array().map(|a| a.len()), Some(0), "{del}");
+    let tidal_on = serde_json::to_value(pm_sources::tidal::full::ModeState {
+        enabled: true,
+        session: Some(pm_sources::tidal::full::Session {
+            access_token: SECRET.into(),
+            expires_at: pm_sources::now_unix() + 3600,
+            country: "CH".into(),
+            user_id: Some("42".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .unwrap();
+    fx.phone
+        .store()
+        .put(
+            pm_sources::tidal::full::STATE_KEY,
+            Some(&json!({ "enabled": false }).to_string()),
+        )
+        .unwrap();
+    fx.stand.down.store(true, Ordering::SeqCst);
+
+    let (st, tracks) = fx.req("GET", &format!("/v1/smart/{sid}/tracks"), None).await;
+    assert_eq!(st, 200, "{tracks}");
+    let items = tracks["items"].as_array().unwrap();
+    let item102 = items
+        .iter()
+        .find(|it| it["uri"] == tidal_102 || it["uri"] == expected_rec2)
+        .unwrap_or_else(|| panic!("missing 102 in Suggested tracks while offline: {tracks}"));
+    assert_eq!(item102["title"], "Dawn Song", "{item102}");
+    assert_eq!(item102["artist"], "Same Artist", "{item102}");
+    assert!(
+        item102["image"].as_str().is_some_and(|u| u.contains("1111/2222")),
+        "Suggested track must keep cached cover offline: {item102}"
+    );
+
+    // 3. Re-enable TIDAL (while StandIn stays offline!) and run `#chill` search: must return both
+    // 101 (user-tagged) and 102 (suggested-tag-only, zero user tags) with cached title, artist,
+    // cover, and duration from `isrc_cache`, `site: "TIDAL"`, and playable `uri`.
+    fx.phone
+        .store()
+        .put(pm_sources::tidal::full::STATE_KEY, Some(&tidal_on.to_string()))
+        .unwrap();
+    let tagged_hits = fx.search_hits("#chill", "everywhere").await;
+    let h101 = tagged_hits
+        .iter()
+        .find(|h| h["id"] == "tidal-101")
+        .unwrap_or_else(|| panic!("missing user-tagged 101 in #chill search: {tagged_hits:#?}"));
+    assert_eq!(h101["title"], "Dawn Song", "{h101}");
+    assert_eq!(h101["subtitle"], "Same Artist", "{h101}");
+    assert!(
+        h101["image"].as_str().is_some_and(|u| u.contains("1111/1111")),
+        "{h101}"
+    );
+    assert_eq!(h101["duration_ms"], 200_000, "{h101}");
+    assert_eq!(h101["uri"], "tidal:track:101", "{h101}");
+    assert_eq!(h101["site"], "TIDAL", "{h101}");
+    assert_eq!(h101["tagged"], "#chill", "{h101}");
+
+    let h102 = tagged_hits
+        .iter()
+        .find(|h| h["id"] == "tidal-102")
+        .unwrap_or_else(|| panic!("missing suggested-tag 102 in #chill search: {tagged_hits:#?}"));
+    assert_eq!(h102["title"], "Dawn Song", "{h102}");
+    assert_eq!(h102["subtitle"], "Same Artist", "{h102}");
+    assert!(
+        h102["image"].as_str().is_some_and(|u| u.contains("1111/2222")),
+        "{h102}"
+    );
+    assert_eq!(h102["duration_ms"], 200_000, "{h102}");
+    assert_eq!(h102["uri"], "tidal:track:102", "{h102}");
+    assert_eq!(h102["site"], "TIDAL", "{h102}");
+    assert_eq!(h102["suggested"], "#chill", "{h102}");
+
+    // 4. Disconnecting TIDAL omits `uri` so Search does not claim it plays directly, while keeping
+    // the cached title and `site`.
+    fx.phone
+        .store()
+        .put(
+            pm_sources::tidal::full::STATE_KEY,
+            Some(&json!({ "enabled": false }).to_string()),
+        )
+        .unwrap();
+    let offline_hits = fx.search_hits("#chill", "everywhere").await;
+    let mb_101 = format!("mb-{REC_1}");
+    let off101 = offline_hits
+        .iter()
+        .find(|h| h["id"] == mb_101 || h["id"] == "tidal-101")
+        .unwrap_or_else(|| panic!("missing 101 after TIDAL off: {offline_hits:#?}"));
+    assert_eq!(off101["title"], "Dawn Song", "{off101}");
+    assert!(
+        off101["uri"].is_null(),
+        "disconnected TIDAL must not set playable uri: {off101}"
+    );
+    assert_eq!(off101["site"], "TIDAL", "{off101}");
+
+    fx.phone.close();
 }
