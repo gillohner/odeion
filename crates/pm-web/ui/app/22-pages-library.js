@@ -449,11 +449,12 @@
             retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); tplay.disabled = true; tshuf.disabled = true; fill(hold); }, false);
             if (snap) restoreTagFocus(snap, sc);
           };
-          // Each read of the page (the first, a Try again) has a number, and only the newest one's answer draws: a slower
-          // answer asked before it (a poll for songs still being identified) is dropped, and that read's polls stop
-          let tagRead = 0;
+          // Each read of the page (the first, a Try again) has a number, taken when it is asked. Once one has drawn, a slower
+          // answer asked before it (a poll for songs still being identified) is dropped, and that read's polls stop. Until
+          // then the older one still draws: a Try again that never answers doesn't keep the page empty
+          let tagRead = 0; let tagDrawn = 0;
           const pollTagPending = (attempt, read) => {
-            const live = () => read === tagRead && state.view === 'tag' && navGen === tagNav && el.isConnected;
+            const live = () => read === tagDrawn && state.view === 'tag' && navGen === tagNav && el.isConnected;
             if (attempt >= 8 || !live()) return;
             const timer = setTimeout(async () => {
               await waitListFree(live);
@@ -479,7 +480,8 @@
           const fill = async (place) => {
             const read = ++tagRead;
             const sc = await api('GET', `/home/tag?${new URLSearchParams({ labels: labels.join(','), limit: 60 })}`).catch((e) => ({ items: [], tags: [], error: e.message }));
-            if (read !== tagRead || state.view !== 'tag' || !el.isConnected) return;
+            if (read < tagDrawn || state.view !== 'tag' || !el.isConnected) return;
+            tagDrawn = read;
             paintTag(sc);
             if (place) place('[data-hretry]');
             if (sc.identity_pending) pollTagPending(0, read);

@@ -10,7 +10,8 @@
 //     new Try again, or draws the answer and its Also tagged; a late answer for a page left draws nothing;
 //   * chips wrap: nothing is wider than the screen;
 //   * a page of several kinds (and a Home row's See all) names each kind above its rows; one kind, or a Home row, names none;
-//   * a slow poll answer from before a Try again never draws over Try again's answer, and its polls stop;
+//   * a slow poll answer from before a Try again never draws over Try again's answer, and its polls stop; while Try again
+//     has no answer yet, the poll's still draws (no empty page if Try again never answers);
 //   * keyboard: after × (Enter) focus is on the next × (the one before for the last), on the heading
 //     once one tag is left; after Enter on a picked tag, on the heading; never back on the page.
 //   node tools/ui-tag-page.js [repo] [shots]
@@ -1026,6 +1027,45 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
         await page.screenshot({ path: path.join(SHOTS, `tag-poll-after-retry-${w}.png`) });
         check(!state.errors.length, `${w} poll after Try again: no page errors (${state.errors.slice(0, 2).join(' | ')})`);
       } finally { releasePoll(); await context.close(); }
+    }
+    // ---- the other order: Try again has no answer yet when the poll's lands. The poll's draws, so the page is usable
+    //      again; then Try again's answer draws over it and the older polls stop ----
+    for (const [w, mobile] of [[1280, false], [360, true]]) {
+      let n = 0; const gate = () => { let go; const p = new Promise((r) => { go = r; }); return { p, go }; };
+      const pollAsked = gate(); const pollGo = gate(); const retryAsked = gate(); const retryGo = gate();
+      const within = (p, what) => Promise.race([p, sleep(10000).then(() => { throw new Error(`${w}: ${what}`); })]);
+      const { page, context, state } = await fx.create(browser, w, { mobile, touch: w < 1025, tracks: [fx.track, fx.track2] });
+      try {
+        await context.route('**/v1/home/tag?*', async (r) => {
+          const k = ++n;
+          let body = { items: [lib(fx.track), stale], tags: [], partial: true, identity_pending: true };
+          if (k === 1) body = { items: [lib(fx.track)], tags: [], partial: true, identity_pending: true };
+          else if (k === 2) { pollAsked.go(); await Promise.race([pollGo.p, sleep(20000)]); }
+          else if (k === 3) { retryAsked.go(); await Promise.race([retryGo.p, sleep(30000)]); body = { items: [lib(fx.track), lib(fx.track2)], tags: [], identity_pending: false }; }
+          r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {});
+        });
+        const look = () => page.evaluate(() => {
+          const b = document.querySelector('#tagplay');
+          return { rows: [...document.querySelectorAll('#tagbody .srow .name')].map((x) => x.textContent.trim()).join('|'), retry: !!document.querySelector('#tagbody [data-hretry]'), play: !!b && !b.hidden && !b.disabled, skeleton: !!document.querySelector('#tagbody .skeleton') };
+        });
+        await fx.go(page, '/tag/chill');
+        await page.waitForSelector('#tagbody [data-hretry]', { timeout: 8000 });
+        await within(pollAsked.p, "the poll's GET /home/tag (2nd) was not sent");
+        await page.click('#tagbody [data-hretry]');
+        await within(retryAsked.p, "Try again's GET /home/tag (3rd) was not sent");
+        pollGo.go();
+        await until(page, () => /Stale Song/.test(document.querySelector('#tagbody').innerText), null, 5000);
+        const mid = await look();
+        check(mid.rows === 'Journey Through Time|Stale Song' && mid.retry && mid.play && !mid.skeleton, `${w}: Try again without an answer: the poll's answer draws, with Try again and Play songs (${JSON.stringify(mid)})`);
+        retryGo.go();
+        await until(page, () => !!document.querySelector('#tagbody .srow[data-tid="2"]'), null, 8000);
+        await sleep(200); const asked = n;
+        await sleep(1500);
+        const end = await look();
+        check(end.rows === 'Journey Through Time|Road Home' && !end.retry && end.play, `${w}: then Try again's answer draws and stays (${JSON.stringify(end)})`);
+        check(n === asked, `${w}: the older read's polls stop once Try again's answer has drawn (${asked}, then ${n})`);
+        check(!state.errors.length, `${w} poll before Try again's answer: no page errors (${state.errors.slice(0, 2).join(' | ')})`);
+      } finally { pollGo.go(); retryGo.go(); await context.close(); }
     }
   }
   await browser.close();
