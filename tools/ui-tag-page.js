@@ -10,6 +10,7 @@
 //     new Try again, or draws the answer and its Also tagged; a late answer for a page left draws nothing;
 //   * chips wrap: nothing is wider than the screen;
 //   * a page of several kinds (and a Home row's See all) names each kind above its rows; one kind, or a Home row, names none;
+//   * a slow poll answer from before a Try again never draws over Try again's answer, and its polls stop;
 //   * keyboard: after × (Enter) focus is on the next × (the one before for the last), on the heading
 //     once one tag is left; after Enter on a picked tag, on the heading; never back on the page.
 //   node tools/ui-tag-page.js [repo] [shots]
@@ -983,6 +984,48 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
           check(!state.errors.length, `${w} pollTagPending hcolPlay: no page errors`);
         } finally { rel4 && rel4(); await context.close(); }
       }
+    }
+  }
+  // ---- an older answer never draws over a newer one: a poll for songs still being identified is out when Try again
+  //      asks again; Try again's answer draws, the poll's (slower, from before) is dropped and its polls stop ----
+  {
+    const lib = (t) => ({ uri: t.canonical_uri, title: t.title, artist: 'Sefa, Dr. Peacock', in_library: t, kind: 'track', site: 'Your library', plays_from: { service: 'library', kind: 'track', id: String(t.id), label: 'Your library', url: null, mode: 'full' } });
+    const stale = { uri: 'https://tidal.com/track/554433', playable: 'tidal:track:554433', title: 'Stale Song', artist: 'Someone', kind: 'track', site: 'TIDAL', plays_from: { service: 'tidal', kind: 'track', id: '554433', label: 'TIDAL', url: 'https://tidal.com/track/554433', mode: 'full' } };
+    for (const [w, mobile] of [[1280, false], [768, false], [360, true]]) {
+      let n = 0; let releasePoll; const pollGate = new Promise((r) => { releasePoll = r; });
+      let pollSeen; const pollSeenP = new Promise((r) => { pollSeen = r; });
+      const { page, context, state } = await fx.create(browser, w, { mobile, touch: w < 1025, tracks: [fx.track, fx.track2] });
+      try {
+        await context.route('**/v1/home/tag?*', async (r) => {
+          const k = ++n;
+          let body;
+          if (k === 1) body = { items: [lib(fx.track)], tags: [], partial: true, identity_pending: true };
+          else if (k === 2) { pollSeen(); await Promise.race([pollGate, sleep(10000)]); body = { items: [lib(fx.track), stale], tags: [], partial: true, identity_pending: true }; }
+          else if (k === 3) body = { items: [lib(fx.track), lib(fx.track2)], tags: [], identity_pending: false };
+          else body = { items: [stale], tags: [], partial: true, identity_pending: true };
+          r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {});
+        });
+        await fx.go(page, '/tag/chill');
+        await page.waitForSelector('#tagbody [data-hretry]', { timeout: 8000 });
+        await Promise.race([pollSeenP, sleep(10000).then(() => { throw new Error(`${w}: the poll's GET /home/tag (2nd) was not sent`); })]);
+        await page.click('#tagbody [data-hretry]');
+        const fresh = await until(page, () => !!document.querySelector('#tagbody .srow[data-tid="2"]'), null, 8000);
+        check(!!fresh, `${w}: Try again's answer draws (Road Home is there)`);
+        releasePoll();
+        // (the poll's answer lands now: give it time to draw if it would, then read what stands)
+        const drewStale = await until(page, () => /Stale Song/.test(document.querySelector('#tagbody').innerText), null, 1500);
+        await sleep(400);
+        const now = await page.evaluate(() => ({
+          rows: [...document.querySelectorAll('#tagbody .srow .name')].map((x) => x.textContent.trim()),
+          retry: !!document.querySelector('#tagbody [data-hretry]'),
+          play: (() => { const b = document.querySelector('#tagplay'); return b ? { hidden: b.hidden, disabled: b.disabled } : null; })(),
+        }));
+        check(!drewStale && now.rows.join('|') === 'Journey Through Time|Road Home' && !now.retry, `${w}: the older poll answer, landing after Try again's, draws nothing (${JSON.stringify(now)})`);
+        check(now.play && !now.play.hidden && !now.play.disabled, `${w}: Play songs stays usable after the dropped answer (${JSON.stringify(now.play)})`);
+        check(n === 3, `${w}: the older read's polls stop: 3 asks in all (${n})`);
+        await page.screenshot({ path: path.join(SHOTS, `tag-poll-after-retry-${w}.png`) });
+        check(!state.errors.length, `${w} poll after Try again: no page errors (${state.errors.slice(0, 2).join(' | ')})`);
+      } finally { releasePoll(); await context.close(); }
     }
   }
   await browser.close();
