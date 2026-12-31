@@ -397,7 +397,7 @@ const ZONES = [{
       await fx.go(page, `/shared/${KEY}/${SHARED_ID}`);
       await page.locator('#shfollow').waitFor();
       await page.locator('#shcopy').waitFor();
-      check((await page.locator('#shcopy').innerText()).trim() === 'Duplicate', `${at}: Duplicate button shown`);
+      check((await page.locator('#shcopy').isVisible()) && (await page.locator('#shcopy').getAttribute('aria-label')) === 'Duplicate', `${at}: Duplicate button shown`); // (on a phone, its icon with that name)
       await page.locator('#shfollow').click();
       await page.locator('#shfollow[aria-pressed="true"]').waitFor();
       check(followed === true && bookmarkPutPayloads.some((p) => p.uri === SHARED_LINK), `${at}: Follow bookmarks the exact shared pubky:// post`);

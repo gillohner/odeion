@@ -2,6 +2,8 @@
 //   1. Save a copy (#shcopy): Add to collection lists the copy at once, without a visit to Collections.
 //   2. /shared/:user rows carry tabindex="0" role="button" and open by keyboard; an empty shared
 //      collection disables Play with "Nothing to play yet".
+//   5. On a phone the hero's Play, Follow, Duplicate and Copy link keep one row (Duplicate and Copy link are 44 px
+//      icons with their names; Copy link has the share icon); the desktop shows their words.
 // (Bookmarks: where the focus goes after Select, Remove is in ui-bookmarks-scale.js)
 // Real candidate assets, isolated responses:
 //   node tools/ui-phone-shared-copy.js [repo] [shots]
@@ -205,6 +207,26 @@ async function runWidth(browser, width, android) {
       await fx.go(page, `/shared/${PK2}/${SH1}`);
       await page.waitForSelector('#shtag');
       check((await page.locator('#shtag').count()) === 1, `${tag}: shared collection with link shows Tag… button`);
+    }
+
+    // 5. The hero's actions: on a phone Duplicate and Copy link are 44 px icons with their names, so Play, Follow and
+    //    both keep one row; Copy link has the share icon, not Duplicate's; the desktop shows both words
+    await fx.go(page, `/shared/${PK2}/${SH1}`);
+    await page.waitForSelector('#shlink');
+    await page.waitForTimeout(300);
+    const hero = await page.evaluate(() => {
+      const box = (s) => { const e = document.querySelector(s); if (!e) return null; const b = e.getBoundingClientRect(); const lbl = e.querySelector('.lbl'); return { top: Math.round(b.top), w: Math.round(b.width), h: Math.round(b.height), name: e.getAttribute('aria-label') || e.textContent.trim(), words: lbl ? getComputedStyle(lbl).display !== 'none' : true, ic: (e.querySelector('use') || { getAttribute: () => '' }).getAttribute('href') }; };
+      return { play: box('#shplay'), follow: box('#shfollow'), copy: box('#shcopy'), link: box('#shlink'), ov: document.documentElement.scrollWidth - innerWidth };
+    });
+    const acts = [hero.play, hero.follow, hero.copy, hero.link].filter(Boolean);
+    check(hero.copy && hero.link && hero.copy.name === 'Duplicate' && hero.link.name === 'Copy link', `${tag}: Duplicate and Copy link keep their names (${JSON.stringify([hero.copy && hero.copy.name, hero.link && hero.link.name])})`);
+    check(hero.copy && hero.link && hero.copy.ic === '#i-copy' && hero.link.ic === '#i-upload', `${tag}: Copy link has the share icon, Duplicate the copy icon (${JSON.stringify([hero.copy && hero.copy.ic, hero.link && hero.link.ic])})`);
+    check(hero.ov <= 0, `${tag}: shared collection has no sideways scroll (${hero.ov})`);
+    if (width < 600) {
+      check(new Set(acts.map((b) => b.top)).size === 1, `${tag}: Play, Follow, Duplicate and Copy link on one row (${JSON.stringify(acts.map((b) => b.top))})`);
+      check([hero.copy, hero.link].every((b) => b && b.w >= 44 && b.h >= 44 && !b.words), `${tag}: Duplicate and Copy link are 44 px icons (${JSON.stringify([hero.copy, hero.link])})`);
+    } else {
+      check([hero.copy, hero.link].every((b) => b && b.words), `${tag}: Duplicate and Copy link show their words on the desktop`);
     }
 
     await page.screenshot({ path: path.join(SHOTS, `shared-${tag}.png`) });

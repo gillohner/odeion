@@ -650,7 +650,10 @@ html[data-shell="phone"] :is(#isongs, [data-skind="song"]) { container: sechead 
 html[data-shell="phone"] .hero-zone .lbl { display: none; }
 @media (max-width: 900px) { .hero-zone .lbl { display: none; } }
 html[data-shell="phone"] .actions > .btn { min-height: 44px; }
-html[data-shell="phone"] .actions > :is(.hero-zone, #imore, #plmore, #qmenu) { min-width: 44px; padding-left: var(--sp-2h); padding-right: var(--sp-2h); justify-content: center; }
+/* A shared collection's Duplicate and Copy link are their icons on a phone (Copy link has the share icon, as your own
+   collection's Share has), so Play, Follow and both keep one row at 360 px; the names stay on the buttons */
+html[data-shell="phone"] .actions > .hero-act > .lbl { display: none; }
+html[data-shell="phone"] .actions > :is(.hero-zone, .hero-act, #imore, #plmore, #qmenu) { min-width: 44px; padding-left: var(--sp-2h); padding-right: var(--sp-2h); justify-content: center; }
 /* (the narrowest phones: a playlist's, a service album's, Bookmarks' and a genre's Shuffle is its word, as on an album, so ⋯ stays on the row) */
 @media (max-width: 379px) { html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle, #tagshuffle) > .ic { display: none; } html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle, #tagshuffle):is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle, #tagshuffle):is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
 /* A tag page's Make a collection is "+ Collection" on a phone, so Play songs, Shuffle and it keep one row at

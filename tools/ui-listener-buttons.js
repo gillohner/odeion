@@ -151,7 +151,8 @@ const clean = async (page, state, where) => {
         row = await actionsRow(page);
         if (c.owner) {
           assert.deepEqual(row.shown.map((b) => b.id), ['shplay', 'shfollow', 'shcopy', 'shlink'], `${at}: the shared collection's buttons`);
-          assert.equal((await page.locator('#shcopy').innerText()).trim(), 'Duplicate', `${at}: Duplicate`);
+          // (its name: on a phone it is the copy icon, its word hidden)
+          assert.equal(await page.locator('#shcopy').getAttribute('aria-label'), 'Duplicate', `${at}: Duplicate`);
           noHoles(row, `${at}: the shared collection's buttons`);
           await page.screenshot({ path: path.join(OUT, `${width}-${c.tag}-shared.png`) });
           await clean(page, state, `${at}: the shared collection's page`);
