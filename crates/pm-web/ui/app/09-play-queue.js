@@ -990,7 +990,7 @@
       if (queueDropped) { queueDropped = false; if (!ownDraw) rerender = true; }
     }
     if (rerender) queueShown();
-    const sameQueue = !rerender && !isBrowser() && prevQueue != null && !state.queueError && state.queueZone === state.zone && JSON.stringify(state.queue) === prevQueue;
+    const sameQueue = !rerender && !isBrowser() && prevQueue != null && !state.queueError && state.queueZone === state.zone && JSON.stringify(state.queue) === prevQueue && !state.npNeedsRedraw;
     // (not while the song that went is held a moment, as a queue replace's new one may follow: see holdNpIdle)
     if (!$('#nowplaying').hidden && !sameQueue && !npHeld() && !$('#npseek[data-dragging], #npvol[data-dragging]', overlay)) renderNowPlaying();
     return true;
