@@ -799,7 +799,7 @@ pub(crate) async fn update(
         return err(StatusCode::NOT_FOUND, &format!("no collection {id}"));
     };
     if col.visibility == "public" {
-        super::home::clear_cache();
+        super::home::clear_cache_for(&p);
     }
     p.data_soon();
     Json(detail_json(&p, &col)).into_response()
@@ -823,7 +823,7 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Path(id): Path<String>) 
     if !removed {
         return err(StatusCode::NOT_FOUND, &format!("no collection {id}"));
     }
-    super::home::clear_cache();
+    super::home::clear_cache_for(&p);
     p.data_soon();
     let mut resp = StatusCode::NO_CONTENT.into_response();
     if public_kept {
@@ -867,7 +867,7 @@ pub(crate) async fn visibility(
     let Some(col) = updated else {
         return err(StatusCode::NOT_FOUND, &format!("no collection {id}"));
     };
-    super::home::clear_cache();
+    super::home::clear_cache_for(&p);
     p.data_soon();
     Json(detail_json(&p, &col)).into_response()
 }
@@ -932,7 +932,7 @@ pub(crate) async fn add_items(
         return err(StatusCode::NOT_FOUND, &format!("no collection {id}"));
     };
     if col.visibility == "public" {
-        super::home::clear_cache();
+        super::home::clear_cache_for(&p);
     }
     p.data_soon();
     let mut resp = detail_json(&p, &col);
@@ -971,7 +971,7 @@ pub(crate) async fn remove_item(
     }
     let col = updated.expect("updated");
     if col.visibility == "public" {
-        super::home::clear_cache();
+        super::home::clear_cache_for(&p);
     }
     p.data_soon();
     Json(detail_json(&p, &col)).into_response()
@@ -1031,7 +1031,7 @@ pub(crate) async fn restore_items(
     };
     if outcome.restored > 0 {
         if col.visibility == "public" {
-            super::home::clear_cache();
+            super::home::clear_cache_for(&p);
         }
         p.data_soon();
     }
@@ -2282,6 +2282,7 @@ async fn set_follow(p: &Phone, id: &str, on: bool) -> Response {
             "Sign in with Pubky again to allow updating follows from this phone",
         );
     }
+    super::home::clear_cache_for(p);
     p.data_soon();
     Json(json!({ "id": id, "following": on })).into_response()
 }
@@ -3423,5 +3424,351 @@ mod tests {
             tracks[2].is_null(),
             "case-mismatched Spotify ID must not adopt local track: {detail}"
         );
+    }
+
+    async fn spawn_new_collections_home_env(
+        alice: String,
+        me: String,
+    ) -> (
+        tempfile::TempDir,
+        Arc<Phone>,
+        Arc<pm_pubky::Discovery>,
+        Arc<std::sync::atomic::AtomicUsize>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = hits.clone();
+        let alice_c = alice.clone();
+        let alice_u = alice.clone();
+        let col_id = pm_pubky::ids::timestamp_id(1_790_000_000_000_000);
+        let mock = Router::new()
+            .route(
+                "/nexus/v0/stream/posts",
+                get(move |Query(q): Query<HashMap<String, String>>| {
+                    let hits = hits_c.clone();
+                    let alice = alice_c.clone();
+                    let col_id = col_id.clone();
+                    async move {
+                        let skip: u32 = q.get("skip").and_then(|s| s.parse().ok()).unwrap_or(0);
+                        if skip > 0 {
+                            return Json(json!([]));
+                        }
+                        let n = hits.fetch_add(1, Ordering::SeqCst);
+                        let content = json!({
+                            "name": format!("Fresh v{n}"),
+                            "items": [{ "uri": "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111" }]
+                        })
+                        .to_string();
+                        Json(json!([{
+                            "details": {
+                                "id": col_id,
+                                "author": alice,
+                                "uri": format!("pubky://{alice}/pub/social/v1/posts/{col_id}"),
+                                "content": content,
+                                "indexed_at": 1_790_000_000_000i64
+                            }
+                        }]))
+                    }
+                }),
+            )
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(move |Json(body): Json<Value>| {
+                    let alice = alice_u.clone();
+                    async move {
+                        let ids = body["user_ids"].as_array().cloned().unwrap_or_default();
+                        let out: Vec<Value> = ids
+                            .into_iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .filter(|id| id == &alice)
+                            .map(|id| {
+                                json!({
+                                    "details": { "id": id, "name": "Alice", "links": [] },
+                                    "relationship": { "following": false, "followed_by": false },
+                                    "counts": { "followers": 1, "following": 0 }
+                                })
+                            })
+                            .collect();
+                        Json(json!(out))
+                    }
+                }),
+            )
+            .route(
+                "/v1/resources/lookup",
+                post(|| async { Json(json!([])) }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, mock).await.unwrap();
+        });
+        let base = format!("http://{addr}");
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&pm_pubky::PmPubkyConfig {
+                pinakes_base: base.clone(),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            pm_pubky::NexusClient::new(&pm_pubky::PmPubkyConfig {
+                nexus_base: format!("{base}/nexus"),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(me),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+        (dir, p, disc, hits, task)
+    }
+
+    #[tokio::test]
+    async fn public_collection_item_edits_clear_home_new_collections_cache() {
+        use std::sync::atomic::Ordering;
+
+        let alice = pubky::Keypair::random().public_key().z32();
+        let me = pubky::Keypair::random().public_key().z32();
+        let (_dir, p, disc, hits, srv) = spawn_new_collections_home_env(alice, me.clone()).await;
+        let dir2 = tempfile::tempdir().unwrap();
+        let p2 = Phone::new(Config {
+            dir: dir2.path().join("data"),
+            cache: dir2.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(me),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+
+        let u1 = "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111";
+        let u2 = "https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222";
+        let pub_saved = super::save_collection_items(
+            &p,
+            "Public Mix".into(),
+            None,
+            None,
+            None,
+            vec![pm_pubky::PlaylistItem::new(
+                &pm_model::MusicUri::parse(u1).unwrap(),
+            )],
+        )
+        .unwrap();
+        let pub_id = pub_saved["summary"]["id"].as_str().unwrap().to_string();
+        data::change(&p, |l| {
+            l.playlists.get_mut(&pub_id).unwrap().visibility = "public".into();
+        })
+        .unwrap();
+
+        let priv_saved = super::save_collection_items(
+            &p,
+            "Private Mix".into(),
+            None,
+            None,
+            None,
+            vec![pm_pubky::PlaylistItem::new(
+                &pm_model::MusicUri::parse(u1).unwrap(),
+            )],
+        )
+        .unwrap();
+        let priv_id = priv_saved["summary"]["id"].as_str().unwrap().to_string();
+
+        data::TEST_DISCOVERY
+            .scope(disc, async {
+                let read_home_for = |phone: Arc<Phone>| async move {
+                    read_json(
+                        super::super::home::section(
+                            State(phone),
+                            Path("new-collections".into()),
+                            Query(super::super::home::HomeQuery::default()),
+                        )
+                        .await,
+                    )
+                    .await
+                };
+                let read_home = || read_home_for(p.clone());
+
+                let (st0, v0) = read_home().await;
+                assert_eq!(st0, StatusCode::OK, "{v0}");
+                assert_eq!(v0["collections"][0]["name"], "Fresh v0", "{v0}");
+                assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+                // Populate second Phone instance's cache independently.
+                let (st_p2, v_p2) = read_home_for(p2.clone()).await;
+                assert_eq!(st_p2, StatusCode::OK, "{v_p2}");
+                assert_eq!(v_p2["collections"][0]["name"], "Fresh v1", "{v_p2}");
+                assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+                // Repeat read serves the cached response.
+                let (_, v0_cached) = read_home().await;
+                assert_eq!(v0_cached["collections"][0]["name"], "Fresh v0");
+                assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+                // Private collection edit must leave the cached Home view intact.
+                let (st_priv, _) = read_json(
+                    super::add_items(
+                        State(p.clone()),
+                        Path(priv_id),
+                        Json(super::AddItems {
+                            uris: vec![u2.into()],
+                            track_ids: vec![],
+                            sources: Vec::new(),
+                        }),
+                    )
+                    .await,
+                )
+                .await;
+                assert_eq!(st_priv, StatusCode::OK);
+                let (_, v0_after_priv) = read_home().await;
+                assert_eq!(v0_after_priv["collections"][0]["name"], "Fresh v0");
+                assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+                // Public add_items clears p's cache and refreshes /v1/home/new-collections without evicting p2.
+                let (st_add, _) = read_json(
+                    super::add_items(
+                        State(p.clone()),
+                        Path(pub_id.clone()),
+                        Json(super::AddItems {
+                            uris: vec![u2.into()],
+                            track_ids: vec![],
+                            sources: Vec::new(),
+                        }),
+                    )
+                    .await,
+                )
+                .await;
+                assert_eq!(st_add, StatusCode::OK);
+                let (_, v1) = read_home().await;
+                assert_eq!(v1["collections"][0]["name"], "Fresh v2", "{v1}");
+                assert_eq!(hits.load(Ordering::SeqCst), 3);
+                let (_, v_p2_still_cached) = read_home_for(p2.clone()).await;
+                assert_eq!(v_p2_still_cached["collections"][0]["name"], "Fresh v1");
+                assert_eq!(
+                    hits.load(Ordering::SeqCst),
+                    3,
+                    "mutating p must not evict p2's home cache"
+                );
+
+                // Public remove_item clears cache and refreshes /v1/home/new-collections.
+                let (st_rm, _) =
+                    read_json(super::remove_item(State(p.clone()), Path((pub_id.clone(), 1))).await).await;
+                assert_eq!(st_rm, StatusCode::OK);
+                let (_, v2) = read_home().await;
+                assert_eq!(v2["collections"][0]["name"], "Fresh v3", "{v2}");
+                assert_eq!(hits.load(Ordering::SeqCst), 4);
+
+                // Public restore_items clears cache and refreshes /v1/home/new-collections.
+                let (st_rst, _) = read_json(
+                    super::restore_items(
+                        State(p.clone()),
+                        Path(pub_id),
+                        Json(super::RestoreItems {
+                            op_id: Some("rst-home-1".into()),
+                            items: vec![pm_pubky::collections_util::RestoreItemSpec {
+                                index: 1,
+                                uri: u2.into(),
+                                added_at: None,
+                                source: None,
+                                after_copies: None,
+                            }],
+                            local: vec![],
+                        }),
+                    )
+                    .await,
+                )
+                .await;
+                assert_eq!(st_rst, StatusCode::OK);
+                let (_, v3) = read_home().await;
+                assert_eq!(v3["collections"][0]["name"], "Fresh v4", "{v3}");
+                assert_eq!(hits.load(Ordering::SeqCst), 5);
+            })
+            .await;
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn phone_follow_and_unfollow_refresh_cached_home_new_collections() {
+        use std::sync::atomic::Ordering;
+
+        let alice = pubky::Keypair::random().public_key().z32();
+        let me = pubky::Keypair::random().public_key().z32();
+        let (_dir, p, disc, hits, srv) = spawn_new_collections_home_env(alice.clone(), me).await;
+
+        data::TEST_DISCOVERY
+            .scope(disc, async {
+                let read_home = || {
+                    let p = p.clone();
+                    async move {
+                        read_json(
+                            super::super::home::section(
+                                State(p),
+                                Path("new-collections".into()),
+                                Query(super::super::home::HomeQuery::default()),
+                            )
+                            .await,
+                        )
+                        .await
+                    }
+                };
+
+                let (st0, v0) = read_home().await;
+                assert_eq!(st0, StatusCode::OK, "{v0}");
+                assert_eq!(v0["collections"][0]["owner"]["following"], false, "{v0}");
+                assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+                let (_, v0_cached) = read_home().await;
+                assert_eq!(v0_cached["collections"][0]["owner"]["following"], false);
+                assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+                let (st_fol, fol_v) =
+                    read_json(super::follow(State(p.clone()), Path(alice.clone())).await).await;
+                assert_eq!(st_fol, StatusCode::OK, "{fol_v}");
+                assert_eq!(fol_v["following"], true);
+
+                let (_, v1) = read_home().await;
+                assert_eq!(
+                    hits.load(Ordering::SeqCst),
+                    2,
+                    "follow must clear cached Home view"
+                );
+                assert_eq!(v1["collections"][0]["owner"]["following"], true, "{v1}");
+
+                let (st_unfol, unfol_v) =
+                    read_json(super::unfollow(State(p.clone()), Path(alice)).await).await;
+                assert_eq!(st_unfol, StatusCode::OK, "{unfol_v}");
+                assert_eq!(unfol_v["following"], false);
+
+                let (_, v2) = read_home().await;
+                assert_eq!(
+                    hits.load(Ordering::SeqCst),
+                    3,
+                    "unfollow must clear cached Home view"
+                );
+                assert_eq!(v2["collections"][0]["owner"]["following"], false, "{v2}");
+            })
+            .await;
+
+        srv.abort();
     }
 }
