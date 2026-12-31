@@ -106,6 +106,7 @@ function installAiTagRoutes(page, opts = {}) {
   let holdUndo = opts.holdUndo || null;
   let failUndo = opts.failUndo || null;
   let holdTagGet = opts.holdTagGet || null;
+  let hideInfoAi = false;
 
   return page.route('**/*', async (route) => {
     const req = route.request();
@@ -134,6 +135,18 @@ function installAiTagRoutes(page, opts = {}) {
     }
     if (!url.pathname.startsWith('/v1/')) return route.fallback();
 
+    if (url.pathname === '/v1/info' && hideInfoAi) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          name: 'Fixture node',
+          offline: false,
+          capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'home'],
+          library: { tracks: REAL_TRACKS.length, albums: REAL_TRACKS.length, artists: REAL_TRACKS.length, files: REAL_TRACKS.length, missing_files: 0 },
+        }),
+      });
+    }
     if (url.pathname === '/v1/ai/status') {
       return route.fulfill({
         status: 200,
@@ -258,6 +271,7 @@ function installAiTagRoutes(page, opts = {}) {
     setHoldUndo: (v) => { holdUndo = v; },
     setFailUndo: (v) => { failUndo = v; },
     setHoldTagGet: (v) => { holdTagGet = v; },
+    setHideInfoAi: (v) => { hideInfoAi = !!v; },
   }));
 }
 
@@ -513,6 +527,72 @@ function installAiTagRoutes(page, opts = {}) {
       await p.locator('#smtagai').waitFor({ state: 'visible' });
       check(await p.locator('#smtagai').isVisible(), `${tag} Smart collection shows Tag these`);
 
+      // If aiReady() turns false before fillNpPubky finishes with focusInfo.kind === 'ai', focus falls back to #nptagadd
+      if (width === 1280) {
+        await p.locator('#np .np-art, #np .np-text').first().click({ position: { x: 12, y: 12 } });
+        await p.locator('#nowplaying [data-npsheet="tags"]:visible').first().click();
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible' });
+        await p.locator('#nowplaying #nptagai').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').click();
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+
+        let relAiOffTagGet; let seenAiOffTagGet;
+        const aiOffTagGetWait = new Promise((r) => { relAiOffTagGet = r; });
+        const aiOffTagGetSeen = new Promise((r) => { seenAiOffTagGet = r; });
+        tracker.setHoldTagGet({ wait: () => aiOffTagGetWait, seen: () => seenAiOffTagGet() });
+        const undoBtnOff = p.locator('.toast button', { hasText: 'Undo' });
+        await undoBtnOff.waitFor({ state: 'visible' });
+        await undoBtnOff.focus();
+        await p.keyboard.press('Enter');
+        await Promise.race([aiOffTagGetSeen, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /v1/tags not seen during ai-off Undo')), 15000))]);
+
+        tracker.setHideInfoAi(true);
+        const infoOff = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await infoOff;
+        relAiOffTagGet();
+        tracker.setHoldTagGet(null);
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'hidden' });
+        await p.waitForFunction(() => document.activeElement?.id === 'nptagadd', null, { timeout: 3000 }).catch(() => {});
+        const fallbackFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+        check(fallbackFocus === 'nptagadd', `${tag} #nptagai hidden mid-fillNpPubky falls back to #nptagadd via besideField() (got ${fallbackFocus})`);
+        tracker.setHideInfoAi(false);
+        await p.waitForTimeout(120);
+        const infoOn = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await infoOn;
+
+        // Also test renderNowPlaying() npRestore() path: focus #nptagai, drop AI via /v1/info wake, resize 1280 -> 700
+        await p.locator('#nowplaying [data-npsheet="tags"]:visible').first().click();
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible' });
+        await p.locator('#nowplaying #nptagai').focus();
+        tracker.setHideInfoAi(true);
+        const infoOffNp = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await infoOffNp;
+        let relResizeTagGet; let seenResizeTagGet;
+        const resizeTagWait = new Promise((r) => { relResizeTagGet = r; });
+        const resizeTagSeen = new Promise((r) => { seenResizeTagGet = r; });
+        tracker.setHoldTagGet({ wait: () => resizeTagWait, seen: () => seenResizeTagGet() });
+        await p.setViewportSize({ width: 700, height: 900 });
+        await Promise.race([resizeTagSeen, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /v1/tags not seen on Now playing resize')), 15000))]);
+        relResizeTagGet();
+        tracker.setHoldTagGet(null);
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'hidden' });
+        await p.waitForFunction(() => document.activeElement?.id === 'nptagadd', null, { timeout: 3000 }).catch(() => {});
+        const resizeFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+        check(resizeFocus === 'nptagadd', `${tag} #nptagai hidden across renderNowPlaying npRestore falls back to #nptagadd (got ${resizeFocus})`);
+        await p.setViewportSize({ width: 1280, height: 900 });
+        tracker.setHideInfoAi(false);
+        await p.waitForTimeout(120);
+        const infoOn2 = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await infoOn2;
+        await p.locator('#npclose').click();
+      }
+
       // Stop button on slow proposal
       if (width === 1280) {
         let releaseHold;
@@ -727,6 +807,80 @@ function installAiTagRoutes(page, opts = {}) {
           tag: document.activeElement?.tagName || '',
         }));
         check(sheetUndoFocus.inSheet, `${tag} toast Undo with #npbsheet open (#npmore inert) focuses inside #npbsheet (${JSON.stringify(sheetUndoFocus)})`);
+        await p.locator('#nowplaying #npgrab').click();
+        await p.locator('#nowplaying #npbsheet').waitFor({ state: 'hidden' });
+
+        // Phone (360) #nptagai hidden mid-fillNpPubky: keyboard activation lands on #nptagadd, tap lands on [data-np-tag]
+        await p.locator('#nowplaying .np-dock [data-npsheet="more"]').click();
+        await p.locator('#nowplaying #npbsheet').waitFor({ state: 'visible' });
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible' });
+        await p.locator('#nowplaying #nptagai').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        let relPhoneKeyTagGet; let seenPhoneKeyTagGet;
+        const phoneKeyWait = new Promise((r) => { relPhoneKeyTagGet = r; });
+        const phoneKeySeen = new Promise((r) => { seenPhoneKeyTagGet = r; });
+        routes.setHoldTagGet({ wait: () => phoneKeyWait, seen: () => seenPhoneKeyTagGet() });
+        const phoneKeyUndo = p.locator('.toast .toast-act');
+        await phoneKeyUndo.waitFor({ state: 'visible' });
+        await phoneKeyUndo.focus();
+        await p.keyboard.press('Enter');
+        await Promise.race([phoneKeySeen, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /v1/tags not seen on phone key Undo')), 15000))]);
+        routes.setHideInfoAi(true);
+        const phoneInfoOff1 = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await phoneInfoOff1;
+        relPhoneKeyTagGet();
+        routes.setHoldTagGet(null);
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'hidden' });
+        await p.waitForFunction(() => document.activeElement?.id === 'nptagadd', null, { timeout: 3000 }).catch(() => {});
+        const phoneKeyFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+        check(phoneKeyFocus === 'nptagadd', `${tag} #nptagai hidden after keyboard Undo on phone lands on #nptagadd (got ${phoneKeyFocus})`);
+
+        routes.setHideInfoAi(false);
+        await p.waitForTimeout(120);
+        const phoneInfoOn1 = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await phoneInfoOn1;
+        await p.locator('#nowplaying #npgrab').click();
+        await p.locator('#nowplaying #npbsheet').waitFor({ state: 'hidden' });
+        await p.locator('#nowplaying .np-dock [data-npsheet="more"]').click();
+        await p.locator('#nowplaying #npbsheet').waitFor({ state: 'visible' });
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible' });
+        await p.locator('#nowplaying #nptagai').click();
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').click();
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        let relPhoneTapTagGet; let seenPhoneTapTagGet;
+        const phoneTapWait = new Promise((r) => { relPhoneTapTagGet = r; });
+        const phoneTapSeen = new Promise((r) => { seenPhoneTapTagGet = r; });
+        routes.setHoldTagGet({ wait: () => phoneTapWait, seen: () => seenPhoneTapTagGet() });
+        const phoneTapUndo = p.locator('.toast .toast-act');
+        await phoneTapUndo.waitFor({ state: 'visible' });
+        await phoneTapUndo.click();
+        await Promise.race([phoneTapSeen, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /v1/tags not seen on phone tap Undo')), 15000))]);
+        routes.setHideInfoAi(true);
+        const phoneInfoOff2 = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await phoneInfoOff2;
+        relPhoneTapTagGet();
+        routes.setHoldTagGet(null);
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'hidden' });
+        await p.waitForFunction(() => !!document.activeElement?.matches?.('[data-np-tag], #nptagbtn'), null, { timeout: 3000 }).catch(() => {});
+        const phoneTapFocus = await p.evaluate(() => ({
+          isTag: !!document.activeElement?.matches?.('[data-np-tag]'),
+          id: document.activeElement?.id || '',
+          tag: document.activeElement?.tagName || '',
+        }));
+        check(phoneTapFocus.isTag, `${tag} #nptagai hidden after tap Undo on phone lands on [data-np-tag] instead of #nptagadd (${JSON.stringify(phoneTapFocus)})`);
+        routes.setHideInfoAi(false);
+        await p.waitForTimeout(120);
+        const phoneInfoOn2 = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await phoneInfoOn2;
         await p.locator('#nowplaying #npgrab').click();
         await p.locator('#nowplaying #npbsheet').waitFor({ state: 'hidden' });
         await p.locator('#npclose').click();

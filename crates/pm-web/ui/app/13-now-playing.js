@@ -792,7 +792,7 @@
     const free = !document.activeElement || document.activeElement === document.body || !overlay.contains(document.activeElement); // never take focus someone has moved since
     if (w.focus && free) {
       const f = $(w.focus, overlay);
-      if (f) {
+      if (f && !f.hidden && !f.disabled && f.getClientRects().length > 0 && !f.closest('[hidden], [inert]')) {
         f.focus({ preventScroll: true });
         if (f.id === 'nptagadd') {
           if (w.sel) { try { f.setSelectionRange(...w.sel); } catch { /* no caret */ } }
