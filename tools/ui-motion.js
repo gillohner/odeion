@@ -71,6 +71,14 @@ const settledLyricsScroll = (page) => page.$eval('#nplyrics .lyric-lines', (box)
   };
   raf = requestAnimationFrame(frame);
 }));
+const waitLyricFollowed = (page, ms, timeout = 8000) => page.waitForFunction((targetMs) => {
+  const box = document.querySelector('#nplyrics .lyric-lines');
+  const on = box?.querySelector('.lyric-line.on');
+  if (!on || on.dataset.ms !== String(targetMs) || on.dataset.seen !== '1' || box.dataset.auto) return false;
+  const b = box.getBoundingClientRect(); const o = on.getBoundingClientRect();
+  const frac = (o.top - b.top + o.height / 2) / b.height;
+  return (frac > 0.15 && frac < 0.55) || box.scrollTop >= box.scrollHeight - box.clientHeight - 2;
+}, ms, { timeout });
 
 (async () => {
   const browser = await chromium.launch();
@@ -103,26 +111,12 @@ const settledLyricsScroll = (page) => page.$eval('#nplyrics .lyric-lines', (box)
     check(!!seek, `${at}: a tap on a line asks the node to play from its time (${seek ? seek.v : 'no seek sent'})`);
     // …and once the node is there, the panel follows that line at once (the tap's own hold is over)
     state.send({ ...zone, now_playing: { ...np, position_ms: TAP + 500 } });
-    await page.waitForFunction((ms) => {
-      const box = document.querySelector('#nplyrics .lyric-lines');
-      const on = box?.querySelector('.lyric-line.on');
-      if (!on || on.dataset.ms !== String(ms) || box.dataset.auto) return false;
-      const b = box.getBoundingClientRect(); const o = on.getBoundingClientRect();
-      const frac = (o.top - b.top + o.height / 2) / b.height;
-      return frac > 0.15 && frac < 0.55;
-    }, TAP, { timeout: 8000 }).catch(() => {});
+    await waitLyricFollowed(page, TAP).catch(() => {});
     await settledLyricsScroll(page);
     const followed = await page.evaluate(() => { const box = document.querySelector('#nplyrics .lyric-lines'); const on = box.querySelector('.lyric-line.on'); const b = box.getBoundingClientRect(); const o = on && on.getBoundingClientRect(); return { ms: on && on.dataset.ms, frac: on ? (o.top - b.top + o.height / 2) / b.height : null }; });
     check(followed.ms === String(TAP) && followed.frac != null && followed.frac > 0.15 && followed.frac < 0.55, `${at}: the tapped line is followed at once (${followed.ms}, ${followed.frac != null ? Math.round(followed.frac * 100) : '?'}% down the panel)`);
     state.send({ ...zone, now_playing: { ...np, position_ms: 61000 } });
-    await page.waitForFunction(() => {
-      const box = document.querySelector('#nplyrics .lyric-lines');
-      const on = box?.querySelector('.on');
-      if (!on || on.dataset.ms !== '60000' || on.dataset.seen !== '1' || box.dataset.auto || box.scrollTop <= 400) return false;
-      const b = box.getBoundingClientRect(); const o = on.getBoundingClientRect();
-      const frac = (o.top - b.top + o.height / 2) / b.height;
-      return box.scrollTop >= box.scrollHeight - box.clientHeight - 2 || (frac > 0.15 && frac < 0.50);
-    });
+    await waitLyricFollowed(page, 60000);
     const beforeWheel = await settledLyricsScroll(page);
     // A scroll by hand holds the following off: the box stays where the finger left it
     // (the song moves on to line 36 meanwhile). Use real input: dispatchEvent plus scrollTop = 0
@@ -183,14 +177,7 @@ const settledLyricsScroll = (page) => page.$eval('#nplyrics .lyric-lines', (box)
       check(immediateOn === '60000' && queueGets >= 1 && keptBox, `${at}: redraw keeps current line highlighted immediately (${immediateOn}) and same-queue snapshot keeps lyrics box (${keptBox})`);
       // A delayed queue redraw restoring scrollTop right after wheel must not extend the 4 s manual hold.
       state.send({ ...zone, now_playing: { ...np, position_ms: 61000 } });
-      await page.waitForFunction(() => {
-        const box = document.querySelector('#nplyrics .lyric-lines');
-        const on = box?.querySelector('.on');
-        if (!on || on.dataset.ms !== '60000' || on.dataset.seen !== '1' || box.dataset.auto || box.scrollTop <= 400) return false;
-        const b = box.getBoundingClientRect(); const o = on.getBoundingClientRect();
-        const frac = (o.top - b.top + o.height / 2) / b.height;
-        return box.scrollTop >= box.scrollHeight - box.clientHeight - 2 || (frac > 0.15 && frac < 0.50);
-      });
+      await waitLyricFollowed(page, 60000);
       const beforeDelay = await settledLyricsScroll(page);
       const slowQueue = async (route) => { await sleep(700); await route.fulfill({ contentType: 'application/json', body: JSON.stringify([...queue, { id: 3, uri: 'track:3', title: 'End', artist: 'Dr. Peacock, Sefa' }]) }); };
       await page.route('**/v1/zones/linn/queue', slowQueue);
@@ -216,6 +203,16 @@ const settledLyricsScroll = (page) => page.$eval('#nplyrics .lyric-lines', (box)
       await settledLyricsScroll(page);
       const afterDelay = await lyricBox(page);
       check(moved && afterDelay.scrollTop > manualTop2 && afterDelay.scrollTop === afterDelay.maxScroll && afterDelay.k === 37, `${at}: a redraw restoring scrollTop does not extend the 4 s hold (at ${afterDelay.scrollTop} of ${afterDelay.maxScroll}, line ${afterDelay.k + 1})`);
+      // Wheel input during an in-flight auto-follow smooth scroll must cancel the smooth scroll instead of fighting back to goal.
+      state.send({ ...zone, now_playing: { ...np, position_ms: 20500 } });
+      await page.waitForFunction(() => {
+        const box = document.querySelector('#nplyrics .lyric-lines');
+        return box?.querySelector('.on')?.dataset.ms === '20000' && box.dataset.auto === '1' && box.scrollTop < 980;
+      }, null, { timeout: 4000 });
+      await page.mouse.move(wheelPoint.x, wheelPoint.y);
+      await page.mouse.wheel(0, 300);
+      const wheelDuringAuto = await settledLyricsScroll(page);
+      check(wheelDuringAuto > 600, `${at}: wheel during auto-follow cancels smooth scroll instead of finishing at line 11 (at ${wheelDuringAuto})`);
     }
     // A pause: the cover settles back and the play icon pops. The pop is caught as it starts: the app
     // keeps its mark for 300 ms, so a later redraw (the queue's refresh, on a busy machine) may drop it
