@@ -382,7 +382,7 @@
           : kind === 'song'
             ? (pg.unavailable || `“${pg.title || it.title || 'This song'}” doesn’t play on your services`)
             : `Nothing in “${pg.title || it.title || 'this'}” plays here`;
-        const site = kind === 'song' && webUrl(it.page || it.uri || pg.link || pg.uri);
+        const site = kind === 'song' && (webUrl(it.page) || webUrl(it.uri) || webUrl(pg.link) || webUrl(pg.uri));
         toast(msg, 'error', site ? { label: `Open on ${siteName(new URL(site).hostname)}`, run: () => openWeb(site) } : undefined);
         return false;
       }
