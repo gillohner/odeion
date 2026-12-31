@@ -185,9 +185,11 @@ const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: pa
             && !/suggestions\/dismiss/.test(r.url()), { timeout: 12000 });
           const next = page.waitForResponse((r) => r.request().method() === 'GET' && r.url().includes(`/v1/${kind}/${id}/suggestions`) && (act !== 'others' || /offset=10/.test(r.url()))
             && !/suggestions\/dismiss/.test(r.url()), { timeout: 12000 });
+          const trReq = holdTracks
+            ? page.waitForRequest((r) => r.method() === 'GET' && new URL(r.url()).pathname === `/v1/smart/${id}/tracks`, { timeout: 12000 })
+            : null;
           await page.keyboard.press('Enter');
           if (holdTracks) {
-            const trReq = page.waitForRequest((r) => r.method() === 'GET' && new URL(r.url()).pathname === `/v1/smart/${id}/tracks`, { timeout: 12000 });
             await trReq;
             const skelDuring = await page.evaluate(() => document.querySelectorAll('#main .skeleton').length);
             check(skelDuring === 0, `${at}: Smart collection redraw skips loading skeleton while tracks load`);
