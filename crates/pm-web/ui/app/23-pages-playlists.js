@@ -1214,8 +1214,8 @@
             onAdded: () => { clearPlPf(); render(); },
           });
           // Phones hide a row's Move up / Move down / Remove buttons (no room next to the title):
-          // the row's ⋯ menu offers them and presses the same buttons
-          const rowActs = (k, row) => (row && $('.q-actions', row) && getComputedStyle($('.q-actions', row)).display === 'none' ? [['pup', 'Move up', 'upload'], ['pdown', 'Move down', 'download'], ['rm', 'Remove from collection', 'trash']].filter(([a]) => { const b = $(`[data-${a}]`, row); return b && !b.disabled; }).map(([a, label, ic]) => ({ label, icon: ic, run: () => $(`[data-${a}]`, row).click() })) : []);
+          // the row's ⋯ menu offers them first (head), as a Queue row's ⋯ does, and presses the same buttons
+          const rowActs = (k, row) => (row && $('.q-actions', row) && getComputedStyle($('.q-actions', row)).display === 'none' ? [['pup', 'Move up', 'upload'], ['pdown', 'Move down', 'download'], ['rm', 'Remove from collection', 'trash']].filter(([a]) => { const b = $(`[data-${a}]`, row); return b && !b.disabled; }).map(([a, label, ic]) => ({ label, icon: ic, head: true, run: () => $(`[data-${a}]`, row).click() })) : []);
           const holdPlaySpin = (el, fn) => {
             const row = el && el.closest ? el.closest('[data-srow]') : null;
             const sel = !el ? null
