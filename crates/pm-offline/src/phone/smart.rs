@@ -523,9 +523,41 @@ fn best_ordered_track<'a>(
     tracks.into_iter().next()
 }
 
-fn merge_cand_into(existing: &mut Cand, mut cand: Cand, is_album_group: bool) {
+fn merge_cand_into(existing: &mut Cand, mut cand: Cand, is_album_group: bool, order: &[String]) {
     if existing.song.is_none() && cand.song.is_some() {
         existing.song = cand.song.take();
+    }
+    let cand_outranks_lookup = existing.song.is_none()
+        && match (existing.service_lookup.as_ref(), cand.service_lookup.as_ref()) {
+            (None, Some(_)) => true,
+            (Some((esvc, _)), Some((csvc, _))) => play_order_rank(order, csvc) < play_order_rank(order, esvc),
+            _ => false,
+        };
+    if cand_outranks_lookup {
+        existing.service_lookup = cand.service_lookup.take();
+        if cand.stream_uri.is_some() {
+            existing.stream_uri = cand.stream_uri.take();
+            existing.plays_from = cand.plays_from.take();
+            existing.reason = cand.reason.take();
+        }
+        if cand.title.is_some() {
+            existing.title = cand.title.take();
+        }
+        if cand.artist.is_some() {
+            existing.artist = cand.artist.take();
+        }
+        if cand.album.is_some() {
+            existing.album = cand.album.take();
+        }
+        if cand.album_id.is_some() {
+            existing.album_id = cand.album_id.take();
+        }
+        if cand.image.is_some() {
+            existing.image = cand.image.take();
+        }
+        if cand.duration_ms.is_some() {
+            existing.duration_ms = cand.duration_ms;
+        }
     }
     if existing.title.is_none() {
         existing.title = cand.title.take();
@@ -604,15 +636,17 @@ fn merge_cand_into(existing: &mut Cand, mut cand: Cand, is_album_group: bool) {
 struct PhonePool<'a> {
     p: &'a Phone,
     l: &'a data::Local,
+    order: &'a [String],
     slots: Vec<Option<Cand>>,
     keys: HashMap<String, Vec<usize>>,
 }
 
 impl<'a> PhonePool<'a> {
-    fn new(p: &'a Phone, l: &'a data::Local) -> Self {
+    fn new(p: &'a Phone, l: &'a data::Local, order: &'a [String]) -> Self {
         Self {
             p,
             l,
+            order,
             slots: Vec::new(),
             keys: HashMap::new(),
         }
@@ -687,7 +721,12 @@ impl<'a> PhonePool<'a> {
                     .and_then(|c| c.song.as_ref())
                     .is_some_and(|s| s.id == incoming_id)
             }) {
-                merge_cand_into(self.slots[same].as_mut().expect("slot"), cand, is_album_group);
+                merge_cand_into(
+                    self.slots[same].as_mut().expect("slot"),
+                    cand,
+                    is_album_group,
+                    self.order,
+                );
                 for k in key_strs {
                     let v = self.keys.entry(k).or_default();
                     if !v.contains(&same) {
@@ -699,7 +738,7 @@ impl<'a> PhonePool<'a> {
             for &h in &hits {
                 if self.slots[h].as_ref().is_some_and(|c| c.song.is_none()) {
                     if let Some(ann) = self.slots[h].take() {
-                        merge_cand_into(&mut cand, ann, is_album_group);
+                        merge_cand_into(&mut cand, ann, is_album_group, self.order);
                     }
                 }
             }
@@ -757,6 +796,7 @@ impl<'a> PhonePool<'a> {
                     self.slots[lh].as_mut().expect("lib slot"),
                     clone_cand,
                     is_album_group,
+                    self.order,
                 );
                 for k in &key_strs {
                     let v = self.keys.entry(k.clone()).or_default();
@@ -773,6 +813,7 @@ impl<'a> PhonePool<'a> {
                 self.slots[first_nl].as_mut().expect("nl slot"),
                 cand,
                 is_album_group,
+                self.order,
             );
             for &dup in &nl_hits[1..] {
                 if let Some(cur) = self.slots[dup].as_ref() {
@@ -790,7 +831,12 @@ impl<'a> PhonePool<'a> {
                     }
                 }
                 if let Some(dep) = self.slots[dup].take() {
-                    merge_cand_into(self.slots[first_nl].as_mut().expect("nl"), dep, is_album_group);
+                    merge_cand_into(
+                        self.slots[first_nl].as_mut().expect("nl"),
+                        dep,
+                        is_album_group,
+                        self.order,
+                    );
                     for idxs in self.keys.values_mut() {
                         for id in idxs.iter_mut() {
                             if *id == dup {
@@ -876,6 +922,94 @@ impl RuleTarget for Cand {
     }
 }
 
+fn apply_hydrated_service_meta(c: &mut Cand, svc: &str, m: &item::SvcTrackMeta) {
+    let non_empty = |s: &Option<String>| s.as_deref().filter(|v| !v.trim().is_empty()).map(str::to_string);
+    let replace_for_win = c.song.is_none() && c.service_lookup.as_ref().is_some_and(|(s, _)| *s == svc);
+    if !m.title.trim().is_empty()
+        && (replace_for_win || c.title.as_deref().is_none_or(|v| v.trim().is_empty()))
+    {
+        c.title = Some(m.title.clone());
+    }
+    if let Some(a) = non_empty(&m.artist) {
+        if replace_for_win || c.artist.as_deref().is_none_or(|v| v.trim().is_empty()) {
+            c.artist = Some(a);
+        }
+    }
+    if let Some(al) = non_empty(&m.album) {
+        if replace_for_win || c.album.as_deref().is_none_or(|v| v.trim().is_empty()) {
+            c.album = Some(al);
+        }
+    }
+    if let Some(aid) = non_empty(&m.album_id) {
+        if replace_for_win || c.album_id.as_deref().is_none_or(|v| v.trim().is_empty()) {
+            c.album_id = Some(aid);
+        }
+    }
+    if let Some(img) = non_empty(&m.image) {
+        if replace_for_win || c.image.as_deref().is_none_or(|v| v.trim().is_empty()) {
+            c.image = Some(img);
+        }
+    }
+    if let Some(d) = m.duration_ms.filter(|&d| d > 0) {
+        if replace_for_win || c.duration_ms.is_none_or(|v| v == 0) {
+            c.duration_ms = Some(d);
+        }
+    }
+    for sm in &mut c.sources {
+        if sm.service == svc {
+            if !m.title.trim().is_empty() && sm.title.is_none() {
+                sm.title = Some(m.title.clone());
+            }
+            if sm.artist.is_none() {
+                sm.artist = non_empty(&m.artist);
+            }
+            if sm.album.is_none() {
+                sm.album = non_empty(&m.album);
+            }
+            if sm.album_id.is_none() {
+                sm.album_id = non_empty(&m.album_id);
+            }
+            if sm.image.is_none() {
+                sm.image = non_empty(&m.image);
+            }
+            if sm.duration_ms.is_none() {
+                sm.duration_ms = m.duration_ms.filter(|&d| d > 0);
+            }
+        }
+    }
+}
+
+fn cand_needs_service_lookup(
+    p: &Phone,
+    c: &Cand,
+    check_title: bool,
+    check_artist: bool,
+    check_image: bool,
+    check_duration: bool,
+) -> Option<(String, String)> {
+    let (svc, sid) = c.service_lookup.as_ref()?;
+    if item::recently_failed_service_track(svc, sid)
+        || item::cached_service_track_now_for(p, svc, sid).is_some()
+    {
+        return None;
+    }
+    let win_sm = c
+        .song
+        .is_none()
+        .then(|| c.sources.iter().find(|s| s.service == *svc))
+        .flatten();
+    let need_field = |c_missing: bool, sm_missing: bool| c_missing || win_sm.is_some_and(|_| sm_missing);
+    let need = (check_title && need_field(c.title.is_none(), win_sm.is_some_and(|s| s.title.is_none())))
+        || (check_artist && need_field(c.artist.is_none(), win_sm.is_some_and(|s| s.artist.is_none())))
+        || (check_image && need_field(c.image.is_none(), win_sm.is_some_and(|s| s.image.is_none())))
+        || (check_duration
+            && need_field(
+                c.duration_ms.is_none(),
+                win_sm.is_some_and(|s| s.duration_ms.is_none()),
+            ));
+    need.then(|| ((*svc).to_string(), sid.clone()))
+}
+
 async fn hydrate_cands(
     p: &Arc<Phone>,
     cands: &mut [Cand],
@@ -901,47 +1035,7 @@ async fn hydrate_cands(
     while let Ok(Some((idx, svc, meta))) = tokio::time::timeout_at(deadline, stream.next()).await {
         unfinished.remove(&idx);
         if let Some(m) = meta {
-            let c = &mut cands[idx];
-            if c.title.is_none() {
-                c.title = Some(m.title.clone());
-            }
-            if c.artist.is_none() {
-                c.artist = m.artist.clone();
-            }
-            if c.album.is_none() {
-                c.album = m.album.clone();
-            }
-            if c.album_id.is_none() {
-                c.album_id = m.album_id.clone();
-            }
-            if c.image.is_none() {
-                c.image = m.image.clone();
-            }
-            if c.duration_ms.is_none() {
-                c.duration_ms = m.duration_ms;
-            }
-            for sm in &mut c.sources {
-                if sm.service == svc {
-                    if sm.title.is_none() {
-                        sm.title = Some(m.title.clone());
-                    }
-                    if sm.artist.is_none() {
-                        sm.artist = m.artist.clone();
-                    }
-                    if sm.album.is_none() {
-                        sm.album = m.album.clone();
-                    }
-                    if sm.album_id.is_none() {
-                        sm.album_id = m.album_id.clone();
-                    }
-                    if sm.image.is_none() {
-                        sm.image = m.image.clone();
-                    }
-                    if sm.duration_ms.is_none() {
-                        sm.duration_ms = m.duration_ms;
-                    }
-                }
-            }
+            apply_hydrated_service_meta(&mut cands[idx], &svc, &m);
         }
     }
     unfinished.into_values().collect()
@@ -1831,7 +1925,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
     let bm_urls: HashMap<String, String> = l.bookmarks.keys().map(|u| (norm_uri(u), u.clone())).collect();
 
     let order = super::stored_play_order(p.store.as_ref());
-    let mut pool = PhonePool::new(p, l);
+    let mut pool = PhonePool::new(p, l, &order);
     let mut sched_public: Vec<String> = Vec::new();
     let mut sched_private: Vec<String> = Vec::new();
     let mut record_public = |u: &str| {
@@ -2724,27 +2818,9 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
 
     // Fill cached metadata synchronously for all tag-matched candidates first.
     for c in &mut tag_matched {
-        if let Some((svc, sid)) = c.service_lookup.as_ref() {
-            if let Some(m) = item::cached_service_track_now_for(p, svc, sid) {
-                let non_empty = |s: Option<String>| s.filter(|v| !v.trim().is_empty());
-                if c.title.as_deref().is_none_or(|v| v.trim().is_empty()) && !m.title.trim().is_empty() {
-                    c.title = Some(m.title);
-                }
-                if c.artist.as_deref().is_none_or(|v| v.trim().is_empty()) {
-                    c.artist = non_empty(m.artist);
-                }
-                if c.album.as_deref().is_none_or(|v| v.trim().is_empty()) {
-                    c.album = non_empty(m.album);
-                }
-                if c.album_id.as_deref().is_none_or(|v| v.trim().is_empty()) {
-                    c.album_id = non_empty(m.album_id);
-                }
-                if c.image.as_deref().is_none_or(|v| v.trim().is_empty()) {
-                    c.image = non_empty(m.image);
-                }
-                if c.duration_ms.is_none_or(|d| d == 0) {
-                    c.duration_ms = m.duration_ms.filter(|&d| d > 0);
-                }
+        if let Some((svc, sid)) = c.service_lookup.clone() {
+            if let Some(m) = item::cached_service_track_now_for(p, svc, &sid) {
+                apply_hydrated_service_meta(c, svc, &m);
             }
         }
     }
@@ -2758,13 +2834,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         .iter()
         .enumerate()
         .filter_map(|(idx, c)| {
-            ((needs_artist && c.artist.is_none())
-                || (needs_title && c.title.is_none())
-                || (needs_duration && c.duration_ms.is_none()))
-            .then_some(c.service_lookup.as_ref())
-            .flatten()
-            .filter(|(svc, sid)| !item::recently_failed_service_track(svc, sid))
-            .map(|(svc, sid)| (idx, (*svc).to_string(), sid.clone()))
+            cand_needs_service_lookup(p, c, needs_title, needs_artist, false, needs_duration)
+                .map(|(svc, sid)| (idx, svc, sid))
         })
         .collect();
     if !pre_all.is_empty() {
@@ -2842,11 +2913,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         .iter()
         .enumerate()
         .filter_map(|(idx, c)| {
-            (c.title.is_none() || c.image.is_none() || c.duration_ms.is_none())
-                .then_some(c.service_lookup.as_ref())
-                .flatten()
-                .filter(|(svc, sid)| !item::recently_failed_service_track(svc, sid))
-                .map(|(svc, sid)| (idx, (*svc).to_string(), sid.clone()))
+            cand_needs_service_lookup(p, c, true, false, true, true).map(|(svc, sid)| (idx, svc, sid))
         })
         .collect();
     if !lookups_all.is_empty() {
@@ -5525,6 +5592,185 @@ mod my_network_phone_tests {
                 assert!(
                     calls.contains(&"94002".to_string()),
                     "expected TIDAL 94002 lookup: {calls:?}"
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn merged_network_cards_hydrate_and_play_from_highest_ranked_service() {
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const REC_MBID: &str = "95555555-5555-4555-8555-555555555555";
+        const REC: &str = "https://musicbrainz.org/recording/95555555-5555-4555-8555-555555555555";
+        const QOBUZ_1: &str = "https://open.qobuz.com/track/55001";
+        const TIDAL_1: &str = "https://tidal.com/track/94003";
+
+        let tidal_calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let tidal_calls_srv = tidal_calls.clone();
+
+        let mock = Router::new()
+            .route(
+                "/v1/search",
+                get(|| async {
+                    Json(json!({
+                        "items": [
+                            {
+                                "id": "pw-merge-q",
+                                "uri": QOBUZ_1,
+                                "mbid": REC_MBID,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Qobuz Only Card",
+                                "artist": "Merge Artist",
+                                "image": "https://qobuz.example/cover.jpg",
+                                "duration": 180
+                            },
+                            {
+                                "id": "pw-merge-t",
+                                "uri": REC,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "also_on": [
+                                    {"uri": TIDAL_1, "site": "TIDAL"}
+                                ]
+                            }
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/v1/tracks/{id}",
+                get(move |Path(id): Path<String>| {
+                    let tidal_calls_srv = tidal_calls_srv.clone();
+                    async move {
+                        tidal_calls_srv.lock().unwrap().push(id.clone());
+                        Json(json!({
+                            "id": id.parse::<u64>().unwrap_or(0),
+                            "title": format!("TIDAL Merged Hydrated {id}"),
+                            "duration": 215
+                        }))
+                    }
+                }),
+            );
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+        let base = format!("http://127.0.0.1:{port}");
+
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&pm_pubky::PmPubkyConfig {
+                pinakes_base: base.clone(),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            pm_pubky::NexusClient::new(&pm_pubky::PmPubkyConfig {
+                nexus_base: format!("{base}/nexus"),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: format!("{base}/auth"),
+                login_base: format!("{base}/login"),
+                v1_base: format!("{base}/v1"),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+
+        let st = pm_sources::tidal::full::ModeState {
+            enabled: true,
+            session: Some(pm_sources::tidal::full::Session {
+                access_token: "AT".into(),
+                expires_at: pm_sources::now_unix() + 3600,
+                country: "CH".into(),
+                user_id: Some("phone-acct".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        p.store.update(pm_sources::tidal::full::STATE_KEY, &mut |_| {
+            Some(serde_json::to_string(&st).unwrap())
+        });
+        let q_app = pm_sources::qobuz::App {
+            id: "app1".into(),
+            secret: "sec1".into(),
+            private_key: None,
+            from: "test".into(),
+            bundle_url: None,
+        };
+        let q_st = pm_sources::qobuz::ModeState {
+            enabled: true,
+            quality: "cd".into(),
+            session: Some(pm_sources::qobuz::Session {
+                token: "qtok".into(),
+                user_id: Some("99".into()),
+                ..Default::default()
+            }),
+            health: None,
+        };
+        p.store
+            .put(
+                pm_sources::qobuz::APP_KEY,
+                Some(&serde_json::to_string(&q_app).unwrap()),
+            )
+            .unwrap();
+        p.store
+            .put(
+                pm_sources::qobuz::STATE_KEY,
+                Some(&serde_json::to_string(&q_st).unwrap()),
+            )
+            .unwrap();
+        p.store
+            .put(
+                super::super::PLAY_ORDER_KEY,
+                Some(&json!(["tidal", "qobuz", "archive", "jamendo", "audius"]).to_string()),
+            )
+            .unwrap();
+
+        let p_cloned = p.clone();
+        data::TEST_DISCOVERY
+            .scope(disc, async {
+                let rules: Rules = serde_json::from_value(json!({
+                    "reach": "all",
+                    "tags": ["mergeordercheck"],
+                    "tag_albums": false,
+                    "minutes": 5,
+                    "limit": 20
+                }))
+                .unwrap();
+                let (status, body) = read_json(preview(State(p_cloned), Json(rules)).await).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let items = body["items"].as_array().unwrap();
+                assert_eq!(
+                    items.len(),
+                    1,
+                    "two cards for one recording must coalesce: {body}"
+                );
+
+                let it = &items[0];
+                assert_eq!(it["stream_uri"], "tidal:track:94003", "{it}");
+                assert_eq!(it["plays_from"]["service"], "tidal", "{it}");
+                assert_eq!(it["title"], "TIDAL Merged Hydrated 94003", "{it}");
+                assert_eq!(
+                    it["duration_ms"], 215_000,
+                    "merged card must hydrate duration from higher-ranked TIDAL, not Qobuz: {it}"
+                );
+                let calls = tidal_calls.lock().unwrap().clone();
+                assert!(
+                    calls.contains(&"94003".to_string()),
+                    "expected TIDAL 94003 lookup after merging Qobuz + TIDAL cards: {calls:?}"
                 );
             })
             .await;
