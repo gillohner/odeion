@@ -139,7 +139,12 @@
       const still = list.filter((t) => t.track_id == null || read.has(String(t.track_id)));
       const pressedGone = o.row && first === list[0] && still[0] !== first;
       if (!still.length || pressedGone) {
-        if (add || !overtaken(o.ask)) toast(pressedGone || slice.length === 1 ? 'This song isn’t in the library any more' : 'None of these songs is in the library any more', 'error');
+        // (when other songs were left out too, every reason is said: "None of these…" alone hid that some
+        // only play on Spotify or can't join this queue)
+        const gone = pressedGone ? 'This song isn’t in the library any more'
+          : leftParts.length ? `${add ? 'Nothing added' : 'Nothing to play'}: ${[...leftParts, `${countOf(list.length, 'songs')} no longer in the library`].join(', ')}`
+            : slice.length === 1 ? 'This song isn’t in the library any more' : 'None of these songs is in the library any more';
+        if (add || !overtaken(o.ask)) toast(gone, 'error');
         return false;
       }
       addedCount = still.length;
