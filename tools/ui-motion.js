@@ -179,7 +179,7 @@ const waitLyricFollowed = (page, ms, timeout = 8000) => page.waitForFunction((ta
       state.send({ ...zone, now_playing: { ...np, position_ms: 61000 } });
       await waitLyricFollowed(page, 60000);
       const beforeDelay = await settledLyricsScroll(page);
-      const slowQueue = async (route) => { await sleep(700); await route.fulfill({ contentType: 'application/json', body: JSON.stringify([...queue, { id: 3, uri: 'track:3', title: 'End', artist: 'Dr. Peacock, Sefa' }]) }); };
+      const slowQueue = async (route) => { await sleep(1000); await route.fulfill({ contentType: 'application/json', body: JSON.stringify([...queue, { id: 3, uri: 'track:3', title: 'End', artist: 'Dr. Peacock, Sefa' }]) }); };
       await page.route('**/v1/zones/linn/queue', slowQueue);
       const wheelAt = Date.now();
       await page.mouse.move(wheelPoint.x, wheelPoint.y);
@@ -226,6 +226,25 @@ const waitLyricFollowed = (page, ms, timeout = 8000) => page.waitForFunction((ta
     // Under the finger the fill is where the finger is (no glide), and letting go without a change lets go of the drag
     const drag = await page.evaluate(() => { const sk = document.querySelector('#npseek'); sk.dataset.dragging = '1'; const t = getComputedStyle(sk).transitionProperty; sk.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); const bar = document.querySelector('#seek'); bar.dataset.dragging = '1'; bar.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })); return new Promise((r) => setTimeout(() => r({ t, cleared: !sk.dataset.dragging, barCleared: !bar.dataset.dragging }), 20)); });
     check(drag.t === 'none' && drag.cleared && drag.barCleared, `${at}: the seek fill doesn't glide under a drag (${drag.t}) and a drag let go without a change is over, in Now playing (${drag.cleared}) and the bar (${drag.barCleared})`);
+    // A deferred redraw (npNeedsRedraw set while dragging) is still flushed by a same-queue snapshot once the drag clears
+    let relDragQ; let seenDragQ;
+    const dragQGate = new Promise((r) => { relDragQ = r; });
+    const dragQSeen = new Promise((r) => { seenDragQ = r; });
+    const dragQRoute = async (route) => { seenDragQ(); await dragQGate; await route.fulfill({ contentType: 'application/json', body: JSON.stringify(queue) }); };
+    await page.route('**/v1/zones/linn/queue', dragQRoute);
+    await page.evaluate(() => { const sk = document.querySelector('#npseek'); if (sk) sk.dataset.dragging = '1'; });
+    state.send({ ...zone, name: 'Linn Renamed', transport: 'playing', now_playing: { ...np, position_ms: 1400 } });
+    await Promise.race([dragQSeen, sleep(8000).then(() => { throw new Error('GET /zones/linn/queue not seen during drag'); })]);
+    await sleep(60);
+    await page.evaluate(() => { const sk = document.querySelector('#npseek'); if (sk) delete sk.dataset.dragging; });
+    const dragQResp = page.waitForResponse((r) => r.url().endsWith('/v1/zones/linn/queue'));
+    relDragQ();
+    await dragQResp;
+    await page.unroute('**/v1/zones/linn/queue', dragQRoute);
+    const flushedNeedsRedraw = await page.waitForFunction(() => document.querySelector('#nowplaying #npzone .np-zone-name')?.textContent?.trim() === 'Linn Renamed', null, { timeout: 1500 }).then(() => true, () => false);
+    check(flushedNeedsRedraw, `${at}: same-queue snapshot flushes deferred npNeedsRedraw after seek drag clears`);
+    state.send({ ...zone, transport: 'playing', now_playing: { ...np, position_ms: 1500 } });
+    await page.waitForFunction(() => document.querySelector('#nowplaying')?.dataset.transport === 'playing' && document.querySelector('#nowplaying #npzone .np-zone-name')?.textContent?.trim() === 'Linn Klimax DS3', null, { timeout: 3000 });
     // A real drag on the seek bar still sends the seek (with a mouse: a phone's touch emulation gives a
     // range input no change from a synthetic mouse drag)
     if (w >= 600) {

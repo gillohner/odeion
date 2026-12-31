@@ -732,7 +732,8 @@
       || (!act || !box.contains(act) ? null
         : act === curTa ? { kind: 'input', sel: [curTa.selectionStart, curTa.selectionEnd, curTa.selectionDirection || 'none'] }
           : act.id === 'nptagbtn' ? { kind: 'btn' }
-            : act.id === 'nptagretry' ? { kind: 'retry' }
+            : act.id === 'nptagai' ? { kind: 'ai' }
+              : act.id === 'nptagretry' ? { kind: 'retry' }
               : act.dataset.nptagrm ? { kind: 'rm', label: act.dataset.nptagrm, idx: Math.max(0, $$('[data-nptagrm]', box).indexOf(act)) }
                 : act.dataset.tsugg ? { kind: 'sugg', label: act.dataset.tsugg, idx: Math.max(0, $$('[data-tsugg]', box).indexOf(act)) }
                   : act.dataset.npTag ? { kind: 'open', label: act.dataset.npTag } : null);
@@ -789,8 +790,8 @@
       openTagProposalsDialog([{ ...it, ...target, title: itemName(it) }], {
         scope: 'now-playing',
         title: itemName(it),
-        onApplied: () => { if (npTagSong === song) fillNpPubky(it, npGen); },
-        onUndo: () => { if (npTagSong === song) fillNpPubky(it, npGen); },
+        onApplied: () => { if (npTagSong === song) return fillNpPubky(it, npGen); },
+        onUndo: () => { if (npTagSong === song) return fillNpPubky(it, npGen); },
       });
     };
     const rt = $('#nptagretry', box);
@@ -933,7 +934,9 @@
                 ? $(`[data-np-tag="${escVal(focusInfo.label)}"]`, box) || $('[data-np-tag]', box) || besideField()
                 : focusInfo.kind === 'retry'
                   ? $('#nptagretry', box) || $('[data-np-tag]', box) || besideField()
-                  : $('#nptagbtn', box) || besideField();
+                  : focusInfo.kind === 'ai'
+                    ? $('#nptagai', box) || besideField()
+                    : $('#nptagbtn', box) || besideField();
           if (to) to.focus({ preventScroll: true });
         }
       }

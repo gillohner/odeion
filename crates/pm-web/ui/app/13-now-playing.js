@@ -387,7 +387,7 @@
     ...(aiReady() && canTag() && it && (trackIdOf(it) != null || !!npSongUri(it, songPage)) ? [{ say: 'tag these', label: 'Tag these', icon: 'ai', run: () => {
       const refreshNpTags = () => {
         const cur = currentNowPlayingItem();
-        if (!overlay.hidden && $('#nppubky', overlay) && cur && trackIdOf(cur) === trackIdOf(it) && (cur.uri || '') === (it.uri || '')) fillNpPubky(cur);
+        if (!overlay.hidden && $('#nppubky', overlay) && cur && trackIdOf(cur) === trackIdOf(it) && (cur.uri || '') === (it.uri || '')) return fillNpPubky(cur);
       };
       return openTagProposalsDialog([{ ...it, uri: npSongUri(it, songPage) || it.uri, track_id: trackIdOf(it), title: itemName(it) }], { scope: 'now-playing', title: itemName(it), opener: () => (!overlay.hidden ? $('#npmore', overlay) : null), onApplied: refreshNpTags, onUndo: refreshNpTags });
     } }] : []),

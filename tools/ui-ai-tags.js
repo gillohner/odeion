@@ -105,6 +105,7 @@ function installAiTagRoutes(page, opts = {}) {
   let failApply = opts.failApply || null;
   let holdUndo = opts.holdUndo || null;
   let failUndo = opts.failUndo || null;
+  let holdTagGet = opts.holdTagGet || null;
 
   return page.route('**/*', async (route) => {
     const req = route.request();
@@ -235,6 +236,10 @@ function installAiTagRoutes(page, opts = {}) {
     if (url.pathname === '/v1/tags' && m === 'GET') {
       const key = url.searchParams.get('uri') || (url.searchParams.get('track_id') ? `track:${url.searchParams.get('track_id')}` : fx.SONG);
       tagGetCalls.push(key);
+      if (holdTagGet) {
+        if (holdTagGet.seen) holdTagGet.seen();
+        if (holdTagGet.wait) await holdTagGet.wait();
+      }
       const labels = [...(songTags.get(key) || new Set(['jungle']))];
       return route.fulfill({
         status: 200,
@@ -252,6 +257,7 @@ function installAiTagRoutes(page, opts = {}) {
     setFailApply: (v) => { failApply = v; },
     setHoldUndo: (v) => { holdUndo = v; },
     setFailUndo: (v) => { failUndo = v; },
+    setHoldTagGet: (v) => { holdTagGet = v; },
   }));
 }
 
@@ -379,6 +385,34 @@ function installAiTagRoutes(page, opts = {}) {
         await p.locator('#nowplaying [data-npsheet="tags"]:visible').first().click();
         await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible' });
         check(await p.locator('#nowplaying #nptagai').isVisible(), `${tag} Now Playing Tags tab has Tag these`);
+        if (width === 1280) {
+          await p.locator('#nowplaying #nptagai').focus();
+          await p.keyboard.press('Enter');
+          await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+          await p.locator('.aitag-dialog #aitagpub').click();
+          await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+          await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible' });
+          const npUndoBtn = p.locator('.toast button', { hasText: 'Undo' });
+          await npUndoBtn.waitFor({ state: 'visible' });
+          let relTagGet; let seenTagGet;
+          const tagGetWait = new Promise((r) => { relTagGet = r; });
+          const tagGetSeen = new Promise((r) => { seenTagGet = r; });
+          tracker.setHoldTagGet({ wait: () => tagGetWait, seen: () => seenTagGet() });
+          await npUndoBtn.focus();
+          const undoPost = p.waitForResponse((res) => res.url().endsWith('/v1/ai/tags/undo') && res.status() === 200);
+          await p.keyboard.press('Enter');
+          await undoPost;
+          await Promise.race([tagGetSeen, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /v1/tags not seen after #nptagai Undo')), 15000))]);
+          await new Promise((r) => setTimeout(r, 80));
+          relTagGet();
+          tracker.setHoldTagGet(null);
+          await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible' });
+          await p.waitForFunction(() => document.activeElement?.id === 'nptagai', null, { timeout: 2500 }).catch(() => {});
+          const npUndoFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+          check(npUndoFocus === 'nptagai', `${tag} #nptagai Undo awaits async tags redraw and restores focus to #nptagai (got ${npUndoFocus})`);
+          tracker.applyCalls.length = 0;
+          tracker.undoCalls.length = 0;
+        }
       }
       await p.locator('#npclose').click();
 
