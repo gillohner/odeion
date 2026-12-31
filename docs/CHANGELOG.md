@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-31
+
+- **Submitting an invalid tag name in *Your tags* Rename or Merge now keeps the dialog's explanation and “This can’t be undone.” warning visible beside the prompt error, and closing *Ask for music* while *Play now* or *Add to end* is starting on a speaker zone shows one error message instead of two if the zone fails.** Tests: `tools/ui-tagging-one-tap.js`, `tools/ui-phone-notes-edit-and-bookmarks-filter.js`, `tools/ui-ai-ask.js`.
+
 ### 2026-12-30
 
 - **In phone mode, playing a TIDAL or Qobuz artist from top songs when the artist page fails transiently now keeps the consistent `artist:<id>` link identifier on external links (`open_on`), matching normal artist pages.** Test: `crates/pm-offline/tests/phone_artist.rs` (`play_uses_top_songs_when_the_artist_read_fails`).
