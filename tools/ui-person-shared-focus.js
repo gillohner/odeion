@@ -787,8 +787,8 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
           shPhoneMode = false;
 
           // Phone without node (standard phone capabilities including 'songs'): Recently tagged links that
-          // have no page here (non-library MusicBrainz album/artist/recording, Spotify) open their site instead
-          // of 404 item pages, while TIDAL/Qobuz and library songs keep internal navigation.
+          // have no page here (non-library MusicBrainz album/artist, Spotify, external sites) open their site
+          // instead of 404 item pages, while MusicBrainz recordings, TIDAL/Qobuz, and library songs stay in-app.
           shPhoneMode = true;
           const mbAlb = 'https://musicbrainz.org/release-group/11111111-1111-4111-8111-111111111111';
           const mbArt = 'https://musicbrainz.org/artist/22222222-2222-4222-8222-222222222222';
@@ -806,14 +806,28 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
               { id: 'lib-1', track_id: 1, kind: 'song', title: 'Library Cut' },
             ],
           }));
-          await page.route('**/v1/item/**', (r) => json(r, {
-            kind: 'song',
-            id: 'tidal-track:987654321',
-            title: 'TIDAL Cut',
-            artist: 'Sefa',
-            canonical_uri: tdTrk,
-            plays_from: { service: 'tidal', label: 'TIDAL' },
-          }));
+          await page.route('**/v1/item/**', (r) => {
+            const url = new URL(r.request().url());
+            if (url.pathname.includes('/song/mb-')) {
+              return json(r, {
+                kind: 'song',
+                id: 'mb-33333333-3333-4333-8333-333333333333',
+                title: 'MB Recording',
+                artist: { name: 'Artist' },
+                uri: mbRec,
+                songs: [{ no: 1, title: 'MB Recording', artist: 'Artist', uri: 'tidal:track:333', page: mbRec, id: 'mb-33333333-3333-4333-8333-333333333333' }],
+                plays_from: { service: 'tidal', label: 'TIDAL' },
+              });
+            }
+            return json(r, {
+              kind: 'song',
+              id: 'tidal-track:987654321',
+              title: 'TIDAL Cut',
+              artist: 'Sefa',
+              canonical_uri: tdTrk,
+              plays_from: { service: 'tidal', label: 'TIDAL' },
+            });
+          });
           await fx.go(page, `/person/${PK2}`);
           await page.waitForSelector('[data-ptagged="3"]');
           await page.evaluate(() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; });
@@ -822,15 +836,14 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
             roles[0].role === 'link' && roles[0].ext
               && roles[1].role === 'link' && roles[1].ext
               && roles[2].role === 'link' && roles[2].ext
-              && roles[3].role === 'link' && roles[3].ext
-              && roles.length === 4,
-            `${tag}: phone without node/songs marks external vs internal Recently tagged rows (${JSON.stringify(roles)})`,
+              && roles.length === 3,
+            `${tag}: phone without node/discover marks external vs internal Recently tagged rows (${JSON.stringify(roles)})`,
           );
-          // (the songs that have a page here, TIDAL's and the library's, are song rows)
+          // (the songs that have a page here, MusicBrainz recording, TIDAL's and the library's, are song rows)
           const inSongs = await page.$$eval('#ptaggedSec [data-srow]', (els) => els.map((r) => [r.querySelector('.name')?.textContent.trim(), r.querySelector('[data-ssong]')?.getAttribute('href') || '']));
-          check(inSongs.length === 2 && inSongs[0][0] === 'TIDAL Cut' && /^\/song\/tidal/.test(inSongs[0][1]) && inSongs[1][0] === 'Library Cut' && inSongs[1][1] === '/song/lib-1',
-            `${tag}: phone Recently tagged draws the TIDAL and library songs as song rows (${JSON.stringify(inSongs)})`);
-          for (const k of [0, 1, 2, 3]) {
+          check(inSongs.length === 3 && inSongs[0][0] === 'MB Recording' && /^\/song\/mb-/.test(inSongs[0][1]) && inSongs[1][0] === 'TIDAL Cut' && /^\/song\/tidal/.test(inSongs[1][1]) && inSongs[2][0] === 'Library Cut' && inSongs[2][1] === '/song/lib-1',
+            `${tag}: phone Recently tagged draws the MB recording, TIDAL, and library songs as song rows (${JSON.stringify(inSongs)})`);
+          for (const k of [0, 1, 3]) {
             await page.locator(`[data-ptagged="${k}"]`).click({ timeout: 2000 }).catch(() => {});
           }
           await sleep(60);
@@ -839,11 +852,16 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
             extCheck.path === `/person/${PK2}`
               && extCheck.opened[0] === mbAlb
               && extCheck.opened[1] === mbArt
-              && extCheck.opened[2] === mbRec
-              && extCheck.opened[3] === spTrk,
-            `${tag}: phone Recently tagged opens MB album/artist/song and Spotify externally without 404 navigation (${JSON.stringify(extCheck)})`,
+              && extCheck.opened[2] === spTrk,
+            `${tag}: phone Recently tagged opens MB album/artist and Spotify externally without 404 navigation (${JSON.stringify(extCheck)})`,
           );
           await page.locator('#ptaggedSec [data-srow="0"] [data-smore]').click();
+          await page.getByRole('menuitem', { name: 'Go to song page' }).click({ timeout: 5000 });
+          const keptMbInternal = await until(() => page.evaluate(() => /^\/song\/mb-/.test(location.pathname)));
+          check(!!keptMbInternal, `${tag}: phone Recently tagged keeps MB recording song internal`);
+          await fx.go(page, `/person/${PK2}`);
+          await page.waitForSelector('#ptaggedSec [data-srow="1"] [data-smore]');
+          await page.locator('#ptaggedSec [data-srow="1"] [data-smore]').click();
           await page.getByRole('menuitem', { name: 'Go to song page' }).click({ timeout: 5000 });
           const keptTidalInternal = await until(() => page.evaluate(() => /^\/song\/tidal/.test(location.pathname)));
           check(!!keptTidalInternal, `${tag}: phone Recently tagged keeps TIDAL song internal`);

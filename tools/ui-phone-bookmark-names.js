@@ -652,9 +652,9 @@ function makeMeta(uri, idx) {
       } finally { await context.close(); }
     }
 
-    // 10. MusicBrainz bookmark opens its site on phone without a node, local MB song stays in app, and kept site normalizes musicbrainz / This phone
+    // 10. MusicBrainz album bookmark opens its site on phone without a node, local MB song stays in app, and kept site normalizes musicbrainz / This phone
     {
-      const MB_URI = 'https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111';
+      const MB_URI = 'https://musicbrainz.org/release-group/11111111-1111-4111-8111-111111111111';
       const MB2_URI = 'https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222';
       const MB_LOCAL_URI = 'https://musicbrainz.org/recording/33333333-3333-4333-8333-333333333333';
       const ISRC_LOCAL_URI = 'https://musicbrainz.org/isrc/US-RC1-76-07839';
@@ -714,7 +714,7 @@ function makeMeta(uri, idx) {
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify((body.uris || []).map((u) => (u === MB_URI
-            ? { uri: MB_URI, page: MB_URI, title: 'MB Track', artist: 'MB Artist', kind: 'track', site: 'MusicBrainz', also_on: [] }
+            ? { uri: MB_URI, page: MB_URI, title: 'MB Album', artist: 'MB Artist', kind: 'album', site: 'MusicBrainz', also_on: [] }
             : u === MB_LOCAL_URI
               ? { uri: MB_LOCAL_URI, page: MB_LOCAL_URI, title: 'Local MB Track', artist: 'Local Artist', kind: 'track', playable: 'track:1', plays_from: { service: 'library', kind: 'track', id: 'track:1', label: 'This phone', mode: 'full' }, also_on: [] }
               : u === ISRC_LOCAL_URI

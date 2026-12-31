@@ -376,7 +376,16 @@
     try {
       const pg = await api('GET', `/item/${kind}/${idOf(it.page || it.uri)}${artist ? '?play=1' : ''}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
       if (late()) return false;
-      if (!pg.songs || !pg.songs.length) { toast(artist ? `Nothing by ${pg.title || it.title || 'this artist'} plays on ${pg.source || 'your services'} here` : `Nothing in “${pg.title || it.title || 'this'}” plays here`, 'error'); return false; }
+      if (!pg.songs || !pg.songs.length) {
+        const msg = artist
+          ? `Nothing by ${pg.title || it.title || 'this artist'} plays on ${pg.source || 'your services'} here`
+          : kind === 'song'
+            ? (pg.unavailable || `“${pg.title || it.title || 'This song'}” doesn’t play on your services`)
+            : `Nothing in “${pg.title || it.title || 'this'}” plays here`;
+        const site = kind === 'song' && webUrl(it.page || it.uri || pg.link || pg.uri);
+        toast(msg, 'error', site ? { label: `Open on ${siteName(new URL(site).hostname)}`, run: () => openWeb(site) } : undefined);
+        return false;
+      }
       if (!passedOver(o)) rw.keep();
       const { fromSelect: _fromSelect, leftOut: _leftOut, row: _row, ...subOpt } = o;
       return await playSongs(pg.songs, 0, o.how || 'replace', pg.plays_from, anchor, artist ? { artist: pg.title, image: pg.image } : { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, subOpt);
