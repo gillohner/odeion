@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-31
+
+- **In phone mode, songs in your phone library that appear under *Yours on Pubky* now play from *This phone* in one tap (even when no streaming service is connected), shared collections under *Yours on Pubky* show their author's name (and *Try again* on a partially loaded *Yours on Pubky* Home row retries in place), and tag pages mark matching songs already on your phone as in your library.** Tests: `crates/pm-offline/src/phone/home.rs` (`phone_tag_page_sets_in_library_for_pinakes_card_matching_local_song`, `phone_yours_makes_local_phone_songs_playable_and_resolves_playlist_authors`), `tools/ui-home-retry.js`.
+
 ### 2026-12-30
 
 - **In phone mode, playing a TIDAL or Qobuz artist from top songs when the artist page fails transiently now keeps the consistent `artist:<id>` link identifier on external links (`open_on`), matching normal artist pages.** Test: `crates/pm-offline/tests/phone_artist.rs` (`play_uses_top_songs_when_the_artist_read_fails`).

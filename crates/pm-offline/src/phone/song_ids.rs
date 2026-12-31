@@ -763,7 +763,7 @@ impl IsrcCache {
         }
     }
 
-    fn record_song_probe(&self, song_id: i64, found: Option<String>) {
+    pub(crate) fn record_song_probe(&self, song_id: i64, found: Option<String>) {
         let now = pm_sources::now_unix();
         let val = found.unwrap_or_default();
         let changed = {
