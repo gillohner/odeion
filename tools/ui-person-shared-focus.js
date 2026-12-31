@@ -82,6 +82,8 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
       let sharedCalls = 0;
       let copyCalls = 0;
       let copyGate = null;
+      let copySeen = null;
+      let copyNextId = 'c1';
       let shPfGate = null;
       let shPfPlayable = false;
       let shPhoneMode = false;
@@ -101,8 +103,13 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
       let bmStatus = 200;
       let bmGate = null;
       let bmSeen = null;
+      let bmWriteGate = null;
+      let bmWriteSeen = null;
+      let followingCols = [];
+      let followingDone = null;
       let goneShared = false;
       let bmPosts = [];
+      let zoneQueues = [];
 
       const { page, context, state } = await fx.create(browser, w, {
         mobile,
@@ -163,8 +170,27 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
       });
       await page.route(/\/v1\/shared\/[^/]+\/collections\/[^/]+\/duplicate$/, async (r) => {
         copyCalls++;
+        if (copySeen) copySeen();
         if (copyGate) await copyGate;
-        return json(r, { summary: { ...fx.summary, id: 'c1', name: 'Late Night Dub' } });
+        const sum = { ...fx.summary, id: copyNextId, name: 'Late Night Dub' };
+        if (copyNextId !== 'c1' && !state.collections.some((x) => x.id === copyNextId)) {
+          state.collections = [sum, ...state.collections];
+        }
+        return json(r, { summary: sum });
+      });
+      await page.route('**/v1/shared/following*', async (r) => {
+        const res = json(r, followingCols);
+        if (followingDone) followingDone();
+        return res;
+      });
+      await page.route('**/v1/zones', (r) => json(r, [
+        { id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen', queue: [], queue_index: 0, queue_version: 1, transport: 'stopped', shuffle: false, repeat: 'off', volume: 50, outputs: [] },
+        { id: 'bedroom', name: 'Bedroom', output: 'upnp:bedroom', queue: [], queue_index: 0, queue_version: 1, transport: 'stopped', shuffle: false, repeat: 'off', volume: 50, outputs: [] },
+      ]));
+      await page.route(/\/v1\/zones\/[^/]+\/queue$/, async (r) => {
+        const zid = new URL(r.request().url()).pathname.split('/')[3];
+        zoneQueues.push(zid);
+        return json(r, { ok: true, queue_version: 2 });
       });
       await page.route('**/v1/tags**', async (r) => {
         if (r.request().method() === 'PUT') {
@@ -196,6 +222,23 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         return json(r, { uri: `pubky://${PK1}/pub/social/v1/posts/${SH1}`, tags: [...shTagList] });
       });
       await page.route('**/v1/bookmarks**', async (r) => {
+        const m = r.request().method();
+        if (m === 'PUT' || m === 'DELETE') {
+          if (bmWriteSeen) bmWriteSeen();
+          if (bmWriteGate) await bmWriteGate;
+          if (m === 'PUT') {
+            const b = JSON.parse(r.request().postData() || '{}');
+            if (b.uri && !bmPosts.includes(b.uri)) bmPosts.push(b.uri);
+            if (b.uri === `pubky://${PK1}/pub/social/v1/posts/${SH1}` && !followingCols.some((x) => x.id === SH1)) {
+              followingCols.push({ id: SH1, name: 'Late Night Dub', link: b.uri, items: 20, user: PK1 });
+            }
+            return json(r, { uri: b.uri || '' });
+          }
+          const u = new URL(r.request().url()).searchParams.get('uri');
+          bmPosts = bmPosts.filter((x) => x !== u);
+          followingCols = followingCols.filter((x) => x.link !== u);
+          return json(r, { ok: true });
+        }
         if (r.request().method() !== 'GET') return r.fallback();
         if (bmSeen) bmSeen();
         if (bmGate) await bmGate;
@@ -448,6 +491,45 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         relCopy(); copyGate = null;
         await sleep(250);
         check(await page.evaluate(() => location.pathname === '/'), `${tag}: leaving shared page in-SPA during Save a copy does not hijack navigation`);
+
+        // Navigating to /playlists while #shfollow or #shcopy is in flight updates Following / Your collections once it settles
+        await fx.go(page, `/shared/${PK1}/${SH1}`);
+        await page.waitForSelector('#shfollow[aria-pressed="false"]');
+        let relFollowWrite; bmWriteGate = new Promise((res) => { bmWriteSeen = null; relFollowWrite = res; });
+        const seenFollowWrite = new Promise((res) => { bmWriteSeen = res; });
+        await page.click('#shfollow');
+        await Promise.race([seenFollowWrite, sleep(5000).then(() => { throw new Error('PUT /bookmarks not sent'); })]);
+        const colNav = mobile ? '#bottomnav [data-bnav="playlists"]' : '.nav [data-view="playlists"]';
+        const waitFollowingEmpty = new Promise((res) => { followingDone = res; });
+        await page.click(colNav);
+        await until(() => page.evaluate(() => location.pathname === '/playlists'));
+        await page.locator('#pllist [data-pl="c1"]').waitFor();
+        await Promise.race([waitFollowingEmpty, sleep(5000).then(() => { throw new Error('GET /shared/following not sent'); })]);
+        await page.waitForFunction(() => !document.querySelector('#flloading'), null, { timeout: 5000 });
+        followingDone = null;
+        bmWriteGate = null; bmWriteSeen = null;
+        relFollowWrite();
+        const folUpdated = await until(() => page.evaluate(() => !!document.querySelector('#plfollowed [data-followed="0"]')), 4000);
+        check(!!folUpdated, `${tag}: leaving /shared to /playlists while Follow is in flight refreshes Following once saved`);
+        // Clean up follow state for later tests
+        bmPosts = []; followingCols = [];
+
+        await fx.go(page, `/shared/${PK1}/${SH1}`);
+        await page.waitForSelector('#shcopy');
+        copyNextId = 'c2';
+        let relCopy2; copyGate = new Promise((res) => { copySeen = null; relCopy2 = res; });
+        const seenCopy2 = new Promise((res) => { copySeen = res; });
+        await page.click('#shcopy');
+        await Promise.race([seenCopy2, sleep(5000).then(() => { throw new Error('POST duplicate not sent'); })]);
+        await page.click(colNav);
+        await until(() => page.evaluate(() => location.pathname === '/playlists'));
+        await page.locator('#pllist [data-pl="c1"]').waitFor();
+        copyGate = null; copySeen = null;
+        relCopy2();
+        const dupUpdated = await until(() => page.evaluate(() => !!document.querySelector('#pllist [data-pl="c2"]')), 4000);
+        check(!!dupUpdated, `${tag}: leaving /shared to /playlists while Duplicate is in flight refreshes Your collections once saved`);
+        copyNextId = 'c1';
+        state.collections = [fx.summary];
 
         // Shared collection without link omits #shtag
         await fx.go(page, `/shared/${PK1}/${SH_NOLINK}`);

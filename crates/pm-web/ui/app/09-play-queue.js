@@ -1097,6 +1097,15 @@
   // turn to what it loads (the library read, the finding of songs, the load itself)
   // (the press is a change asked for that zone: `ask`, from now)
   const withTurn = (zid, o, fn) => { const gen = o.gen ?? navGen; const ask = ownAsk(o, zid) || askQueue(zid); const mode = o.shuffle !== undefined && !o.mode ? askMode(shufflePending, zid, o.shuffle) : null; return zoneOp(zid, (turn) => fn({ ...o, ask, turn, gen, mode: o.mode || mode }), undefined, ask).finally(() => { if (mode) doneMode(shufflePending, zid, mode); }); };
+  const takeTurn = (o0, fn) => {
+    const gen = (o0 && o0.gen) ?? navGen;
+    const add = !!(o0 && (o0.how === 'next' || o0.how === 'end'));
+    const zid = isBrowser() ? BROWSER : state.zone;
+    if (zid !== BROWSER && !needZone(zid, { play: true, gen, ref: o0 && o0.ref })) return false;
+    const ask = (o0 && o0.ask) || askQueue(zid, add);
+    const next = { ...(o0 || {}), ask, gen };
+    return zid === BROWSER ? fn({ ...next, turn: hereTurn() }) : withTurn(zid, next, fn);
+  };
   const browserRepeat = () => { try { return localStorage.getItem('pm.repeat') || 'off'; } catch { return 'off'; } };
   const zoneRepeat = () => (isBrowser() ? browserRepeat() : (state.zones[state.zone] || {}).repeat || 'off');
   const browserShuffle = () => { try { return localStorage.getItem('pm.shuffle') === 'on'; } catch { return false; } };
