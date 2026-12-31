@@ -496,6 +496,33 @@ fn push_card_sources(
 
 use super::song_ids::merge_source_meta as push_cand_source;
 
+fn play_order_rank(order: &[String], svc: &str) -> usize {
+    if svc == "library" {
+        0
+    } else {
+        order.iter().position(|o| o == svc).map_or(usize::MAX, |i| i + 1)
+    }
+}
+
+/// Picks the highest-ranked active playable track URL according to `order`.
+fn best_ordered_track<'a>(
+    urls: impl IntoIterator<Item = &'a str>,
+    order: &[String],
+    active: ActiveSources,
+) -> Option<(&'static str, String, String)> {
+    let mut tracks: Vec<(&'static str, String, String)> = urls
+        .into_iter()
+        .filter_map(|u| {
+            let (svc, kind, sid) = item::service_item_of_url(u)?;
+            (kind == "track" && active.has(svc))
+                .then(|| item::playable_uri(svc, "track", &sid).map(|su| (svc, sid, su)))
+                .flatten()
+        })
+        .collect();
+    tracks.sort_by_key(|(svc, _, _)| play_order_rank(order, svc));
+    tracks.into_iter().next()
+}
+
 fn merge_cand_into(existing: &mut Cand, mut cand: Cand, is_album_group: bool) {
     if existing.song.is_none() && cand.song.is_some() {
         existing.song = cand.song.take();
@@ -2240,12 +2267,20 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                             let (keys, compat_also_on) = super::song_ids::card_compat(p, snap, &card);
                             let local_urls =
                                 super::song_ids::card_local_match_urls(&card, &keys, &compat_also_on);
-                            let svc_hit = std::iter::once(card.uri.as_str())
-                                .chain(compat_also_on.iter().copied())
-                                .find_map(|u| {
-                                    let (svc, kind, sid) = item::service_item_of_url(u)?;
-                                    (kind == "track" && active.has(svc)).then_some((svc, sid))
-                                });
+                            let card_uri_compat = super::song_ids::uri_compatible_with_recording(
+                                p,
+                                snap,
+                                &card.uri,
+                                keys.recording.as_deref(),
+                            );
+                            let svc_hit = best_ordered_track(
+                                card_uri_compat
+                                    .then_some(card.uri.as_str())
+                                    .into_iter()
+                                    .chain(compat_also_on.iter().copied()),
+                                &order,
+                                active,
+                            );
                             let local_s = local_urls
                                 .iter()
                                 .find_map(|u| {
@@ -2266,10 +2301,10 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                     None,
                                     None,
                                 )
-                            } else if let Some((svc, ref sid)) = svc_hit {
+                            } else if let Some((svc, _, ref su)) = svc_hit {
                                 (
                                     Some(json!({ "service": svc, "label": item::label(svc) })),
-                                    item::playable_uri(svc, "track", sid),
+                                    Some(su.clone()),
                                     None,
                                 )
                             } else {
@@ -2279,7 +2314,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                             if local_s.is_some() {
                                 sites.push("This phone".into());
                             }
-                            if let Some((svc, _)) = &svc_hit {
+                            if let Some((svc, _, _)) = &svc_hit {
                                 sites.push(item::label(svc).to_string());
                             }
                             let ut = user_tags.get(&k).map(|(_, set)| set.clone()).unwrap_or_default();
@@ -2330,7 +2365,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                     why: None,
                                     direct_tag_match: true,
                                     tagged_by: Vec::new(),
-                                    service_lookup: svc_hit.clone(),
+                                    service_lookup: svc_hit.map(|(svc, sid, _)| (svc, sid)),
                                     entry_uris,
                                     sources: sm_vec,
                                     recording: keys.recording.clone(),
@@ -2591,29 +2626,14 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                 active,
                                 &mut pinned_sources,
                             );
-                            let svc_rank = |svc: &str| {
-                                if svc == "library" {
-                                    0
-                                } else {
-                                    order.iter().position(|o| o == svc).map_or(usize::MAX, |i| i + 1)
-                                }
-                            };
-                            let mut also_tracks: Vec<(&'static str, String, String)> = compat_also_on
-                                .iter()
-                                .filter_map(|also_u| {
-                                    let (s, k, sid) = item::service_item_of_url(also_u)?;
-                                    (k == "track" && active.has(s))
-                                        .then(|| item::playable_uri(s, "track", &sid).map(|su| (s, sid, su)))
-                                        .flatten()
-                                })
-                                .collect();
-                            also_tracks.sort_by_key(|(svc, _, _)| svc_rank(svc));
-                            if let Some((svc, sid, su)) = also_tracks.into_iter().next() {
+                            if let Some((svc, sid, su)) =
+                                best_ordered_track(compat_also_on.iter().copied(), &order, active)
+                            {
                                 let cur_rank = win
                                     .as_ref()
                                     .filter(|_| stream_uri.is_some())
-                                    .map_or(usize::MAX, |w| svc_rank(&w.service));
-                                if stream_uri.is_none() || svc_rank(svc) < cur_rank {
+                                    .map_or(usize::MAX, |w| play_order_rank(&order, &w.service));
+                                if stream_uri.is_none() || play_order_rank(&order, svc) < cur_rank {
                                     stream_uri = Some(su);
                                     plays_from = Some(json!({ "service": svc, "label": item::label(svc) }));
                                     service_lookup = Some((svc, sid));
@@ -5325,6 +5345,186 @@ mod my_network_phone_tests {
                 assert!(
                     calls.contains(&"93003".to_string()),
                     "expected TIDAL 93003 lookup: {calls:?}"
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn network_song_card_respects_play_order_for_also_on_and_service_lookup() {
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const REC_1: &str = "https://musicbrainz.org/recording/94444444-4444-4444-8444-444444444444";
+        const TIDAL_1: &str = "https://tidal.com/track/94001";
+        const ARCHIVE_1: &str = "https://archive.org/download/netordercheck-1/song1.flac";
+
+        const ARCHIVE_2: &str = "https://archive.org/download/netordercheck-2/song2.flac";
+        const TIDAL_2: &str = "https://tidal.com/track/94002";
+
+        let tidal_calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let tidal_calls_srv = tidal_calls.clone();
+
+        let mock = Router::new()
+            .route(
+                "/v1/search",
+                get(|| async {
+                    Json(json!({
+                        "items": [
+                            {
+                                "id": "pw-netord-1",
+                                "uri": REC_1,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Net Order Recording Card",
+                                "artist": "Net Order Artist",
+                                "also_on": [
+                                    {"uri": ARCHIVE_1, "site": "Internet Archive"},
+                                    {"uri": TIDAL_1, "site": "TIDAL"}
+                                ]
+                            },
+                            {
+                                "id": "pw-netord-2",
+                                "uri": ARCHIVE_2,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Net Order Primary Archive Card",
+                                "artist": "Net Order Artist",
+                                "also_on": [
+                                    {"uri": TIDAL_2, "site": "TIDAL"}
+                                ]
+                            }
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/v1/tracks/{id}",
+                get(move |Path(id): Path<String>| {
+                    let tidal_calls_srv = tidal_calls_srv.clone();
+                    async move {
+                        tidal_calls_srv.lock().unwrap().push(id.clone());
+                        Json(json!({
+                            "id": id.parse::<u64>().unwrap_or(0),
+                            "title": format!("TIDAL Net Hydrated {id}"),
+                            "duration": 215
+                        }))
+                    }
+                }),
+            );
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+        let base = format!("http://127.0.0.1:{port}");
+
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&pm_pubky::PmPubkyConfig {
+                pinakes_base: base.clone(),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            pm_pubky::NexusClient::new(&pm_pubky::PmPubkyConfig {
+                nexus_base: format!("{base}/nexus"),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: format!("{base}/auth"),
+                login_base: format!("{base}/login"),
+                v1_base: format!("{base}/v1"),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+        p.set_archive_base(&base);
+
+        let st = pm_sources::tidal::full::ModeState {
+            enabled: true,
+            session: Some(pm_sources::tidal::full::Session {
+                access_token: "AT".into(),
+                expires_at: pm_sources::now_unix() + 3600,
+                country: "CH".into(),
+                user_id: Some("phone-acct".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let sv = serde_json::to_string(&st).unwrap();
+        p.store
+            .update(pm_sources::tidal::full::STATE_KEY, &mut |_| Some(sv.clone()));
+        p.store
+            .put(
+                super::super::PLAY_ORDER_KEY,
+                Some(&json!(["tidal", "archive", "qobuz", "jamendo", "audius"]).to_string()),
+            )
+            .unwrap();
+
+        let p_cloned = p.clone();
+        data::TEST_DISCOVERY
+            .scope(disc, async {
+                let rules: Rules = serde_json::from_value(json!({
+                    "reach": "all",
+                    "tags": ["netordercheck"],
+                    "tag_albums": false,
+                    "minutes": 5,
+                    "limit": 20
+                }))
+                .unwrap();
+                let (status, body) = read_json(preview(State(p_cloned), Json(rules)).await).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let items = body["items"].as_array().unwrap();
+                assert_eq!(items.len(), 2, "{body}");
+
+                let it1 = items
+                    .iter()
+                    .find(|it| {
+                        it["entry_uris"]
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(|u| u == REC_1))
+                    })
+                    .unwrap_or_else(|| panic!("missing Net Order Recording Card in {body}"));
+                assert_eq!(it1["stream_uri"], "tidal:track:94001", "{it1}");
+                assert_eq!(it1["plays_from"]["service"], "tidal", "{it1}");
+                assert_eq!(it1["sites"], json!(["TIDAL", "Internet Archive"]), "{it1}");
+                assert_eq!(
+                    it1["duration_ms"], 215_000,
+                    "network song card svc_hit must hydrate from TIDAL (ranked ahead of Archive in order): {it1}"
+                );
+
+                let it2 = items
+                    .iter()
+                    .find(|it| {
+                        it["entry_uris"]
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(|u| u == ARCHIVE_2))
+                    })
+                    .unwrap_or_else(|| panic!("missing Net Order Primary Archive Card in {body}"));
+                assert_eq!(it2["stream_uri"], "tidal:track:94002", "{it2}");
+                assert_eq!(it2["plays_from"]["service"], "tidal", "{it2}");
+                assert_eq!(it2["sites"], json!(["TIDAL", "Internet Archive"]), "{it2}");
+                assert_eq!(
+                    it2["duration_ms"], 215_000,
+                    "network song card also_on TIDAL must beat lower-ranked primary Archive card.uri: {it2}"
+                );
+
+                let calls = tidal_calls.lock().unwrap().clone();
+                assert!(
+                    calls.contains(&"94001".to_string()),
+                    "expected TIDAL 94001 lookup: {calls:?}"
+                );
+                assert!(
+                    calls.contains(&"94002".to_string()),
+                    "expected TIDAL 94002 lookup: {calls:?}"
                 );
             })
             .await;
