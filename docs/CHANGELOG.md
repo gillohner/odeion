@@ -7,6 +7,7 @@ Newest first. Dates are when the change landed on `main`.
 ### 2026-12-31
 
 - **In phone mode, `#tag` searches now order your tagged songs by when you tagged them (newest first) so newly tagged local or streaming songs still appear even when 20+ older local songs carry the same tag, and bulk-tagging songs now queues MusicBrainz and suggested-tag lookups just like tagging one song at a time.** Tests: `crates/pm-offline/src/phone/search.rs` (`phone_library_tag_search_sorts_by_tagged_time_and_includes_newer_hits`), `crates/pm-offline/src/phone/tags.rs` (`bulk_tags_record_wanted_songs_for_suggested_resolution`).
+- **Submitting an invalid tag name in *Your tags* Rename or Merge now keeps the dialog's explanation and “This can’t be undone.” warning visible beside the prompt error, and closing *Ask for music* while *Play now* or *Add to end* is starting on a speaker zone shows one error message instead of two if the zone fails.** Tests: `tools/ui-tagging-one-tap.js`, `tools/ui-phone-notes-edit-and-bookmarks-filter.js`, `tools/ui-ai-ask.js`.
 
 ### 2026-12-30
 

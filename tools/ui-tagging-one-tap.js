@@ -381,7 +381,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
         msg: document.querySelector('dialog[open] p.muted[role="alert"]')?.textContent?.trim() || '',
         toast: document.querySelector('#toast')?.textContent?.trim() || '',
       }));
-      check(blankRename.open && /Enter a tag/.test(blankRename.msg) && !blankRename.toast, `${at}: #-only Rename shows Enter a tag inside modal dialog (${JSON.stringify(blankRename)})`);
+      check(blankRename.open && /Enter a tag\./.test(blankRename.msg) && /All items with this tag get the new tag before the old tag is removed\./.test(blankRename.msg) && !blankRename.toast, `${at}: #-only Rename shows Enter a tag while keeping explanation inside modal dialog (${JSON.stringify(blankRename)})`);
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => !document.querySelector('dialog[open]'));
 

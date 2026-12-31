@@ -1293,6 +1293,124 @@ const PICKS_CROSSOVER = [
       check(errors.length === 0, `section 7 no page errors (${errors.join('; ')})`);
       await run.context.close();
     }
+
+    // Section 8: Closing Ask while Play now / Add to end is in flight on a node zone emits one error toast when the zone fails
+    {
+      const zoneKitchen = {
+        id: 'kitchen',
+        name: 'Kitchen',
+        output: 'upnp:kitchen',
+        transport: 'playing',
+        queue: [{ id: 'q1', uri: SEED_TRACK_A.canonical_uri, title: SEED_TRACK_A.title, artist: 'Augustus Pablo' }],
+        queue_index: 0,
+        queue_version: 1,
+        repeat: 'off',
+        shuffle: false,
+        radio: false,
+        error: null,
+        acked: 1,
+        sync: 'single',
+        crossfade_ms: 0,
+        volume: { percent: 20, muted: false },
+        now_playing: { item: { id: 'q1', uri: SEED_TRACK_A.canonical_uri, title: SEED_TRACK_A.title, artist: 'Augustus Pablo', duration_ms: 198000 }, position_ms: 1000 },
+      };
+      let releaseLoad = null;
+      let loadSeen = null;
+      const waitLoad = new Promise((r) => { loadSeen = r; });
+      let releaseAdd = null;
+      let addSeen = null;
+      const waitAdd = new Promise((r) => { addSeen = r; });
+      const run = await fx.create(browser, 1280, {
+        role: 'owner',
+        zone: 'kitchen',
+        tracks: [SEED_TRACK_A, SEED_TRACK_B],
+        fixtures: {
+          '/info': { body: { name: 'Ask Zone Toast', capabilities: ['search', 'items', 'collections', 'tags', 'ai', 'zones'], library: { tracks: 2, albums: 2, artists: 2 } } },
+          '/me': { body: { role: 'owner', key: null, zones: null, can: ['library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'collections'] } },
+          '/zones': { body: [zoneKitchen] },
+          '/zones/kitchen': { body: zoneKitchen },
+          '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent' } }] },
+          '/zones/kitchen/queue': { body: zoneKitchen.queue },
+          '/ai/status': { body: { enabled: true, configured: true, provider: 'openai_compatible', model: 'llama3.2' } },
+        },
+      });
+      const { page: p, context: ctx } = run;
+      const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+      await ctx.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zoneKitchen] }));
+      });
+      await p.route(/\/v1\/library\/tracks\/(\d+)\/file/, (route) => route.fulfill({ status: 200, contentType: 'audio/wav', body: WAV_198 }));
+      await p.route('**/v1/art/**', (route) => route.fulfill({ status: 200, contentType: 'image/svg+xml', body: COVERS['1'] }));
+      await p.route('**/v1/ai/ask', (route) => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          reply: 'Two dub tracks.',
+          title_suggestion: 'Midnight Dub',
+          picks: PICKS_DUB.slice(0, 2),
+          dropped_count: 0,
+        }),
+      }));
+      await p.route('**/v1/zones/kitchen/load', async (route) => {
+        loadSeen();
+        await new Promise((r) => { releaseLoad = r; });
+        return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'speaker offline' }) });
+      });
+      await p.route('**/v1/zones/kitchen/queue', async (route) => {
+        if (route.request().method() !== 'POST') return route.fallback();
+        addSeen();
+        await new Promise((r) => { releaseAdd = r; });
+        return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'queue rejected' }) });
+      });
+
+      await fx.go(p, '/home');
+      await p.waitForSelector('#h-ask:not([hidden])', { timeout: 4000 });
+      await p.evaluate(() => {
+        window.__toastLog = [];
+        const t = document.getElementById('toast');
+        if (!t) return;
+        new MutationObserver((recs) => {
+          for (const r of recs) {
+            if (r.attributeName === 'class' && t.classList.contains('show') && t.textContent.trim()) {
+              window.__toastLog.push(t.textContent.trim());
+            }
+          }
+        }).observe(t, { attributes: true, attributeFilter: ['class'] });
+      });
+
+      await p.click('#h-ask');
+      await p.waitForSelector('#aiinput', { timeout: 4000 });
+      await p.fill('#aiinput', 'dub');
+      await p.click('#aisubmit');
+      await p.waitForSelector('#aiplaynow', { timeout: 4000 });
+
+      await p.click('#aiplaynow');
+      await Promise.race([waitLoad, new Promise((_, rej) => setTimeout(() => rej(new Error('POST /zones/kitchen/load not seen')), 15000))]);
+      await p.keyboard.press('Escape');
+      await p.locator('dialog[open].ai-dialog').waitFor({ state: 'detached' });
+      releaseLoad();
+      await p.waitForFunction(() => window.__toastLog && window.__toastLog.length >= 1, null, { timeout: 4000 });
+      await sleep(350);
+      const loadToasts = await p.evaluate(() => window.__toastLog.slice());
+      check(loadToasts.length === 1 && /speaker offline/.test(loadToasts[0]), `closing Ask while Play now fails emits one error toast (${JSON.stringify(loadToasts)})`);
+
+      await p.evaluate(() => { window.__toastLog = []; });
+      await p.click('#h-ask');
+      await p.waitForSelector('#aiaddend', { timeout: 4000 });
+      await p.click('#aiaddend');
+      await Promise.race([waitAdd, new Promise((_, rej) => setTimeout(() => rej(new Error('POST /zones/kitchen/queue not seen')), 15000))]);
+      await p.keyboard.press('Escape');
+      await p.locator('dialog[open].ai-dialog').waitFor({ state: 'detached' });
+      releaseAdd();
+      await p.waitForFunction(() => window.__toastLog && window.__toastLog.length >= 1, null, { timeout: 4000 });
+      await sleep(350);
+      const addToasts = await p.evaluate(() => window.__toastLog.slice());
+      check(addToasts.length === 1 && /queue rejected/.test(addToasts[0]), `closing Ask while Add to end fails emits one error toast (${JSON.stringify(addToasts)})`);
+
+      check(errors.length === 0, `section 8 no page errors (${errors.join('; ')})`);
+      await run.context.close();
+    }
   } finally {
     await browser.close();
   }

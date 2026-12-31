@@ -712,8 +712,8 @@
       toast(`${what} (${countOf(n, 'items')})${rep.waiting ? ' · the rest goes to your homeserver as soon as it answers' : ''}${kept ? ` · ${countOf(kept, 'items')} keep the old tag: your homeserver refused the new one` : ''}`, kept ? 'error' : undefined);
     };
 
-    const requireTagPick = ({ text, focusField, setText }) => {
-      if (!cleanTag(text)) { setText('Enter a tag', true); focusField(); return false; }
+    const requireTagPick = (baseText) => ({ text, focusField, setText }) => {
+      if (!cleanTag(text)) { setText(`Enter a tag. ${baseText}`, true); focusField(); return false; }
     };
     const hsDisconnected = !phoneMode() && !!(data.homeserver && !data.homeserver.connected);
     const drawList = () => {
@@ -753,12 +753,13 @@
         const item = entries.find((x) => x.label === from);
         const keptNote = item && item.kept > 0 ? ` (${countOf(item.kept, 'items')} on posts not in your collections stay unchanged.)` : '';
         try {
+          const text = `All items with this tag get the new tag before the old tag is removed.${keptNote}`;
           const r = await choiceDialog({
             title: `Rename #${from}`,
-            text: `All items with this tag get the new tag before the old tag is removed.${keptNote}`,
+            text,
             field: { label: 'New tag name', value: from, required: true },
             choices: [{ label: 'Rename', value: true, primary: true }],
-            onPick: requireTagPick,
+            onPick: requireTagPick(text),
           });
           const to = r && r.text ? cleanTag(r.text) : '';
           if (!r || !to || to === from) { tr.restore(); return; }
@@ -886,12 +887,13 @@
         const keptTotal = sources.reduce((sum, s) => sum + ((entries.find((x) => x.label === s)?.kept) || 0), 0);
         const keptNote = keptTotal > 0 ? ` Posts not in your collections stay unchanged (${countOf(keptTotal, 'items')}).` : '';
         try {
+          const text = `Combining ${sources.map((s) => `#${s}`).join(', ')}. Every item gets the tag you keep before the others are removed. This can’t be undone.${keptNote}`;
           const r = await choiceDialog({
             title: `Merge ${sources.length} tags`,
-            text: `Combining ${sources.map((s) => `#${s}`).join(', ')}. Every item gets the tag you keep before the others are removed. This can’t be undone.${keptNote}`,
+            text,
             field: { label: 'Keep or enter target tag name', value: sources[0], required: true },
             choices: [{ label: 'Merge tags', value: true, primary: true }],
-            onPick: requireTagPick,
+            onPick: requireTagPick(text),
           });
           const to = r ? cleanTag(r.text) : '';
           if (!r || !to) { tr.restore(); return; }

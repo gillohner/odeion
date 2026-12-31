@@ -366,8 +366,8 @@ async function runCase(browser, label, width, { mobile = false, android = false 
             onField: document.activeElement === d?.querySelector('[data-field]'),
           };
         });
-        check(renInvalid.open && renInvalid.visible && renInvalid.described && /Enter a tag/.test(renInvalid.msg) && !renInvalid.toast && renInvalid.onField,
-          `${label} /tags: Rename rejects #-only tag without closing (${JSON.stringify(renInvalid)})`);
+        check(renInvalid.open && renInvalid.visible && renInvalid.described && /Enter a tag\./.test(renInvalid.msg) && /All items with this tag get the new tag before the old tag is removed\./.test(renInvalid.msg) && !renInvalid.toast && renInvalid.onField,
+          `${label} /tags: Rename rejects #-only tag without closing and keeps explanation (${JSON.stringify(renInvalid)})`);
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
 
@@ -392,8 +392,8 @@ async function runCase(browser, label, width, { mobile = false, android = false 
             onField: document.activeElement === d?.querySelector('[data-field]'),
           };
         });
-        check(mergeInvalid.open && mergeInvalid.visible && mergeInvalid.described && /Enter a tag/.test(mergeInvalid.msg) && !mergeInvalid.toast && mergeInvalid.onField,
-          `${label} /tags: Merge rejects #-only tag without closing (${JSON.stringify(mergeInvalid)})`);
+        check(mergeInvalid.open && mergeInvalid.visible && mergeInvalid.described && /Enter a tag\./.test(mergeInvalid.msg) && /This can’t be undone\./.test(mergeInvalid.msg) && !mergeInvalid.toast && mergeInvalid.onField,
+          `${label} /tags: Merge rejects #-only tag without closing and keeps warning (${JSON.stringify(mergeInvalid)})`);
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
 
