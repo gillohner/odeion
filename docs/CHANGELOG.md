@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-31
 
+- **A tag page now has *Play songs* and *Shuffle* at the top, as *Bookmarks* has: one press plays the tag's songs that play here, in the page's order or shuffled, and says how many were left out because they play nowhere here.** Before, each song played on its own, or you went through *Select* first. Test: `tools/ui-bookmarks-shuffle.js`.
 - **On a tag page or a *See all* page, the collections people share now sit side by side with the other collection tiles under *Collections*, instead of each tile starting a row of its own.** Test: `tools/ui-tag-page.js`.
 - **Pressing *Unfollow* on a shared collection that was deleted or made private, then going to *Collections* before it is done, now takes it off *Following* as soon as the unfollow finishes (it used to stay there until you left *Collections* and came back).** Test: `tools/ui-person-shared-focus.js`.
 - **While you select songs, the *Select* button now looks pressed (as *Share* does), so you can see selecting is on and that a second tap ends it; on a phone, or in a narrow window, the selection bar's tag action reads *Tag*, like *Queue* and *Collection* beside it.** Test: `tools/ui-phone-select-bar.js`.

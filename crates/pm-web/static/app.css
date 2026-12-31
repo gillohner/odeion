@@ -652,7 +652,7 @@ html[data-shell="phone"] .hero-zone .lbl { display: none; }
 html[data-shell="phone"] .actions > .btn { min-height: 44px; }
 html[data-shell="phone"] .actions > :is(.hero-zone, #imore, #plmore, #qmenu) { min-width: 44px; padding-left: var(--sp-2h); padding-right: var(--sp-2h); justify-content: center; }
 /* (the narrowest phones: a playlist's, a service album's, Bookmarks' and a genre's Shuffle is its word, as on an album, so ⋯ stays on the row) */
-@media (max-width: 379px) { html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle) > .ic { display: none; } html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle):is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle):is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
+@media (max-width: 379px) { html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle, #tagshuffle) > .ic { display: none; } html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle, #tagshuffle):is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle, #tagshuffle):is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
 /* (and Songs' Play all is its word there, so the filter, Play all and + keep one row with a larger font size) */
 /* Songs' Shuffle and Add music beside Play all: their icons under 900 px (as Play on…), so the head
    stays one row on a tablet with Select beside the title. */
@@ -4378,7 +4378,7 @@ html[data-shell="phone"] #plshared { flex-basis: max(160px, 18ch); }
   /* (Play and Shuffle while they spin: the system painted the words that wait unseen under the spinner of a
      button showing only its words; the button now keeps the system's button colours itself, so they stay unseen,
      at once: no fade from the page's own colours. Its keyboard ring is Highlight, as the system draws every other one) */
-  :is(#iplay, #ishuffle, #plplay, #plshuffle, #shuffle, #allshuffle, #favplay, #favshuffle, #gplay, #gshuffle):is(.starting, .is-spinning) { forced-color-adjust: none; color: ButtonText; background-color: ButtonFace; border-color: ButtonBorder; outline-color: Highlight; box-shadow: none; transition: none; }
+  :is(#iplay, #ishuffle, #plplay, #plshuffle, #shuffle, #allshuffle, #favplay, #favshuffle, #gplay, #gshuffle, #tagplay, #tagshuffle):is(.starting, .is-spinning) { forced-color-adjust: none; color: ButtonText; background-color: ButtonFace; border-color: ButtonBorder; outline-color: Highlight; box-shadow: none; transition: none; }
   /* (and a queue item's length, under the spinner that takes its place) */
   .np-qitem.is-spinning > :last-child { forced-color-adjust: none; color: transparent; }
   /* (the keyboard ring of an item that can be the chosen one: the chosen one's mark above is a single line
