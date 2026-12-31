@@ -274,7 +274,7 @@
           // The picked tags, whatever the answer is (loading, an error, nothing found): tap one for
           // only that tag, × takes it out (owner, 2026-11-12: "allow removing tags being looked for")
           const picked = labels.length > 1 ? `<div class="chips" id="tagpicked" role="group" aria-label="Tags looked for">${labels.map((l) => tagChip(l, { attrs: `data-tag-solo="${esc(l)}"`, title: `Only ${l}`, del: `data-tag-rm="${esc(l)}"` })).join('')}</div>` : '';
-          main.innerHTML = backBtn(backView, backName) + pageHead(labels.map((l) => '#' + l).join(' + '), null, (can('collections') || can('owner_music')) && labels.length && !over ? `<button class="btn sm" id="tagmkcol">${icon('plus')} Make a collection</button>` : '') + picked + '<div id="tagcotags"></div><div id="tagbody">' + (over ? `<p class="muted small">A tag page matches up to ${MATCH_ALL_MAX} tags.</p>` : '<div class="skeleton" style="height:400px"></div>') + '</div>';
+          main.innerHTML = backBtn(backView, backName) + pageHead(labels.map((l) => '#' + l).join(' + '), null, (over ? '' : `<button class="btn primary" id="tagplay" hidden>${icon('play')} Play songs</button><button class="btn" id="tagshuffle" hidden>${icon('shuffle')} Shuffle</button>`) + ((can('collections') || can('owner_music')) && labels.length && !over ? `<button class="btn sm" id="tagmkcol">${icon('plus')} Make a collection</button>` : '')) + picked + '<div id="tagcotags"></div><div id="tagbody">' + (over ? `<p class="muted small">A tag page matches up to ${MATCH_ALL_MAX} tags.</p>` : '<div class="skeleton" style="height:400px"></div>') + '</div>';
           $('[data-back]', main).onclick = () => goBack(backView);
           { const mk = $('#tagmkcol', main); if (mk) mk.onclick = () => { state.smartDraft = { name: labels.map((l) => '#' + l).join(' + '), reach: 'all', tags: [...labels], match: labels.length > 1 ? 'all' : 'any' }; setView('smart-edit', 'new'); }; }
           // Either redraws the page: the keyboard stays there, on the next × (the one before for the
@@ -417,6 +417,19 @@
             if (firstFocusable('[data-tag-add]', cot) || focusEl($('#tagmkcol', main))) return;
             const h = $('.page-head h2', main); if (h) focusPage(h);
           };
+          // The page's songs from its head, as Bookmarks' Play songs and Shuffle: the ones that play here, in the page's
+          // order; one that plays nowhere here is left out and said (playSongs). Shown once the answer has a song that plays
+          const tplay = $('#tagplay', main); const tshuf = $('#tagshuffle', main);
+          const paintTagPlay = (sc) => {
+            const rows = homeParts(sc, true).songs.slice(0, 60).map(asRow);
+            const n = rows.filter((t) => t.track_id != null || !!t.uri).length;
+            const had = document.activeElement;
+            tplay.hidden = !n; tshuf.hidden = n < 2;
+            tplay.onclick = (e) => playSongs(rows, 0, 'replace', null, e.currentTarget, undefined, { shuffle: false });
+            tshuf.onclick = (e) => playSongs(rows, 0, 'replace', null, e.currentTarget, undefined, { shuffle: true });
+            // (the one the keyboard was on went with a new answer: on Play songs, else on the heading)
+            if ((had === tplay || had === tshuf) && had.hidden) { if (!tplay.hidden) tplay.focus({ preventScroll: true }); else { const h = $('.page-head h2', main); if (h) focusPage(h); } }
+          };
           const paintTag = (sc, keepFocus = false) => {
             const snap = keepFocus ? snapTagFocus() : null;
             sc.items = sc.items || []; sc.tags = sc.tags || [];
@@ -431,7 +444,7 @@
             const co = [...seenCo.entries()].slice(0, 24);
             cot.innerHTML = co.length ? `<div class="chips" style="margin-bottom:14px"><span class="muted small">Also tagged:</span>${co.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-add="${esc(l)}"`, title: `Narrow to ${labels.join(', ')} and ${l}` })).join('')}</div>` : '';
             $$('[data-tag-add]', cot).forEach((b) => b.onclick = () => setView('tag', [...labels, cleanTag(b.dataset.tagAdd)].join(',')));
-            el.innerHTML = homeBody(sc, 'tag', true); el.classList.add('fadein'); bindHome(el, sc, true);
+            el.innerHTML = homeBody(sc, 'tag', true); el.classList.add('fadein'); bindHome(el, sc, true); paintTagPlay(sc);
             retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); fill(hold); }, false);
             if (snap) restoreTagFocus(snap, sc);
           };
