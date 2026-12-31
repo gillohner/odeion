@@ -111,6 +111,7 @@ const localOnlyDetail = {
           [`/shared/${PK}/playlists`]: { body: [] },
           '/home/tag': { body: tagAnswer },
           '/discover/explore/trending-songs': { body: songsOnlyTagAnswer },
+          '/discover/explore/mixed-section': { body: tagAnswer },
           '/playlists/c1': { body: mixedDetail },
           '/playlists/c1/play-from': { body: { ...fx.pf2, items: [fx.pf2.items[0]] } },
           '/playlists/c2': { body: localOnlyDetail },
@@ -261,6 +262,20 @@ const localOnlyDetail = {
         });
         check(discInfo.hasHs && discInfo.headings === 0 && discInfo.hasSel, `${at}: songs-only Discover section has #hsongs Select without kind heading (${JSON.stringify(discInfo)})`);
 
+        // Mixed Discover section page: #hsongs Select › Add to collection…
+        await fx.go(page, '/home/mixed-section');
+        await until(() => page.evaluate(() => document.querySelectorAll('#hsfull #hsongs [data-srow]').length === 2), 'mixed Discover section #hsongs rows');
+        await page.click('#hsfull #hsongs [data-selstart]');
+        await until(() => page.evaluate(() => !!document.querySelector('.selbar [data-sel="all"]')), 'mixed Discover selection toolbar');
+        await page.click('.selbar [data-sel="all"]');
+        const addsBeforeMixed = colAdds.length;
+        await page.click('.selbar [data-sel="playlist"]');
+        await until(() => page.evaluate(() => document.querySelectorAll('.picker .list-row').length > 0), 'collection picker from mixed Discover section');
+        await page.locator('.picker .list-row', { hasText: 'Music and notes' }).click();
+        await until(() => Promise.resolve(colAdds.length > addsBeforeMixed), 'mixed Discover Add to collection POST');
+        const mixedSecAdd = colAdds[colAdds.length - 1];
+        check(!!mixedSecAdd && mixedSecAdd.path === '/v1/playlists/c1/items' && mixedSecAdd.body.uris.length === 2, `${at}: mixed Discover section #hsongs Select › Collection adds both songs (${JSON.stringify(mixedSecAdd)})`);
+
         // 3. Collection ⋯ includes On this node only (local_tracks) songs
         await fx.go(page, '/playlist/c1');
         await until(() => page.evaluate(() => !!document.querySelector('#plmore') && !!document.querySelector('#pllocal [data-srow]')), 'mixed collection #plmore + #pllocal');
@@ -284,7 +299,13 @@ const localOnlyDetail = {
         await until(() => page.evaluate(() => !!document.querySelector('.popover.menu:not([hidden]) .pop-item')), 'local-only collection ⋯ menu');
         const localMenu = await page.$$eval('.popover.menu:not([hidden]) .pop-item', (els) => els.map((e) => e.textContent.trim()));
         check(localMenu.includes('Tag 2 songs…') && localMenu.includes('Add to collection…'), `${at}: node-only collection ⋯ offers Tag 2 songs… and Add to collection… (${JSON.stringify(localMenu)})`);
-        await page.keyboard.press('Escape');
+        const addsBeforeC2 = colAdds.length;
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: /^Add to collection…$/ }).click();
+        await until(() => page.evaluate(() => document.querySelectorAll('.picker .list-row').length > 0), 'c2 collection picker');
+        await page.locator('.picker .list-row', { hasText: 'Music and notes' }).click();
+        await until(() => Promise.resolve(colAdds.length > addsBeforeC2), 'c2 Add to collection POST');
+        const c2Add = colAdds[colAdds.length - 1];
+        check(!!c2Add && c2Add.path === '/v1/playlists/c1/items' && Array.isArray(c2Add.body.track_ids) && c2Add.body.track_ids.includes(1) && c2Add.body.track_ids.includes(2), `${at}: node-only collection ⋯ › Add to collection… sends track_ids (${JSON.stringify(c2Add)})`);
 
         check(!state.errors.length, `${at}: no page errors (${JSON.stringify(state.errors)})`);
       } finally {

@@ -330,9 +330,10 @@
     const list = (rows || []).filter(Boolean); const inLib = (t) => t.track_id != null;
     const pid = (t) => (typeof t.id === 'number' ? trackPageId(t) : String(t.id || '')); // (a row of the library itself has its number)
     const at = (t) => (pid(t) && uriOf('song', pid(t))) || '';
-    const canon = (u) => { if (!u) return ''; if (/^(https?:\/\/|pubky:\/\/)/.test(u)) return u; const id = npPageId(u); return (id && uriOf('song', id)) || ''; };
+    const web = (u) => (u && /^(?:https?|pubky):\/\//.test(u) ? u : '');
+    const canon = (u) => { const w = web(u); if (w) return w; const id = u && npPageId(u); return (id && uriOf('song', id)) || ''; };
     // (a library song's address is its match, or in a collection what the collection has; not its `page`, which can be the node's own library:track:<n>)
-    const addr = (t) => (inLib(t) ? (/^https?:/.test(at(t)) ? at(t) : '') : canon(t.page) || canon(t.url) || at(t) || canon(t.uri)) || null;
+    const addr = (t) => (inLib(t) ? (/^https?:/.test(at(t)) ? at(t) : '') : web(t.page) || web(t.url) || itemWebUri(t, t.kind || 'song') || canon(t.url) || at(t)) || null;
     const allLib = list.every(inLib); const byId = (t) => inLib(t) && (allLib || !addr(t));
     const trackIds = list.filter(byId).map((t) => t.track_id);
     const rowUris = list.filter((t) => !byId(t)).map(addr).filter(Boolean);
@@ -1157,7 +1158,7 @@
       const ref = t.track_id != null ? { track_id: t.track_id } : (addr ? { uri: addr } : refs[0]);
       if (!refs.length && (!ref || (ref.uri == null && ref.track_id == null))) { toast('This song has no address to save yet'); return; }
       const on = !b.classList.contains('on');
-      const meta = favMeta({ title: t.title, artist: t.artist, image: t.image, kind: 'track', site: serviceOfUrl(t.page || '') });
+      const meta = favMeta({ title: t.title, artist: t.artist, image: t.image, kind: 'track', site: serviceOfUrl(addr || '') });
       try {
         if (on) {
           if (await setFavourite(ref, true, true, false, meta)) setHeart(b, true, t.title);

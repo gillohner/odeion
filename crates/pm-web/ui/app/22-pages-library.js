@@ -325,7 +325,7 @@
             const tile = a.closest('.tile[data-tile]');
             if (tile) return { hgrid: gridBox ? gridBox.dataset.hgrid : null, tileIdx: tile.dataset.tile, tilePlay: a.hasAttribute('data-tileplay') };
             const hcol = a.closest('[data-hcol]');
-            if (hcol) return { hcol: hcol.dataset.hcol };
+            if (hcol) return { hcol: hcol.dataset.hcol, hcolPlay: a.hasAttribute('data-hcolplay') };
             const row = a.closest('.srow[data-srow]');
             if (row) {
               const ctrlAttr = ['data-splay', 'data-smore', 'data-sfav', 'data-ssong', 'data-salbum', 'data-sver', 'data-cmore', 'data-calbum'].find((k) => a.hasAttribute(k));
@@ -399,7 +399,10 @@
               const tile = $(`.tile[data-tile="${CSS.escape(snap.tileIdx)}"]`, scope);
               if (tile && (focusEl(snap.tilePlay && $('[data-tileplay]', tile)) || focusEl(tile))) return;
             }
-            if (snap.hcol != null && focusEl($(`[data-hcol="${CSS.escape(snap.hcol)}"]`, el))) return;
+            if (snap.hcol != null) {
+              const hcol = $(`[data-hcol="${CSS.escape(snap.hcol)}"]`, el);
+              if (hcol && (focusEl(snap.hcolPlay && $('[data-hcolplay]', hcol)) || focusEl(hcol))) return;
+            }
             let matchedRow = snap.tid != null ? $(`.srow[data-tid="${CSS.escape(snap.tid)}"]`, el) : null;
             if (!matchedRow && snap.suri) matchedRow = rowForSuri(sc, snap.suri);
             if (!matchedRow && snap.rowIdx != null) {
