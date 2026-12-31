@@ -777,7 +777,18 @@
   const npRestore = () => {
     const w = state.npWant; if (!w || w.gen !== npGen || Date.now() - w.at > 3000) return;
     const body = $('.np-sheet-body', overlay); if (body && w.scroll != null && body.scrollHeight - body.clientHeight >= w.scroll) { body.scrollTop = w.scroll; w.scroll = null; }
-    const lines = $('.lyric-lines', overlay); if (lines && w.lyric != null) { lines.scrollTop = w.lyric; w.lyric = null; }
+    const lines = $('.lyric-lines', overlay);
+    if (lines && w.lyric != null) {
+      const next = Math.max(0, w.lyric);
+      if (lines.scrollTop !== next) {
+        lines.dataset.restoring = '1';
+        lines.scrollTop = next;
+        // (scroll fires asynchronously before rAF; keep the guard off real user input)
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(() => { delete lines.dataset.restoring; }, 0));
+        setTimeout(() => { delete lines.dataset.restoring; }, 1000);
+      }
+      w.lyric = null;
+    }
     const free = !document.activeElement || document.activeElement === document.body || !overlay.contains(document.activeElement); // never take focus someone has moved since
     if (w.focus && free) {
       const f = $(w.focus, overlay);
@@ -940,13 +951,15 @@
       // A scroll counts as the listener's only right after their touch, wheel or key: the page's own
       // scrolls (the follower, a redraw putting the place back) don't hold the following off
       // (the listener's own input holds at once, and a scroll right after it holds again)
-      const mine = () => { state.lyricsUser = Date.now(); state.lyricsHold = Date.now() + 4000; };
+      const mine = () => { delete lines.dataset.restoring; delete lines.dataset.auto; clearTimeout(lines.autoT); state.lyricsUser = Date.now(); state.lyricsHold = Date.now() + 4000; };
       lines.addEventListener('touchstart', mine, { passive: true });
       lines.addEventListener('touchmove', mine, { passive: true });
       lines.addEventListener('wheel', mine, { passive: true });
       lines.addEventListener('focusin', mine);
       lines.addEventListener('keydown', (e) => { if (/^(Arrow|Page|Home|End)/.test(e.key)) mine(); });
-      lines.addEventListener('scroll', () => { if (lines.dataset.auto) return; if (state.lyricsUser && Date.now() - state.lyricsUser < 1500) state.lyricsHold = Date.now() + 4000; }, { passive: true });
+      lines.addEventListener('scroll', () => { if (lines.dataset.auto || lines.dataset.restoring) return; if (state.lyricsUser && Date.now() - state.lyricsUser < 1500) state.lyricsHold = Date.now() + 4000; }, { passive: true });
+      const z = currentZone(); const np = z && z.now_playing;
+      if (np && np.position_ms != null) followLyrics(np.position_ms, true);
     }
   };
   // Library songs: their own lyrics, else LRCLIB (the node decides); streamed songs: LRCLIB by title
@@ -985,26 +998,34 @@
   };
   document.addEventListener('click', (e) => { const b = e.target.closest && e.target.closest('[data-lnudge]'); if (!b) return; state.lyricsOffset = (state.lyricsOffset || 0) + Number(b.dataset.lnudge); const it = currentNowPlayingItem(); const l = state.lyrics.get(lyricsKey(it)); if (l) renderLyrics(l); });
   const currentNowPlayingItem = () => { const z = currentZone(); return z && z.now_playing ? z.now_playing.item : null; };
-  const followLyrics = (positionMs) => {
+  const followLyrics = (positionMs, markOnly = false) => {
     const lines = $$('#nplyrics .lyric-line[data-ms]'); if (!lines.length) return;
     const at = positionMs - (state.lyricsOffset || 0);
     let k = -1; for (let i = 0; i < lines.length; i++) { if (Number(lines[i].dataset.ms) <= at) k = i; else break; }
     const cur = k >= 0 ? lines[k] : null;
     // The current line, its neighbours by distance (dimmer the further away)
     lines.forEach((ln, i) => { const d = k < 0 ? 9 : Math.abs(i - k); ln.classList.toggle('on', d === 0); ln.classList.toggle('near1', d === 1); ln.classList.toggle('near2', d === 2); });
-    if (!cur) return;
+    if (!cur || markOnly) return;
     // The box keeps the current line about a third of the way down (only the lyrics' own box
     // scrolls: on a phone's one screen the page holds them too); a scroll by hand holds it off for
     // a few seconds, then it eases back
-    const box = cur.closest('.lyric-lines'); if (!box) return;
+    const box = cur.closest('.lyric-lines'); if (!box || !box.clientHeight) return;
     const held = state.lyricsHold && Date.now() < state.lyricsHold;
     if (held) { delete cur.dataset.seen; return; }
     if (!cur.dataset.seen) {
       lines.forEach((ln) => delete ln.dataset.seen); cur.dataset.seen = '1';
-      const top = cur.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - box.clientHeight / 3 + cur.offsetHeight / 2;
-      box.dataset.auto = '1'; clearTimeout(box.autoT);
-      try { box.scrollTo({ top: Math.max(0, top), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); } catch { /* jsdom */ }
-      box.autoT = setTimeout(() => { delete box.dataset.auto; }, 700);
+      const maxScroll = Math.max(0, box.scrollHeight - box.clientHeight);
+      const goal = Math.max(0, Math.min(maxScroll, cur.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - box.clientHeight / 3 + cur.offsetHeight / 2));
+      if (Math.abs(box.scrollTop - goal) >= 1) {
+        box.dataset.auto = '1'; clearTimeout(box.autoT);
+        try { box.scrollTo({ top: goal, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); } catch { /* jsdom */ }
+        box.autoT = setTimeout(() => {
+          delete box.dataset.auto;
+          // If the smooth scroll was cancelled before reaching its target (and no manual hold began),
+          // allow the next tick to try this line again instead of stalling until the next line.
+          if (cur.isConnected && Math.abs(box.scrollTop - goal) > 10 && !(state.lyricsHold && Date.now() < state.lyricsHold)) delete cur.dataset.seen;
+        }, 700);
+      }
     }
   };
   // Keep the overlay's progress moving without rebuilding it on every tick.

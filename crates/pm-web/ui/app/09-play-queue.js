@@ -970,6 +970,7 @@
   // (ownDraw: the Queue page asks as it is drawn, and draws what this brings itself. A dropped answer
   // gives false when a newer fetch was asked, null when none was: the zone changed meanwhile)
   const refreshQueue = async (rerender = true, ownDraw = false) => {
+    const prevQueue = !isBrowser() && state.queueZone === state.zone && !state.queueError ? JSON.stringify(state.queue) : null;
     if (state.queueZone !== state.zone) state.queueZone = null;
     if (!isBrowser()) {
       const zid = state.zone; const ask = ++queueAsk;
@@ -989,8 +990,9 @@
       if (queueDropped) { queueDropped = false; if (!ownDraw) rerender = true; }
     }
     if (rerender) queueShown();
+    const sameQueue = !rerender && !isBrowser() && prevQueue != null && !state.queueError && state.queueZone === state.zone && JSON.stringify(state.queue) === prevQueue;
     // (not while the song that went is held a moment, as a queue replace's new one may follow: see holdNpIdle)
-    if (!$('#nowplaying').hidden && !npHeld() && !$('#npseek[data-dragging], #npvol[data-dragging]', overlay)) renderNowPlaying();
+    if (!$('#nowplaying').hidden && !sameQueue && !npHeld() && !$('#npseek[data-dragging], #npvol[data-dragging]', overlay)) renderNowPlaying();
     return true;
   };
 

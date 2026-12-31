@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-31
+
+- **Synced lyrics no longer lose their current-line highlight across redraws, stall on a line after an interrupted scroll, or extend the 4-second pause when a background redraw restores your scroll position.** Scrolling lyrics manually in *Now playing* keeps your place for 4 seconds even if a queue refresh redraws the overlay right after, background redraws keep the active line highlighted and skip tearing down *Now playing* when a snapshot queue check returns the same queue, and if a smooth scroll back to the current line is cancelled before it finishes, the panel retries on that line instead of waiting for the next one. Test: `tools/ui-motion.js`.
+
 ### 2026-12-30
 
 - **In phone mode, playing a TIDAL or Qobuz artist from top songs when the artist page fails transiently now keeps the consistent `artist:<id>` link identifier on external links (`open_on`), matching normal artist pages.** Test: `crates/pm-offline/tests/phone_artist.rs` (`play_uses_top_songs_when_the_artist_read_fails`).
