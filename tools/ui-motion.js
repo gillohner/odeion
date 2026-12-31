@@ -105,8 +105,12 @@ const settledLyricsScroll = (page) => page.$eval('#nplyrics .lyric-lines', (box)
     state.send({ ...zone, now_playing: { ...np, position_ms: TAP + 500 } });
     await page.waitForFunction((ms) => {
       const box = document.querySelector('#nplyrics .lyric-lines');
-      return box?.querySelector('.lyric-line.on')?.dataset.ms === String(ms) && !box.dataset.auto;
-    }, TAP);
+      const on = box?.querySelector('.lyric-line.on');
+      if (!on || on.dataset.ms !== String(ms) || box.dataset.auto) return false;
+      const b = box.getBoundingClientRect(); const o = on.getBoundingClientRect();
+      const frac = (o.top - b.top + o.height / 2) / b.height;
+      return frac > 0.15 && frac < 0.55;
+    }, TAP, { timeout: 8000 }).catch(() => {});
     await settledLyricsScroll(page);
     const followed = await page.evaluate(() => { const box = document.querySelector('#nplyrics .lyric-lines'); const on = box.querySelector('.lyric-line.on'); const b = box.getBoundingClientRect(); const o = on && on.getBoundingClientRect(); return { ms: on && on.dataset.ms, frac: on ? (o.top - b.top + o.height / 2) / b.height : null }; });
     check(followed.ms === String(TAP) && followed.frac != null && followed.frac > 0.15 && followed.frac < 0.55, `${at}: the tapped line is followed at once (${followed.ms}, ${followed.frac != null ? Math.round(followed.frac * 100) : '?'}% down the panel)`);
@@ -130,15 +134,81 @@ const settledLyricsScroll = (page) => page.$eval('#nplyrics .lyric-lines', (box)
     check(held.top === manualTop && held.on === '70000', `${at}: after a scroll by hand the panel stays put for a while (${manualTop} → ${held.top}, the current line moved on to ${held.on})`);
     await page.screenshot({ path: path.join(SHOTS, `lyrics-held-${w}.png`) });
     await sleep(2600); state.send({ ...zone, now_playing: { ...np, position_ms: 74000 } });
-    await page.waitForFunction(() => {
+    await page.waitForFunction((top) => {
       const box = document.querySelector('#nplyrics .lyric-lines');
-      return box?.querySelector('.on')?.dataset.ms === '74000' && !box.dataset.auto;
-    });
+      return box?.querySelector('.on')?.dataset.ms === '74000' && !box.dataset.auto && box.scrollTop > top && box.scrollTop >= box.scrollHeight - box.clientHeight - 1;
+    }, manualTop, { timeout: 8000 }).catch(() => {});
     await settledLyricsScroll(page);
     const resumed = await lyricBox(page);
     // Line 38 of 40 cannot reach the usual third-of-panel band: following clamps at the end.
     check(resumed.scrollTop > manualTop && resumed.scrollTop === resumed.maxScroll && resumed.k === 37, `${at}: once the hold is over the panel follows again (at ${resumed.scrollTop} of ${resumed.maxScroll}, line ${resumed.k + 1})`);
     await page.screenshot({ path: path.join(SHOTS, `lyrics-resumed-${w}.png`) });
+    if (w === 834) {
+      // Cancelled smooth scroll (without user input) must retry on the same line instead of sticking.
+      state.send({ ...zone, now_playing: { ...np, position_ms: 20500 } });
+      await page.waitForFunction(() => {
+        const box = document.querySelector('#nplyrics .lyric-lines');
+        return box?.querySelector('.on')?.dataset.ms === '20000' && box.dataset.auto === '1';
+      }, null, { timeout: 4000 });
+      await page.$eval('#nplyrics .lyric-lines', (box) => { box.scrollTo({ top: box.scrollTop, behavior: 'auto' }); });
+      await page.waitForFunction(() => {
+        const box = document.querySelector('#nplyrics .lyric-lines');
+        return box?.querySelector('.on')?.dataset.ms === '20000' && !box.dataset.auto && box.scrollTop < 400;
+      }, null, { timeout: 5000 }).catch(() => {});
+      await settledLyricsScroll(page);
+      const retried = await lyricBox(page);
+      check(retried.scrollTop < 400 && retried.k === 10, `${at}: a cancelled smooth scroll retries on the same line (at ${retried.scrollTop}, line ${retried.k + 1})`);
+      // Redrawing Now playing keeps .lyric-line.on immediately (without waiting for the 500 ms tick)
+      // and a same-queue snapshot skips a redundant teardown when its queue check returns.
+      let releaseQueue = () => {};
+      const queueGate = new Promise((r) => { releaseQueue = r; });
+      let queueGets = 0;
+      const countQueue = async (route) => { queueGets++; await queueGate; await route.fulfill({ contentType: 'application/json', body: JSON.stringify(queue) }); };
+      await page.route('**/v1/zones/linn/queue', countQueue);
+      state.send({ ...zone, now_playing: { ...np, position_ms: 61000 } });
+      const immediateOn = await page.evaluate(() => {
+        window.__keptLyricBox = document.querySelector('#nplyrics .lyric-lines');
+        return document.querySelector('#nplyrics .lyric-line.on')?.dataset.ms;
+      });
+      releaseQueue();
+      const qDeadline = Date.now() + 2000;
+      while (queueGets < 1 && Date.now() < qDeadline) await sleep(20);
+      await sleep(50);
+      const keptBox = await page.evaluate(() => document.querySelector('#nplyrics .lyric-lines') === window.__keptLyricBox);
+      await page.unroute('**/v1/zones/linn/queue', countQueue);
+      check(immediateOn === '60000' && queueGets >= 1 && keptBox, `${at}: redraw keeps current line highlighted immediately (${immediateOn}) and same-queue snapshot keeps lyrics box (${keptBox})`);
+      // A delayed queue redraw restoring scrollTop right after wheel must not extend the 4 s manual hold.
+      state.send({ ...zone, now_playing: { ...np, position_ms: 61000 } });
+      await page.waitForFunction(() => {
+        const box = document.querySelector('#nplyrics .lyric-lines');
+        return box?.querySelector('.on')?.dataset.ms === '60000' && !box.dataset.auto && box.scrollTop > 400;
+      });
+      const beforeDelay = await settledLyricsScroll(page);
+      const slowQueue = async (route) => { await sleep(700); await route.fulfill({ contentType: 'application/json', body: JSON.stringify([...queue, { id: 3, uri: 'track:3', title: 'End', artist: 'Dr. Peacock, Sefa' }]) }); };
+      await page.route('**/v1/zones/linn/queue', slowQueue);
+      const wheelAt = Date.now();
+      await page.mouse.move(wheelPoint.x, wheelPoint.y);
+      await page.mouse.wheel(0, -400);
+      await page.waitForFunction((top) => document.querySelector('#nplyrics .lyric-lines').scrollTop < top, beforeDelay);
+      const manualTop2 = await settledLyricsScroll(page);
+      state.send({ ...zone, now_playing: { ...np, position_ms: 70000 } });
+      await sleep(Math.max(0, 4050 - (Date.now() - wheelAt)));
+      await page.unroute('**/v1/zones/linn/queue', slowQueue);
+      state.send({ ...zone, now_playing: { ...np, position_ms: 74000 } });
+      const moved = await page.waitForFunction((top) => {
+        const box = document.querySelector('#nplyrics .lyric-lines');
+        return box?.querySelector('.on')?.dataset.ms === '74000' && box.scrollTop > top;
+      }, manualTop2, { timeout: 750 }).then(() => true, () => false);
+      if (moved) {
+        await page.waitForFunction(() => {
+          const box = document.querySelector('#nplyrics .lyric-lines');
+          return box && !box.dataset.auto && box.scrollTop >= box.scrollHeight - box.clientHeight - 1;
+        }, null, { timeout: 4000 }).catch(() => {});
+      }
+      await settledLyricsScroll(page);
+      const afterDelay = await lyricBox(page);
+      check(moved && afterDelay.scrollTop > manualTop2 && afterDelay.scrollTop === afterDelay.maxScroll && afterDelay.k === 37, `${at}: a redraw restoring scrollTop does not extend the 4 s hold (at ${afterDelay.scrollTop} of ${afterDelay.maxScroll}, line ${afterDelay.k + 1})`);
+    }
     // A pause: the cover settles back and the play icon pops. The pop is caught as it starts: the app
     // keeps its mark for 300 ms, so a later redraw (the queue's refresh, on a busy machine) may drop it
     // before a fixed wait is over
