@@ -100,9 +100,78 @@ const readTokens = (page) => page.evaluate(() => {
         await page.locator('dialog.dialog[open] .choice.danger').click();
         await page.waitForFunction(() => location.pathname === '/playlists', { timeout: 10000 });
         await page.locator('#toast', { hasText: 'Collection deleted' }).waitFor({ timeout: 10000 });
-        check(delCount === 1, `${w}px: Delete in ⋯ deletes the collection once (${delCount})`);
+        const hist = await page.evaluate(() => ({ depth: history.state?.depth, v: history.state?.v }));
+        check(delCount === 1 && hist.depth === 0 && hist.v === 'playlists', `${w}px: Delete in ⋯ deletes the collection once and replaces history (${delCount}, ${JSON.stringify(hist)})`);
       }
       check(!state.errors.length, `${w}px: no page errors (${state.errors.join(' | ') || 'none'})`);
+      await context.close();
+    }
+
+    // 1b. Deleting a collection skips the deleted collection in history so Back does not hit "gone",
+    //     and keyboard deletion from Home restores focus onto the Collections heading.
+    for (const [label, w, mobile, via, keyboard] of [
+      ['1280 via Collections', 1280, false, 'collections', false],
+      ['1280 via Home (keyboard)', 1280, false, 'home', true],
+      ['360 via Collections', 360, true, 'collections', false],
+    ]) {
+      const cols = [{ ...fx.summary }];
+      const { context, page, state } = await fx.create(browser, w, {
+        mobile,
+        collections: cols,
+        fixtures: {
+          '/playlists': { body: cols },
+        },
+      });
+      await page.route('**/v1/playlists/c1', async (r) => {
+        if (r.request().method() === 'DELETE') {
+          cols.length = 0;
+          return r.fulfill({ json: {} });
+        }
+        return r.fallback();
+      });
+      await fx.go(page, '/');
+      if (via === 'collections') {
+        await page.click(mobile ? '[data-bnav="playlists"]' : '.nav-item[data-view="playlists"]');
+        await page.waitForFunction(() => location.pathname === '/playlists');
+        await page.waitForSelector('[data-pl="c1"]');
+        await page.click('[data-pl="c1"]');
+      } else {
+        await page.waitForSelector('#h-collections [data-pl="c1"]');
+        await page.click('#h-collections [data-pl="c1"]');
+      }
+      await page.waitForSelector('#plmore');
+      if (keyboard) {
+        await page.locator('#plmore').focus();
+        await page.keyboard.press('Enter');
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Delete collection' }).focus();
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog.dialog[open] .choice.danger');
+        await page.locator('dialog.dialog[open] .choice.danger').focus();
+        await page.keyboard.press('Enter');
+      } else {
+        await page.click('#plmore');
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Delete collection' }).click();
+        await page.waitForSelector('dialog.dialog[open] .choice.danger');
+        await page.locator('dialog.dialog[open] .choice.danger').click();
+      }
+      await page.waitForFunction(() => location.pathname === '/playlists', { timeout: 10000 });
+      await page.waitForSelector('#main .page-head h2', { timeout: 10000 });
+      await page.locator('#toast', { hasText: 'Collection deleted' }).waitFor({ timeout: 10000 });
+      if (keyboard) {
+        const focusOn = await page.evaluate(() => {
+          const a = document.activeElement;
+          return a && a.matches('#main .page-head h2') ? 'heading' : (a ? a.tagName + (a.id ? '#' + a.id : '') : 'none');
+        });
+        check(focusOn === 'heading', `${label}: keyboard Delete moves focus to Collections heading (${focusOn})`);
+      }
+      await page.goBack();
+      await page.waitForFunction(() => location.pathname !== '/playlists', { timeout: 5000 }).catch(() => {});
+      const afterBack = await page.evaluate(() => ({
+        path: location.pathname,
+        gone: !!document.querySelector('#main [data-gone]'),
+      }));
+      check(afterBack.path === '/' && !afterBack.gone, `${label}: Back after Delete skips deleted collection (${JSON.stringify(afterBack)})`);
+      check(!state.errors.length, `${label}: no page errors (${state.errors.join(' | ') || 'none'})`);
       await context.close();
     }
 

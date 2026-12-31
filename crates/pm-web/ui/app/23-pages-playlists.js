@@ -1745,7 +1745,19 @@
             const t = `pubky://${key.replace(/^pubky/, '')}/pub/social/v1/posts/${d.summary.id}`;
             return copyWithToast(t);
           };
-          const finishDelete = () => { if (state.view === 'playlist' && state.viewArg === plId) setView('playlists'); else if (state.view === 'playlists') render(); };
+          const finishDelete = async () => {
+            if (popPending) await popPending;
+            if (state.view === 'playlist' && state.viewArg === plId) {
+              if (navDepth > 0 && (history.state?.fromPath === '/playlists' || history.state?.fromPath === '/collections')) {
+                goBack('playlists');
+              } else {
+                await setView('playlists', undefined, 'replace');
+                if (keyedLast && state.view === 'playlists' && lostFocus()) focusPage();
+              }
+            } else if (state.view === 'playlists') {
+              render();
+            }
+          };
           const deleteCollection = async (keepDlg = false) => {
             if (plBusy.has('del:' + plId)) { toast('Still deleting this collection…', 'wait'); return false; }
             plBusy.add('del:' + plId);
