@@ -368,13 +368,14 @@
     }
     { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z, o.how === 'next' || o.how === 'end') }; } // (the press's number, before the page is read: a late answer never replaces a newer queue)
     if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => playItemPage(it, anchor, o2)); o = { ...o, turn: hereTurn() }; }
-    const kind = linkSeg(it.kind, it.page || it.uri);
+    const targetUri = libraryItemUri(it) || it.page || it.uri;
+    const kind = linkSeg(it.kind, targetUri);
     const artist = kind === 'artist';
     // (an add starts nothing: only the time limit, and the bar keeps the song that plays)
     const rw = readWait(zoneOf(o), o.shuffle ? '' : it.title || '', o.turn && o.turn.signal, 20, o.how === 'next' || o.how === 'end');
     const late = () => o.how !== 'next' && o.how !== 'end' && passedOver(o);
     try {
-      const pg = await api('GET', `/item/${kind}/${idOf(it.page || it.uri)}${artist ? '?play=1' : ''}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
+      const pg = await api('GET', `/item/${kind}/${itemPageId(targetUri)}${artist ? '?play=1' : ''}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
       if (late()) return false;
       if (!pg.songs || !pg.songs.length) {
         const msg = artist

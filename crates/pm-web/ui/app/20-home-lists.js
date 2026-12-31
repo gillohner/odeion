@@ -31,7 +31,7 @@
       album_id: it.album_id || null,
       // (a library song with no address on the web, `track:<id>`, is that library song: its page, and
       // its ⋯ asks which song it is instead of offering Wrong match?…)
-      id: /^track:\d+$/.test(it.page || it.uri || '') ? npPageId(it.page || it.uri) : idOf(it.page || it.uri),
+      id: itemPageId(it.page || it.uri),
       page: it.page || it.uri,
       uri: libWins ? null : winUri,
       track_id: libWins ? libId : null,
@@ -187,7 +187,7 @@
   // (no page of its own here: its site. One known only by its link, as every bookmark on a phone without a node, has a page when
   // the link is a song's; a link of a service that phone can't read, Spotify's or YouTube's, opens there)
   const webOnly = (it) => {
-    const u = it.page || it.uri;
+    const u = libraryItemUri(it) || it.page || it.uri;
     const inLib = !!(it.in_library || (it.plays_from && it.plays_from.service === 'library'));
     return ['podcast', 'playlist', 'Collection', 'concert'].includes(it.kind)
       || (it.kind === 'other' && (discoverLinkKind(u) === 'other' || noPageHere(u)))
@@ -832,7 +832,7 @@
     return out;
   };
   const bindDiscoverRows = (items, root = main) => {
-    const itemUriOf = (it) => (/^(?:https?|pubky):\/\//.test(it.uri || '') ? it.uri : (it.page || it.uri));
+    const itemUriOf = (it) => libraryItemUri(it) || (/^(?:https?|pubky):\/\//.test(it.uri || '') ? it.uri : (it.page || it.uri));
     const openRow = (row) => {
       const it = items[Number(row.dataset.ditem)]; if (!it) return;
       const shared = sharedOf(it); if (shared) return setView('shared', shared);
@@ -873,7 +873,7 @@
           try { if (await (isRowFav ? removeFavourites(removeFavRefsOf(it), true, false, favMeta(it)) : setFavourite(favRef, true, true, false, favMeta(it)))) render(); } catch (er) { toast(er.message, 'error'); }
         }) }] : []),
         ...(sourcesList.length >= 2 ? [{ label: 'Sources…', icon: 'zone', run: () => showSourcesSubmenu(() => b, it, sourcesList) }] : []),
-        ...(it.playable && (openSharedHere || !rowWebLink(it)) ? [{ label: pf ? (pf.service === 'library' ? 'Play' : `Play on ${pf.label || SERVICE_NAMES[pf.service] || siteLabel || 'service'}`) : `Play on ${siteLabel || 'service'}`, icon: 'zone', run: () => (phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b)) }] : []),
+        ...(it.playable && !(it.in_library && pf && pf.service === 'library') && (openSharedHere || !rowWebLink(it)) ? [{ label: pf ? (pf.service === 'library' ? 'Play' : `Play on ${pf.label || SERVICE_NAMES[pf.service] || siteLabel || 'service'}`) : `Play on ${siteLabel || 'service'}`, icon: 'zone', run: () => (phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b)) }] : []),
         ...also.map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v, b) })),
         ...(it.uri && music ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(pathFor('discover-item', { uri: itemUri, kind: it.kind })) }] : []),
         ...(!openSharedHere && (webUrl(it.uri) || webUrl(it.page)) ? [{ label: `Open ${siteLabel ? 'in ' + siteLabel : 'link'}`, icon: 'external', run: () => openWeb(webUrl(it.uri) || it.page) }] : []),
@@ -1144,8 +1144,13 @@
   const favArtistMbids = new Map();
   const favRefKey = (ref) => (!ref ? '' : ref.track_id != null ? `track:${ref.track_id}` : ref.album_id != null ? `album:${ref.album_id}` : ref.artist_id != null ? `artist:${ref.artist_id}` : ref.uri ? String(ref.uri) : '');
   const trackFavRefs = (t, fallbackTid = null) => {
-    const cached = t && t.id != null ? favEntryUrisCache.get(`track:${t.id}`) : fallbackTid != null ? favEntryUrisCache.get(`track:${fallbackTid}`) : null;
-    return entryUriRefs(t && Array.isArray(t.entry_uris) && t.entry_uris.length > 1 ? t : cached ? { entry_uris: cached } : null);
+    const tid = t && t.id != null ? t.id : fallbackTid;
+    const uris = t && Array.isArray(t.entry_uris) && t.entry_uris.length
+      ? t.entry_uris
+      : (tid != null ? favEntryUrisCache.get(`track:${tid}`) : null);
+    if (!Array.isArray(uris) || !uris.length) return null;
+    if (uris.length === 1 && tid != null && uris[0] === `track:${tid}`) return null;
+    return uris.map((u) => (/^track:(\d+)$/.test(u) ? { track_id: Number(u.slice(6)) } : { uri: u }));
   };
   const rememberFavMeta = (ref, meta) => { const k = favRefKey(ref); if (k && meta && meta.title) favMetaCache.set(k, meta); };
   const cacheFavouritesMeta = (f) => {
@@ -1157,7 +1162,7 @@
     state.favArtistIds = new Set((f.artists || []).filter((a) => a && a.id != null).map((a) => Number(a.id)).filter(Number.isFinite));
     if (f.groups && typeof f.groups === 'object') {
       for (const [k, uris] of Object.entries(f.groups)) {
-        if (/^track:\d+$/.test(k) && Array.isArray(uris) && uris.length > 1) favEntryUrisCache.set(k, uris);
+        if (/^track:\d+$/.test(k) && Array.isArray(uris) && uris.length > 0) favEntryUrisCache.set(k, uris);
       }
     }
     for (const t of (f.tracks || [])) {
@@ -1231,8 +1236,9 @@
     if (state.savedCanonOf) state.savedCanonOf.clear();
     state.favUris = new Set(); state.favAlbumIds = new Set(); state.favArtistIds = new Set(); state.favOtherItems = null; paintHearts();
   };
-  const putFavourite = async (ref, meta) => {
-    const body = phoneMode() && meta && meta.title ? { ...ref, ...meta } : ref;
+  const putFavourite = async (ref, meta, opts = {}) => {
+    const base = opts && opts.verbatim && ref && ref.uri ? { ...ref, verbatim: true } : ref;
+    const body = phoneMode() && meta && meta.title ? { ...base, ...meta } : base;
     const r = await api('PUT', '/favourites', body);
     if (ref && ref.uri && r && r.uri && r.uri !== ref.uri) {
       if (!state.savedCanonOf) state.savedCanonOf = new Map();
@@ -1354,7 +1360,7 @@
           const ref = missing[rIdx];
           const useMeta = (item && item.meta) || favMetaCache.get(favRefKey(ref)) || null;
           try {
-            const r = await putFavourite(ref, useMeta);
+            const r = await putFavourite(ref, useMeta, { verbatim: true });
             itemRestored++;
             if (r && r.pending) pending = true;
           } catch (e) {
@@ -1441,6 +1447,11 @@
     if (!ref) return;
     const k = favRefKey(ref);
     if (k) { if (on) state.favUris.add(k); else state.favUris.delete(k); }
+    if (!on && ref.uri) {
+      for (const [tk, uris] of favEntryUrisCache.entries()) {
+        if (uris.includes(ref.uri) && !uris.some((u) => state.favUris.has(u))) state.favUris.delete(tk);
+      }
+    }
     if (ref.album_id != null) {
       if (!state.favAlbumIds) state.favAlbumIds = new Set();
       if (on) state.favAlbumIds.add(Number(ref.album_id)); else state.favAlbumIds.delete(Number(ref.album_id));

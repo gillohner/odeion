@@ -3391,6 +3391,1029 @@ async fn phone_mode_qobuz_a_late_answer_never_undoes_what_the_person_did_meanwhi
 }
 
 #[tokio::test]
+async fn phone_bookmarks_resolve_local_aliases_connect_and_merge_order() {
+    use axum::extract::{Path, State};
+    use axum::routing::get;
+    use axum::Router;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const MB_LOCAL: &str = "44444444-4444-4444-8444-444444444444";
+    const ISRC_LOCAL: &str = "USLOC0000001";
+    const ISRC_REMOTE: &str = "USREM0000002";
+
+    #[derive(Default)]
+    struct MockTidal {
+        down: AtomicBool,
+    }
+    let state = Arc::new(MockTidal::default());
+    let app = Router::new()
+        .route(
+            "/v1/tracks/{id}",
+            get(
+                |State(s): State<Arc<MockTidal>>, Path(id): Path<String>| async move {
+                    if s.down.load(Ordering::SeqCst) {
+                        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({}))).into_response();
+                    }
+                    let isrc = if id == "701" { ISRC_LOCAL } else { ISRC_REMOTE };
+                    Json(json!({
+                        "id": id.parse::<u64>().unwrap_or(1),
+                        "title": format!("TIDAL {id}"),
+                        "isrc": isrc,
+                        "artists": [{"id": 9, "name": "Remote Artist"}],
+                        "album": {"id": 1, "title": "Remote Album", "cover": "ab12-cd34"}
+                    }))
+                    .into_response()
+                },
+            ),
+        )
+        .with_state(state.clone());
+    let tl = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tbase = format!("http://{}", tl.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(tl, app).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let phone = Phone::open(Config {
+        dir: dir.path().to_path_buf(),
+        cache: dir.path().join("streams"),
+        version: "0.0.0-test".into(),
+        pubky: None,
+        tidal: TidalConf {
+            auth_base: tbase.clone(),
+            login_base: tbase.clone(),
+            v1_base: format!("{tbase}/v1"),
+            browser: None,
+            device: None,
+        },
+    })
+    .unwrap();
+    let t_on = pm_sources::tidal::full::ModeState {
+        enabled: true,
+        session: Some(pm_sources::tidal::full::Session {
+            access_token: "tok".into(),
+            expires_at: pm_sources::now_unix() + 3600,
+            country: "US".into(),
+            user_id: Some("1".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    phone
+        .store()
+        .put(
+            pm_sources::tidal::full::STATE_KEY,
+            Some(&serde_json::to_string(&t_on).unwrap()),
+        )
+        .unwrap();
+
+    let (addr, srv) = phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let http = reqwest::Client::new();
+
+    // 1. Upload a local song carrying MB recording + ISRC tags.
+    let bytes = tagged_flac(&[
+        "TITLE=Local Alias Song",
+        "ARTIST=Local Band",
+        "ALBUM=Local Album",
+        &format!("MUSICBRAINZ_TRACKID={MB_LOCAL}"),
+        &format!("ISRC={ISRC_LOCAL}"),
+    ]);
+    let up: Value = http
+        .post(format!("{base}/v1/library/uploads"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "name": "local-alias.flac", "size": bytes.len() }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let up_id = up["id"].as_str().unwrap();
+    let done: Value = http
+        .put(format!("{base}/v1/library/uploads/{up_id}?offset=0"))
+        .bearer_auth(phone.key())
+        .body(bytes)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(done["state"], "stored", "{done}");
+
+    let mb_local = format!("https://musicbrainz.org/recording/{MB_LOCAL}");
+    let isrc_local = format!("https://musicbrainz.org/isrc/{ISRC_LOCAL}");
+    let isrc_remote = format!("https://musicbrainz.org/isrc/{ISRC_REMOTE}");
+    let tidal_local = "https://tidal.com/track/701";
+    let tidal_remote = "https://tidal.com/track/702";
+
+    // Bookmark TIDAL URLs while TIDAL is down/uncached so they stay verbatim in l.bookmarks.
+    state.down.store(true, Ordering::SeqCst);
+    for u in [tidal_local, tidal_remote] {
+        let r = http
+            .put(format!("{base}/v1/favourites"))
+            .bearer_auth(phone.key())
+            .json(&json!({ "uri": u }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    }
+    state.down.store(false, Ordering::SeqCst);
+
+    // Seed TIDAL link ISRCs via /discover/describe while TIDAL is connected; track 701 must
+    // immediately resolve to This phone even when first fetched via its TIDAL URL.
+    let desc_seed: Vec<Value> = http
+        .post(format!("{base}/v1/discover/describe"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "uris": [tidal_local, tidal_remote] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(desc_seed[0]["plays_from"]["service"], "library", "{desc_seed:?}");
+    assert_eq!(desc_seed[0]["playable"], "track:1", "{desc_seed:?}");
+    assert_eq!(desc_seed[0]["in_library"]["id"], 1, "{desc_seed:?}");
+    assert_eq!(desc_seed[0]["page"], mb_local, "{desc_seed:?}");
+    assert_eq!(desc_seed[1]["playable"], "tidal:track:702", "{desc_seed:?}");
+
+    // Turn off TIDAL and check offline/disconnected describe + cached_only + merged bookmarks.
+    state.down.store(true, Ordering::SeqCst);
+    phone
+        .store()
+        .put(
+            pm_sources::tidal::full::STATE_KEY,
+            Some(&json!({ "enabled": false }).to_string()),
+        )
+        .unwrap();
+
+    for cached_only in [true, false] {
+        let rows: Vec<Value> = http
+            .post(format!("{base}/v1/discover/describe"))
+            .bearer_auth(phone.key())
+            .json(&json!({
+                "uris": [isrc_local, tidal_local, isrc_remote],
+                "cached_only": cached_only
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        for idx in [0usize, 1usize] {
+            assert_eq!(
+                rows[idx]["plays_from"]["service"], "library",
+                "cached_only={cached_only} idx={idx}: {rows:?}"
+            );
+            assert_eq!(
+                rows[idx]["playable"], "track:1",
+                "cached_only={cached_only} idx={idx}: {rows:?}"
+            );
+            assert_eq!(
+                rows[idx]["in_library"]["id"], 1,
+                "cached_only={cached_only} idx={idx}: {rows:?}"
+            );
+            assert_eq!(
+                rows[idx]["page"], mb_local,
+                "cached_only={cached_only} idx={idx}: {rows:?}"
+            );
+        }
+        assert!(
+            rows[2]["plays_from"].is_null(),
+            "cached_only={cached_only}: {rows:?}"
+        );
+        assert_eq!(
+            rows[2]["connect"],
+            json!(["tidal"]),
+            "cached_only={cached_only} must report disconnected TIDAL: {rows:?}"
+        );
+        assert!(
+            rows[2]["reason"].as_str().is_some_and(|s| !s.is_empty()),
+            "cached_only={cached_only} must include unavailable reason: {rows:?}"
+        );
+    }
+
+    // Bookmark MB + ISRC URIs alongside the verbatim TIDAL URLs while TIDAL is disconnected:
+    // ?merge=1 must choose This phone's canonical recording over disconnected TIDAL/ISRC,
+    // and ISRC_REMOTE over disconnected TIDAL.
+    for u in [&mb_local, &isrc_local, &isrc_remote] {
+        let r = http
+            .put(format!("{base}/v1/favourites"))
+            .bearer_auth(phone.key())
+            .json(&json!({ "uri": u }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    }
+    let favs: Value = http
+        .get(format!("{base}/v1/favourites?merge=1"))
+        .bearer_auth(phone.key())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let other: Vec<&str> = favs["other"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        other.contains(&mb_local.as_str())
+            && !other.contains(&tidal_local)
+            && !other.contains(&isrc_local.as_str()),
+        "merged bookmarks must prefer local MB recording over disconnected TIDAL and ISRC: {favs}"
+    );
+    assert!(
+        other.contains(&isrc_remote.as_str()) && !other.contains(&tidal_remote),
+        "merged bookmarks must prefer canonical ISRC over disconnected TIDAL: {favs}"
+    );
+    let grp_local = favs["groups"][&mb_local]
+        .as_array()
+        .expect("local bookmark group");
+    assert!(
+        grp_local.iter().any(|v| v == mb_local.as_str())
+            && grp_local.iter().any(|v| v == tidal_local)
+            && grp_local.iter().any(|v| v == isrc_local.as_str()),
+        "local group must keep MB, ISRC, and TIDAL URIs: {favs}"
+    );
+    let grp_remote = favs["groups"][&isrc_remote]
+        .as_array()
+        .expect("remote bookmark group");
+    assert!(
+        grp_remote.iter().any(|v| v == isrc_remote.as_str()) && grp_remote.iter().any(|v| v == tidal_remote),
+        "remote group must keep ISRC and TIDAL URIs: {favs}"
+    );
+    srv.abort();
+}
+
+#[tokio::test]
+async fn phone_bookmarks_merge_local_mb_and_isrc_offline_without_describe() {
+    const MB_LOCAL: &str = "55555555-5555-4555-8555-555555555555";
+    const ISRC_LOCAL: &str = "USOFF0000003";
+
+    let dir = tempfile::tempdir().unwrap();
+    let phone = Phone::open(Config {
+        dir: dir.path().to_path_buf(),
+        cache: dir.path().join("streams"),
+        version: "0.0.0-test".into(),
+        pubky: None,
+        tidal: TidalConf::default(),
+    })
+    .unwrap();
+    let (addr, srv) = phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let http = reqwest::Client::new();
+
+    // Bookmark the ISRC and MB recording links before the local song is uploaded (just like
+    // synced Pubky bookmarks when offline, before any /discover/describe or MB lookup).
+    let mb_local = format!("https://musicbrainz.org/recording/{MB_LOCAL}");
+    let isrc_local = format!("https://musicbrainz.org/isrc/{ISRC_LOCAL}");
+    for u in [&isrc_local, &mb_local] {
+        let r = http
+            .put(format!("{base}/v1/favourites"))
+            .bearer_auth(phone.key())
+            .json(&json!({ "uri": u }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    }
+
+    // Upload a local song carrying both MB recording and ISRC tags afterwards.
+    let bytes = tagged_flac(&[
+        "TITLE=Offline Local Song",
+        "ARTIST=Offline Band",
+        "ALBUM=Offline Album",
+        &format!("MUSICBRAINZ_TRACKID={MB_LOCAL}"),
+        &format!("ISRC={ISRC_LOCAL}"),
+    ]);
+    let up: Value = http
+        .post(format!("{base}/v1/library/uploads"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "name": "offline-local.flac", "size": bytes.len() }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let up_id = up["id"].as_str().unwrap();
+    let done: Value = http
+        .put(format!("{base}/v1/library/uploads/{up_id}?offset=0"))
+        .bearer_auth(phone.key())
+        .body(bytes)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(done["state"], "stored", "{done}");
+
+    let favs: Value = http
+        .get(format!("{base}/v1/favourites?merge=1"))
+        .bearer_auth(phone.key())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let other: Vec<&str> = favs["other"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert_eq!(
+        other,
+        vec![mb_local.as_str()],
+        "offline local MB + ISRC bookmarks must merge into one row: {favs}"
+    );
+    let grp = favs["groups"][&mb_local]
+        .as_array()
+        .expect("offline local bookmark group");
+    assert!(
+        grp.iter().any(|v| v == mb_local.as_str()) && grp.iter().any(|v| v == isrc_local.as_str()),
+        "offline local group must include both MB and ISRC URIs: {favs}"
+    );
+    srv.abort();
+}
+
+#[tokio::test]
+async fn phone_bookmarks_ambiguous_isrc_never_outranks_or_plays_wrong_local_song() {
+    const ISRC_AMB: &str = "USAMB0000099";
+    const REC_1: &str = "66666666-6666-4666-8666-666666666661";
+    const REC_2: &str = "66666666-6666-4666-8666-666666666662";
+
+    let seed_dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let isrc_url = format!("https://musicbrainz.org/isrc/{ISRC_AMB}");
+    let tidal_url = "https://tidal.com/track/701".to_string();
+
+    // Seed bookmarks without isrc-cache.json so bookmarking saves verbatim URIs (as offline/legacy
+    // bookmarks or synced bookmarks do before identity resolution). Copy data.json to a fresh
+    // folder so Phone::open starts cold instead of reusing the still-closing backend in OPEN.
+    {
+        let phone0 = Phone::open(Config {
+            dir: seed_dir.path().to_path_buf(),
+            cache: seed_dir.path().join("streams"),
+            version: "0.0.0-test".into(),
+            pubky: None,
+            tidal: TidalConf::default(),
+        })
+        .unwrap();
+        let (addr0, srv0) = phone::serve(phone0.clone()).await.unwrap();
+        let base0 = format!("http://127.0.0.1:{}", addr0.port());
+        let http0 = reqwest::Client::new();
+        for u in [&isrc_url, &tidal_url] {
+            let r = http0
+                .put(format!("{base0}/v1/favourites"))
+                .bearer_auth(phone0.key())
+                .json(&json!({ "uri": u }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200);
+        }
+        srv0.abort();
+    }
+    std::fs::copy(seed_dir.path().join("data.json"), dir.path().join("data.json")).unwrap();
+
+    let cache_json = json!({
+        "links_case_preserved": true,
+        "links": {
+            tidal_url.clone(): {
+                "isrc": ISRC_AMB,
+                "mbid": REC_2,
+                "title": "TIDAL Recording 2",
+                "artist": "Remote Artist"
+            }
+        },
+        "isrc_recs": {
+            ISRC_AMB: [REC_1, REC_2]
+        }
+    });
+    std::fs::write(
+        dir.path().join("isrc-cache.json"),
+        serde_json::to_vec_pretty(&cache_json).unwrap(),
+    )
+    .unwrap();
+
+    let phone = Phone::open(Config {
+        dir: dir.path().to_path_buf(),
+        cache: dir.path().join("streams"),
+        version: "0.0.0-test".into(),
+        pubky: None,
+        tidal: TidalConf::default(),
+    })
+    .unwrap();
+    let t_on = pm_sources::tidal::full::ModeState {
+        enabled: true,
+        session: Some(pm_sources::tidal::full::Session {
+            access_token: "tok".into(),
+            expires_at: pm_sources::now_unix() + 3600,
+            country: "US".into(),
+            user_id: Some("1".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    phone
+        .store()
+        .put(
+            pm_sources::tidal::full::STATE_KEY,
+            Some(&serde_json::to_string(&t_on).unwrap()),
+        )
+        .unwrap();
+
+    let (addr, srv) = phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let http = reqwest::Client::new();
+
+    // Upload a local song whose canonical URI is the bare ISRC (no MB recording tag).
+    let bytes = tagged_flac(&[
+        "TITLE=Ambiguous Local Song",
+        "ARTIST=Local Band",
+        &format!("ISRC={ISRC_AMB}"),
+    ]);
+    let up: Value = http
+        .post(format!("{base}/v1/library/uploads"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "name": "ambig-local.flac", "size": bytes.len() }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let up_id = up["id"].as_str().unwrap();
+    let done: Value = http
+        .put(format!("{base}/v1/library/uploads/{up_id}?offset=0"))
+        .bearer_auth(phone.key())
+        .body(bytes)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(done["state"], "stored", "{done}");
+
+    // Both while TIDAL is active and while TIDAL is disconnected, the ambiguous bare ISRC must
+    // never merge onto or outrank the concrete TIDAL track, and describe must never play the
+    // ambiguous local file for bare isrc/X.
+    for active in [true, false] {
+        if !active {
+            phone
+                .store()
+                .put(
+                    pm_sources::tidal::full::STATE_KEY,
+                    Some(&json!({ "enabled": false }).to_string()),
+                )
+                .unwrap();
+        }
+        let favs: Value = http
+            .get(format!("{base}/v1/favourites?merge=1"))
+            .bearer_auth(phone.key())
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let other: Vec<&str> = favs["other"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(
+            other.contains(&tidal_url.as_str()),
+            "active={active}: concrete TIDAL bookmark must remain in other: {favs}"
+        );
+        assert!(
+            favs["groups"][&isrc_url].is_null(),
+            "active={active}: ambiguous bare ISRC must not merge TIDAL track onto itself: {favs}"
+        );
+
+        let desc: Vec<Value> = http
+            .post(format!("{base}/v1/discover/describe"))
+            .bearer_auth(phone.key())
+            .json(&json!({ "uris": [&isrc_url], "cached_only": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            desc[0]["plays_from"].is_null()
+                && desc[0]["playable"].is_null()
+                && desc[0]["in_library"].is_null(),
+            "active={active}: ambiguous bare ISRC must never resolve to local song playback: {desc:?}"
+        );
+    }
+    srv.abort();
+}
+
+#[tokio::test]
+async fn phone_bookmarks_service_alias_marks_track_and_deletes_cleanly() {
+    const MB_LOCAL: &str = "77777777-7777-4777-8777-777777777777";
+    const ISRC_1: &str = "USSVC0000011";
+    const ISRC_2: &str = "USSVC0000012";
+
+    let seed_dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let tidal_1 = "https://tidal.com/track/801";
+    let tidal_2 = "https://tidal.com/track/802";
+
+    // Bookmark only the TIDAL URLs while uncached so they stay verbatim in l.bookmarks, then copy
+    // data.json to a fresh folder so Phone::open starts cold from disk with isrc-cache.json.
+    {
+        let phone0 = Phone::open(Config {
+            dir: seed_dir.path().to_path_buf(),
+            cache: seed_dir.path().join("streams"),
+            version: "0.0.0-test".into(),
+            pubky: None,
+            tidal: TidalConf::default(),
+        })
+        .unwrap();
+        let (addr0, srv0) = phone::serve(phone0.clone()).await.unwrap();
+        let base0 = format!("http://127.0.0.1:{}", addr0.port());
+        let http0 = reqwest::Client::new();
+        for u in [tidal_1, tidal_2] {
+            let r = http0
+                .put(format!("{base0}/v1/favourites"))
+                .bearer_auth(phone0.key())
+                .json(&json!({ "uri": u }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200);
+        }
+        srv0.abort();
+    }
+    std::fs::copy(seed_dir.path().join("data.json"), dir.path().join("data.json")).unwrap();
+
+    let cache_json = json!({
+        "links_case_preserved": true,
+        "links": {
+            tidal_1: { "isrc": ISRC_1, "title": "TIDAL 801", "artist": "Band" },
+            tidal_2: { "isrc": ISRC_2, "title": "TIDAL 802", "artist": "Band" }
+        },
+        "song_isrcs": {
+            "2": ISRC_2
+        }
+    });
+    std::fs::write(
+        dir.path().join("isrc-cache.json"),
+        serde_json::to_vec_pretty(&cache_json).unwrap(),
+    )
+    .unwrap();
+
+    let phone = Phone::open(Config {
+        dir: dir.path().to_path_buf(),
+        cache: dir.path().join("streams"),
+        version: "0.0.0-test".into(),
+        pubky: None,
+        tidal: TidalConf::default(),
+    })
+    .unwrap();
+    let (addr, srv) = phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let http = reqwest::Client::new();
+
+    // Song 1 has MB + ISRC canonical; Song 2 has no canonical tag (only cached song_isrcs[2]).
+    for (name, comments) in [
+        (
+            "svc-alias-1.flac",
+            vec![
+                "TITLE=Canonical Local".to_string(),
+                "ARTIST=Band".to_string(),
+                format!("MUSICBRAINZ_TRACKID={MB_LOCAL}"),
+                format!("ISRC={ISRC_1}"),
+            ],
+        ),
+        (
+            "svc-alias-2.flac",
+            vec!["TITLE=NoCanon Local".to_string(), "ARTIST=Band".to_string()],
+        ),
+    ] {
+        let refs: Vec<&str> = comments.iter().map(String::as_str).collect();
+        let bytes = tagged_flac(&refs);
+        let up: Value = http
+            .post(format!("{base}/v1/library/uploads"))
+            .bearer_auth(phone.key())
+            .json(&json!({ "name": name, "size": bytes.len() }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let up_id = up["id"].as_str().unwrap();
+        let done: Value = http
+            .put(format!("{base}/v1/library/uploads/{up_id}?offset=0"))
+            .bearer_auth(phone.key())
+            .body(bytes)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(done["state"], "stored", "{done}");
+    }
+
+    let favs: Value = http
+        .get(format!("{base}/v1/favourites?merge=1"))
+        .bearer_auth(phone.key())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let uris: Vec<&str> = favs["uris"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        uris.contains(&"track:1") && uris.contains(&"track:2"),
+        "service-only bookmarks matching local songs must expose track:<id> in uris: {favs}"
+    );
+    assert_eq!(favs["groups"]["track:1"], json!([tidal_1]), "{favs}");
+    assert_eq!(favs["groups"]["track:2"], json!([tidal_2]), "{favs}");
+
+    // Unbookmarking via ?track_id=1 and ?track_id=2 (including non-canonical track 2) removes
+    // the original TIDAL aliases cleanly.
+    for tid in [1, 2] {
+        let r = http
+            .delete(format!("{base}/v1/favourites?track_id={tid}"))
+            .bearer_auth(phone.key())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "delete track_id={tid}");
+    }
+    let after: Value = http
+        .get(format!("{base}/v1/favourites?merge=1"))
+        .bearer_auth(phone.key())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        after["uris"].as_array().unwrap().is_empty() && after["other"].as_array().unwrap().is_empty(),
+        "both service aliases must be cleared: {after}"
+    );
+    srv.abort();
+}
+
+#[tokio::test]
+async fn phone_bookmarks_undo_verbatim_restores_exact_service_aliases_with_warm_cache() {
+    const MB_LOCAL: &str = "99999999-9999-4999-8999-999999999999";
+    const ISRC_1: &str = "USUND0000001";
+    const ISRC_2: &str = "USUND0000002";
+
+    let seed_dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mb_local = format!("https://musicbrainz.org/recording/{MB_LOCAL}");
+    let isrc_2 = format!("https://musicbrainz.org/isrc/{ISRC_2}");
+    let tidal_1 = "https://tidal.com/track/901".to_string();
+    let tidal_2 = "https://tidal.com/track/902".to_string();
+
+    // Seed mixed canonical + service bookmarks on song 1 and service-only bookmark on song 2
+    // before isrc-cache.json exists, then cold-open Phone::open with a warm identity cache.
+    {
+        let phone0 = Phone::open(Config {
+            dir: seed_dir.path().to_path_buf(),
+            cache: seed_dir.path().join("streams"),
+            version: "0.0.0-test".into(),
+            pubky: None,
+            tidal: TidalConf::default(),
+        })
+        .unwrap();
+        let (addr0, srv0) = phone::serve(phone0.clone()).await.unwrap();
+        let base0 = format!("http://127.0.0.1:{}", addr0.port());
+        let http0 = reqwest::Client::new();
+        for u in [&mb_local, &tidal_1, &tidal_2] {
+            let r = http0
+                .put(format!("{base0}/v1/favourites"))
+                .bearer_auth(phone0.key())
+                .json(&json!({ "uri": u }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r.status(), 200);
+        }
+        srv0.abort();
+    }
+    std::fs::copy(seed_dir.path().join("data.json"), dir.path().join("data.json")).unwrap();
+
+    let cache_json = json!({
+        "links_case_preserved": true,
+        "links": {
+            tidal_1.clone(): {
+                "isrc": ISRC_1,
+                "mbid": MB_LOCAL,
+                "title": "Mixed Alias",
+                "artist": "Band"
+            },
+            tidal_2.clone(): {
+                "isrc": ISRC_2,
+                "title": "Service Only Alias",
+                "artist": "Band"
+            }
+        },
+        "song_isrcs": {
+            "2": ISRC_2
+        }
+    });
+    std::fs::write(
+        dir.path().join("isrc-cache.json"),
+        serde_json::to_vec_pretty(&cache_json).unwrap(),
+    )
+    .unwrap();
+
+    let phone = Phone::open(Config {
+        dir: dir.path().to_path_buf(),
+        cache: dir.path().join("streams"),
+        version: "0.0.0-test".into(),
+        pubky: None,
+        tidal: TidalConf::default(),
+    })
+    .unwrap();
+    let (addr, srv) = phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let http = reqwest::Client::new();
+
+    for (name, comments) in [
+        (
+            "undo-1.flac",
+            vec![
+                "TITLE=Mixed Local".to_string(),
+                "ARTIST=Band".to_string(),
+                format!("MUSICBRAINZ_TRACKID={MB_LOCAL}"),
+                format!("ISRC={ISRC_1}"),
+            ],
+        ),
+        (
+            "undo-2.flac",
+            vec!["TITLE=Service Local".to_string(), "ARTIST=Band".to_string()],
+        ),
+    ] {
+        let refs: Vec<&str> = comments.iter().map(String::as_str).collect();
+        let bytes = tagged_flac(&refs);
+        let up: Value = http
+            .post(format!("{base}/v1/library/uploads"))
+            .bearer_auth(phone.key())
+            .json(&json!({ "name": name, "size": bytes.len() }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let up_id = up["id"].as_str().unwrap();
+        let done: Value = http
+            .put(format!("{base}/v1/library/uploads/{up_id}?offset=0"))
+            .bearer_auth(phone.key())
+            .body(bytes)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(done["state"], "stored", "{done}");
+    }
+
+    // Remove all three bookmarks (as UI Undo-capable removeFavourites does).
+    for u in [&mb_local, &tidal_1, &tidal_2] {
+        let enc: String = url::form_urlencoded::byte_serialize(u.as_bytes()).collect();
+        let r = http
+            .delete(format!("{base}/v1/favourites?uri={enc}"))
+            .bearer_auth(phone.key())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+    }
+
+    // Without verbatim: true, warm cache canonicalizes tidal_2 to isrc_2.
+    let plain_put: Value = http
+        .put(format!("{base}/v1/favourites"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "uri": tidal_2 }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        plain_put["uri"], isrc_2,
+        "warm identity cache must still canonicalize ordinary saves: {plain_put}"
+    );
+    let enc_isrc2: String = url::form_urlencoded::byte_serialize(isrc_2.as_bytes()).collect();
+    let del_plain = http
+        .delete(format!("{base}/v1/favourites?uri={enc_isrc2}"))
+        .bearer_auth(phone.key())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_plain.status(), 200);
+
+    // Undo restores with verbatim: true, preserving the exact removed URIs even with a warm cache.
+    for u in [&mb_local, &tidal_1, &tidal_2] {
+        let resp: Value = http
+            .put(format!("{base}/v1/favourites"))
+            .bearer_auth(phone.key())
+            .json(&json!({ "uri": u, "verbatim": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp["uri"],
+            u.as_str(),
+            "verbatim Undo restore must return exact URI without canonicalizing: {resp}"
+        );
+    }
+
+    let restored: Value = http
+        .get(format!("{base}/v1/favourites?merge=1"))
+        .bearer_auth(phone.key())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let uris: Vec<&str> = restored["uris"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        uris.contains(&mb_local.as_str())
+            && uris.contains(&tidal_1.as_str())
+            && uris.contains(&tidal_2.as_str())
+            && !uris.contains(&isrc_2.as_str()),
+        "restored bookmarks must keep exact mb_local, tidal_1, tidal_2 URIs: {restored}"
+    );
+    assert_eq!(
+        restored["groups"]["track:1"],
+        json!([mb_local, tidal_1]),
+        "{restored}"
+    );
+    assert_eq!(restored["groups"]["track:2"], json!([tidal_2]), "{restored}");
+    srv.abort();
+}
+
+#[tokio::test]
+async fn phone_bookmarks_names_cache_isrc_matches_local_song_offline() {
+    const ISRC_NAMES: &str = "USNAM0000007";
+    let seed_dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let tidal_url = "https://tidal.com/track/777".to_string();
+
+    {
+        let phone0 = Phone::open(Config {
+            dir: seed_dir.path().to_path_buf(),
+            cache: seed_dir.path().join("streams"),
+            version: "0.0.0-test".into(),
+            pubky: None,
+            tidal: TidalConf::default(),
+        })
+        .unwrap();
+        let (addr0, srv0) = phone::serve(phone0.clone()).await.unwrap();
+        let base0 = format!("http://127.0.0.1:{}", addr0.port());
+        let http0 = reqwest::Client::new();
+        let r = http0
+            .put(format!("{base0}/v1/favourites"))
+            .bearer_auth(phone0.key())
+            .json(&json!({ "uri": tidal_url }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        srv0.abort();
+    }
+    std::fs::copy(seed_dir.path().join("data.json"), dir.path().join("data.json")).unwrap();
+
+    // Seed only bookmark-names.json (no isrc-cache.json) with a cached ISRC for the TIDAL bookmark.
+    let names_json = json!({
+        tidal_url.clone(): {
+            "title": "Legacy Cached Song",
+            "artist": "Legacy Band",
+            "kind": "track",
+            "site": "TIDAL",
+            "isrc": ISRC_NAMES
+        }
+    });
+    std::fs::write(
+        dir.path().join("bookmark-names.json"),
+        serde_json::to_vec_pretty(&names_json).unwrap(),
+    )
+    .unwrap();
+
+    let phone = Phone::open(Config {
+        dir: dir.path().to_path_buf(),
+        cache: dir.path().join("streams"),
+        version: "0.0.0-test".into(),
+        pubky: None,
+        tidal: TidalConf::default(),
+    })
+    .unwrap();
+    let (addr, srv) = phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let http = reqwest::Client::new();
+
+    let bytes = tagged_flac(&[
+        "TITLE=Legacy Cached Song",
+        "ARTIST=Legacy Band",
+        &format!("ISRC={ISRC_NAMES}"),
+    ]);
+    let up: Value = http
+        .post(format!("{base}/v1/library/uploads"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "name": "names-cache.flac", "size": bytes.len() }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let up_id = up["id"].as_str().unwrap();
+    let done: Value = http
+        .put(format!("{base}/v1/library/uploads/{up_id}?offset=0"))
+        .bearer_auth(phone.key())
+        .body(bytes)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(done["state"], "stored", "{done}");
+
+    // Offline / disconnected: describe and /favourites must still match the local phone song from
+    // bookmark-names.json's ISRC alone.
+    let desc: Value = http
+        .post(format!("{base}/v1/discover/describe"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "uris": [&tidal_url], "cached_only": true }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let rows = desc.as_array().unwrap();
+    assert_eq!(rows[0]["plays_from"]["service"], "library", "{rows:?}");
+    assert_eq!(rows[0]["in_library"]["id"], 1, "{rows:?}");
+    assert_eq!(rows[0]["playable"], "track:1", "{rows:?}");
+
+    let favs: Value = http
+        .get(format!("{base}/v1/favourites?merge=1"))
+        .bearer_auth(phone.key())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let uris: Vec<&str> = favs["uris"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        uris.contains(&"track:1"),
+        "bookmark-names.json ISRC must match local song offline: {favs}"
+    );
+    assert_eq!(favs["groups"]["track:1"], json!([tidal_url]), "{favs}");
+    srv.abort();
+}
+
+#[tokio::test]
 async fn phone_own_page_returns_track_id_target_and_structured_artists() {
     const MB_ART: &str = "88888888-8888-4888-8888-888888888888";
     let dir = tempfile::tempdir().unwrap();

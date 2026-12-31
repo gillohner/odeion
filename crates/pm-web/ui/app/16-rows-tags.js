@@ -407,10 +407,10 @@
         const t = tracks[i];
         try {
           const meta = trackFavMeta(t);
-          const refs = on ? entryUriRefs(t) : null;
+          const refs = on ? trackFavRefs(t) : null;
           if (refs) {
             await removeFavourites(refs, true, false, meta);
-            setHeart(btn, songFav(t), t.title);
+            setHeart(btn, isFav(t), t.title);
           } else if (await setFavourite({ track_id: t.id }, !on, true, false, meta)) {
             setHeart(btn, !on, t.title);
           }

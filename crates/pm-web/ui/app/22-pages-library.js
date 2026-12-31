@@ -585,7 +585,7 @@
                   for (const k of idx) {
                     const t = favTracks[k]; if (!t) continue;
                     const meta = trackFavMeta(t);
-                    let refs = entryUriRefs(t);
+                    let refs = trackFavRefs(t);
                     if (refs) {
                       if (!(await removeFavourites(refs, true, true, meta))) break;
                     } else {
