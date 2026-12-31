@@ -59,6 +59,7 @@ fn target(r: &TagRef) -> ItemRef {
         album_id: r.album_id,
         artist_id: r.artist_id,
         at: None,
+        verbatim: false,
     }
 }
 
@@ -792,6 +793,7 @@ pub(crate) async fn batch_apply(
                         album_id: None,
                         artist_id: None,
                         at: None,
+                        verbatim: false,
                     },
                 )?;
                 out.push((url, label));

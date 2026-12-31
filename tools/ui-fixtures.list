@@ -469,4 +469,5 @@ ui-songs-select.js songs-select-shots
 ui-collection-undo-selbar-and-shared-focus.js collection-undo-selbar-shared-focus-shots
 ui-add-toast-open-collection.js add-toast-open-collection-shots
 ui-ai-dialog-scroll.js ai-dialog-scroll-shots
+ui-phone-bookmarks-local-and-connect.js phone-bookmarks-local-connect-shots
 ui-phone-item-menu-and-fav.js phone-item-menu-fav-shots

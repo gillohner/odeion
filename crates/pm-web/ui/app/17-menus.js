@@ -83,13 +83,28 @@
     if (!x) return [];
     const all = favRefsOf(x);
     const faved = all.filter(isRefFaved);
+    const tid = x.track_id != null ? Number(x.track_id) : (x.in_library && x.in_library.id != null ? Number(x.in_library.id) : null);
+    const grp = tid != null ? trackFavRefs(null, tid) : null;
+    const dedup = (arr) => {
+      const out = [];
+      const seen = new Set();
+      for (const r of arr) {
+        const k = favRefKey(r);
+        if (k && !seen.has(k)) { seen.add(k); out.push(r); }
+      }
+      return out;
+    };
     const merged = (Array.isArray(x.entry_uris) && x.entry_uris.length > 1) || (Array.isArray(x.sources) && x.sources.length > 1);
-    if (faved.length > 1 || (merged && faved.length)) return faved;
-    if (x.track_id != null) return [{ track_id: Number(x.track_id) }];
+    if (grp && grp.length) {
+      const base = faved.filter((r) => !(r.track_id != null && Number(r.track_id) === tid));
+      return dedup([...grp, ...base]);
+    }
+    if (faved.length > 1 || (merged && faved.length)) return dedup(faved);
+    if (tid != null && x.track_id != null) return [{ track_id: tid }];
     if (faved.length) return faved;
     const u = itemWebUri(x, x.kind || 'song');
     if (u) return [{ uri: u }];
-    if (x.in_library && x.in_library.id != null) return [{ track_id: Number(x.in_library.id) }];
+    if (tid != null) return [{ track_id: tid }];
     return all.slice(0, 1);
   };
   const isRefFaved = (ref) => {
@@ -612,7 +627,7 @@
     if (!head) head = single ? [{ title: songTitle(single) }] : [];
     let menuTarget = anchor;
     const keepRowFocus = (fn) => keepMenuRowFocus(menuTarget, { tid: single && single.id, qkey }, fn);
-    const favItem = single && offers('bookmarks') ? [{ label: isFav(single) ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isFav(single) ? 'bookmark-fill' : 'bookmark', run: () => keepRowFocus(async () => { try { const on = isFav(single); const meta = trackFavMeta(single); const refs = on ? entryUriRefs(single) : null; const ok = refs ? await removeFavourites(refs, true, false, meta) : await setFavourite({ track_id: single.id }, !on, true, false, meta); if (ok) { if (['favourites', 'item', 'smart', 'tag'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : [];
+    const favItem = single && offers('bookmarks') ? [{ label: isFav(single) ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isFav(single) ? 'bookmark-fill' : 'bookmark', run: () => keepRowFocus(async () => { try { const on = isFav(single); const meta = trackFavMeta(single); const refs = on ? trackFavRefs(single) : null; const ok = refs ? await removeFavourites(refs, true, false, meta) : await setFavourite({ track_id: single.id }, !on, true, false, meta); if (ok) { if (['favourites', 'item', 'smart', 'tag'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : [];
     // Start radio: from the single track, or from a random track of a set (album page menu).
     // (the radio goes on for the zone whose queue the seed replaced, also when you switch zone while
     // the seed is sent: before, that queue was replaced and its radio silently left off; the toast

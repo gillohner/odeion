@@ -1920,6 +1920,14 @@ fn resolve_song_step(
                     break;
                 } else if !active.has(svc) {
                     merge_cached_link_meta(&mut disconnected_isrc_meta, &sm_meta);
+                    if !sources.iter().any(|s| s.service == *svc) {
+                        merge_source_meta(
+                            &mut sources,
+                            source_meta_for_direct_track(p, svc, &sid, Some(&url), active),
+                        );
+                    }
+                    matched_svc = true;
+                    break;
                 }
             } else if active.has(svc)
                 && !matched_svc
@@ -2986,17 +2994,29 @@ pub(crate) fn song_matches_card_url(
     )
 }
 
-/// Return whether a local library song `s` matches `uri` safely without joining across
-/// conflicting recordings or ambiguous ISRCs.
-pub(crate) fn local_song_matches_uri(
+/// Return whether `uri` is a bare `isrc/` URL whose ISRC is ambiguous in `local` or `isrc_cache`
+/// (including when either is unreadable).
+pub(crate) fn is_ambiguous_isrc_uri(p: &Phone, local: LocalSnapshot<'_>, uri: &str) -> bool {
+    matches!(
+        MusicUri::parse(uri.trim()),
+        Ok(MusicUri::Isrc { ref isrc }) if p.isrc_cache.is_ambiguous_isrc_in(local, isrc.as_str())
+    )
+}
+
+/// Return whether precomputed local song keys match precomputed URI keys safely without joining
+/// across conflicting recordings or ambiguous ISRCs.
+pub(crate) fn song_keys_match_uri_keys(
     p: &Phone,
     local: LocalSnapshot<'_>,
     s: &super::songs::Song,
+    song_keys: &pm_pubky::song_identity::SongKeys,
     uri: &str,
+    uri_keys: &pm_pubky::song_identity::SongKeys,
 ) -> bool {
-    let song_keys = keys_for_song(p, s);
-    let uri_keys = keys_for_uri(p, local, uri, None);
     let uri_strs = uri_keys.to_strings();
+    if uri_strs.is_empty() {
+        return false;
+    }
     let song_uris: Vec<String> = s.canonical.iter().cloned().collect();
     let target_uris = [uri.to_string()];
     song_keys.to_strings().iter().any(|k| {
@@ -3011,6 +3031,19 @@ pub(crate) fn local_song_matches_uri(
                 k,
             )
     })
+}
+
+/// Return whether a local library song `s` matches `uri` safely without joining across
+/// conflicting recordings or ambiguous ISRCs.
+pub(crate) fn local_song_matches_uri(
+    p: &Phone,
+    local: LocalSnapshot<'_>,
+    s: &super::songs::Song,
+    uri: &str,
+) -> bool {
+    let song_keys = keys_for_song(p, s);
+    let uri_keys = keys_for_uri(p, local, uri, None);
+    song_keys_match_uri_keys(p, local, s, &song_keys, uri, &uri_keys)
 }
 
 /// Return whether `uri` may supply metadata or direct playback for a song backed by `recording`.

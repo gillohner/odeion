@@ -942,6 +942,7 @@ pub(crate) async fn tag_proposals(
                     album_id: None,
                     artist_id: None,
                     at: None,
+                    verbatim: false,
                 },
             )
             .ok()

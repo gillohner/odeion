@@ -486,6 +486,14 @@
                 ok = refs.length > 1
                   ? await removeFavourites(refs, true, false, meta)
                   : await setFavourite(refs[0] || target, false, true, false, meta);
+              } else if (cur && target.track_id != null) {
+                const grpRefs = trackFavRefs(null, target.track_id) || [];
+                const extraUris = favCanonKeys().filter((k) => state.favUris && state.favUris.has(k));
+                const hasDirectTrack = !grpRefs.length && state.favUris && state.favUris.has(`track:${target.track_id}`);
+                const refs = [...grpRefs, ...extraUris.map((uri) => ({ uri })), ...(hasDirectTrack ? [target] : [])];
+                ok = refs.length > 1
+                  ? await removeFavourites(refs, true, false, meta)
+                  : await setFavourite(refs[0] || target, false, true, false, meta);
               } else {
                 const favRef = cur && target.track_id == null
                   ? (() => {

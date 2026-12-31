@@ -692,7 +692,15 @@
       const tip = fav ? 'Remove from Bookmarks' : 'Add to Bookmarks';
       const had = document.activeElement && document.activeElement.id === 'npfav';
       h.innerHTML = `<button class="icon-btn np-heart ${fav ? 'on' : ''}" id="npfav" aria-pressed="${fav}" aria-label="${esc(heartWords(fav, it.title))}" title="${tip}">${icon(fav ? 'bookmark-fill' : 'bookmark')}</button>`;
-      $('#npfav', overlay).onclick = async () => { const want = !fav; try { if (await setFavourite(ref(), want, true, false, favMeta({ title: it.title, artist: it.artist, image: it.image, kind: 'track', site: serviceOfUrl(pageUri || '') }))) { fav = want; drawHeart(); } } catch (e) { toast(e.message, 'error'); } };
+      $('#npfav', overlay).onclick = async () => {
+        const want = !fav;
+        const meta = favMeta({ title: it.title, artist: it.artist, image: it.image, kind: 'track', site: serviceOfUrl(pageUri || '') });
+        try {
+          const refs = !want && tid != null ? trackFavRefs(t, Number(tid)) : null;
+          const ok = refs ? await removeFavourites(refs, true, false, meta) : await setFavourite(ref(), want, true, false, meta);
+          if (ok) { fav = want; drawHeart(); }
+        } catch (e) { toast(e.message, 'error'); }
+      };
       if (had) $('#npfav', overlay).focus({ preventScroll: true });
       npRestore();
     };

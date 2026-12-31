@@ -306,6 +306,10 @@ pub struct ItemRef {
     /// later (`PUT`/`DELETE /v1/favourites`): a clear older than the node's heart is skipped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
+    /// Keep a supplied service `uri` verbatim instead of resolving it to MusicBrainz or ISRC
+    /// (used by Undo when restoring a removed bookmark as it was stored).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verbatim: bool,
 }
 
 impl ItemRef {
