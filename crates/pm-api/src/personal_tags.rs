@@ -14,7 +14,7 @@ use crate::personal::{
     PersonalHomeserver,
 };
 use crate::state::NodeState;
-use crate::tags::{make_tag, make_tag_url, normal_label, stored_label};
+use crate::tags::{make_tag, make_tag_url, normal_label, stored_label, stored_label_with_fallback};
 use crate::types::*;
 use crate::{ApiError, ApiResult};
 use axum::http::StatusCode;
@@ -1089,8 +1089,11 @@ pub(crate) async fn delete(
         None => is_bulk_editable_uri(s, key, &t.uri),
     };
     let label = if target_uri.is_none() {
-        stored_label(c.shown().filter(|t| here(t)).map(|t| t.label.as_str()), label)
-            .or_else(|_| stored_label(c.shown().map(|t| t.label.as_str()), label))?
+        stored_label_with_fallback(
+            c.shown().filter(|t| here(t)).map(|t| t.label.as_str()),
+            c.shown().map(|t| t.label.as_str()),
+            label,
+        )?
     } else {
         stored_label(c.shown().filter(|t| here(t)).map(|t| t.label.as_str()), label)?
     };
@@ -3434,6 +3437,68 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(del["removed"], serde_json::json!(removable_n));
         assert_eq!(del["kept"], serde_json::json!(stays_n));
+    }
+
+    #[tokio::test]
+    async fn listener_bulk_delete_counts_kept_legacy_label_on_stays_post_when_no_editable_match() {
+        let (_dir, s, store, token, _songs) = listener_with(0).await;
+        let key = "b".repeat(52);
+        let app = crate::router(s.clone());
+        const AUTHOR_C: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let col_uri = format!(
+            "pubky://{AUTHOR_C}/pub/social/v1/posts/{}",
+            pm_pubky::ids::timestamp_id(1_792_551_002_000_000)
+        );
+        crate::personal::mark_collection_marks(&s, &key, std::slice::from_ref(&col_uri), &[]).unwrap();
+        let (st, _) = call_as(
+            &app,
+            "PUT",
+            "/v1/bookmarks",
+            Some(&token),
+            Some(serde_json::json!({"uri": col_uri})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (tag, _id, path) = v1::music_tag(&col_uri, "#chill", 1_792_551_010_000_000).unwrap();
+        let ed_uri = "https://musicbrainz.org/recording/44444444-4444-4444-8444-444444444444";
+        let (ed_tag, _ed_id, ed_path) = v1::music_tag(ed_uri, "chill", 1_792_551_011_000_000).unwrap();
+        {
+            let mut files = store.files.lock().unwrap();
+            files.insert(format!("{key}:{path}"), serde_json::to_vec(&tag).unwrap());
+            files.insert(format!("{key}:{ed_path}"), serde_json::to_vec(&ed_tag).unwrap());
+        }
+
+        // Pull `#chill` while the collection is bookmarked, then remove the bookmark so the tag becomes `stays: true`.
+        let (st, list_before) = call_as(&app, "GET", "/v1/tags", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK, "{list_before}");
+        let (st, _) = call_as(
+            &app,
+            "DELETE",
+            &format!(
+                "/v1/bookmarks?uri={}",
+                url::form_urlencoded::byte_serialize(col_uri.as_bytes()).collect::<String>()
+            ),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, del) = call_as(&app, "DELETE", "/v1/tags?label=%23chill", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK, "{del}");
+        assert_eq!(del["removed"], serde_json::json!(0), "{del}");
+        assert_eq!(del["kept"], serde_json::json!(1), "{del}");
+        assert_eq!(del["label"], serde_json::json!("#chill"), "{del}");
+        let (st, list_after) = call_as(&app, "GET", "/v1/tags", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(
+            list_after["tags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["uri"] == ed_uri && t["label"] == "chill"),
+            "editable normalized `chill` tag must remain after deleting `#chill`: {list_after}"
+        );
     }
 
     #[tokio::test]

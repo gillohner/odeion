@@ -130,6 +130,15 @@ pub(crate) fn stored_label<'a>(have: impl Iterator<Item = &'a str>, asked: &str)
     pm_pubky::tags_util::stored_label(have, asked).map_err(ApiError::bad_request)
 }
 
+/// Match `asked` against `primary`, then `fallback`, else fall back to the normalized plain label.
+pub(crate) fn stored_label_with_fallback<'a>(
+    primary: impl Iterator<Item = &'a str>,
+    fallback: impl Iterator<Item = &'a str>,
+    asked: &str,
+) -> Result<String, ApiError> {
+    pm_pubky::tags_util::stored_label_with_fallback(primary, fallback, asked).map_err(ApiError::bad_request)
+}
+
 /// The labels a rename or merge into `to` takes the place of.
 pub(crate) fn source_labels<'a>(
     have: impl Iterator<Item = &'a str>,
@@ -664,14 +673,14 @@ pub(crate) async fn delete(
                 .iter()
                 .filter(|t| is_bulk_editable_uri(&lib, owner.as_deref(), &t.uri))
                 .collect();
-            let label = stored_label(
+            let label = stored_label_with_fallback(
                 editable
                     .iter()
                     .map(|t| t.label.as_str())
                     .chain(waits.values().flatten().map(|(l, _)| l.as_str())),
+                all.iter().map(|t| t.label.as_str()),
                 &asked,
-            )
-            .or_else(|_| stored_label(all.iter().map(|t| t.label.as_str()), &asked))?;
+            )?;
             let kept = all
                 .iter()
                 .filter(|t| t.label == label && !is_bulk_editable_uri(&lib, owner.as_deref(), &t.uri))
@@ -2055,6 +2064,44 @@ mod ranking_tests {
             after_json["ranked"][0]["label"].as_str(),
             Some("dub"),
             "unmatched sibling track in collection must contribute track:{{id}} signal: {after_json}"
+        );
+    }
+
+    #[tokio::test]
+    async fn bulk_delete_counts_kept_legacy_label_on_stays_post_when_no_editable_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let other_key = "bdcw5rdyfxswnpnxnmepn5com3xm83rfazphcfp9zkxxqsow6ycy";
+        let post_id = pm_pubky::ids::timestamp_id(1_792_551_002_000_000);
+        let stays_post = format!("pubky://{other_key}/pub/social/v1/posts/{post_id}");
+        let ed_uri = "https://musicbrainz.org/recording/44444444-4444-4444-8444-444444444444";
+        {
+            let lib = s.library.lock().unwrap();
+            lib.add_tag("t-stay", &stays_post, "#chill", 10).unwrap();
+            lib.add_tag("t-ed", ed_uri, "chill", 11).unwrap();
+        }
+        let owner = Caller {
+            role: Role::Owner,
+            key: None,
+        };
+        let q: TagRef = serde_json::from_value(json!({"label": "#chill"})).unwrap();
+        let resp = delete(State(s.clone()), Extension(owner), Query(q))
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["removed"], 0, "{body}");
+        assert_eq!(body["kept"], 1, "{body}");
+        assert_eq!(body["label"], "#chill", "{body}");
+        assert!(
+            !s.library
+                .lock()
+                .unwrap()
+                .list_tags(Some(ed_uri))
+                .unwrap()
+                .is_empty(),
+            "editable normalized `chill` tag must not be deleted when deleting `#chill`"
         );
     }
 }
