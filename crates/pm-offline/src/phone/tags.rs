@@ -8,7 +8,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use pm_pubky::discovery::MUSIC_TAG;
-use pm_pubky::tags_util::{make_tag_url, normal_label, plan_rename_or_merge, summarize_tags};
+use pm_pubky::tags_util::{make_tag_url, normal_label, plan_rename_or_merge_with_fallback, summarize_tags};
 use pm_pubky::SearchQuery;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -659,10 +659,12 @@ fn run_rename_merge(p: &Phone, from: &[String], to: &str) -> Response {
             .filter(|(_, t)| !is_read_only(t) && is_bulk_editable_uri(p, l, &t.uri))
             .map(|(id, t)| (id.clone(), t.uri.clone(), t.label.clone()))
             .collect();
-        match plan_rename_or_merge(
+        let fallback_labels: Vec<String> = l.tags.values().map(|t| t.label.clone()).collect();
+        match plan_rename_or_merge_with_fallback(
             snapshot
                 .iter()
                 .map(|(id, u, lb)| (id.as_str(), u.as_str(), lb.as_str())),
+            fallback_labels.iter().map(String::as_str),
             from,
             &to_label,
         ) {

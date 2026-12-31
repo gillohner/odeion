@@ -1509,7 +1509,9 @@ pub(crate) async fn following(State(p): State<Arc<Phone>>) -> Response {
     let now = pm_sources::now_unix();
     let mut seen = std::collections::HashSet::new();
     let mut pairs = Vec::new();
-    for raw in l.bookmarks.keys() {
+    let mut entries: Vec<(&String, i64)> = l.bookmarks.iter().map(|(raw, at)| (raw, *at)).collect();
+    entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    for (raw, _) in entries {
         let Some((key, id)) = parse_social_post(raw) else {
             continue;
         };

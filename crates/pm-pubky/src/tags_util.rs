@@ -194,13 +194,30 @@ pub fn source_labels<'a>(
     sources: &[String],
     to: &str,
 ) -> Result<HashSet<String>, String> {
-    let have: HashSet<&str> = have.collect();
+    source_labels_with_fallback(have, std::iter::empty(), sources, to)
+}
+
+/// The labels a rename or merge into `to` takes the place of, resolving each source against
+/// `primary` with `fallback` so an exact legacy `#label` on a non-editable item is not shadowed
+/// by a normalized `label` on an editable item.
+pub fn source_labels_with_fallback<'a>(
+    primary: impl Iterator<Item = &'a str>,
+    fallback: impl Iterator<Item = &'a str>,
+    sources: &[String],
+    to: &str,
+) -> Result<HashSet<String>, String> {
+    let primary: HashSet<&str> = primary.collect();
+    let fallback: HashSet<&str> = fallback.collect();
     let mut from = HashSet::new();
     for asked in sources
         .iter()
         .filter(|x| !x.trim().trim_start_matches('#').trim().is_empty())
     {
-        from.insert(stored_label(have.iter().copied(), asked)?);
+        from.insert(stored_label_with_fallback(
+            primary.iter().copied(),
+            fallback.iter().copied(),
+            asked,
+        )?);
     }
     if from.is_empty() {
         return Err("at least one source tag is required".into());
@@ -249,9 +266,21 @@ pub fn plan_rename_or_merge<'a>(
     from_labels: &[String],
     to_label: &str,
 ) -> Result<RenamePlan, String> {
+    plan_rename_or_merge_with_fallback(rows, std::iter::empty(), from_labels, to_label)
+}
+
+/// Like [`plan_rename_or_merge`], resolving source spellings against `rows`' labels with
+/// `fallback` labels (e.g., non-editable or read-only tags).
+pub fn plan_rename_or_merge_with_fallback<'a>(
+    rows: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+    fallback: impl Iterator<Item = &'a str>,
+    from_labels: &[String],
+    to_label: &str,
+) -> Result<RenamePlan, String> {
     let to = normal_label(to_label)?;
     let collected: Vec<(&'a str, &'a str, &'a str)> = rows.into_iter().collect();
-    let sources = source_labels(collected.iter().map(|(_, _, l)| *l), from_labels, &to)?;
+    let sources =
+        source_labels_with_fallback(collected.iter().map(|(_, _, l)| *l), fallback, from_labels, &to)?;
     let existing_to_uris: HashSet<&str> = collected
         .iter()
         .filter(|(_, _, l)| *l == to)
@@ -329,6 +358,25 @@ mod tests {
             stored_label_with_fallback(["ambient"].into_iter(), ["focus"].into_iter(), "#Chill").unwrap(),
             "chill"
         );
+    }
+
+    #[test]
+    fn source_labels_and_plan_with_fallback_keep_legacy_hash_from_shadowing_editable_plain() {
+        let sources = vec!["#chill".to_string()];
+        let resolved =
+            source_labels_with_fallback(["chill"].into_iter(), ["#chill"].into_iter(), &sources, "ambient")
+                .unwrap();
+        assert_eq!(resolved, HashSet::from(["#chill".to_string()]));
+
+        let plan = plan_rename_or_merge_with_fallback(
+            [("id1", "https://tidal.com/track/1", "chill")],
+            ["chill", "#chill"].into_iter(),
+            &sources,
+            "ambient",
+        )
+        .unwrap();
+        assert!(plan.adds.is_empty());
+        assert!(plan.deletes.is_empty());
     }
 
     #[test]

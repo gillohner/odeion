@@ -6000,3 +6000,234 @@ async fn phone_following_revalidates_expired_and_legacy_not_collection_posts() {
 
     srv.abort();
 }
+
+#[tokio::test]
+async fn phone_rename_merge_legacy_hash_on_non_collection_leaves_normalized_editable_untouched() {
+    let (dir, hs, acct, p, base, key, srv) = phone_env().await;
+    p.set_homeserver_for_test(acct.hs.clone());
+    let http = reqwest::Client::new();
+    let other_z32 = "o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy";
+    let editable_uri = "https://tidal.com/track/777111";
+    let pid = pm_pubky::ids::timestamp_id(1_790_000_000_000_000);
+    let stays_post = format!("pubky://{other_z32}/pub/social/v1/posts/{pid}");
+
+    // Put the normalized editable tag via the API, and insert the legacy `#chill` on a non-collection post on the homeserver.
+    let (st_put, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": editable_uri, "label": "chill" })),
+    )
+    .await;
+    assert_eq!(st_put, 200);
+    // Bookmark stays_post while pulling `#chill` from homeserver, then unbookmark so it becomes `stays: true`.
+    let (st_bm, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/bookmarks",
+        Some(json!({ "uri": stays_post })),
+    )
+    .await;
+    assert_eq!(st_bm, 200);
+    let (legacy_tag, _, legacy_path) = pm_pubky::v1::music_tag(&stays_post, "#chill", 1).unwrap();
+    hs.store
+        .files
+        .lock()
+        .unwrap()
+        .insert(legacy_path, serde_json::to_vec(&legacy_tag).unwrap());
+    let rep = data::sync(&p, &acct).await;
+    assert!(rep.error.is_none(), "{:?}", rep.error);
+    let del_bm = http
+        .delete(format!("{base}/v1/bookmarks"))
+        .bearer_auth(&key)
+        .query(&[("uri", stays_post.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_bm.status(), 200);
+    let _ = &dir;
+
+    let (st_ren, ren) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/tags/rename",
+        Some(json!({ "from": "#chill", "to": "ambient" })),
+    )
+    .await;
+    assert_eq!(st_ren, 200, "{ren}");
+    assert_eq!(ren["updated"], 0, "{ren}");
+    assert_eq!(ren["added"], 0, "{ren}");
+    assert_eq!(ren["removed"], 0, "{ren}");
+
+    let (st_merge, merge) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/tags/merge",
+        Some(json!({ "sources": ["#chill"], "to": "ambient" })),
+    )
+    .await;
+    assert_eq!(st_merge, 200, "{merge}");
+    assert_eq!(merge["updated"], 0, "{merge}");
+    assert_eq!(merge["added"], 0, "{merge}");
+    assert_eq!(merge["removed"], 0, "{merge}");
+
+    let (_, listed) = call(&http, &base, &key, Method::GET, "/v1/tags", None).await;
+    let labels: Vec<(&str, &str)> = listed["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["uri"].as_str().unwrap(), t["label"].as_str().unwrap()))
+        .collect();
+    assert!(labels.contains(&(editable_uri, "chill")), "{listed}");
+    assert!(labels.contains(&(stays_post.as_str(), "#chill")), "{listed}");
+
+    // Read-only legacy `/pub/pubky.app/tags/...` `#rolegacy` beside editable `rolegacy` also leaves `rolegacy` untouched.
+    let editable_ro_uri = "https://tidal.com/track/777222";
+    let (st_put2, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": editable_ro_uri, "label": "rolegacy" })),
+    )
+    .await;
+    assert_eq!(st_put2, 200);
+    hs.store.files.lock().unwrap().insert(
+        "/pub/pubky.app/tags/LEGACY0000002".into(),
+        serde_json::to_vec(&json!({
+            "uri": "https://tidal.com/track/777333",
+            "label": "#rolegacy",
+            "created_at": 2
+        }))
+        .unwrap(),
+    );
+    let rep_ro = data::sync(&p, &acct).await;
+    assert!(rep_ro.error.is_none(), "{:?}", rep_ro.error);
+
+    let (st_ro_ren, ro_ren) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/tags/rename",
+        Some(json!({ "from": "#rolegacy", "to": "ambient" })),
+    )
+    .await;
+    assert_eq!(st_ro_ren, 200, "{ro_ren}");
+    assert_eq!(ro_ren["updated"], 0, "{ro_ren}");
+    assert_eq!(ro_ren["added"], 0, "{ro_ren}");
+    assert_eq!(ro_ren["removed"], 0, "{ro_ren}");
+
+    let (st_ro_merge, ro_merge) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/tags/merge",
+        Some(json!({ "sources": ["#rolegacy"], "to": "ambient" })),
+    )
+    .await;
+    assert_eq!(st_ro_merge, 200, "{ro_merge}");
+    assert_eq!(ro_merge["updated"], 0, "{ro_merge}");
+    assert_eq!(ro_merge["added"], 0, "{ro_merge}");
+    assert_eq!(ro_merge["removed"], 0, "{ro_merge}");
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn phone_following_checks_newest_bookmarks_first_when_over_limit() {
+    let (dir, hs, acct, p, base, key, srv) = phone_env().await;
+    p.set_homeserver_for_test(acct.hs.clone());
+    let http = reqwest::Client::new();
+    let owner_z32 = hs.owner_z32();
+
+    let mu =
+        pm_model::MusicUri::parse("https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111")
+            .unwrap();
+    let mut uris = Vec::new();
+    let base_ts = 1_792_100_000_000_000_i64;
+    for i in 0..51_i64 {
+        let ts = base_ts + i * 1_000;
+        let cid = pm_pubky::ids::timestamp_id(ts);
+        let mut pl = pm_pubky::Playlist::new(
+            format!("Bookmarked {i:02}"),
+            None,
+            None,
+            vec![pm_pubky::PlaylistItem::new(&mu)],
+        );
+        pl.created_at = ts;
+        pl.updated_at = ts;
+        let obj = pm_pubky::v1::to_v1(&pm_pubky::MusicContent::Playlist(pl)).unwrap();
+        let shared_path = format!("/pub/social/v1/posts/{cid}/{cid}.json");
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .insert(shared_path, serde_json::to_vec(&obj.to_json()).unwrap());
+        uris.push((
+            cid.clone(),
+            format!("pubky://{owner_z32}/pub/social/v1/posts/{cid}"),
+        ));
+    }
+
+    // Seed one bookmark to create data.json, then populate 50 older bookmarks (at = 1..50)
+    // and 1 newest bookmark whose URI sorts LAST lexicographically (at = 5000).
+    let (st_seed, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/bookmarks",
+        Some(json!({ "uri": uris[0].1 })),
+    )
+    .await;
+    assert_eq!(st_seed, 200);
+    let data_path = dir.path().join("data.json");
+    let mut local: Value = serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+    {
+        let bms = local["bookmarks"].as_object_mut().unwrap();
+        bms.clear();
+        for (i, (_, uri)) in uris.iter().enumerate() {
+            let at = if i == 50 { 5_000 } else { (i + 1) as i64 };
+            bms.insert(uri.clone(), json!(at));
+        }
+    }
+    std::fs::write(&data_path, serde_json::to_vec(&local).unwrap()).unwrap();
+
+    let resp = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let unchecked = resp
+        .headers()
+        .get("x-unchecked-bookmarks")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let rows: Vec<Value> = resp.json().await.unwrap();
+    assert_eq!(unchecked.as_deref(), Some("1"));
+    assert_eq!(rows.len(), 50);
+    let names: Vec<&str> = rows.iter().filter_map(|r| r["name"].as_str()).collect();
+    assert!(
+        names.contains(&"Bookmarked 50"),
+        "newest bookmarked collection (sorted last lexicographically) must be checked ahead of oldest bookmark: {names:?}"
+    );
+    assert!(
+        !names.contains(&"Bookmarked 00"),
+        "oldest bookmarked collection should be the 1 unchecked entry: {names:?}"
+    );
+
+    srv.abort();
+}
