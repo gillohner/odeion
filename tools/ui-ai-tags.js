@@ -569,6 +569,7 @@ function installAiTagRoutes(page, opts = {}) {
         await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible' });
         await p.locator('#nowplaying #nptagai').focus();
         tracker.setHideInfoAi(true);
+        await p.waitForTimeout(120);
         const infoOffNp = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
         await p.evaluate(() => window.dispatchEvent(new Event('focus')));
         await infoOffNp;
