@@ -677,6 +677,8 @@
                   state.followedCache = Array.isArray(state.followedCache) ? state.followedCache.filter((x) => x.link !== shLink) : null;
                   homeCache.clear();
                   toast('Unfollowed collection');
+                  // (left for Collections meanwhile: its Following list was drawn before this was done)
+                  if (!live()) { if (state.view === 'playlists') render(); return; }
                   ubox.remove();
                   if (had && lostFocus()) { const back = $('[data-back]', main); if (back) back.focus({ preventScroll: true }); }
                 } catch (er) { toast(er.message, 'error'); }
