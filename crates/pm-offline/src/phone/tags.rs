@@ -314,15 +314,14 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery
             .iter()
             .filter(|(_, t)| !is_read_only(t))
             .map(|(_, t)| t.label.as_str());
-        let label = match pm_pubky::tags_util::stored_label(editable_have, asked)
-            .or_else(|_| pm_pubky::tags_util::stored_label(non_readonly_have, asked))
-        {
-            Ok(lb) => lb,
-            Err(msg) => {
-                bad_label = Some(msg);
-                return;
-            }
-        };
+        let label =
+            match pm_pubky::tags_util::stored_label_with_fallback(editable_have, non_readonly_have, asked) {
+                Ok(lb) => lb,
+                Err(msg) => {
+                    bad_label = Some(msg);
+                    return;
+                }
+            };
         if target_url.is_none() {
             kept = l
                 .tags
@@ -1590,6 +1589,94 @@ mod phone_ranking_tests {
             loaded.suggested_wanted.contains_key(u1) && loaded.suggested_wanted.contains_key(u2),
             "bulk-tagged songs must be recorded in suggested_wanted like single-tagged songs: {:?}",
             loaded.suggested_wanted
+        );
+    }
+
+    #[tokio::test]
+    async fn bulk_delete_counts_kept_legacy_label_on_stays_post_when_no_editable_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: None,
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+        let other_key = "bdcw5rdyfxswnpnxnmepn5com3xm83rfazphcfp9zkxxqsow6ycy";
+        let post_id = pm_pubky::ids::timestamp_id(pm_pubky::ids::now_micros() - 5_000);
+        let stays_post = format!("pubky://{other_key}/pub/social/v1/posts/{post_id}");
+        let (tag, tid) = super::make_tag_url(&stays_post, "#chill").unwrap();
+        assert_eq!(tag.label, "#chill");
+        let (ed_tag, ed_tid) = super::make_tag_url(
+            "https://musicbrainz.org/recording/44444444-4444-4444-8444-444444444444",
+            "chill",
+        )
+        .unwrap();
+        data::change(&p, |l| {
+            l.not_collection_posts.insert(stays_post.clone());
+            l.tags.insert(
+                tid,
+                data::StoredTag {
+                    uri: tag.uri,
+                    label: tag.label,
+                    created_at: tag.created_at,
+                    synced: true,
+                    path: Some("/pub/social/v1/tags/tag1.json".into()),
+                },
+            );
+            // Normalized `chill` on an editable song must not shadow exact `#chill` on the stays post.
+            l.tags.insert(
+                ed_tid.clone(),
+                data::StoredTag {
+                    uri: ed_tag.uri,
+                    label: ed_tag.label,
+                    created_at: ed_tag.created_at,
+                    synced: true,
+                    path: Some("/pub/social/v1/tags/tag2.json".into()),
+                },
+            );
+            // Also keep a read-only legacy tag with the same spelling to verify `kept == 1` stops `only_legacy`.
+            l.tags.insert(
+                "ro-legacy".into(),
+                data::StoredTag {
+                    uri: "https://musicbrainz.org/recording/33333333-3333-4333-8333-333333333333".into(),
+                    label: "#chill".into(),
+                    created_at: 1,
+                    synced: true,
+                    path: Some("/pub/pubky.app/tags/old.json".into()),
+                },
+            );
+        })
+        .unwrap();
+
+        let (st, resp) = read_json(
+            super::delete(
+                State(p.clone()),
+                Query(TagQuery {
+                    uri: None,
+                    track_id: None,
+                    album_id: None,
+                    artist_id: None,
+                    label: Some("#chill".into()),
+                }),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{resp}");
+        assert_eq!(resp["deleted"], 0, "{resp}");
+        assert_eq!(resp["removed"], 0, "{resp}");
+        assert_eq!(resp["kept"], 1, "{resp}");
+        assert!(
+            data::load(&p).unwrap().tags.contains_key(&ed_tid),
+            "editable normalized `chill` tag must not be deleted when deleting `#chill`"
         );
     }
 }
