@@ -252,6 +252,22 @@
       if (onChanged) onChanged();
       if (closed && onDone) onDone(true);
     };
+    const bindRetry = (btn) => {
+      if (!btn) return;
+      btn.onclick = () => {
+        const had = document.activeElement === btn;
+        const wa = had ? watchAct(true, btn) : null;
+        $('#tdbody', d).innerHTML = '<p class="muted small"><span class="spin"></span> Loading tags…</p>';
+        if (!sugg) loadSugg();
+        loadDlg().then(() => {
+          if (closed || (wa && wa.acted())) return;
+          if (had && lostFocus()) {
+            const to = $('#tdretry', d) || $('[data-tdrm]:not(:disabled)', d) || $('[data-tsugg]', d) || (keyedLast && !blocked ? $('#tdinput', d) : null) || $('#tdclose', d);
+            if (to) to.focus({ preventScroll: true });
+          }
+        }).finally(() => { if (wa) wa.stop(); });
+      };
+    };
     const paint = (refocus = null) => {
       if (closed) return;
       const curAct = document.activeElement;
@@ -287,20 +303,7 @@
           if (!ids.length) { say('None of its songs is in the library now.', true); return; }
           finish(); setView('identify', { tracks: ids.slice(0, 500) });
         }, e);
-        const dr = $('#tdretry', body);
-        if (dr) dr.onclick = () => {
-          const hadRetry = document.activeElement === dr;
-          const wa = hadRetry ? watchAct(true, dr) : null;
-          body.innerHTML = '<p class="muted small"><span class="spin"></span> Loading tags…</p>';
-          if (!sugg) loadSugg();
-          loadDlg().then(() => {
-            if (closed || (wa && wa.acted())) return;
-            if (hadRetry && lostFocus()) {
-              const to = $('#tdretry', d) || $('[data-tdrm]:not(:disabled)', d) || $('[data-tsugg]', d) || (keyedLast && !blocked ? $('#tdinput', d) : null) || $('#tdclose', d);
-              if (to) to.focus({ preventScroll: true });
-            }
-          }).finally(() => { if (wa) wa.stop(); });
-        };
+        bindRetry($('#tdretry', body));
         const dc = $('[data-tdconnect]', body);
         if (dc) dc.onclick = async () => { if (await homeserverDialog(!!(hsState && hsState.lost))) loadDlg(); };
         $$('[data-tdopen]', body).forEach((b) => b.onclick = () => { const lbl = b.dataset.tdopen; finish(); setView('tag', lbl); });
@@ -544,20 +547,7 @@
         if (!closed && !applied) {
           const body = $('#tdbody', d);
           body.innerHTML = `<p class="muted small warn-text">${esc(er.message)} <button type="button" class="btn sm again" id="tdretry">Try again</button></p>`;
-          const r = $('#tdretry', body);
-          if (r) r.onclick = () => {
-            const had = document.activeElement === r;
-            const wa = had ? watchAct(true, r) : null;
-            body.innerHTML = '<p class="muted small"><span class="spin"></span> Loading tags…</p>';
-            if (!sugg) loadSugg();
-            loadDlg().then(() => {
-              if (closed || (wa && wa.acted())) return;
-              if (had && lostFocus()) {
-                const to = $('#tdretry', d) || $('[data-tdrm]', d) || $('[data-tsugg]', d) || (keyedLast && !blocked ? $('#tdinput', d) : null) || $('#tdclose', d);
-                if (to) to.focus({ preventScroll: true });
-              }
-            }).finally(() => { if (wa) wa.stop(); });
-          };
+          bindRetry($('#tdretry', body));
         }
       } finally { reading = false; }
     };

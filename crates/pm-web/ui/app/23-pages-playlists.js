@@ -713,17 +713,11 @@
                 : playSongs(curPlayable, 0, 'replace', null, anchorEl, undefined, o);
             };
             if (!wait) return playWith({ ...(opts || {}), gen });
-            const zid = isBrowser() ? BROWSER : state.zone;
-            if (zid !== BROWSER && !needZone(zid, { play: true, gen, ref: opts && opts.ref })) return false;
-            const ask = (opts && opts.ask) || askQueue(zid, add);
-            const o0 = { ...(opts || {}), ask, gen };
-            const run = (o) => {
+            return busy(spinEl, () => takeTurn({ ...(opts || {}), how, gen }, async (o) => {
+              await shPfP;
               if (!add && overtaken(o.ask)) return false;
               return playWith(o);
-            };
-            return busy(spinEl, () => (zid === BROWSER
-              ? (async () => { await shPfP; return run({ ...o0, turn: hereTurn() }); })()
-              : withTurn(zid, o0, async (o) => { await shPfP; return run(o); })));
+            }));
           };
           const playSharedRow = (_list, idx, how, _pf, anchorEl, _fb, opts) => playSharedAt(idx, how, anchorEl, opts);
           const songs0 = sharedSongs(shCurSp);
@@ -819,7 +813,7 @@
             pollSharedPending(0);
           }
           // (no list kept yet: read now, for Add to collection…)
-          const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/collections/${a.id}/duplicate`); clearPlPf(); keepMade(d && d.summary); if (!state.playlists.length || state.playlistsFailed) readPlaylists(true); toast(`Duplicated “${(d && d.summary && d.summary.name) || 'collection'}” to your collections`); const v = state.viewArg || {}; if (d && d.summary && d.summary.id && state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); } catch (e) { toast(e.message, 'error'); } };
+          const shc = $('#shcopy'); if (shc) shc.onclick = async () => { try { const d = await api('POST', `/shared/${a.user}/collections/${a.id}/duplicate`); clearPlPf(); keepMade(d && d.summary); if (!state.playlists.length || state.playlistsFailed) readPlaylists(true); toast(`Duplicated “${(d && d.summary && d.summary.name) || 'collection'}” to your collections`); const v = state.viewArg || {}; if (d && d.summary && d.summary.id && state.view === 'shared' && v.user === a.user && v.id === a.id) setView('playlist', d.summary.id); else if (state.view === 'playlists') render(); } catch (e) { toast(e.message, 'error'); } };
           const shl = $('#shlink', main); if (shl) shl.onclick = () => copyWithToast(sp.summary.link);
           const drawFollowSlot = (bm) => {
             if (!live()) return;
@@ -860,8 +854,12 @@
                 state.followedReq = null;
                 state.followedCache = null;
                 homeCache.clear();
-                shf.setAttribute('aria-pressed', String(isFollowed));
-                shf.innerHTML = isFollowed ? `${icon('check')} Following` : `${icon('plus')} Follow`;
+                if (live()) {
+                  shf.setAttribute('aria-pressed', String(isFollowed));
+                  shf.innerHTML = isFollowed ? `${icon('check')} Following` : `${icon('plus')} Follow`;
+                } else if (state.view === 'playlists') {
+                  render();
+                }
                 toast(isFollowed ? `Following “${sp.summary.name}”` : `Unfollowed “${sp.summary.name}”`);
               } catch (er) { toast(er.message, 'error'); }
             };
@@ -1216,15 +1214,6 @@
           // Phones hide a row's Move up / Move down / Remove buttons (no room next to the title):
           // the row's ⋯ menu offers them and presses the same buttons
           const rowActs = (k, row) => (row && $('.q-actions', row) && getComputedStyle($('.q-actions', row)).display === 'none' ? [['pup', 'Move up', 'upload'], ['pdown', 'Move down', 'download'], ['rm', 'Remove from collection', 'trash']].filter(([a]) => { const b = $(`[data-${a}]`, row); return b && !b.disabled; }).map(([a, label, ic]) => ({ label, icon: ic, run: () => $(`[data-${a}]`, row).click() })) : []);
-          const takeTurn = (o0, fn) => {
-            const gen = (o0 && o0.gen) ?? navGen;
-            const add = o0 && (o0.how === 'next' || o0.how === 'end');
-            const zid = isBrowser() ? BROWSER : state.zone;
-            if (zid !== BROWSER && !needZone(zid, { play: true, gen, ref: o0 && o0.ref })) return false;
-            const ask = (o0 && o0.ask) || askQueue(zid, !!add);
-            const next = { ...(o0 || {}), ask, gen };
-            return zid === BROWSER ? fn({ ...next, turn: hereTurn() }) : withTurn(zid, next, fn);
-          };
           const holdPlaySpin = (el, fn) => {
             const row = el && el.closest ? el.closest('[data-srow]') : null;
             const sel = !el ? null
