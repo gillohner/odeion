@@ -321,6 +321,14 @@ def registered(since=0):
 PROMPT = re.compile(r'text="(Don.t allow|Deny)"', re.I)
 
 
+def permission_window(displays):
+    """Whether Android's permission dialog has the focus in `dumpsys window displays`. A dump can still
+    hold the dialog after the tap that closed it. Its "Don't allow" lies over Home's "Shuffle my music":
+    a second tap started a song in the app, whose paused session then hid the phone's zone from the
+    media controls (run 52947822766)."""
+    return bool(re.search(r"\bmCurrentFocus=Window\{[^\n}]*\bpermissioncontroller/", displays))
+
+
 # The home app, in its dialog's title ("Pixel Launcher isn't responding")
 LAUNCHER = re.compile(r"\blauncher", re.I)
 
@@ -380,6 +388,10 @@ def ui_nodes(evidence=False):
         nodes = re.findall(r"<node [^>]*>", xml)
         prompt = next((n for n in nodes if PROMPT.search(n)), None)
         if prompt:
+            if not permission_window(adb("shell", "dumpsys", "window", "displays")):
+                log("the notification prompt in the dump is not on the screen: not tapped")
+                time.sleep(1)
+                continue
             x, y = center(prompt)
             adb("shell", "input", "tap", str(x), str(y))
             log("notifications refused")
@@ -1999,12 +2011,50 @@ def self_test():
     except AppNotResponding:
         ended = "raised"
     check(ended == "raised" and time.time() - began < 5, "the app's own dialog ends a wait at once")
+    _self_test_notification_prompt(check)
     _self_test_system_kills(check)
     if failed:
         print(f"self-test FAILED: {len(failed)} check(s)")
         return 1
     print("self-test ok: the lock screen's screenshot is taken only on an awake, uncovered keyguard with the track on it")
     return 0
+
+
+def _self_test_notification_prompt(check):
+    """ui_nodes() with stubbed adb: "Don't allow" is tapped only while the dialog is on the screen."""
+    from unittest.mock import patch
+
+    mod = sys.modules[__name__]
+    dialog = _ui(("com.google.android.permissioncontroller", "", "Don\u2019t allow", ""))
+    asking = "  mCurrentFocus=Window{b2bed1b u0 com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity}\n"
+    page = f"  mCurrentFocus=Window{{a844148 u0 {PKG}/{PKG}.MainActivity}}\n"
+
+    def refuse(screens):
+        """The taps made and the nodes returned, for (dump, focus) one after another; the last one stays."""
+        taps, at = [], [-1]
+
+        def fake_adb(*args, **_):
+            if args[:3] == ("shell", "uiautomator", "dump"):
+                at[0] = min(at[0] + 1, len(screens) - 1)
+            elif args[:2] == ("exec-out", "cat"):
+                return screens[at[0]][0]
+            elif args[:3] == ("shell", "dumpsys", "window"):
+                return screens[at[0]][1]
+            elif args[:3] == ("shell", "input", "tap"):
+                taps.append(args[3:])
+            return ""
+
+        with patch.object(mod, "adb", side_effect=fake_adb), patch.object(mod, "log"), patch.object(mod.time, "sleep"):
+            nodes = "\n".join(ui_nodes())
+        return len(taps), nodes
+
+    taps, nodes = refuse([(dialog, asking), (dialog, page), (SAMPLE_APP_HOME, page)])
+    check(taps == 1 and not PROMPT.search(nodes), f"the notification prompt still in a dump after it closed: not tapped again (taps={taps})")
+    taps, nodes = refuse([(dialog, asking), (dialog, asking), (SAMPLE_APP_HOME, page)])
+    check(taps == 2 and not PROMPT.search(nodes), f"the notification prompt still open after a tap: tapped again (taps={taps})")
+    check(permission_window(asking.replace("com.google.android.permissioncontroller/", "com.android.permissioncontroller/")),
+          "the permission dialog of an image without Google's apps")
+    check(not permission_window("  mCurrentFocus=null\n"), "REJECT: nothing focused is not the permission dialog")
 
 
 def _self_test_system_kills(check):
