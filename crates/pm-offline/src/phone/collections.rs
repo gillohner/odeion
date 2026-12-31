@@ -137,6 +137,19 @@ fn collection_has_song(
     })
 }
 
+fn norm_uri(u: &str) -> String {
+    let lo = u.trim().to_ascii_lowercase();
+    pm_model::MusicUri::parse(u)
+        .map(|m| m.to_url().to_ascii_lowercase())
+        .unwrap_or(lo)
+}
+
+fn songs_by_canonical_url(all: &[songs::Song]) -> HashMap<String, &songs::Song> {
+    all.iter()
+        .filter_map(|s| s.canonical.as_ref().map(|u| (norm_uri(u), s)))
+        .collect()
+}
+
 fn collection_covers(
     p: &Phone,
     local: super::song_ids::LocalSnapshot<'_>,
@@ -150,7 +163,7 @@ fn collection_covers(
     let mut covers = Vec::new();
     for it in items.iter().take(60) {
         let cover = song_map
-            .get(&it.uri)
+            .get(&norm_uri(&it.uri))
             .and_then(|s| s.cover.is_some().then(|| s.album_id()).flatten())
             .map(|aid| format!("/v1/library/albums/{aid}/cover"))
             .or_else(|| {
@@ -348,10 +361,7 @@ fn detail_json_with_meta(
     svc_meta: &HashMap<String, SvcTrackMeta>,
 ) -> Value {
     let all = p.songs.list();
-    let by_url: HashMap<String, &songs::Song> = all
-        .iter()
-        .filter_map(|s| s.canonical.as_ref().map(|u| (u.clone(), s)))
-        .collect();
+    let by_url = songs_by_canonical_url(&all);
     let local_res = data::load(p);
     let local_snap = super::song_ids::LocalSnapshot::from_result(&local_res);
     let order = super::visible_play_order(p, super::stored_play_order(p.store.as_ref()));
@@ -362,7 +372,7 @@ fn detail_json_with_meta(
     for (index, it) in col.playlist.items.iter().enumerate() {
         let kind = it.kind();
         let tr = by_url
-            .get(&it.uri)
+            .get(&norm_uri(&it.uri))
             .map(|s| {
                 let mut v = s.track();
                 if v["duration_ms"].as_u64() == Some(0) {
@@ -487,10 +497,7 @@ pub(crate) async fn list(State(p): State<Arc<Phone>>, Query(q): Query<ListQuery>
         Err(e) => return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
     };
     let all = p.songs.list();
-    let by_url: HashMap<String, &songs::Song> = all
-        .iter()
-        .filter_map(|s| s.canonical.as_ref().map(|u| (u.clone(), s)))
-        .collect();
+    let by_url = songs_by_canonical_url(&all);
     let mut cols: Vec<&data::StoredCollection> = l.playlists.values().collect();
     cols.sort_by_key(|a| std::cmp::Reverse(a.playlist.updated_at));
     let out: Vec<Value> = cols
@@ -1525,10 +1532,7 @@ pub(crate) async fn following(State(p): State<Arc<Phone>>) -> Response {
         .collect();
     update_not_collection_posts(&p, &status_updates);
     let all = p.songs.list();
-    let by_url: HashMap<String, &songs::Song> = all
-        .iter()
-        .filter_map(|s| s.canonical.as_ref().map(|u| (u.clone(), s)))
-        .collect();
+    let by_url = songs_by_canonical_url(&all);
     let no_local = std::collections::BTreeMap::new();
     let mut out: Vec<Value> = reads
         .into_iter()
@@ -1598,10 +1602,7 @@ pub(crate) async fn list_shared(State(p): State<Arc<Phone>>, Path(user): Path<St
             }
             let partial = found.failed > 0 || found.cut;
             let all = p.songs.list();
-            let by_url: HashMap<String, &songs::Song> = all
-                .iter()
-                .filter_map(|s| s.canonical.as_ref().map(|u| (u.clone(), s)))
-                .collect();
+            let by_url = songs_by_canonical_url(&all);
             let no_local = std::collections::BTreeMap::new();
             let local_res = data::load(&p);
             let local_snap = super::song_ids::LocalSnapshot::from_result(&local_res);
@@ -1899,7 +1900,7 @@ fn pinakes_card_hit(
     if kind == "song" {
         let local_match = std::iter::once(c.uri.as_str())
             .chain(compat_also_on.iter().copied())
-            .find_map(|u| by_url.get(&u.trim().to_ascii_lowercase()).copied());
+            .find_map(|u| by_url.get(&norm_uri(u)).copied());
         if let Some(s) = local_match {
             return Some(pm_sources::search::SearchHit {
                 kind: "song".into(),
@@ -1988,6 +1989,20 @@ fn clean_pinakes_err(err: &pm_pubky::pinakes::PinakesError) -> String {
     }
 }
 
+fn pinakes_client(p: &Phone, disc: Option<&pm_pubky::Discovery>) -> Option<pm_pubky::PinakesClient> {
+    let (_, base) = p.pinakes_snapshot();
+    if base != pm_pubky::config::DEFAULT_PINAKES_BASE {
+        return super::suggested::pinakes_client_for_base(&base);
+    }
+    disc.map(|d| d.pinakes().clone()).or_else(|| {
+        if cfg!(test) {
+            None
+        } else {
+            super::suggested::pinakes_client_for_base(&base)
+        }
+    })
+}
+
 /// `GET /v1/profiles/{id}`.
 pub(crate) async fn profile(State(p): State<Arc<Phone>>, Path(id): Path<String>) -> Response {
     let id = id.trim().to_ascii_lowercase();
@@ -2013,7 +2028,9 @@ pub(crate) async fn profile(State(p): State<Arc<Phone>>, Path(id): Path<String>)
     let mut tagged: Vec<pm_sources::search::SearchHit> = Vec::new();
     let mut tagged_error: Option<String> = None;
 
-    let (view, nexus_ok) = if let Some(d) = data::discovery() {
+    let disc = data::discovery();
+    let pinakes = pinakes_client(&p, disc.as_deref());
+    let (view, nexus_ok) = if disc.is_some() || pinakes.is_some() {
         let search_q = pm_pubky::pinakes::SearchQuery {
             author: Some(id.clone()),
             collapse: Some("group".into()),
@@ -2022,26 +2039,37 @@ pub(crate) async fn profile(State(p): State<Arc<Phone>>, Path(id): Path<String>)
             limit: Some(40),
             ..Default::default()
         };
-        let (nexus_res, pinakes_res) = tokio::join!(
-            tokio::time::timeout(
-                std::time::Duration::from_secs(4),
-                d.nexus()
-                    .users_by_ids(std::slice::from_ref(&id), me_raw.as_deref()),
-            ),
-            tokio::time::timeout(std::time::Duration::from_secs(5), d.pinakes().search(&search_q)),
-        );
+        let nexus_fut = async {
+            match disc.as_ref() {
+                Some(d) => Some(
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(4),
+                        d.nexus()
+                            .users_by_ids(std::slice::from_ref(&id), me_raw.as_deref()),
+                    )
+                    .await,
+                ),
+                None => None,
+            }
+        };
+        let pinakes_fut = async {
+            match pinakes.as_ref() {
+                Some(c) => {
+                    Some(tokio::time::timeout(std::time::Duration::from_secs(5), c.search(&search_q)).await)
+                }
+                None => None,
+            }
+        };
+        let (nexus_res, pinakes_res) = tokio::join!(nexus_fut, pinakes_fut);
         match pinakes_res {
-            Ok(Ok(r)) => {
+            Some(Ok(Ok(r))) => {
                 tags = r
                     .facets
                     .as_ref()
                     .map(|f| f.tags.iter().map(|t| (t.label.clone(), t.count)).collect())
                     .unwrap_or_default();
                 let all_songs = p.songs.list();
-                let by_url: HashMap<String, &songs::Song> = all_songs
-                    .iter()
-                    .filter_map(|s| s.canonical.as_ref().map(|u| (u.trim().to_ascii_lowercase(), s)))
-                    .collect();
+                let by_url = songs_by_canonical_url(&all_songs);
                 let order = super::visible_play_order(&p, super::stored_play_order(p.store.as_ref()));
                 let active = p.active_sources();
                 let local_res = data::load(&p);
@@ -2052,14 +2080,15 @@ pub(crate) async fn profile(State(p): State<Arc<Phone>>, Path(id): Path<String>)
                     .filter_map(|c| pinakes_card_hit(&p, snap, c, &by_url, &order, active))
                     .collect();
             }
-            Ok(Err(e)) => {
+            Some(Ok(Err(e))) => {
                 tracing::warn!("phone person tagged lookup: {e}");
                 tagged_error = Some(clean_pinakes_err(&e));
             }
-            Err(_) => tagged_error = Some("Pubky did not answer in time.".into()),
+            Some(Err(_)) => tagged_error = Some("Pubky did not answer in time.".into()),
+            None => tagged_error = Some("Pubky did not answer.".into()),
         }
         match nexus_res {
-            Ok(Ok(mut list)) => (list.pop(), true),
+            Some(Ok(Ok(mut list))) => (list.pop(), true),
             _ => (None, false),
         }
     } else {
@@ -2725,6 +2754,237 @@ mod tests {
                     tagged[3]
                 );
                 assert_eq!(tagged[3]["page"], "https://open.spotify.com/track/sp-recurl");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn phone_profile_uses_configured_pinakes_base() {
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const BOB: &str = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
+
+        let custom_mock = Router::new().route(
+            "/v1/search",
+            get(|| async {
+                Json(json!({
+                    "items": [{
+                        "id": "c-custom",
+                        "uri": "https://musicbrainz.org/recording/55555555-5555-4555-8555-555555555555",
+                        "status": "ok",
+                        "type": "MusicRecording",
+                        "name": "Custom Pinakes Song",
+                        "site": "musicbrainz.org",
+                        "artists": ["Custom Artist"]
+                    }],
+                    "facets": { "tags": [{"label": "custom-tag", "count": 3}] }
+                }))
+            }),
+        );
+        let custom_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let custom_port = custom_l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(custom_l, custom_mock).await.unwrap() });
+        let custom_base = format!("http://127.0.0.1:{custom_port}");
+
+        let disc_mock = Router::new()
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(|| async {
+                    Json(json!([{
+                        "details": {"id": BOB, "name": "Bob", "links": []},
+                        "counts": {"followers": 2, "following": 1}
+                    }]))
+                }),
+            )
+            .route(
+                "/v1/search",
+                get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "decoy pinakes").into_response() }),
+            );
+        let disc_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let disc_port = disc_l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(disc_l, disc_mock).await.unwrap() });
+        let disc_base = format!("http://127.0.0.1:{disc_port}");
+
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&pm_pubky::PmPubkyConfig {
+                pinakes_base: disc_base.clone(),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            pm_pubky::NexusClient::new(&pm_pubky::PmPubkyConfig {
+                nexus_base: format!("{disc_base}/nexus"),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+        p.set_pinakes_base(&custom_base);
+
+        data::TEST_DISCOVERY
+            .scope(disc, async {
+                let (status, pg) = read_json(profile(State(p.clone()), Path(BOB.into())).await).await;
+                assert_eq!(status, StatusCode::OK, "{pg}");
+                assert_eq!(pg["name"], "Bob", "{pg}");
+                assert_eq!(pg["tags"], json!([["custom-tag", 3]]), "{pg}");
+                assert_eq!(pg["tagged"][0]["title"], "Custom Pinakes Song", "{pg}");
+                assert!(pg["tagged_error"].is_null(), "{pg}");
+            })
+            .await;
+
+        let (status, pg_no_disc) = read_json(profile(State(p), Path(BOB.into())).await).await;
+        assert_eq!(status, StatusCode::OK, "{pg_no_disc}");
+        assert_eq!(pg_no_disc["tags"], json!([["custom-tag", 3]]), "{pg_no_disc}");
+        assert_eq!(
+            pg_no_disc["tagged"][0]["title"], "Custom Pinakes Song",
+            "{pg_no_disc}"
+        );
+    }
+
+    #[tokio::test]
+    async fn phone_profile_matches_local_song_across_http_www_and_hyphenated_isrc() {
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const BOB: &str = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
+
+        let mock = Router::new()
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(|| async {
+                    Json(json!([{
+                        "details": {"id": BOB, "name": "Bob", "links": []},
+                        "counts": {"followers": 1, "following": 1}
+                    }]))
+                }),
+            )
+            .route(
+                "/v1/search",
+                get(|| async {
+                    Json(json!({
+                        "items": [
+                            {
+                                "id": "c-www",
+                                "uri": "http://www.open.spotify.com/track/spnorm?si=share1",
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Spotify Norm",
+                                "site": "open.spotify.com",
+                                "artists": ["Artist One"]
+                            },
+                            {
+                                "id": "c-isrc",
+                                "uri": "https://tidal.com/browse/track/999001",
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "ISRC Hyphen",
+                                "site": "tidal.com",
+                                "artists": ["Artist Two"],
+                                "also_on": [
+                                    {"uri": "http://musicbrainz.org/isrc/US-ABC-12-34567", "site": "musicbrainz.org"}
+                                ]
+                            }
+                        ]
+                    }))
+                }),
+            );
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+        let base = format!("http://127.0.0.1:{port}");
+
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&pm_pubky::PmPubkyConfig {
+                pinakes_base: base.clone(),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            pm_pubky::NexusClient::new(&pm_pubky::PmPubkyConfig {
+                nexus_base: format!("{base}/nexus"),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let music_dir = dir.path().join("data/music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        std::fs::write(
+            music_dir.join("songs.json"),
+            serde_json::to_vec(&vec![
+                json!({
+                    "id": 1,
+                    "file": "1-sp.flac",
+                    "title": "Spotify Norm",
+                    "artists": ["Artist One"],
+                    "album": "Album One",
+                    "album_artist": "Artist One",
+                    "year": 2024,
+                    "container": "flac",
+                    "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                    "bytes": 1234,
+                    "canonical": "https://open.spotify.com/track/spnorm"
+                }),
+                json!({
+                    "id": 2,
+                    "file": "2-isrc.flac",
+                    "title": "ISRC Hyphen",
+                    "artists": ["Artist Two"],
+                    "album": "Album Two",
+                    "album_artist": "Artist Two",
+                    "year": 2024,
+                    "container": "flac",
+                    "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                    "bytes": 1234,
+                    "canonical": "https://musicbrainz.org/isrc/USABC1234567"
+                }),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+
+        data::TEST_DISCOVERY
+            .scope(disc, async {
+                let (status, pg) = read_json(profile(State(p), Path(BOB.into())).await).await;
+                assert_eq!(status, StatusCode::OK, "{pg}");
+                let tagged = pg["tagged"].as_array().expect("tagged array");
+                assert_eq!(tagged.len(), 2, "{pg}");
+
+                assert_eq!(tagged[0]["id"], "lib-1", "{pg}");
+                assert_eq!(tagged[0]["track_id"], 1, "{pg}");
+                assert_eq!(tagged[1]["id"], "lib-2", "{pg}");
+                assert_eq!(tagged[1]["track_id"], 2, "{pg}");
             })
             .await;
     }
