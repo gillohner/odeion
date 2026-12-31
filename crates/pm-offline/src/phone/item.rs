@@ -966,7 +966,6 @@ fn own_page(p: &Phone, kind: &str, id: &str) -> Option<Value> {
         "kind": kind,
         "id": id,
         "uri": uri,
-        "song_uri": uri,
         "target": target,
         "title": title,
         "artist": artist.map(|name| json!({ "name": name })),
