@@ -951,7 +951,11 @@
       // A scroll counts as the listener's only right after their touch, wheel or key: the page's own
       // scrolls (the follower, a redraw putting the place back) don't hold the following off
       // (the listener's own input holds at once, and a scroll right after it holds again)
-      const mine = () => { delete lines.dataset.restoring; delete lines.dataset.auto; clearTimeout(lines.autoT); state.lyricsUser = Date.now(); state.lyricsHold = Date.now() + 4000; };
+      const mine = () => {
+        // Cancel an active smooth follow scroll so wheel or touch input isn't overridden by its remaining frames.
+        if (lines.dataset.auto) { try { lines.scrollTo({ top: lines.scrollTop, behavior: 'auto' }); } catch { /* jsdom */ } }
+        delete lines.dataset.restoring; delete lines.dataset.auto; clearTimeout(lines.autoT); state.lyricsUser = Date.now(); state.lyricsHold = Date.now() + 4000;
+      };
       lines.addEventListener('touchstart', mine, { passive: true });
       lines.addEventListener('touchmove', mine, { passive: true });
       lines.addEventListener('wheel', mine, { passive: true });
