@@ -3999,6 +3999,8 @@ html[data-shell="phone"] .srow .name { white-space: nowrap; overflow: hidden; te
 .section-head > .btn.selstart > .ic { width: 16px; height: 16px; align-self: baseline; position: relative; top: 0.22em; }
 /* A list of one row: no Select, its place kept (no jump when a second song comes or goes) */
 .section-head > .btn.selstart.selone { visibility: hidden; }
+/* While selecting, Select looks pressed, as Share does: a second tap ends selecting, and the page shows it is on */
+.section-head > .btn.selstart[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-strong); }
 /* (the same room on both sides of the word, inside the button's background while selecting) */
 html[data-shell="phone"] .section-head > .btn.selstart { line-height: 48px; padding: 0 var(--sp-2); margin: -12px 0; }
 /* (Select stays on top of the tap area of a Try again just under it, with a larger font size too) */
@@ -4359,10 +4361,10 @@ html[data-shell="phone"] #plshared { flex-basis: max(160px, 18ch); }
   input[type="range"], .switch { appearance: auto; -webkit-appearance: auto; }
   .src-tracks > .track.noaddr .title { color: GrayText; }
   .switch::after { display: none; }
-  .nav-item.on, .bnav.on, .chip.on, .set-tab.on, .pop-item.on, .az.on, .cpitem.on, .np-stab.on { outline: 2px solid Highlight; outline-offset: -2px; }
+  .nav-item.on, .bnav.on, .chip.on, .set-tab.on, .pop-item.on, .az.on, .cpitem.on, .np-stab.on, .section-head > .btn.selstart[aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
   /* (and its words are underlined: the keyboard ring below takes the single line's place while it has the
      focus, so the underline is what still tells a focused chosen item from a focused other one) */
-  .nav-item.on, .bnav.on, .chip.on, .set-tab.on, .pop-item.on, .az.on, .cpitem.on, .np-stab.on { text-decoration: underline 2px; text-underline-offset: 3px; }
+  .nav-item.on, .bnav.on, .chip.on, .set-tab.on, .pop-item.on, .az.on, .cpitem.on, .np-stab.on, .section-head > .btn.selstart[aria-pressed="true"] { text-decoration: underline 2px; text-underline-offset: 3px; }
   /* (the side menu showing only its icons has no words to underline: a line under the chosen icon instead,
      drawn below it without moving it) */
   .shell.collapsed .nav-item.on .ic { box-sizing: content-box; padding-bottom: var(--sp-0h); border-bottom: 2px solid currentColor; margin-bottom: -4px; }
