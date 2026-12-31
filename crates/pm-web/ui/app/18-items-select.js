@@ -513,6 +513,7 @@
     const tagCount = tagRows.length ? countOf(tagRows.length, rowsNoun(tagRows)) : '';
     const keepItemFocus = (fn) => keepMenuRowFocus(liveBtn(), { tid: song && song.track_id != null ? song.track_id : null }, fn);
     const colCheck = colCheckFor(col, song);
+    const hasColCap = can('collections') || can('owner_music');
     const sourcesList = menuSourcesOf(song || (o.sources ? { ...o, sources: o.sources } : null));
     showMenu(anchorEl, [{ title: songTitle(o) },
       // (a collection with nothing that plays: nothing to queue, as its Play can't be pressed)
@@ -520,14 +521,14 @@
         { label: 'Play next', icon: 'playnext', run: () => (o.playNone ? o.playNone('next', liveBtn()) : playSongs(o.songs || [], 0, 'next', o.plays_from, liveBtn(), o.fallback)) },
         { label: 'Add to queue', icon: 'plus', run: () => (o.playNone ? o.playNone('end', liveBtn()) : playSongs(o.songs || [], 0, 'end', o.plays_from, liveBtn(), o.fallback)) },
       ]),
-      ...(offers('collections') && col.added > 0 ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepItemFocus(() => {
+      ...(hasColCap && offers('collections') && col.added > 0 ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepItemFocus(() => {
         if (song && song.track_id != null) return pickTrackCollection(song.track_id, song.title || o.title, { skipRead: true, uri: songUri });
         return playlistPicker(addTo, o.title || 'New collection', async (name) => { try { await createCollectionWith(name, col); } catch (e) { toast(e.message, 'error'); } }, colCheck ? { check: colCheck } : {});
       }) }] : []),
       ...(canTag() && (tagTarget || tagRows.length) ? [{ label: tagCount ? `Tag ${tagCount}…` : 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || tagRows, tagCount ? (o.title ? `${tagCount} in ${o.title}` : tagCount) : o.title || songTitle(o), { match: matchAlbum, onDone: redrawAfterTag() })) }] : []),
       ...(o.dl ? dlItem(o.dl.kind, o.dl.id, o.title, o.dl.sub, o.dl.online, o.dl.songs) : song && song.track_id != null ? dlItem('track', song.track_id, song.title, song.artist) : []),
       ...(o.svcDl ? svcDlItems(o.svcDl, o.title) : song ? svcDlItems(svcRefOf(song.uri), song.title) : []),
-      ...(song && !pageHeart && (song.track_id != null || songUri || favRefsOf(song).length) && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'bookmark-fill' : 'bookmark', run: () => keepItemFocus(async () => { try { const meta = favMeta({ title: song.title || o.title, artist: song.artist || o.artistName, image: song.image, kind: 'track', site: serviceOfUrl(songUri || '') }); const ok = singleFav ? await removeFavourites(removeFavRefsOf(song), true, false, meta) : await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri || favRefsOf(song)[0].uri }, true, true, false, meta); if (ok) { if (['favourites', 'item', 'smart', 'tag'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : []),
+      ...(song && !pageHeart && (song.track_id != null || songUri || favRefsOf(song).length) && hasColCap && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'bookmark-fill' : 'bookmark', run: () => keepItemFocus(async () => { try { const meta = favMeta({ title: song.title || o.title, artist: song.artist || o.artistName, image: song.image, kind: 'track', site: serviceOfUrl(songUri || '') }); const ok = singleFav ? await removeFavourites(removeFavRefsOf(song), true, false, meta) : await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri || favRefsOf(song)[0].uri }, true, true, false, meta); if (ok) { if (['favourites', 'item', 'smart', 'tag'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : []),
       // (as a song row's Start radio, trackMenu: the radio goes on for the zone whose queue the song
       // replaced, also when you switch zone while it is sent, and the toast then names that zone;
       // before, the zone switched to got the radio and the one playing the song had none)
@@ -864,7 +865,8 @@
       const visCount = shown().length;
       const refocus = refocusBar || (selBar.contains(document.activeElement) ? document.activeElement.dataset.sel : null);
       const selNoun = rowsNoun(picked);
-      selBar.innerHTML = `<span class="selcount">${countOf(sel.size, selNoun)} selected</span><span class="selacts">${act('play', ' primary', 'play', 'Play')}${act('queue', '', 'plus', 'Add to queue', 'Queue')}${act('playlist', '', 'playlist', 'Add to collection…', 'Collection')}${canTag() ? act('tag', '', 'tag', 'Tag…') : ''}${aiReady() && canTag() ? act('tag-ai', '', 'ai', 'Tag these', 'Tag these') : ''}${opts.remove ? act('remove', ' danger', 'trash', 'Remove') : ''}</span><button class="btn sm ghost" data-sel="all" ${visCount ? '' : 'disabled'}>${visCount && sel.size === visCount ? 'None' : 'All'}</button><button class="icon-btn" data-sel="cancel" aria-label="Stop selecting">${icon('close')}</button>`;
+      const canCol = (can('collections') || can('owner_music')) && offers('collections');
+      selBar.innerHTML = `<span class="selcount">${countOf(sel.size, selNoun)} selected</span><span class="selacts">${act('play', ' primary', 'play', 'Play')}${act('queue', '', 'plus', 'Add to queue', 'Queue')}${canCol ? act('playlist', '', 'playlist', 'Add to collection…', 'Collection') : ''}${canTag() ? act('tag', '', 'tag', 'Tag…') : ''}${aiReady() && canTag() ? act('tag-ai', '', 'ai', 'Tag these', 'Tag these') : ''}${opts.remove ? act('remove', ' danger', 'trash', 'Remove') : ''}</span><button class="btn sm ghost" data-sel="all" ${visCount ? '' : 'disabled'}>${visCount && sel.size === visCount ? 'None' : 'All'}</button><button class="icon-btn" data-sel="cancel" aria-label="Stop selecting">${icon('close')}</button>`;
       const trackSelFocus = () => {
         const had = !!selBar && selBar.contains(document.activeElement);
         const gen = navGen; let acted = false; const ctl = new AbortController();
@@ -920,6 +922,7 @@
           return opts.play ? opts.play(pickedIdx, 'end', b, { ...playOpts, ev: e }) : playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback, playOpts);
         });
         if (what === 'playlist') {
+          if (!canCol) return;
           return runSel('playlist', e, async (job) => {
             if (!collectionItems(picked).added) { const n = rowsNoun(picked); toast(`Nothing here can be added to a collection: ${picked.length === 1 ? `this ${n.slice(0, -1)} has` : `these ${n} have`} no address yet`); return; }
             const gen = navGen;

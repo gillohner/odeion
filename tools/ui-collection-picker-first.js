@@ -682,6 +682,49 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         check(false, `${cfg.label}: ${e.message.split('\n')[0]}`);
       } finally { await context.close(); }
     }
+
+    // 17. Listener without `collections` capability hides Add to collection… in Select toolbar and itemMenu
+    {
+      const { context, page, state } = await fx.create(browser, 1280, {
+        role: 'listener',
+        tracks: [fx.track, { ...fx.track, id: 2, title: 'Second Song' }],
+        searchHits: [
+          { kind: 'song', id: 'lib-1', track_id: 1, title: fx.track.title, subtitle: 'Sefa', keys: ['track:1'] },
+          { kind: 'song', id: 'lib-2', track_id: 2, title: 'Second Song', subtitle: 'Sefa', keys: ['track:2'] },
+        ],
+        fixtures: {
+          '/me': { body: { role: 'listener', key: 'b'.repeat(52), zones: null, can: ['session', 'library', 'zone_list', 'zone_use', 'own'] } },
+          '/item/album/lib-8': {
+            body: {
+              ...fx.itemPage('album', 'lib-8', [fx.track]),
+              songs: [
+                { no: 1, title: fx.track.title, artist: 'Sefa', duration_ms: 240000, track_id: 1, id: 'lib-1', versions: [] },
+                { no: 2, title: 'Second Song', artist: 'Sefa', duration_ms: 240000, track_id: 2, id: 'lib-2', versions: [] },
+              ],
+            },
+          },
+        },
+      });
+      try {
+        await fx.go(page, '/album/lib-8');
+        await page.waitForSelector('#isongs [data-selstart]');
+        await page.click('#isongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        const hasSelPlaylist = await page.locator('.selbar [data-sel="playlist"]').count();
+        check(hasSelPlaylist === 0, `1280 listener without collections: Select hides Add to collection… (count=${hasSelPlaylist})`);
+        await page.click('.selbar [data-sel="cancel"]');
+        await fx.go(page, '/search?q=Sefa');
+        await page.waitForSelector('#sresults [data-smore="0"]');
+        await page.click('#sresults [data-smore="0"]');
+        await page.waitForSelector('.popover.menu:not([hidden])');
+        const itemLabels = await page.locator('.popover.menu:not([hidden]) .pop-item').allInnerTexts();
+        check(!itemLabels.some((l) => /Add to collection|Bookmarks/i.test(l)), `1280 listener without collections: itemMenu hides Add to collection… and Bookmarks (${JSON.stringify(itemLabels)})`);
+        await page.keyboard.press('Escape');
+        check(!state.errors.length, `1280 listener without collections: no page errors (${state.errors.join(' | ')})`);
+      } catch (e) {
+        check(false, `1280 listener without collections: ${e.message.split('\n')[0]}`);
+      } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} FAIL`);
   process.exit(failed ? 1 : 0);

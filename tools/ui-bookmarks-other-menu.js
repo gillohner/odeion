@@ -537,6 +537,33 @@ const DESCR = {
         await context.close();
       }
     }
+
+    // 10. Listener without `collections` capability hides Add to collection… and Bookmarks on Discover/other rows
+    {
+      const T = '1280 listener without collections:';
+      const { page, context, state } = await fx.create(browser, 1280, {
+        role: 'listener',
+        tracks: [fx.track],
+        fixtures: {
+          '/me': { body: { role: 'listener', key: 'b'.repeat(52), zones: null, can: ['session', 'library', 'zone_list', 'zone_use', 'own'] } },
+          '/search': { body: { q: 'Orbital', hits: [], items: [{ uri: TIDAL_TRACK, page: TIDAL_TRACK, title: 'Halcyon', artist: 'Orbital', site: 'tidal.com', playable: TIDAL_TRACK, also_on: [], kind: 'track' }] } },
+          '/favourites': { body: { uris: [TIDAL_TRACK], albums: [], artists: [], tracks: [], other: [TIDAL_TRACK], homeserver: { connected: true, lost: false, pending: 0, stale: false } } },
+          '/discover/describe': { body: [DESCR[TIDAL_TRACK]] },
+        },
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favother [data-dmore="0"]');
+        await page.locator('#favother [data-dmore="0"]').click();
+        await page.waitForSelector('.popover.menu:not([hidden])');
+        const labels = await page.locator('.popover.menu:not([hidden]) .pop-item').allInnerTexts();
+        check(!labels.some((l) => /Add to collection|Bookmarks/i.test(l)), `${T} #favother ⋯ hides Add to collection… and Bookmarks (${JSON.stringify(labels)})`);
+        await page.keyboard.press('Escape');
+        check(state.errors.length === 0, `${T} no page errors (${state.errors.join('; ')})`);
+      } finally {
+        await context.close();
+      }
+    }
   } finally {
     await browser.close();
   }

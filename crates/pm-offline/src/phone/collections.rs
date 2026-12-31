@@ -2109,7 +2109,7 @@ pub(crate) async fn profile(State(p): State<Arc<Phone>>, Path(id): Path<String>)
             u.details
                 .links
                 .iter()
-                .filter(|l| l.url.starts_with("http"))
+                .filter(|l| l.url.starts_with("http://") || l.url.starts_with("https://"))
                 .cloned()
                 .collect()
         })
@@ -2235,7 +2235,8 @@ mod tests {
                             "status": "Spinning records",
                             "links": [
                                 {"title": "Site", "url": "https://example.org/bob"},
-                                {"title": "Bad", "url": "javascript:alert(1)"}
+                                {"title": "Bad", "url": "javascript:alert(1)"},
+                                {"title": "BadHttp", "url": "httpfoo:bar"}
                             ]
                         },
                         "counts": {"followers": 12, "following": 4},

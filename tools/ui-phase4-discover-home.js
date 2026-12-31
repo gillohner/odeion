@@ -528,6 +528,21 @@ const shotFull = async (page, filePath) => {
       await context.close();
     }
 
+    // 2b. Listener without `library` capability hides 1-click Play on shared collection tiles
+    {
+      const tag = 'listener without library';
+      const fixtures = {
+        ...homeAndExploreFixtures(),
+        '/me': { body: { id: 'listener-nolib', name: 'Listener', role: 'listener', key: 'rgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo', can: ['session', 'zone_list', 'zone_use', 'collections', 'own'] } },
+      };
+      const { context, page, state } = await fx.create(browser, 1280, { tracks: [genreTrack], fixtures });
+      await fx.go(page, '/search');
+      await page.locator('#ex-new-collections [data-hcol]').first().waitFor();
+      check((await page.locator('#ex-new-collections [data-hcolplay]').count()) === 0, `${tag}: Discover shared collection tile hides Play without library capability`);
+      check(state.errors.length === 0, `${tag}: zero page errors`);
+      await context.close();
+    }
+
     // 3. Phone (360px): social Discover spacing, long 40-letter name wraps inside reason without overlapping ⋯ button,
     //    tapping .hactor opens Person without queuing/playing.
     {
