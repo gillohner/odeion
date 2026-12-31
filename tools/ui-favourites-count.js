@@ -150,12 +150,27 @@ const cases = [
         mobile: true,
         fixtures: {
           '/favourites': { body: fav({ other: manyOther }) },
-          '/discover/describe': { body: manyOther.slice(0, 50).map((u, i) => ({ uri: u, page: u, title: `Other ${i + 1}`, site: 'audius.co', also_on: [], kind: 'track' })) },
         },
+      });
+      await page.route('**/v1/discover/describe', (r) => {
+        const body = JSON.parse(r.request().postData() || '{}');
+        const reqUris = body.uris || [];
+        return r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(reqUris.map((u, i) => ({
+            uri: u,
+            page: u,
+            title: body.cached_only ? null : `Other ${i + 1}`,
+            site: 'audius.co',
+            also_on: [],
+            kind: 'track',
+          }))),
+        });
       });
       try {
         await fx.go(page, '/favourites');
-        await page.waitForFunction(() => /Bookmarks/.test((document.querySelector('#main .page-head h2') || {}).textContent || ''));
+        await page.waitForFunction(() => /Bookmarks/.test((document.querySelector('#main .page-head h2') || {}).textContent || '') && document.querySelectorAll('#favother .list-row').length === 1000, null, { timeout: 10000 });
         const count = await page.evaluate(() => document.querySelector('#main .page-head h2 .count')?.textContent || null);
         check(count === '1,000 from other services', `360 phone 1000-other: count ${JSON.stringify(count)} (want "1,000 from other services")`);
         check(!state.errors.length, `360 phone 1000-other: no page errors ${state.errors.join('; ')}`);
