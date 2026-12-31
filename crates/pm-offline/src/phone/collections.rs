@@ -2544,6 +2544,26 @@ mod tests {
         ));
 
         let dir = tempfile::tempdir().unwrap();
+        let music_dir = dir.path().join("data/music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        std::fs::write(
+            music_dir.join("songs.json"),
+            serde_json::to_vec(&vec![json!({
+                "id": 9,
+                "file": "9-local.flac",
+                "title": "Wrong Local Song",
+                "artists": ["Local Artist"],
+                "album": "Local Album",
+                "album_artist": "Local Artist",
+                "year": 2024,
+                "container": "flac",
+                "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                "bytes": 1234,
+                "canonical": "https://tidal.com/browse/track/8889"
+            })])
+            .unwrap(),
+        )
+        .unwrap();
         let p = Phone::new(Config {
             dir: dir.path().join("data"),
             cache: dir.path().join("cache"),
@@ -2637,6 +2657,19 @@ mod tests {
                                     {"uri": REC_4, "site": "musicbrainz.org"},
                                     {"uri": "https://tidal.com/browse/track/6666", "site": "tidal.com"}
                                 ]
+                            },
+                            {
+                                "id": "c-recordings-urls-only",
+                                "uri": "https://open.spotify.com/track/sp-recurl",
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Recordings URLs Only",
+                                "site": "open.spotify.com",
+                                "artists": ["Artist D"],
+                                "recordings": [REC_1, REC_2],
+                                "also_on": [
+                                    {"uri": "https://tidal.com/browse/track/8889", "site": "tidal.com"}
+                                ]
                             }
                         ]
                     }))
@@ -2664,6 +2697,26 @@ mod tests {
         ));
 
         let dir = tempfile::tempdir().unwrap();
+        let music_dir = dir.path().join("data/music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        std::fs::write(
+            music_dir.join("songs.json"),
+            serde_json::to_vec(&vec![json!({
+                "id": 9,
+                "file": "9-local.flac",
+                "title": "Wrong Local Song",
+                "artists": ["Local Artist"],
+                "album": "Local Album",
+                "album_artist": "Local Artist",
+                "year": 2024,
+                "container": "flac",
+                "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                "bytes": 1234,
+                "canonical": "https://tidal.com/browse/track/8889"
+            })])
+            .unwrap(),
+        )
+        .unwrap();
         let p = Phone::new(Config {
             dir: dir.path().join("data"),
             cache: dir.path().join("cache"),
@@ -2707,7 +2760,7 @@ mod tests {
                 let (status, pg) = read_json(profile(State(p), Path(BOB.into())).await).await;
                 assert_eq!(status, StatusCode::OK, "{pg}");
                 let tagged = pg["tagged"].as_array().expect("tagged array");
-                assert_eq!(tagged.len(), 3, "{pg}");
+                assert_eq!(tagged.len(), 4, "{pg}");
 
                 assert!(
                     tagged[0]["uri"].is_null(),
@@ -2729,6 +2782,13 @@ mod tests {
                     tagged[2]
                 );
                 assert_eq!(tagged[2]["page"], REC_3);
+
+                assert!(
+                    tagged[3]["uri"].is_null() && tagged[3]["track_id"].is_null(),
+                    "recordings-URLs-only multi-recording card must not adopt local_match or active_link from unverified also_on: {}",
+                    tagged[3]
+                );
+                assert_eq!(tagged[3]["page"], "https://open.spotify.com/track/sp-recurl");
             })
             .await;
     }

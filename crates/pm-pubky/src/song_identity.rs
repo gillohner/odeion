@@ -50,6 +50,13 @@ pub fn card_duration_ms(card: &crate::pinakes::Card) -> Option<u64> {
     }
 }
 
+fn recording_mbid(raw: &str) -> Option<String> {
+    norm_mbid(raw).or_else(|| match MusicUri::parse(raw.trim()) {
+        Ok(MusicUri::Recording { mbid }) => norm_mbid(&mbid.to_string()),
+        _ => None,
+    })
+}
+
 /// Extract validated recording MBIDs declared in a Pinakes card's `recordings` field.
 pub fn card_recordings(card: &crate::pinakes::Card) -> Vec<String> {
     card.extra
@@ -57,7 +64,7 @@ pub fn card_recordings(card: &crate::pinakes::Card) -> Vec<String> {
         .and_then(|v| v.as_array())
         .map(|arr| {
             arr.iter()
-                .filter_map(|item| item.as_str().and_then(norm_mbid))
+                .filter_map(|item| item.as_str().and_then(recording_mbid))
                 .collect()
         })
         .unwrap_or_default()
