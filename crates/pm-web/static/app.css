@@ -4385,7 +4385,7 @@ html[data-shell="phone"] #plshared { flex-basis: max(160px, 18ch); }
      inside it, which hid the ring when the chosen one had the focus, and the side menu's, the phone's bottom
      bar's and Now playing's tabs drew the same line on any focused item, so it looked chosen too; a double
      line inside tells them apart) */
-  :is(.nav-item, .bnav, .chip, .set-tab, .pop-item, .np-stab):focus-visible, .list .cpitem:focus-visible { outline: 4px double Highlight; outline-offset: -4px; }
+  :is(.nav-item, .bnav, .chip, .set-tab, .pop-item, .np-stab):focus-visible, .list .cpitem:focus-visible, .section-head > .btn.selstart:focus-visible { outline: 4px double Highlight; outline-offset: -4px; }
   .field input:focus, .input:focus { outline: 2px solid Highlight; }
 }
 /* (as the collapsed side menu's: up to 1100 px wide the side menu shows only its icons, unless opened with ☰) */

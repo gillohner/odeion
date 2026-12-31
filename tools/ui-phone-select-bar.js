@@ -7,8 +7,9 @@
 // The phone's bar is two rows, not three (at 360 px it was 170 px tall): the count, All and Stop
 // selecting on top, the actions below side by side, each an icon over a short word whole (Queue,
 // Collection, Tag), the button's name still the whole label (Add to queue, Tag…). While selecting, Select
-// looks pressed (as Share does), and looks as before once selecting ends. On a desktop it is one row
-// with the whole labels. With Android's font size at 130–200 % every button stays on the screen
+// looks pressed (as Share does), and looks as before once selecting ends; in forced colours (Windows contrast
+// themes) its keyboard ring still shows while it is pressed. On a desktop it is one row
+// with the whole labels (the short words where the window is too narrow for them). With Android's font size at 130–200 % every button stays on the screen
 // (the actions may take a third row). A tap just inside any button's edge is that button's, not a
 // neighbour's (Stop selecting's reach took All's edge, a wrapped Remove's the action's above it). In a
 // desktop window the bar stays over the page, off the sidebar.
@@ -219,6 +220,33 @@ async function phone(browser, width, android) {
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
+    // Forced colours, by keyboard: Select is a chosen item while selecting (a single line inside it, its word
+    // underlined), and its keyboard ring is a double line inside, pressed or not, so the mark never hides the ring
+    for (const w of [1280, 360]) {
+      const at = `${w} forced colours`;
+      const { context, page, state } = await fx.create(browser, w, { mobile: w < 600, fixtures, tracks, collections: [summary] });
+      try {
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plsongs [data-selstart]');
+        await page.emulateMedia({ forcedColors: 'active' });
+        const look = async () => { await page.waitForTimeout(150); return page.evaluate(() => { const b = document.querySelector('#plsongs [data-selstart]'); const s = getComputedStyle(b); const r = b.getBoundingClientRect(); return { pressed: b.getAttribute('aria-pressed'), focus: document.activeElement === b && b.matches(':focus-visible'), line: `${s.outlineStyle} ${s.outlineWidth} ${s.outlineOffset}`, ul: s.textDecorationLine.includes('underline'), size: `${r.width.toFixed(1)}×${r.height.toFixed(1)}` }; }); };
+        const RING = 'double 4px -4px';
+        await page.keyboard.press('Shift');
+        await page.focus('#plsongs [data-selstart]');
+        const off = await look();
+        check(off.pressed === 'false' && off.focus && off.line === RING && !off.ul, `${at}: Select with the keyboard's focus shows the double ring, not underlined (${JSON.stringify(off)})`);
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.selbar', { timeout: 5000 });
+        const on = await look();
+        check(on.pressed === 'true' && on.focus && on.line === RING && on.ul, `${at}: pressed with Enter it keeps the double ring, and is underlined (${JSON.stringify(on)})`);
+        await page.locator('#plsongs .section-head').screenshot({ path: path.join(SHOTS, `select-forced-focus-${w}.png`) });
+        await page.evaluate(() => document.activeElement.blur());
+        const rest = await look();
+        check(rest.pressed === 'true' && !rest.focus && rest.line === 'solid 2px -2px' && rest.ul, `${at}: pressed without the focus it has the single line and the underline (${JSON.stringify(rest)})`);
+        check(off.size === on.size && on.size === rest.size, `${at}: neither the mark nor the ring changes its size (${off.size}, ${on.size}, ${rest.size})`);
+        check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
     // The desktop page scrolls past its (one-line) bar too.
     const { page, context, state } = await fx.create(browser, 1280, { fixtures, tracks, collections: [summary] });
     try {
@@ -416,7 +444,7 @@ async function phone(browser, width, android) {
         const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
         if (wantOneRow) {
           check(lay.rows.length === 1 && !lay.cut.length, `${at}: the bar fits on one row with no clipped label (${JSON.stringify(lay.rows)}; cut: ${lay.cut.join(', ') || 'none'})`);
-          check(lay.shows.queue === 'Queue' && lay.shows.playlist === 'Collection', `${at}: short labels shown (${JSON.stringify(lay.shows)})`);
+          check(lay.shows.queue === 'Queue' && lay.shows.playlist === 'Collection' && lay.shows.tag === 'Tag', `${at}: short labels shown (${JSON.stringify(lay.shows)})`);
         } else {
           const two = lay.rows.length === 2 && ['count', 'all', 'cancel'].every((k) => lay.rows[0].includes(k)) && lay.rows[0].length === 3 && ACTS.every((k) => lay.rows[1].includes(k)) && lay.rows[1].length === ACTS.length;
           check(two && !lay.cut.length, `${at}: wraps cleanly into two balanced rows without stranding × alone (${JSON.stringify(lay.rows)}; cut: ${lay.cut.join(', ') || 'none'})`);
