@@ -575,6 +575,67 @@ const DESCR = {
       await np.context.close();
     }
 
+    // Node-mode single canonical MB bookmark on #npfav: removing when refresh fails still clears
+    // the heart (fav = refs ? favNow() : want).
+    {
+      let failFavGet = false;
+      const nodeDel = [];
+      const nodeTrack = { ...fx.track, canonical: { kind: 'recording', mbid: MB_LOCAL_ID } };
+      const nnp = await fx.create(browser, 1280, {
+        tracks: [nodeTrack],
+        fixtures: {
+          '/library/tracks/1': { body: nodeTrack },
+          '/library/tracks/1/file': { body: '' },
+          '/library/albums/formats': { body: [] },
+          '/library/stats': { body: {} },
+          '/usage/me': { body: {} },
+          '/health': { body: [] },
+          '/pubky/files/jobs': { body: [] },
+          '/me/presence': { body: {} },
+          '/tags': { body: { tags: [] } },
+          '/discover/uri': { body: { tags: [], faces: {} } },
+          '/library/history': { body: {} },
+        },
+      });
+      await nnp.context.addInitScript((saved) => {
+        localStorage.setItem('pm.zone', 'browser');
+        localStorage.setItem('pm.browserQueue', saved);
+        localStorage.setItem('pm.browserAt', JSON.stringify({ index: 0, id: 1, pos: 12 }));
+      }, JSON.stringify([{ id: 1, uri: 'track:1', track_id: 1, title: fx.track.title, artist: 'Sefa, Dr. Peacock', album: 'Journey', duration_ms: 240000 }]));
+      await nnp.page.route('**/v1/**', async (route, req) => {
+        const u = new URL(req.url());
+        if (u.pathname === '/v1/favourites' || u.pathname === '/v1/bookmarks') {
+          if (req.method() === 'GET') {
+            if (failFavGet) {
+              return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'refresh down' }) });
+            }
+            return route.fulfill({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify({ tracks: [nodeTrack], albums: [], artists: [], posts: [], other: [], uris: [fx.SONG] }),
+            });
+          }
+          if (req.method() === 'DELETE') {
+            nodeDel.push(u.searchParams.get('track_id'));
+            return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: fx.SONG, bookmarked: false }) });
+          }
+        }
+        return route.fallback();
+      });
+      await fx.go(nnp.page, '/playlists');
+      await nnp.page.waitForSelector('#npart');
+      await nnp.page.click('#npart');
+      await until(() => nnp.page.evaluate(() => !!document.querySelector('#nowplaying:not([hidden]) #npfav')), 'node npfav visible');
+      await until(() => nnp.page.evaluate(() => document.querySelector('#npfav')?.getAttribute('aria-pressed') === 'true'), 'node npfav pressed');
+      failFavGet = true;
+      await nnp.page.click('#npfav');
+      await until(() => nodeDel.length === 1 && nnp.page.evaluate(() => document.querySelector('#npfav')?.getAttribute('aria-pressed') === 'false'), 'node npfav turns off despite failed refresh');
+      check(nodeDel[0] === '1', `node single-bookmark delete sends track_id=1 (${JSON.stringify(nodeDel)})`);
+      check(nnp.state.errors.length === 0, `no node np pageerrors (${JSON.stringify(nnp.state.errors)})`);
+      check(nnp.state.unhandled.length === 0, `no node np unhandled endpoints (${JSON.stringify(nnp.state.unhandled)})`);
+      await nnp.context.close();
+    }
+
     check(state.errors.length === 0, `no pageerrors (${JSON.stringify(state.errors)})`);
     check(state.unhandled.length === 0, `no unhandled API endpoints (${JSON.stringify(state.unhandled)})`);
     await context.close();
