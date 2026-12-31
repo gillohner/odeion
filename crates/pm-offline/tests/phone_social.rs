@@ -5599,3 +5599,190 @@ async fn phone_collection_restore_keeps_order_pins_and_queues_single_save() {
 
     srv.abort();
 }
+
+#[tokio::test]
+async fn phone_following_skips_not_collection_posts_sorts_newest_and_sets_unchecked_header() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    p.set_homeserver_for_test(acct.hs.clone());
+    let http = reqwest::Client::new();
+    let owner_z32 = hs.owner_z32();
+
+    // Two ordinary social posts with smaller timestamp IDs so they come first in BTreeMap bookmark iteration.
+    let mut plain_ids = Vec::new();
+    for i in 0..2_i64 {
+        let pid = pm_pubky::ids::timestamp_id(1_790_000_000_000_000 + i * 1_000);
+        let path = format!("/pub/social/v1/posts/{pid}/{pid}.json");
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .insert(path, br#"{"content":"plain social post"}"#.to_vec());
+        plain_ids.push(pid);
+    }
+
+    // 51 valid public collection posts with non-monotonic edit timestamps (`Col 01` edited newest).
+    let mut col_ids = Vec::new();
+    let base_ts = 1_792_000_000_000_000_i64;
+    for i in 0..51_i64 {
+        let ts = base_ts + i * 1_000;
+        let cid = pm_pubky::ids::timestamp_id(ts);
+        let edit_ts = if i == 1 { base_ts + 999_999 } else { ts };
+        let edit_id = pm_pubky::ids::timestamp_id(edit_ts);
+        let mu = pm_model::MusicUri::parse(
+            "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111",
+        )
+        .unwrap();
+        let mut pl = pm_pubky::Playlist::new(
+            format!("Col {i:02}"),
+            None,
+            None,
+            vec![pm_pubky::PlaylistItem::new(&mu)],
+        );
+        pl.created_at = ts;
+        pl.updated_at = edit_ts;
+        let obj = pm_pubky::v1::to_v1(&pm_pubky::MusicContent::Playlist(pl)).unwrap();
+        let shared_path = format!("/pub/social/v1/posts/{cid}/{edit_id}.json");
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .insert(shared_path, serde_json::to_vec(&obj.to_json()).unwrap());
+        col_ids.push(cid);
+    }
+
+    // Pass 1: bookmark the two plain posts and the first collection so plain_ids are discovered as not_collection_posts.
+    for pid in &plain_ids {
+        let uri = format!("pubky://{owner_z32}/pub/social/v1/posts/{pid}");
+        let (st_bm, _) = call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            "/v1/bookmarks",
+            Some(json!({ "uri": uri })),
+        )
+        .await;
+        assert_eq!(st_bm, 200);
+    }
+    let col0_uri = format!("pubky://{owner_z32}/pub/social/v1/posts/{}", col_ids[0]);
+    let (st_bm, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/bookmarks",
+        Some(json!({ "uri": col0_uri })),
+    )
+    .await;
+    assert_eq!(st_bm, 200);
+
+    let resp1 = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp1.status(), 200);
+    let rows1: Vec<Value> = resp1.json().await.unwrap();
+    assert_eq!(rows1.len(), 1, "{rows1:?}");
+
+    // Pass 2: known not_collection_posts must not be re-fetched on subsequent calls.
+    hs.store.get_paths.lock().unwrap().clear();
+    let resp1b = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp1b.status(), 200);
+    let fetched = hs.store.get_paths.lock().unwrap().clone();
+    for pid in &plain_ids {
+        assert!(
+            !fetched.iter().any(|path| path.contains(pid)),
+            "known not_collection_post {pid} must not be fetched again: {fetched:?}"
+        );
+    }
+
+    // Pass 3: bookmark the remaining 50 collections (51 collections + 2 known non-collections total).
+    // Skipping not_collection_posts frees all 50 target slots for real collections, sorts newest
+    // updated_at first, and reports x-unchecked-bookmarks: 1 for the 51st collection.
+    for cid in &col_ids[1..] {
+        let uri = format!("pubky://{owner_z32}/pub/social/v1/posts/{cid}");
+        let (st_bm, _) = call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            "/v1/bookmarks",
+            Some(json!({ "uri": uri })),
+        )
+        .await;
+        assert_eq!(st_bm, 200);
+    }
+
+    hs.store.get_paths.lock().unwrap().clear();
+    let resp2 = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), 200);
+    let unchecked_hdr = resp2
+        .headers()
+        .get("x-unchecked-bookmarks")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let rows2: Vec<Value> = resp2.json().await.unwrap();
+    let fetched2 = hs.store.get_paths.lock().unwrap().clone();
+    for pid in &plain_ids {
+        assert!(
+            !fetched2.iter().any(|path| path.contains(pid)),
+            "known not_collection_post {pid} must not be fetched again: {fetched2:?}"
+        );
+    }
+    assert_eq!(
+        unchecked_hdr.as_deref(),
+        Some("1"),
+        "51 valid collections after skipping 2 non-collection posts must leave 1 unchecked"
+    );
+    assert_eq!(
+        rows2.len(),
+        50,
+        "all 50 real collections fit once non-collections are skipped"
+    );
+    assert_eq!(
+        rows2[0]["id"].as_str(),
+        Some(col_ids[1].as_str()),
+        "newest updated_at collection must sort first: {:?}",
+        rows2.iter().take(3).collect::<Vec<_>>()
+    );
+
+    // Unbookmark the 51st collection: now 50 valid candidates remain (+ 2 known non-collections),
+    // so x-unchecked-bookmarks must be absent.
+    let col50_uri = format!("pubky://{owner_z32}/pub/social/v1/posts/{}", col_ids[50]);
+    let del_resp = http
+        .delete(format!("{base}/v1/bookmarks"))
+        .bearer_auth(&key)
+        .query(&[("uri", col50_uri.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), 200);
+    let resp3 = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp3.status(), 200);
+    assert!(
+        resp3.headers().get("x-unchecked-bookmarks").is_none(),
+        "no unchecked header when <= 50 valid candidates remain: {:?}",
+        resp3.headers()
+    );
+    let rows3: Vec<Value> = resp3.json().await.unwrap();
+    assert_eq!(rows3.len(), 50);
+
+    srv.abort();
+}
