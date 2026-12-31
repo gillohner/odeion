@@ -651,22 +651,28 @@ impl IsrcCache {
     }
 
     pub(crate) fn norm_key(uri: &str) -> String {
-        let t = uri.trim();
-        if let Ok(mu) = MusicUri::parse(t) {
-            return mu.to_url();
-        }
-        pm_pubky::smart_rules::norm_url(t)
+        norm_uri(uri)
     }
 
     pub(crate) fn entry(&self, uri: &str) -> Option<CachedLinkEntry> {
         let k = Self::norm_key(uri);
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .links
-            .get(&k)
-            .cloned()
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = st.links.get(&k) {
+            return Some(hit.clone());
+        }
+        // Safe legacy lowercase-cache fallback: never attach an old lowercase entry to a
+        // mixed-case URL or when another case-distinct key shares that lowercase spelling.
+        let legacy_k = pm_pubky::smart_rules::norm_url(uri);
+        if legacy_k != k
+            && !has_uppercase_path_or_query(&k)
+            && !st
+                .links
+                .keys()
+                .any(|other| other != &legacy_k && pm_pubky::smart_rules::norm_url(other) == legacy_k)
+        {
+            return st.links.get(&legacy_k).cloned();
+        }
+        None
     }
 
     pub(crate) fn isrc_of(&self, uri: &str) -> Option<String> {
@@ -796,7 +802,12 @@ impl IsrcCache {
             .isrc
             .as_deref()
             .and_then(|s| pm_pubky::song_identity::isrcs_from_raw(s).into_iter().next());
-        let recs = pm_pubky::song_identity::card_recordings(card);
+        let mut recs = pm_pubky::song_identity::card_recordings(card);
+        for u in std::iter::once(card.uri.as_str()).chain(card.also_on.iter().map(|a| a.uri.as_str())) {
+            if let Ok(MusicUri::Recording { mbid }) = MusicUri::parse(u.trim()) {
+                recs.push(mbid.to_string());
+            }
+        }
         let multi_card = pm_pubky::song_identity::is_multi_recording(&recs);
         if multi_card {
             if let Some(i) = &raw_isrc {
@@ -804,7 +815,13 @@ impl IsrcCache {
             }
         }
         let mbid = if multi_card { None } else { card.mbid.as_deref() };
-        self.save_link_with(uri, raw_isrc.as_deref(), mbid, meta, multi_card, false);
+        let safe_meta =
+            if multi_card && !matches!(MusicUri::parse(uri.trim()), Ok(MusicUri::Recording { .. })) {
+                None
+            } else {
+                meta
+            };
+        self.save_link_with(uri, raw_isrc.as_deref(), mbid, safe_meta, multi_card, false);
         if let Ok(MusicUri::Recording { mbid: rec_id }) = MusicUri::parse(uri.trim()) {
             let card_isrcs = card
                 .isrc
@@ -2750,15 +2767,6 @@ pub(crate) fn card_compat<'a>(
     c: &'a pm_pubky::pinakes::Card,
 ) -> (pm_pubky::song_identity::SongKeys, Vec<&'a str>) {
     let mut card_keys = keys_for_uri(p, snap, &c.uri, Some(c));
-    let mut all_recs = pm_pubky::song_identity::card_recordings(c);
-    if let Some(rec) = &card_keys.recording {
-        all_recs.push(rec.clone());
-    }
-    for u in std::iter::once(c.uri.as_str()).chain(c.also_on.iter().map(|a| a.uri.as_str())) {
-        if let Ok(MusicUri::Recording { mbid }) = MusicUri::parse(u.trim()) {
-            all_recs.push(mbid.to_string());
-        }
-    }
     let mut all_isrcs = card_keys.isrcs.clone();
     if let Some(raw) = c
         .extra
@@ -2772,8 +2780,7 @@ pub(crate) fn card_compat<'a>(
             }
         }
     }
-    let multi_rec = pm_pubky::song_identity::card_is_multi_recording(c)
-        || pm_pubky::song_identity::is_multi_recording(&all_recs);
+    let multi_rec = card_has_multiple_recordings(c, card_keys.recording.as_deref());
     let has_ambig_isrc = all_isrcs
         .iter()
         .any(|i| p.isrc_cache.is_ambiguous_isrc_in(snap, i));
@@ -2837,10 +2844,35 @@ pub(crate) fn card_compat<'a>(
     (card_keys, compat_also_on)
 }
 
+/// Whether `c` (and optional `extra_rec`) names multiple distinct MusicBrainz recordings.
+pub(crate) fn card_has_multiple_recordings(c: &pm_pubky::pinakes::Card, extra_rec: Option<&str>) -> bool {
+    let mut all_recs = pm_pubky::song_identity::card_recordings(c);
+    if let Some(rec) = extra_rec {
+        all_recs.push(rec.to_string());
+    }
+    for u in std::iter::once(c.uri.as_str()).chain(c.also_on.iter().map(|a| a.uri.as_str())) {
+        if let Ok(MusicUri::Recording { mbid }) = MusicUri::parse(u.trim()) {
+            all_recs.push(mbid.to_string());
+        }
+    }
+    pm_pubky::song_identity::card_is_multi_recording(c)
+        || pm_pubky::song_identity::is_multi_recording(&all_recs)
+}
+
 /// Normalize a music URL for local matching while preserving path and query case
 /// (such as case-sensitive Spotify track IDs or YouTube video IDs).
 pub(crate) fn norm_uri(u: &str) -> String {
     pm_pubky::smart_rules::norm_uri(u)
+}
+
+fn has_uppercase_path_or_query(k: &str) -> bool {
+    if let Ok(parsed) = url::Url::parse(k) {
+        return parsed.path().bytes().any(|b| b.is_ascii_uppercase())
+            || parsed
+                .query()
+                .is_some_and(|q| q.bytes().any(|b| b.is_ascii_uppercase()));
+    }
+    k.bytes().any(|b| b.is_ascii_uppercase())
 }
 
 /// Group local library songs by their case-preserving normalized canonical URL.
@@ -3028,8 +3060,15 @@ pub(crate) fn keys_can_join(
     if !rec_ok {
         return false;
     }
-    if let Some(isrc) = shared_key.strip_prefix("isrc:") {
-        if p.isrc_cache.is_ambiguous_isrc_in(local, isrc) {
+    let ambig_isrc = shared_key.strip_prefix("isrc:").map(str::to_string).or_else(|| {
+        let raw = shared_key.strip_prefix("url:")?;
+        match MusicUri::parse(raw.trim()) {
+            Ok(MusicUri::Isrc { isrc }) => Some(isrc.to_string()),
+            _ => None,
+        }
+    });
+    if let Some(isrc) = ambig_isrc {
+        if p.isrc_cache.is_ambiguous_isrc_in(local, &isrc) {
             if existing_rec.is_some() != incoming_rec.is_some() {
                 return false;
             }

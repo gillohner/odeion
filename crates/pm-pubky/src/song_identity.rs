@@ -11,7 +11,7 @@
 //! - Merged entries pick playback, badge, cover, and album from the first available source in the
 //!   person's play order, while keeping every underlying source and entry URI.
 
-use crate::smart_rules::norm_url;
+use crate::smart_rules::norm_uri;
 pub use pm_model::{pick_winner, SourceMeta};
 use pm_model::{Isrc, Mbid, MusicUri};
 use std::collections::{HashMap, HashSet};
@@ -175,12 +175,12 @@ pub struct SongKeys {
 
 impl SongKeys {
     pub fn add_url(&mut self, raw: &str) {
-        let u = norm_url(raw);
+        let u = norm_uri(raw);
         if !u.is_empty() && !self.urls.contains(&u) {
             self.urls.push(u);
         }
         if let Ok(mu) = MusicUri::parse(raw.trim()) {
-            let cu = norm_url(&mu.to_url());
+            let cu = norm_uri(&mu.to_url());
             if !cu.is_empty() && !self.urls.contains(&cu) {
                 self.urls.push(cu);
             }
@@ -194,7 +194,11 @@ impl SongKeys {
                 MusicUri::Isrc { isrc } => self.add_isrc(&isrc.to_string()),
                 MusicUri::Service(l) => {
                     if let Some(id) = l.id {
-                        let k = format!("{}:{:?}:{id}", l.service.label(), l.kind).to_lowercase();
+                        let k = format!(
+                            "{}:{}:{id}",
+                            l.service.label().to_lowercase(),
+                            format!("{:?}", l.kind).to_lowercase()
+                        );
                         if !self.svcs.contains(&k) {
                             self.svcs.push(k);
                         }
@@ -403,5 +407,21 @@ mod tests {
         g.insert_with(&k_rec, vec!["rec1"], |a, b| a.extend(b));
 
         assert_eq!(g.finish(), vec![vec!["tidal", "qobuz"], vec!["rec1"]]);
+    }
+
+    #[test]
+    fn song_keys_preserve_case_sensitive_service_and_url_ids() {
+        let mut upper = SongKeys::default();
+        upper.add_url("https://open.spotify.com/track/AbCdEf");
+        let mut lower = SongKeys::default();
+        lower.add_url("https://open.spotify.com/track/aBcDeF");
+
+        assert_ne!(upper.urls, lower.urls);
+        assert_ne!(upper.svcs, lower.svcs);
+
+        let mut g = IdentityGrouper::new();
+        g.insert_with(&upper, vec!["upper"], |a, b| a.extend(b));
+        g.insert_with(&lower, vec!["lower"], |a, b| a.extend(b));
+        assert_eq!(g.finish(), vec![vec!["upper"], vec!["lower"]]);
     }
 }

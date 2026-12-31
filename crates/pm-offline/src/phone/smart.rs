@@ -325,6 +325,7 @@ struct Cand {
     entry_uris: Vec<String>,
     sources: Vec<pm_model::SourceMeta>,
     recording: Option<String>,
+    block_lib_join: bool,
 }
 
 fn local_library_source_meta(s: &super::songs::Song) -> pm_model::SourceMeta {
@@ -628,6 +629,9 @@ impl<'a> PhonePool<'a> {
             if let Some(idxs) = self.keys.get(k) {
                 for &i in idxs {
                     if let Some(cur) = self.slots[i].as_ref() {
+                        if cand.song.is_none() && cand.block_lib_join && cur.song.is_some() {
+                            continue;
+                        }
                         let case_ok =
                             (!k.starts_with("url:") && !k.starts_with("svc:")) || share_case_url(cur, &cand);
                         if !hits.contains(&i)
@@ -720,6 +724,7 @@ impl<'a> PhonePool<'a> {
                     entry_uris: cand.entry_uris.clone(),
                     sources: cand.sources.clone(),
                     recording: cand.recording.clone(),
+                    block_lib_join: false,
                 };
                 merge_cand_into(
                     self.slots[lh].as_mut().expect("lib slot"),
@@ -1757,6 +1762,7 @@ fn cand_from_suggested(
             entry_uris: m.entry_uris,
             sources: sm_vec,
             recording: cand_recording,
+            block_lib_join: false,
         },
         sk,
     ))
@@ -1921,6 +1927,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     entry_uris: vec![orig_uri],
                     sources: sm.into_iter().collect(),
                     recording: keys.recording.clone(),
+                    block_lib_join: false,
                 };
                 pool.insert(cand, keys, false);
             } else if let Ok(mu) = pm_model::MusicUri::parse(&orig_uri) {
@@ -1983,6 +1990,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         entry_uris: vec![orig_uri],
                         sources: resolved.sources,
                         recording: keys.recording.clone(),
+                        block_lib_join: false,
                     },
                     keys,
                     false,
@@ -2230,21 +2238,28 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                             let l_pre_global = data::load(p);
                             let snap = super::song_ids::LocalSnapshot::from_result(&l_pre_global);
                             let (keys, compat_also_on) = super::song_ids::card_compat(p, snap, &card);
+                            let local_urls =
+                                super::song_ids::card_local_match_urls(&card, &keys, &compat_also_on);
                             let svc_hit = std::iter::once(card.uri.as_str())
                                 .chain(compat_also_on.iter().copied())
                                 .find_map(|u| {
                                     let (svc, kind, sid) = item::service_item_of_url(u)?;
                                     (kind == "track" && active.has(svc)).then_some((svc, sid))
                                 });
-                            let local_s =
-                                super::song_ids::card_local_match_urls(&card, &keys, &compat_also_on)
-                                    .into_iter()
-                                    .find_map(|u| {
-                                        let s = unique_song_by_url(&by_url, u)?;
-                                        super::song_ids::song_matches_card_url(p, snap, s, &card, &keys, u)
-                                            .then_some(s)
-                                    })
-                                    .cloned();
+                            let local_s = local_urls
+                                .iter()
+                                .find_map(|u| {
+                                    let s = unique_song_by_url(&by_url, u)?;
+                                    super::song_ids::song_matches_card_url(p, snap, s, &card, &keys, u)
+                                        .then_some(s)
+                                })
+                                .cloned();
+                            let block_lib_join = local_s.is_none()
+                                && (!local_urls.contains(&card.uri.as_str())
+                                    || (keys.recording.is_none() && keys.isrcs.is_empty())
+                                    || local_urls.iter().any(|u| {
+                                        by_url.get(&norm_uri(u)).is_some_and(|list| !list.is_empty())
+                                    }));
                             let (plays_from, stream_uri, reason) = if local_s.is_some() {
                                 (
                                     Some(json!({ "service": "library", "label": "This phone" })),
@@ -2275,12 +2290,16 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                             };
                             let mut sm_vec = Vec::new();
                             push_card_sources(p, snap, &card, &keys, &compat_also_on, active, &mut sm_vec);
-                            let card_compat = super::song_ids::uri_compatible_with_recording(
-                                p,
-                                snap,
-                                &card.uri,
+                            let card_compat = !(super::song_ids::card_has_multiple_recordings(
+                                &card,
                                 keys.recording.as_deref(),
-                            );
+                            ) && keys.recording.is_none())
+                                && super::song_ids::uri_compatible_with_recording(
+                                    p,
+                                    snap,
+                                    &card.uri,
+                                    keys.recording.as_deref(),
+                                );
                             let mut entry_uris = vec![card.uri.clone()];
                             for u in &compat_also_on {
                                 if !entry_uris.iter().any(|x| x == *u) {
@@ -2315,6 +2334,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                     entry_uris,
                                     sources: sm_vec,
                                     recording: keys.recording.clone(),
+                                    block_lib_join,
                                     ..Default::default()
                                 },
                                 keys,
@@ -2423,6 +2443,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         entry_uris: vec![u.to_string()],
                         sources: sm.into_iter().collect(),
                         recording: keys.recording.clone(),
+                        block_lib_join: false,
                     },
                     keys,
                     false,
@@ -2465,6 +2486,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                 let mut pinned_recording = keys.recording.clone();
                 let mut pool_keys = keys;
                 let mut pinned_sources = resolved.sources;
+                let mut block_lib_join = false;
                 if public_net_norms.contains(&nu) {
                     if let Some(d) = data::discovery() {
                         if let Ok(Ok(Some(res))) =
@@ -2517,15 +2539,27 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                 }),
                             );
                             let (card_keys, compat_also_on) = super::song_ids::card_compat(p, snap, &card);
+                            let card_local_urls =
+                                super::song_ids::card_local_match_urls(&card, &card_keys, &compat_also_on);
+                            block_lib_join = !card_local_urls.contains(&card.uri.as_str())
+                                || (card_keys.recording.is_none() && card_keys.isrcs.is_empty())
+                                || card_local_urls
+                                    .iter()
+                                    .any(|lu| by_url.get(&norm_uri(lu)).is_some_and(|list| list.len() > 1));
                             if pinned_recording.is_none() {
                                 pinned_recording = card_keys.recording.clone();
                             }
-                            if super::song_ids::uri_compatible_with_recording(
-                                p,
-                                snap,
-                                u,
+                            let card_meta_ok = !(super::song_ids::card_has_multiple_recordings(
+                                &card,
                                 card_keys.recording.as_deref(),
-                            ) {
+                            ) && card_keys.recording.is_none())
+                                && super::song_ids::uri_compatible_with_recording(
+                                    p,
+                                    snap,
+                                    u,
+                                    card_keys.recording.as_deref(),
+                                );
+                            if card_meta_ok {
                                 title = card.name.clone().or(title);
                                 artist = card.artist_hint().or(artist);
                                 album = card.album.clone().or(album);
@@ -2619,6 +2653,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         entry_uris: pinned_entry_uris,
                         sources: pinned_sources,
                         recording: pinned_recording,
+                        block_lib_join,
                     },
                     pool_keys,
                     false,
@@ -5300,6 +5335,12 @@ mod my_network_phone_tests {
         const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
         const URI_UPPER: &str = "https://open.spotify.com/track/AbCdEf";
         const URI_LOWER: &str = "https://open.spotify.com/track/aBcDeF";
+        const REC_UPPER: &str = "11111111-1111-4111-8111-111111111111";
+        const REC_LOWER: &str = "22222222-2222-4222-8222-222222222222";
+        const REC_UNP_UPPER: &str = "33333333-3333-4333-8333-333333333333";
+        const REC_UNP_LOWER: &str = "44444444-4444-4444-8444-444444444444";
+        const UNPARSED_UPPER: &str = "https://example.com/track/AbCdEf";
+        const UNPARSED_LOWER: &str = "https://example.com/track/aBcDeF";
 
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("data");
@@ -5318,7 +5359,7 @@ mod my_network_phone_tests {
                 "canonical": URI_UPPER,
                 "container": "flac",
                 "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
-                "added_at": 1
+                "bytes": 1234
             })])
             .unwrap(),
         )
@@ -5338,6 +5379,64 @@ mod my_network_phone_tests {
             },
         })
         .unwrap();
+        assert_eq!(p.songs.list().len(), 1, "local song 801 must load");
+
+        // Populated identity cache with distinct case-sensitive entries (including unparsed URLs).
+        p.isrc_cache.save_link(
+            URI_UPPER,
+            None,
+            Some(REC_UPPER),
+            Some(&super::super::song_ids::CachedLinkMeta {
+                title: Some("Upper Spotify".into()),
+                ..Default::default()
+            }),
+        );
+        p.isrc_cache.save_link(
+            URI_LOWER,
+            None,
+            Some(REC_LOWER),
+            Some(&super::super::song_ids::CachedLinkMeta {
+                title: Some("Lower Spotify".into()),
+                ..Default::default()
+            }),
+        );
+        p.isrc_cache.save_link(
+            UNPARSED_UPPER,
+            None,
+            Some(REC_UNP_UPPER),
+            Some(&super::super::song_ids::CachedLinkMeta {
+                title: Some("Upper Unparsed".into()),
+                ..Default::default()
+            }),
+        );
+        assert!(
+            p.isrc_cache.entry(UNPARSED_LOWER).is_none(),
+            "case-distinct unparsed URL must not read upper-case cache entry"
+        );
+        p.isrc_cache.save_link(
+            UNPARSED_LOWER,
+            None,
+            Some(REC_UNP_LOWER),
+            Some(&super::super::song_ids::CachedLinkMeta {
+                title: Some("Lower Unparsed".into()),
+                ..Default::default()
+            }),
+        );
+        // Legacy lowercase cache entry may satisfy an all-lowercase URL variant, never a mixed-case one.
+        p.isrc_cache.save_link(
+            "https://example.com/legacy/trackone",
+            None,
+            Some(REC_UNP_UPPER),
+            None,
+        );
+        assert!(p
+            .isrc_cache
+            .entry("https://www.example.com/legacy/trackone/")
+            .is_some());
+        assert!(p
+            .isrc_cache
+            .entry("https://example.com/legacy/TrackOne")
+            .is_none());
 
         let rules_in: Rules = serde_json::from_value(json!({
             "reach": "me",
@@ -5392,7 +5491,7 @@ mod my_network_phone_tests {
         let rules: Rules = serde_json::from_value(json!({
             "reach": "me",
             "tags": ["casetag"],
-            "pinned": [URI_UPPER, URI_LOWER],
+            "pinned": [URI_UPPER, URI_LOWER, UNPARSED_UPPER, UNPARSED_LOWER],
             "limit": 20
         }))
         .unwrap();
@@ -5401,17 +5500,28 @@ mod my_network_phone_tests {
         let items = body["items"].as_array().unwrap();
         assert_eq!(
             items.len(),
-            2,
-            "case-distinct Spotify track IDs must stay separate in smart preview: {body}"
+            4,
+            "case-distinct Spotify and unparsed track IDs must all stay separate in smart preview: {body}"
         );
+        let upper_it = items
+            .iter()
+            .find(|it| it["uri"] == URI_UPPER)
+            .unwrap_or_else(|| panic!("missing upper-case pin in {body}"));
+        assert_eq!(upper_it["stream_uri"], "track:801", "{upper_it}");
         let lower_it = items
             .iter()
             .find(|it| it["uri"] == URI_LOWER)
             .unwrap_or_else(|| panic!("missing distinct lower-case pin in {body}"));
         assert!(
-            lower_it["track_id"].is_null(),
-            "case-mismatched Spotify ID must not adopt local song: {lower_it}"
+            lower_it["stream_uri"].is_null() && lower_it["plays_from"].is_null(),
+            "case-mismatched Spotify ID must not adopt local song 801: {lower_it}"
         );
+        assert_eq!(lower_it["title"], "Lower Spotify", "{lower_it}");
+        let unp_lower_it = items
+            .iter()
+            .find(|it| it["uri"] == UNPARSED_LOWER)
+            .unwrap_or_else(|| panic!("missing unparsed lower-case pin in {body}"));
+        assert_eq!(unp_lower_it["title"], "Lower Unparsed", "{unp_lower_it}");
     }
 
     #[tokio::test]
@@ -5422,6 +5532,8 @@ mod my_network_phone_tests {
         const ISRC_AMB: &str = "USAMB2400099";
         const ISRC_URI: &str = "https://musicbrainz.org/isrc/USAMB2400099";
         const ISRC_SEARCH_URI: &str = "http://musicbrainz.org/isrc/US-AMB-24-00099";
+        const ISRC_PIN_MULTI: &str = "https://musicbrainz.org/isrc/USAMB2400088";
+        const DUP_CANON_URI: &str = "https://tidal.com/track/88803";
         const TIDAL_UNPROVEN_1: &str = "https://tidal.com/track/99901";
         const TIDAL_UNPROVEN_2: &str = "https://tidal.com/track/99902";
 
@@ -5439,11 +5551,18 @@ mod my_network_phone_tests {
                                 "name": "Ambiguous Search Row"
                             },
                             {
+                                "id": "dup-canon-card",
+                                "uri": DUP_CANON_URI,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Dup Canon Network Card"
+                            },
+                            {
                                 "id": "amb-seed-album",
                                 "uri": "https://musicbrainz.org/release/90000000-0000-4000-8000-000000000099",
                                 "status": "ok",
                                 "type": "MusicAlbum",
-                                "also_on": [{"uri": REC_1}, {"uri": ISRC_URI}]
+                                "also_on": [{"uri": REC_1}, {"uri": ISRC_PIN_MULTI}]
                             }
                         ]
                     }))
@@ -5463,9 +5582,9 @@ mod my_network_phone_tests {
                             "also_on": [{"uri": TIDAL_UNPROVEN_1, "site": "TIDAL"}]
                         }))
                         .into_response(),
-                        Some(ISRC_URI) => Json(json!({
+                        Some(ISRC_PIN_MULTI) => Json(json!({
                             "id": "amb-card-2",
-                            "uri": ISRC_URI,
+                            "uri": ISRC_PIN_MULTI,
                             "status": "ok",
                             "type": "MusicRecording",
                             "name": "Wrong Multi Title",
@@ -5507,19 +5626,47 @@ mod my_network_phone_tests {
         std::fs::create_dir_all(&music_dir).unwrap();
         std::fs::write(
             music_dir.join("songs.json"),
-            serde_json::to_vec(&vec![json!({
-                "id": 802,
-                "file": "802-ambig-isrc.flac",
-                "title": "Local Ambiguous ISRC Song",
-                "artists": ["Ambig Artist"],
-                "album": "Ambig Album",
-                "year": 2025,
-                "duration_ms": 180_000,
-                "canonical": ISRC_URI,
-                "container": "flac",
-                "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
-                "added_at": 1
-            })])
+            serde_json::to_vec(&vec![
+                json!({
+                    "id": 802,
+                    "file": "802-ambig-isrc.flac",
+                    "title": "Local Ambiguous ISRC Song",
+                    "artists": ["Ambig Artist"],
+                    "album": "Ambig Album",
+                    "year": 2025,
+                    "duration_ms": 180_000,
+                    "canonical": ISRC_URI,
+                    "container": "flac",
+                    "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                    "bytes": 1234
+                }),
+                json!({
+                    "id": 803,
+                    "file": "803-dup-a.flac",
+                    "title": "Dup Local A",
+                    "artists": ["Dup Artist"],
+                    "album": "Dup Album",
+                    "year": 2025,
+                    "duration_ms": 180_000,
+                    "canonical": DUP_CANON_URI,
+                    "container": "flac",
+                    "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                    "bytes": 1234
+                }),
+                json!({
+                    "id": 804,
+                    "file": "804-dup-b.flac",
+                    "title": "Dup Local B",
+                    "artists": ["Dup Artist"],
+                    "album": "Dup Album",
+                    "year": 2025,
+                    "duration_ms": 180_000,
+                    "canonical": DUP_CANON_URI,
+                    "container": "flac",
+                    "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                    "bytes": 1234
+                }),
+            ])
             .unwrap(),
         )
         .unwrap();
@@ -5538,6 +5685,7 @@ mod my_network_phone_tests {
             },
         })
         .unwrap();
+        assert_eq!(p.songs.list().len(), 3, "all 3 local songs must load");
         let st = pm_sources::tidal::full::ModeState {
             enabled: true,
             session: Some(pm_sources::tidal::full::Session {
@@ -5568,7 +5716,7 @@ mod my_network_phone_tests {
                     "tags": ["ambigcheck"],
                     "tag_albums": false,
                     "network_limit": 5,
-                    "pinned": [REC_1, ISRC_URI],
+                    "pinned": [REC_1, ISRC_PIN_MULTI],
                     "limit": 20
                 }))
                 .unwrap();
@@ -5589,22 +5737,49 @@ mod my_network_phone_tests {
                     "pinned recording with ambiguous card ISRC must not play unproven also_on track: {rec1_it}"
                 );
 
-                let isrc_it = items
+                let search_isrc_it = items
                     .iter()
-                    .find(|it| it["uri"] == ISRC_URI || it["uri"] == ISRC_SEARCH_URI)
-                    .unwrap_or_else(|| panic!("missing ISRC_URI in {body}"));
+                    .find(|it| {
+                        it["uri"] == ISRC_SEARCH_URI
+                            || (it["stream_uri"].is_null()
+                                && it["entry_uris"]
+                                    .as_array()
+                                    .is_some_and(|a| a.iter().any(|u| u == ISRC_SEARCH_URI)))
+                    })
+                    .unwrap_or_else(|| panic!("missing Ambiguous Search Row in {body}"));
                 assert!(
-                    isrc_it["stream_uri"].is_null()
-                        && isrc_it["plays_from"]["service"].as_str() != Some("library")
-                        && !isrc_it["sites"]
+                    search_isrc_it["stream_uri"].is_null()
+                        && search_isrc_it["plays_from"]["service"].as_str() != Some("library")
+                        && !search_isrc_it["sites"]
                             .as_array()
                             .is_some_and(|s| s.iter().any(|x| x == "This phone")),
-                    "multi-recording / ambiguous ISRC card must not play unproven also_on or local song: {isrc_it}"
+                    "ambiguous primary ISRC card must not merge onto local song 802 in PhonePool: {search_isrc_it}"
+                );
+
+                let dup_card_it = items
+                    .iter()
+                    .find(|it| it["title"] == "Dup Canon Network Card")
+                    .unwrap_or_else(|| panic!("missing Dup Canon Network Card in {body}"));
+                assert!(
+                    dup_card_it["plays_from"]["service"].as_str() != Some("library")
+                        && !dup_card_it["sites"]
+                            .as_array()
+                            .is_some_and(|s| s.iter().any(|x| x == "This phone")),
+                    "network card matching duplicate canonical local songs must not adopt library songs in PhonePool: {dup_card_it}"
+                );
+
+                let multi_pin_it = items
+                    .iter()
+                    .find(|it| it["uri"] == ISRC_PIN_MULTI)
+                    .unwrap_or_else(|| panic!("missing ISRC_PIN_MULTI in {body}"));
+                assert!(
+                    multi_pin_it["stream_uri"].is_null(),
+                    "multi-recording card must not play unproven also_on track: {multi_pin_it}"
                 );
                 assert_ne!(
-                    isrc_it["title"].as_str(),
+                    multi_pin_it["title"].as_str(),
                     Some("Wrong Multi Title"),
-                    "multi-recording card must not leak card title onto ISRC entry: {isrc_it}"
+                    "multi-recording card must not leak card title onto ISRC entry: {multi_pin_it}"
                 );
             })
             .await;
