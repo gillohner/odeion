@@ -139,13 +139,15 @@ pub(crate) fn stored_label_with_fallback<'a>(
     pm_pubky::tags_util::stored_label_with_fallback(primary, fallback, asked).map_err(ApiError::bad_request)
 }
 
-/// The labels a rename or merge into `to` takes the place of.
-pub(crate) fn source_labels<'a>(
-    have: impl Iterator<Item = &'a str>,
+/// Like `pm_pubky::tags_util::source_labels`, checking `primary` then `fallback` per spelling tier.
+pub(crate) fn source_labels_with_fallback<'a>(
+    primary: impl Iterator<Item = &'a str>,
+    fallback: impl Iterator<Item = &'a str>,
     sources: &[String],
     to: &str,
 ) -> Result<HashSet<String>, ApiError> {
-    pm_pubky::tags_util::source_labels(have, sources, to).map_err(ApiError::bad_request)
+    pm_pubky::tags_util::source_labels_with_fallback(primary, fallback, sources, to)
+        .map_err(ApiError::bad_request)
 }
 
 fn listener(c: &Caller) -> Option<&str> {
@@ -1053,11 +1055,12 @@ fn owner_rename_or_merge(s: &NodeState, sources: &[String], to: &str) -> ApiResu
             .filter(|t| is_bulk_editable_uri(&lib, owner.as_deref(), &t.uri))
             .collect();
         let mut waits = pending(&lib);
-        let from = source_labels(
+        let from = source_labels_with_fallback(
             editable
                 .iter()
                 .map(|t| t.label.as_str())
                 .chain(waits.values().flatten().map(|(l, _)| l.as_str())),
+            all.iter().map(|t| t.label.as_str()),
             sources,
             &to_label,
         )?;

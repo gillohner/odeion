@@ -4661,6 +4661,58 @@ async fn owner_tag_suggestions_rename_merge_and_label_delete() {
     assert_eq!(after["tags"].as_array().unwrap().len(), 1, "{after}");
 }
 
+#[tokio::test]
+async fn owner_rename_and_merge_legacy_hash_on_non_collection_leaves_normalized_editable_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    let editable_uri = "https://musicbrainz.org/isrc/USCCC3333333";
+    let pid = pm_pubky::ids::timestamp_id(1_790_000_000_000_000);
+    let stays_post =
+        format!("pubky://o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy/pub/social/v1/posts/{pid}");
+    {
+        let lib = s.library.lock().unwrap();
+        lib.add_tag("h-stays", &stays_post, "#chill", 1).unwrap();
+        lib.add_tag("h-edit", editable_uri, "chill", 1).unwrap();
+    }
+    let app = router(s.clone());
+
+    let (st_ren, ren) = call(
+        &app,
+        "POST",
+        "/v1/tags/rename",
+        Some(serde_json::json!({ "from": "#chill", "to": "ambient" })),
+    )
+    .await;
+    assert_eq!(st_ren, StatusCode::OK, "{ren}");
+    assert_eq!(
+        ren["updated"], 0,
+        "legacy #chill only on non-collection post must not rename editable chill: {ren}"
+    );
+
+    let (st_merge, merge) = call(
+        &app,
+        "POST",
+        "/v1/tags/merge",
+        Some(serde_json::json!({ "sources": ["#chill"], "to": "ambient" })),
+    )
+    .await;
+    assert_eq!(st_merge, StatusCode::OK, "{merge}");
+    assert_eq!(
+        merge["updated"], 0,
+        "legacy #chill only on non-collection post must not merge editable chill: {merge}"
+    );
+
+    let (_, listed) = call(&app, "GET", "/v1/tags", None).await;
+    let labels: Vec<(&str, &str)> = listed["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["uri"].as_str().unwrap(), t["label"].as_str().unwrap()))
+        .collect();
+    assert!(labels.contains(&(editable_uri, "chill")), "{listed}");
+    assert!(labels.contains(&(&stays_post, "#chill")), "{listed}");
+}
+
 /// With "publish my files' genres" on, a genre tag taken off or renamed is not made again by the
 /// next sync; switching the option off and on starts anew.
 #[tokio::test]

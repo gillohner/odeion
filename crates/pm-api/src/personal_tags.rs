@@ -1273,10 +1273,11 @@ pub(crate) async fn rename_or_merge(
     if let Some(e) = not_whole(&c) {
         return Err(e);
     }
-    let from = crate::tags::source_labels(
+    let from = crate::tags::source_labels_with_fallback(
         c.shown()
             .filter(|t| is_bulk_editable_uri(s, key, &t.uri))
             .map(|t| t.label.as_str()),
+        c.shown().map(|t| t.label.as_str()),
         sources,
         &to_label,
     )?;
@@ -4112,5 +4113,92 @@ mod tests {
             1,
             "stale listener homeserver must be synchronized at most once per tag-page request: {listed:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn listener_rename_and_merge_legacy_hash_on_non_collection_leaves_normalized_editable_untouched() {
+        let (_dir, s, store, token, _songs) = listener_with(0).await;
+        let key = "b".repeat(52);
+        let app = crate::router(s.clone());
+        const AUTHOR_C: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let stays_post = format!(
+            "pubky://{AUTHOR_C}/pub/social/v1/posts/{}",
+            pm_pubky::ids::timestamp_id(1_792_551_002_000_000)
+        );
+        crate::personal::mark_collection_marks(&s, &key, std::slice::from_ref(&stays_post), &[]).unwrap();
+        let (st, _) = call_as(
+            &app,
+            "PUT",
+            "/v1/bookmarks",
+            Some(&token),
+            Some(serde_json::json!({"uri": stays_post})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let editable_uri = "https://tidal.com/track/771122";
+        let (t_stays, _, path_stays) = v1::music_tag(&stays_post, "#chill", 1_792_551_010_000_000).unwrap();
+        let (t_edit, _, path_edit) = v1::music_tag(editable_uri, "chill", 1_792_551_011_000_000).unwrap();
+        {
+            let mut f = store.files.lock().unwrap();
+            f.insert(
+                format!("{key}:{path_stays}"),
+                serde_json::to_vec(&t_stays).unwrap(),
+            );
+            f.insert(format!("{key}:{path_edit}"), serde_json::to_vec(&t_edit).unwrap());
+        }
+
+        // Pull `#chill` while bookmarked, then remove the bookmark so `stays_post` becomes `stays: true`.
+        let (st, _) = call_as(&app, "GET", "/v1/tags", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = call_as(
+            &app,
+            "DELETE",
+            &format!(
+                "/v1/bookmarks?uri={}",
+                url::form_urlencoded::byte_serialize(stays_post.as_bytes()).collect::<String>()
+            ),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st_ren, ren) = call_as(
+            &app,
+            "POST",
+            "/v1/tags/rename",
+            Some(&token),
+            Some(serde_json::json!({ "from": "#chill", "to": "ambient" })),
+        )
+        .await;
+        assert_eq!(st_ren, StatusCode::OK, "{ren}");
+        assert_eq!(
+            ren["updated"], 0,
+            "legacy #chill only on non-collection post must not rename editable chill: {ren}"
+        );
+
+        let (st_merge, merge) = call_as(
+            &app,
+            "POST",
+            "/v1/tags/merge",
+            Some(&token),
+            Some(serde_json::json!({ "sources": ["#chill"], "to": "ambient" })),
+        )
+        .await;
+        assert_eq!(st_merge, StatusCode::OK, "{merge}");
+        assert_eq!(
+            merge["updated"], 0,
+            "legacy #chill only on non-collection post must not merge editable chill: {merge}"
+        );
+
+        let (_, listed) = call_as(&app, "GET", "/v1/tags", Some(&token), None).await;
+        let tags: Vec<(&str, &str)> = listed["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t["uri"].as_str().unwrap(), t["label"].as_str().unwrap()))
+            .collect();
+        assert!(tags.contains(&(editable_uri, "chill")), "{listed}");
+        assert!(tags.contains(&(stays_post.as_str(), "#chill")), "{listed}");
     }
 }
