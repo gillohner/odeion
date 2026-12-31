@@ -174,6 +174,9 @@
     return ok;
   };
   const copyLink = (path) => copyWithToast(location.origin + path);
+  // Phone mode's page is served by the phone itself (127.0.0.1, and its /v1 only with the app's key):
+  // a link to one of its pages opens nowhere else, so menus there have no Copy link for it
+  const pageLinks = () => !phoneMode();
   // Your collections, read when none are known yet (`again`: read even so); a read that fails keeps
   // the list as it was and is remembered (state.playlistsFailed), so the picker can tell it apart
   // from having none
@@ -567,7 +570,7 @@
       // A library song's or album's match corrected: the Confirm matches view for its songs
       ...(albumUnmatched ? [{ label: `${matchAlbum.label}…`, icon: 'search', run: () => setView('identify', { tracks: trackIds.slice(0, 500) }) }]
         : isOwner() && offers('library-admin') && !identifyRun && trackIds.length && /^\/(song|album)\//.test(o.path || '') ? [{ label: 'Wrong match?…', icon: 'search', run: () => setView('identify', { fix: trackIds.slice(0, 500) }) }] : []),
-      ...(o.path ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(o.path) }] : []),
+      ...(o.path && pageLinks() ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(o.path) }] : []),
       // Library files only: services' songs are not the user's files
       ...(state.pubkyUser && trackIds.length && !phoneMode() ? [{ label: trackIds.length === 1 ? 'Copy to my homeserver' : `Copy ${countOf(trackIds.length, 'songs')} to my homeserver`, icon: 'upload', run: () => keepItemFocus(() => startUpload({ track_ids: trackIds })) }] : []),
       // What takes it out ends the menu (Remove from library, a caller's out item: Delete collection…),

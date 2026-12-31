@@ -685,7 +685,8 @@ const checkPhoneFitsAndTargets = async (page, label, selectors) => {
       await page.locator('#favother [data-dmore="7"]').tap();
       await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
       const intMenu = (await page.locator('.popover.menu:not([hidden]) .pop-item').allInnerTexts()).map((t) => t.trim());
-      check(intMenu.includes('Details, tags and notes') && intMenu.includes('Copy link'), `${label} Qobuz /interpreter/ menu keeps Details, tags and notes and Copy link (${intMenu.join(' · ')})`);
+      // (its music kind is checked above, by the row's kind; phone mode has no Copy link to its own pages)
+      check(intMenu.includes('Details, tags and notes') && !intMenu.includes('Copy link'), `${label} Qobuz /interpreter/ menu keeps Details, tags and notes, with no Copy link to this phone's page (${intMenu.join(' · ')})`);
       await page.keyboard.press('Escape'); await page.waitForSelector('.popover.menu', { state: 'hidden' });
       await page.locator('#favother [data-ditem="1"] .name').tap();
       check(!!(await until(() => page.evaluate((u) => window.__opened.includes(u), POD_URL))), `${label} another link opens its site`);

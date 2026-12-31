@@ -324,8 +324,8 @@ async function runConfig(browser, cfg) {
     await fx.go(page, `/song/mb-${MB_SONG}`);
     const songMenu = await openMore(page, mobile);
     check(
-      songMenu && !songMenu.includes('Play next') && !songMenu.includes('Add to queue') && songMenu.includes('Copy link'),
-      `${tag}: unavailable song #imore omits Play next & Add to queue (${JSON.stringify(songMenu)})`
+      songMenu && !songMenu.includes('Play next') && !songMenu.includes('Add to queue') && songMenu.includes('Copy link') === !phoneMode,
+      `${tag}: unavailable song #imore omits Play next & Add to queue, Copy link ${phoneMode ? 'too (this phone\'s page)' : 'kept'} (${JSON.stringify(songMenu)})`
     );
     await page.screenshot({ path: path.join(SHOTS, `unavail-song-menu-${tag}.png`) });
     await closeMenu(page);
@@ -333,8 +333,8 @@ async function runConfig(browser, cfg) {
     await fx.go(page, '/album/tidal-999');
     const albUnavailMenu = await openMore(page, mobile);
     check(
-      albUnavailMenu && !albUnavailMenu.includes('Play next') && !albUnavailMenu.includes('Add to queue') && albUnavailMenu.includes('Copy link'),
-      `${tag}: unavailable album with songs #imore omits Play next & Add to queue (${JSON.stringify(albUnavailMenu)})`
+      albUnavailMenu && !albUnavailMenu.includes('Play next') && !albUnavailMenu.includes('Add to queue') && albUnavailMenu.includes('Copy link') === !phoneMode,
+      `${tag}: unavailable album with songs #imore omits Play next & Add to queue, Copy link ${phoneMode ? 'too (this phone\'s page)' : 'kept'} (${JSON.stringify(albUnavailMenu)})`
     );
     await closeMenu(page);
 

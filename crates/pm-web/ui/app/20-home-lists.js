@@ -896,7 +896,7 @@
         ...(sourcesList.length >= 2 ? [{ label: 'Sources…', icon: 'zone', run: () => showSourcesSubmenu(() => b, it, sourcesList) }] : []),
         ...(it.playable && !(it.in_library && pf && pf.service === 'library') && (openSharedHere || !rowWebLink(it)) ? [{ label: pf ? (pf.service === 'library' ? 'Play' : `Play on ${pf.label || SERVICE_NAMES[pf.service] || siteLabel || 'service'}`) : `Play on ${siteLabel || 'service'}`, icon: 'zone', run: () => (phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b)) }] : []),
         ...also.map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v, b) })),
-        ...(it.uri && music ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(pathFor('discover-item', { uri: itemUri, kind: it.kind })) }] : []),
+        ...(it.uri && music && pageLinks() ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(pathFor('discover-item', { uri: itemUri, kind: it.kind })) }] : []),
         ...(!openSharedHere && (webUrl(it.uri) || webUrl(it.page)) ? [{ label: `Open ${siteLabel ? 'in ' + siteLabel : 'link'}`, icon: 'external', run: () => openWeb(webUrl(it.uri) || it.page) }] : []),
       ]);
     };
