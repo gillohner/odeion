@@ -1,9 +1,12 @@
 // AI assistant + non-AI library review: Home one-time offer banner and /ideas page.
   const AI_REVIEW_DISCLOSURE_SHORT = () => 'Sends your library counts, genres, decades, top artists, incomplete albums, sample untagged song details, and your tag spellings.';
 
+  const AI_REVIEW_OFFER_MS = 4000;
+
   const invalidateAiReviewCache = () => {
     state.aiReviewCache = null;
     state.aiReviewOfferCache = null;
+    if (state.aiReviewOfferCtrl) { try { state.aiReviewOfferCtrl.abort(); } catch {} state.aiReviewOfferCtrl = null; }
     state.aiReviewOfferReq = null;
     state.aiReviewOfferSeq = (state.aiReviewOfferSeq || 0) + 1;
   };
@@ -161,7 +164,10 @@
     }
     if (!state.aiReviewOfferReq) {
       const seq = (state.aiReviewOfferSeq = (state.aiReviewOfferSeq || 0) + 1);
-      state.aiReviewOfferReq = api('GET', '/ai/library-review?offer=1')
+      const ac = new AbortController();
+      state.aiReviewOfferCtrl = ac;
+      const cut = setTimeout(() => ac.abort(new Error('offer timeout')), AI_REVIEW_OFFER_MS);
+      state.aiReviewOfferReq = api('GET', '/ai/library-review?offer=1', undefined, { signal: ac.signal })
         .then((rev) => {
           if (seq !== state.aiReviewOfferSeq || signedOut() || isOffline()) return null;
           state.aiReviewOfferCache = rev;
@@ -169,7 +175,11 @@
         })
         .catch(() => null)
         .finally(() => {
-          if (seq === state.aiReviewOfferSeq) state.aiReviewOfferReq = null;
+          clearTimeout(cut);
+          if (seq === state.aiReviewOfferSeq) {
+            if (state.aiReviewOfferCtrl === ac) state.aiReviewOfferCtrl = null;
+            state.aiReviewOfferReq = null;
+          }
         });
     }
     const req = state.aiReviewOfferReq;

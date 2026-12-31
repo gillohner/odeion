@@ -52,6 +52,7 @@
     if (state.aiSessionsByZone) state.aiSessionsByZone.clear();
     state.aiTagUndo = null;
     state.aiReviewOfferSeq = (state.aiReviewOfferSeq || 0) + 1;
+    if (state.aiReviewOfferCtrl) { try { state.aiReviewOfferCtrl.abort(); } catch {} state.aiReviewOfferCtrl = null; }
     state.aiReviewOfferReq = null;
     state.aiReviewOfferCache = null;
     state.aiReviewCache = null;

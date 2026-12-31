@@ -797,17 +797,18 @@ function installAiTagRoutes(page, opts = {}) {
         await p.locator('#askopen').waitFor({ state: 'visible', timeout: 3000 });
 
         // Home #h-ask and #h-aireview focus preservation on wake (staying focused when enabled, moving to #hedit when disabled)
-        // Also verify an in-flight /v1/ai/library-review?offer=1 is deduplicated across a wake instead of firing overlapping requests
+        // Also verify an in-flight /v1/ai/library-review?offer=1 is deduplicated across a quick wake,
+        // and recovers on a later wake after the stalled request times out
         let offerCalls = 0;
         let relOffer1; let seenOffer1;
-        let holdOffer1 = true;
         const offer1Wait = new Promise((r) => { relOffer1 = r; });
         const offer1Seen = new Promise((r) => { seenOffer1 = r; });
         await p.route('**/v1/ai/library-review*', async (r) => {
           offerCalls += 1;
-          if (holdOffer1 && offerCalls === 1) {
+          if (offerCalls === 1) {
             seenOffer1();
             await offer1Wait;
+            return r.fulfill({ status: 503, contentType: 'application/json', body: '{}' }).catch(() => {});
           }
           return r.fulfill({
             status: 200,
@@ -831,7 +832,13 @@ function installAiTagRoutes(page, opts = {}) {
         await statusDuringOffer;
         await p.waitForTimeout(60);
         check(offerCalls === 1, `${tag} wake during in-flight /v1/ai/library-review?offer=1 deduplicates request (offerCalls=${offerCalls})`);
-        holdOffer1 = false;
+        await p.waitForTimeout(4200);
+        const statusAfterOfferTimeout = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusAfterOfferTimeout;
+        await p.locator('#aireview-go').waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
+        const recoveredOfferVisible = await p.locator('#aireview-go').isVisible();
+        check(offerCalls === 2 && recoveredOfferVisible, `${tag} stalled /v1/ai/library-review?offer=1 times out so a later wake recovers (offerCalls=${offerCalls}, visible=${recoveredOfferVisible})`);
         relOffer1();
         await p.locator('#h-ask').waitFor({ state: 'visible', timeout: 3000 });
         await p.locator('#aireview-go').waitFor({ state: 'visible', timeout: 3000 });
