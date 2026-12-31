@@ -1293,6 +1293,171 @@ const PICKS_CROSSOVER = [
       check(errors.length === 0, `section 7 no page errors (${errors.join('; ')})`);
       await run.context.close();
     }
+
+    // Section 8: Closing Ask on phone while Play now, Add to end, or empty-queue auto-apply is in
+    // flight before a node zone error emits only a single error toast (never startFail/else + caller).
+    {
+      const ztag = '[close-zone-error 412]';
+      let releaseZoneWrite = null;
+      let onZoneWriteHit = null;
+      let zoneQueue = [{ id: 1, uri: 'track:1', track_id: 1, title: SEED_TRACK_A.title, artist: 'Augustus Pablo' }];
+      let zoneState = {
+        id: 'linn',
+        name: 'Living Room',
+        output: 'upnp:linn',
+        transport: 'playing',
+        volume: { percent: 40 },
+        mute: false,
+        repeat: 'off',
+        shuffle: false,
+        radio: false,
+        queue: zoneQueue,
+        queue_index: 0,
+        queue_version: 1,
+        now_playing: { item: zoneQueue[0], position_ms: 0, duration_ms: 240000 },
+      };
+      const run = await fx.create(browser, 412, {
+        mobile: true,
+        zone: 'linn',
+        tracks: [SEED_TRACK_A, SEED_TRACK_B],
+        fixtures: {
+          '/info': { body: { name: 'Ask Zone Error', capabilities: ['search', 'items', 'collections', 'tags', 'ai'], library: { tracks: 2, albums: 2, artists: 2 } } },
+          '/me': { body: { role: 'owner', key: null, zones: null, can: ['library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'collections'] } },
+          '/pubky': { body: { user: 'pka'.repeat(17) + 'a', sync: { running: false } } },
+          '/ai/status': { body: { enabled: true, configured: true, provider: 'openai_compatible', model: 'llama3.2' } },
+          '/ai/stop': { body: { ok: true } },
+        },
+      });
+      const { page: p, context: ctx } = run;
+      const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+      await ctx.routeWebSocket(/\/v1\/events/, (ws) => {
+        ws.onMessage((m) => {
+          let j;
+          try { j = JSON.parse(m); } catch { return; }
+          if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id }));
+        });
+        ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zoneState] }));
+      });
+      await p.route(/\/v1\/library\/tracks\/(\d+)\/file/, (route) => route.fulfill({ status: 200, contentType: 'audio/wav', body: WAV_198 }));
+      await p.route('**/v1/art/**', (route) => route.fulfill({ status: 200, contentType: 'image/svg+xml', body: COVERS['1'] }));
+      await p.route('**/v1/outputs', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([{ id: 'upnp:linn', name: 'Living Room', kind: 'upnp', caps: {} }]) }));
+      await p.route('**/v1/zones', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([zoneState]) }));
+      await p.route('**/v1/zones/linn', (route) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(zoneState) }));
+      await p.route('**/v1/zones/linn/queue', async (route) => {
+        if (route.request().method() === 'GET') {
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(zoneQueue) });
+        }
+        if (onZoneWriteHit) { const fn = onZoneWriteHit; onZoneWriteHit = null; fn(); }
+        if (releaseZoneWrite) await new Promise((res) => { const old = releaseZoneWrite; releaseZoneWrite = () => { old(); res(); }; });
+        return route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Zone queue error' }) });
+      });
+      await p.route('**/v1/zones/linn/load', async (route) => {
+        if (onZoneWriteHit) { const fn = onZoneWriteHit; onZoneWriteHit = null; fn(); }
+        if (releaseZoneWrite) await new Promise((res) => { const old = releaseZoneWrite; releaseZoneWrite = () => { old(); res(); }; });
+        return route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'Zone offline' }) });
+      });
+      await p.route('**/v1/ai/ask', (route) => route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          reply: 'Two dub tracks.',
+          title_suggestion: 'Midnight Dub',
+          picks: PICKS_DUB.slice(0, 2),
+          dropped_count: 0,
+          suggested_rules: { tags: ['dub'], reach: 'me', match: 'any', limit: 25 },
+        }),
+      }));
+
+      const installToastSpy = () => p.evaluate(() => {
+        window.__toastLog = [];
+        const host = document.querySelector('#toast');
+        if (host) {
+          new MutationObserver((muts) => {
+            for (const m of muts) {
+              if (m.type === 'attributes' && host.classList.contains('show')) {
+                const msg = (host.textContent || '').trim();
+                if (msg) window.__toastLog.push(msg);
+              }
+            }
+          }).observe(host, { attributes: true, attributeFilter: ['class'] });
+        }
+      });
+
+      await fx.go(p, '/queue');
+      await p.waitForSelector('#qask:not([hidden])', { timeout: 4000 });
+      await installToastSpy();
+
+      const waitWrite = () => Promise.race([
+        new Promise((res) => { onZoneWriteHit = res; }),
+        sleep(5000).then(() => { throw new Error('timed out waiting for zone write'); }),
+      ]);
+
+      // 8a. Close Ask while Play now is awaiting /zones/linn/load -> exactly 1 error toast
+      await p.click('#qask');
+      await p.waitForSelector('#aiinput', { timeout: 4000 });
+      await p.fill('#aiinput', 'dub');
+      await p.click('#aisubmit');
+      await p.waitForSelector('#aiplaynow', { timeout: 4000 });
+      await p.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; window.__toastLog.length = 0; });
+      releaseZoneWrite = () => {};
+      const hitPlay = waitWrite();
+      await p.click('#aiplaynow');
+      await hitPlay;
+      await p.click('.ai-dialog [data-close]');
+      await p.locator('dialog[open].ai-dialog').waitFor({ state: 'detached' });
+      releaseZoneWrite();
+      releaseZoneWrite = null;
+      await p.waitForFunction(() => window.__toastLog.length >= 1, null, { timeout: 3000 });
+      await sleep(150);
+      const playLog = await p.evaluate(() => window.__toastLog.slice());
+      check(playLog.length === 1 && /Zone offline/.test(playLog[0]),
+        `${ztag} closing Ask while Play now fails emits 1 error toast (${JSON.stringify(playLog)})`);
+
+      // 8b. Close Ask while Add to end is awaiting /zones/linn/queue -> exactly 1 error toast
+      await p.click('#qask');
+      await p.waitForSelector('#aiaddend', { timeout: 4000 });
+      await p.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; window.__toastLog.length = 0; });
+      releaseZoneWrite = () => {};
+      const hitAdd = waitWrite();
+      await p.click('#aiaddend');
+      await hitAdd;
+      await p.click('.ai-dialog [data-close]');
+      await p.locator('dialog[open].ai-dialog').waitFor({ state: 'detached' });
+      releaseZoneWrite();
+      releaseZoneWrite = null;
+      await p.waitForFunction(() => window.__toastLog.length >= 1, null, { timeout: 3000 });
+      await sleep(150);
+      const addLog = await p.evaluate(() => window.__toastLog.slice());
+      check(addLog.length === 1 && /Zone queue error/.test(addLog[0]),
+        `${ztag} closing Ask while Add to end fails emits 1 error toast (${JSON.stringify(addLog)})`);
+
+      // 8c. Close Ask while empty-queue Ask auto-apply is awaiting /zones/linn/load -> exactly 1 error toast
+      zoneQueue = [];
+      zoneState = { ...zoneState, transport: 'stopped', queue: [], queue_index: null, now_playing: null };
+      await fx.go(p, '/collections');
+      await p.waitForSelector('#askopen:not([hidden])', { timeout: 4000 });
+      await installToastSpy();
+      await p.click('#askopen');
+      await p.waitForSelector('#aiinput', { timeout: 4000 });
+      await p.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; window.__toastLog.length = 0; });
+      releaseZoneWrite = () => {};
+      const hitAuto = waitWrite();
+      await p.fill('#aiinput', 'fresh dub');
+      await p.click('#aisubmit');
+      await hitAuto;
+      await p.click('.ai-dialog [data-close]');
+      await p.locator('dialog[open].ai-dialog').waitFor({ state: 'detached' });
+      releaseZoneWrite();
+      releaseZoneWrite = null;
+      await p.waitForFunction(() => window.__toastLog.length >= 1, null, { timeout: 3000 });
+      await sleep(150);
+      const autoLog = await p.evaluate(() => window.__toastLog.slice());
+      check(autoLog.length === 1 && /Zone offline/.test(autoLog[0]),
+        `${ztag} closing Ask while empty-queue auto-apply fails emits 1 error toast (${JSON.stringify(autoLog)})`);
+
+      check(errors.length === 0, `${ztag} no page errors (${errors.join('; ')})`);
+      await run.context.close();
+    }
   } finally {
     await browser.close();
   }

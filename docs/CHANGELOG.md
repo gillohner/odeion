@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-31
+
+- **Closing *Ask for music* while *Play now*, *Add to end*, or empty-queue auto-queueing is waiting on a node zone that fails now shows one error toast instead of two or three duplicate toasts.** Test: `tools/ui-ai-ask.js`.
+
 ### 2026-12-30
 
 - **In phone mode, playing a TIDAL or Qobuz artist from top songs when the artist page fails transiently now keeps the consistent `artist:<id>` link identifier on external links (`open_on`), matching normal artist pages.** Test: `crates/pm-offline/tests/phone_artist.rs` (`play_uses_top_songs_when_the_artist_read_fails`).
