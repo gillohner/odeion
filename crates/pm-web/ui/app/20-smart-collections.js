@@ -1,4 +1,5 @@
   // Smart collections: tag-first editor, unified songs across sources, personal play order (ADR 0015).
+  let deletedSmartPop = null;
   const SMART_REACHES = [
     ['me', 'me', 'Your own tags, library, bookmarks, and TIDAL and Qobuz favourites'],
     ['following', 'people I follow', 'Songs they tagged on Pubky'],
@@ -364,6 +365,15 @@
 
   const renderSmartPage = async (api) => {
     const sid = state.viewArg;
+    if (deletedSmartPop && deletedSmartPop.id === String(sid) && Date.now() - deletedSmartPop.at < 5000) {
+      deletedSmartPop = null;
+      if (navDepth > 0 && (history.state?.fromPath === '/playlists' || history.state?.fromPath === '/collections')) {
+        goBack('playlists');
+        return;
+      }
+      return setView('playlists', undefined, 'replace');
+    }
+    deletedSmartPop = null;
     const pageKey = `smart:${sid}`;
     const again = redrawing(pageKey);
     const navAt = navGen;
@@ -1051,7 +1061,14 @@
             try {
               await api('DELETE', `/smart/${encodeURIComponent(sid)}`);
               toast('Smart collection deleted');
-              if (editor()) setView('playlists');
+              if (editor()) {
+                if (navDepth > 0 && history.state?.fromPath === pathFor('smart', sid)) {
+                  deletedSmartPop = { id: String(sid), at: Date.now() };
+                  goBack('playlists');
+                } else {
+                  setView('playlists', undefined, 'replace');
+                }
+              }
               else if (state.view === 'playlists') render();
               else if (state.view === 'smart' && String(state.viewArg) === String(sid)) setView('playlists', undefined, 'replace');
             }
