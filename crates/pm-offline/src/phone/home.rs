@@ -14,7 +14,8 @@ use pm_pubky::pinakes::{Card, PinakesClient, SearchQuery};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The rows the phone has.
@@ -180,36 +181,48 @@ fn client(p: &Phone) -> Option<PinakesClient> {
         .or_else(|| super::suggested::pinakes_client_for_base(&base))
 }
 #[derive(Default)]
-struct KeptCache {
+pub(crate) struct KeptCache {
     gen_no: u64,
+    global_gen_seen: u64,
     entries: HashMap<String, (Instant, Value)>,
 }
 
-type Kept = Mutex<KeptCache>;
-
-fn kept() -> &'static Kept {
-    static K: OnceLock<Kept> = OnceLock::new();
-    K.get_or_init(Default::default)
-}
+// Transitional global invalidation counter left for callers in files currently held by
+// another merge train (`data.rs`); new callers should use `clear_cache_for`.
+static GLOBAL_CACHE_GEN: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn clear_cache() {
-    let mut cache = kept().lock().expect("home kept");
+    GLOBAL_CACHE_GEN.fetch_add(1, Ordering::Release);
+}
+
+pub(crate) fn clear_cache_for(p: &Phone) {
+    let mut cache = p.home_cache.lock().expect("home kept");
     cache.gen_no = cache.gen_no.wrapping_add(1);
     cache.entries.clear();
 }
 
-fn cache_get(key: &str) -> (u64, Option<Value>) {
-    let cache = kept().lock().expect("home kept");
+fn cache_get(p: &Phone, key: &str) -> ((u64, u64), Option<Value>) {
+    let global = GLOBAL_CACHE_GEN.load(Ordering::Acquire);
+    let mut cache = p.home_cache.lock().expect("home kept");
+    if cache.global_gen_seen != global {
+        cache.entries.clear();
+        cache.global_gen_seen = global;
+    }
     let hit = cache
         .entries
         .get(key)
         .and_then(|(at, v)| (at.elapsed() < TTL).then(|| v.clone()));
-    (cache.gen_no, hit)
+    ((cache.gen_no, global), hit)
 }
 
-fn cache_put_if_gen(key: String, gen_no: u64, value: Value) {
-    let mut cache = kept().lock().expect("home kept");
-    if cache.gen_no == gen_no {
+fn cache_put_if_gen(p: &Phone, key: String, gen_no: (u64, u64), value: Value) {
+    let global = GLOBAL_CACHE_GEN.load(Ordering::Acquire);
+    let mut cache = p.home_cache.lock().expect("home kept");
+    if cache.global_gen_seen != global {
+        cache.entries.clear();
+        cache.global_gen_seen = global;
+    }
+    if (cache.gen_no, global) == gen_no {
         cache.entries.insert(key, (Instant::now(), value));
     }
 }
@@ -1908,7 +1921,7 @@ pub(crate) async fn section(
             order.join(","),
             me.as_deref().unwrap_or("")
         );
-        let (cache_gen, cached) = cache_get(&key);
+        let (cache_gen, cached) = cache_get(&p, &key);
         if let Some(v) = cached {
             return Json(v).into_response();
         }
@@ -2013,7 +2026,7 @@ pub(crate) async fn section(
             v["partial"] = json!(true);
         }
         if !identity_pending && !v["partial"].as_bool().unwrap_or(false) {
-            cache_put_if_gen(key, cache_gen, v.clone());
+            cache_put_if_gen(&p, key, cache_gen, v.clone());
         }
         return Json(v).into_response();
     }
@@ -2038,7 +2051,11 @@ pub(crate) async fn section(
         order.join(","),
         me.as_deref().unwrap_or("")
     );
-    let (cache_gen, cached) = if cache_ok { cache_get(&key) } else { (0, None) };
+    let (cache_gen, cached) = if cache_ok {
+        cache_get(&p, &key)
+    } else {
+        ((0, 0), None)
+    };
     if let Some(v) = cached {
         return Json(v).into_response();
     }
@@ -2085,7 +2102,7 @@ pub(crate) async fn section(
             v["partial"] = json!(true);
         }
         if cache_ok && !incomplete {
-            cache_put_if_gen(key, cache_gen, v.clone());
+            cache_put_if_gen(&p, key, cache_gen, v.clone());
         }
         return Json(v).into_response();
     }
@@ -2141,7 +2158,7 @@ pub(crate) async fn section(
             }),
         };
         if cache_ok && v["items"].as_array().is_some_and(|a| !a.is_empty()) {
-            cache_put_if_gen(key, cache_gen, v.clone());
+            cache_put_if_gen(&p, key, cache_gen, v.clone());
         }
         return Json(v).into_response();
     }
@@ -2310,7 +2327,7 @@ pub(crate) async fn section(
         Err(e) => return Json(json!({"section": name, "items": [], "error": e.to_string()})).into_response(),
     };
     if cache_ok {
-        cache_put_if_gen(key, cache_gen, v.clone());
+        cache_put_if_gen(&p, key, cache_gen, v.clone());
     }
     Json(v).into_response()
 }
@@ -2790,7 +2807,7 @@ mod tests {
 
         super::super::data::TEST_DISCOVERY
             .scope(disc, async {
-                clear_cache();
+                clear_cache_for(&p);
                 fail_lookup.store(true, std::sync::atomic::Ordering::SeqCst);
                 let nc_partial = body_json(
                     explore_section(
@@ -3001,7 +3018,7 @@ mod tests {
 
         super::super::data::TEST_DISCOVERY
             .scope(disc, async {
-                clear_cache();
+                clear_cache_for(&p);
                 let v1 = body_json(
                     explore_section(
                         State(p.clone()),
@@ -3257,7 +3274,7 @@ mod tests {
 
         super::super::data::TEST_DISCOVERY
             .scope(disc, async {
-                clear_cache();
+                clear_cache_for(&p);
                 // Single-tag empty note vs multi-tag empty note
                 let empty_one = body_json(
                     explore_section(
@@ -3376,7 +3393,7 @@ mod tests {
                 assert_eq!(merged_items[2]["title"], "Pinakes Other", "{merged}");
 
                 // When Pinakes is down, own tagged songs still show with partial=true
-                clear_cache();
+                clear_cache_for(&p);
                 pin_down.store(true, std::sync::atomic::Ordering::SeqCst);
                 let fallback = body_json(
                     explore_section(
@@ -3453,7 +3470,7 @@ mod tests {
                     );
                 })
                 .unwrap();
-                clear_cache();
+                clear_cache_for(&p);
                 let canon_merged = body_json(
                     explore_section(
                         State(p.clone()),
@@ -3509,7 +3526,7 @@ mod tests {
                     );
                 })
                 .unwrap();
-                clear_cache();
+                clear_cache_for(&p);
                 let with_col = body_json(
                     explore_section(
                         State(p.clone()),
@@ -3878,7 +3895,7 @@ mod tests {
 
         super::super::data::TEST_DISCOVERY
             .scope(disc.clone(), async {
-                clear_cache();
+                clear_cache_for(&p);
                 let p_req = p.clone();
                 let disc_req = disc.clone();
                 let req1 = tokio::spawn(super::super::data::TEST_DISCOVERY.scope(disc_req, async move {
@@ -4070,7 +4087,7 @@ mod tests {
 
         super::super::data::TEST_DISCOVERY
             .scope(disc, async {
-                clear_cache();
+                clear_cache_for(&p);
                 let resp = explore_section(
                     State(p.clone()),
                     Path("tag".into()),
@@ -4498,7 +4515,7 @@ mod tests {
                 );
 
                 // 2) /v1/home/tag?labels=dub: same safety, plus c-multi-rec (REC_3) never merges with c-rec4 (REC_4).
-                clear_cache();
+                clear_cache_for(&p);
                 let resp = explore_section(
                     State(p.clone()),
                     Path("tag".into()),

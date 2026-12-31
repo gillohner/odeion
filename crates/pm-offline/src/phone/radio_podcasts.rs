@@ -296,7 +296,7 @@ pub(crate) async fn podcasts_subscribe(
         }
         summary(&f, &progress_map(&p))
     };
-    super::home::clear_cache();
+    super::home::clear_cache_for(&p);
     Json(sub).into_response()
 }
 
@@ -317,7 +317,7 @@ pub(crate) async fn podcasts_unsubscribe(State(p): State<Arc<Phone>>, Path(id): 
     };
     match res {
         Ok(all) => {
-            super::home::clear_cache();
+            super::home::clear_cache_for(&p);
             let prog = progress_map(&p);
             Json(Subscriptions {
                 subscriptions: all.iter().map(|f| summary(f, &prog)).collect(),
@@ -385,7 +385,7 @@ pub(crate) async fn refresh_all(p: &Phone) -> Result<Vec<Feed>, SourceError> {
         }
     }
     store_json(p, FEEDS_KEY, &fresh)?;
-    super::home::clear_cache();
+    super::home::clear_cache_for(p);
     Ok(fresh)
 }
 
@@ -452,7 +452,7 @@ pub(crate) async fn podcasts_set_progress(
         }
         copy
     };
-    super::home::clear_cache();
+    super::home::clear_cache_for(&p);
     Json(out).into_response()
 }
 
