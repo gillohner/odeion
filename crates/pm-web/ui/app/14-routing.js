@@ -226,14 +226,17 @@
   const ytEnabledInPhone = () => ytStreamHere() && ytEnabledHere();
   const noPageHere = (uri) => { const s = phoneMode() && !offers('discover') ? svcLink(uri) : null; return !!s && !['tidal', 'qobuz'].includes(s.svc) && !(s.svc === 'youtube' && ytEnabledInPhone()); };
   const discoverLinkKind = (uri) => { const mb = mbPage(uri); if (mb) return mb.kind; const s = svcLink(uri) || phoneFreeLink(uri); return s ? s.kind : 'other'; };
-  // On a phone without a node: Spotify/YouTube/Deezer links, external sites, and MusicBrainz albums/artists
-  // (plus non-library recordings when the phone has no full library, unless checking a pasted link) open their site.
-  const phoneWebOnly = (uri, { inLib = false, kind = null, keepTracks = false } = {}) => {
+  // On a phone without a node: Spotify/YouTube/Deezer/external sites and MusicBrainz albums/artists
+  // (plus unplayable collection MusicBrainz/ISRC songs, or songs when the phone can neither open songs nor has a full library) open their site.
+  const phoneWebOnly = (uri, { inLib = false, kind = null, keepTracks = false, unavailable = false } = {}) => {
     if (!phoneMode() || offers('discover')) return false;
     if (noPageHere(uri)) return true;
     if (inLib || svcLink(uri) || phoneFreeLink(uri) || !webUrl(uri)) return false;
-    const k = kind && kind !== 'other' ? kind : discoverLinkKind(uri);
-    return (k !== 'track' && k !== 'song') || (!keepTracks && !offers('library'));
+    const mb = mbPage(uri);
+    if (!mb) return true;
+    if (unavailable) return true;
+    const k = kind && kind !== 'other' ? kind : mb.kind;
+    return (k !== 'track' && k !== 'song') || (!keepTracks && !offers('songs') && !offers('library'));
   };
   // The page kind of an item: one of kind other is what its link says (an album's link is never read as the song of that number)
   const linkSeg = (kind, uri) => itemSeg(!kind || kind === 'other' ? discoverLinkKind(uri) : kind);

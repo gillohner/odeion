@@ -182,7 +182,8 @@ const sorted = (a) => [...a].sort();
     }
     // 5b. A song known only by another site's link: said, with the site offered
     for (const [site, link] of [['MusicBrainz', 'https://musicbrainz.org/recording/00000000-0000-4000-8000-000000000001'], ['Spotify', 'https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC']]) {
-      const run = await open(browser, 'qobuz', () => pageOf('qobuz'), '/search?q=nothing', [], { more: { '/discover/explore/trending-songs': { body: { section: 'trending-songs', items: [{ kind: 'track', uri: link, page: link, title: 'Far Song', artist: 'Someone' }], tags: [] } } } });
+      const mbEmpty = site === 'MusicBrainz' ? { '/item/song/mb-00000000-0000-4000-8000-000000000001': { body: { kind: 'song', id: 'mb-00000000-0000-4000-8000-000000000001', title: 'Far Song', songs: [] } } } : {};
+      const run = await open(browser, 'qobuz', () => pageOf('qobuz'), '/search?q=nothing', [], { more: { '/discover/explore/trending-songs': { body: { section: 'trending-songs', items: [{ kind: 'track', uri: link, page: link, title: 'Far Song', artist: 'Someone' }], tags: [] } }, ...mbEmpty } });
       const { page, context } = run; const tag = `a song on ${site}`;
       try {
         await fx.go(page, '/search');
