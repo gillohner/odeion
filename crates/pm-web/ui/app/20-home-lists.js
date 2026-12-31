@@ -144,7 +144,9 @@
     const colHtml = cols.length ? `<div class="grid hcols">${cols.slice(0, full ? 60 : 8).map((c, k) => {
       const sub = c.reason || `${countOf(c.items, 'songs')}${c.user ? ` · ${authorName(c.user)}` : ''}`;
       const subHtml = c.reason ? esc(c.reason) : `${esc(countOf(c.items, 'songs'))}${c.user ? ` · ${authorKey(c.user)}` : ''}`;
-      return `<div class="tile" data-hcol="${k}" tabindex="0" role="button" aria-label="${esc([c.name, sub].filter(Boolean).join(', '))}">${mosaic(c.covers || [], c.name)}<div class="t">${esc(c.name)}</div><div class="a">${subHtml}</div></div>`;
+      const play = c.user && c.id ? `<span class="tile-play" data-hcolplay="${k}" role="button" tabindex="0" title="Play" aria-label="Play ${esc(c.name || 'this collection')}">${icon('play')}</span>` : '';
+      const art = mosaic(c.covers || [], c.name).replace(' aria-hidden="true"', '').replace(/<\/div>$/, () => `${play}</div>`);
+      return `<div class="tile" data-hcol="${k}" tabindex="0" role="button" aria-label="${esc([c.name, sub].filter(Boolean).join(', '))}">${art}<div class="t">${esc(c.name)}</div><div class="a">${subHtml}</div></div>`;
     }).join('')}</div>` : '';
     const peopleHtml = people.length ? `<div class="list hpeople">${people.slice(0, full ? 60 : 8).map((p) => {
       const chips = (p.tags || []).slice(0, 3).map((l) => tagChip(l, { attrs: `data-tag-open="${esc(l)}"`, title: `#${l}` })).join('');
@@ -225,7 +227,16 @@
     $$('[data-hgrid] [data-tileplay]', el).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = tileOf(b, Number(b.dataset.tileplay)); if (!it) return undefined; return phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b); });
     $$('[data-hcol]', el).forEach((b) => {
       const open = () => { const c = cols[Number(b.dataset.hcol)]; if (c) setView('shared', { user: c.user, id: c.id }); };
-      b.onclick = open; keyAct(b, open);
+      b.onclick = (e) => { if (!e.target.closest('[data-hcolplay]')) open(); };
+      keyAct(b, open);
+    });
+    $$('[data-hcolplay]', el).forEach((b) => {
+      b.onclick = (e) => {
+        e.stopPropagation();
+        const c = cols[Number(b.dataset.hcolplay)];
+        if (c) return playSharedCollection({ user: c.user, id: c.id }, { title: c.name }, b);
+      };
+      keyAct(b);
     });
     $$('[data-hperson]', el).forEach((b) => {
       const open = (e) => { if (e && e.target.closest('[data-tag-open],[data-hfollow]')) return; if (e) e.stopPropagation(); setView('person', b.dataset.hperson); };
@@ -830,10 +841,11 @@
     };
     const openMore = (b) => {
       const it = items[Number(b.dataset.dmore)]; if (!it) return;
-      const addUri = (state.favUris && ((it.uri && state.favUris.has(it.uri) && it.uri) || (it.page && state.favUris.has(it.page) && it.page))) || it.uri || it.page || null;
+      const colUri = itemWebUri(it, it.kind || 'song');
+      const addUri = (state.favUris && ((it.uri && state.favUris.has(it.uri) && it.uri) || (it.page && state.favUris.has(it.page) && it.page))) || colUri || it.uri || it.page || null;
       const favRef = addUri ? { uri: addUri } : (it.in_library && it.in_library.id != null ? { track_id: it.in_library.id } : null);
       const isRowFav = isItemFaved(it);
-      const canCol = offers('collections') && ((it.in_library && it.in_library.id != null) || /^(?:https?|pubky):\/\//.test(it.uri || it.page || ''));
+      const canCol = offers('collections') && ((it.in_library && it.in_library.id != null) || !!colUri);
       const tagTarget = songTagTarget(it) || (it.in_library && it.in_library.id != null ? { track_id: it.in_library.id } : it.uri ? { uri: it.uri } : null);
       const also = (it.also_on || []).filter((v) => v.uri); const music = ['track', 'album', 'artist'].includes(it.kind);
       const sourcesList = menuSourcesOf(it, also);
@@ -853,8 +865,8 @@
         ...(canTag() && tagTarget ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepMenuRowFocus(b, {}, () => openTagDialog(tagTarget, itemName(it), { onDone: redrawAfterTag() })) }] : []),
         ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', Number(it.in_library.album.id)) : toast('No album for this song') }] : []),
         ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => {
-          if (it.in_library && it.in_library.id != null) return pickTrackCollection(it.in_library.id, itemName(it), { uri: it.uri || it.page });
-          return uriMenu(b, [it.uri || it.page], itemName(it), null, colCheckOf(it));
+          if (it.in_library && it.in_library.id != null) return pickTrackCollection(it.in_library.id, itemName(it), { uri: colUri || it.uri || it.page });
+          return uriMenu(b, [colUri], itemName(it), null, colCheckOf(it));
         }) }] : []),
         ...(offers('bookmarks') && favRef ? [{ label: isRowFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isRowFav ? 'bookmark-fill' : 'bookmark', run: () => keepMenuRowFocus(b, {}, async () => {
           try { if (await (isRowFav ? removeFavourites(removeFavRefsOf(it), true, false, favMeta(it)) : setFavourite(favRef, true, true, false, favMeta(it)))) render(); } catch (er) { toast(er.message, 'error'); }

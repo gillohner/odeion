@@ -159,6 +159,95 @@ const DESCR = {
         await fx.go(page, '/favourites');
         await page.waitForSelector('#favother [data-dmore]');
 
+        // 5b. Non-HTTP uri (e.g. tidal:track:...) alongside https:// page still offers Add to collection… and sends https:// uri
+        if (width === 1280) {
+          const MIXED_SCHEME = 'tidal:track:9922';
+          const MIXED_PAGE = 'https://tidal.com/browse/track/9922';
+          state.fixtures['/favourites'] = {
+            body: { uris: [MIXED_SCHEME], albums: [], artists: [], tracks: [], other: [MIXED_SCHEME], homeserver: { connected: true, lost: false, pending: 0, stale: false } },
+          };
+          state.fixtures['/discover/describe'] = {
+            body: [{ uri: MIXED_SCHEME, page: MIXED_PAGE, title: 'Scheme Drift', artist: 'Orbital', site: 'tidal.com', playable: MIXED_SCHEME, also_on: [], kind: 'track' }],
+          };
+          await fx.go(page, '/favourites');
+          await page.waitForSelector('#favother [data-dmore="0"]');
+          await page.locator('#favother [data-dmore="0"]').click();
+          await page.waitForSelector('.popover.menu:not([hidden])');
+          const hasCol = await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection…' }).count();
+          check(hasCol === 1, `${T} non-HTTP uri with https:// page offers Add to collection…`);
+          if (hasCol === 1) {
+            await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection…' }).click();
+            await page.waitForSelector('dialog[open] [data-ppi="0"]');
+            await page.locator('dialog[open] [data-ppi="0"]').click();
+            await page.waitForFunction(() => (document.getElementById('toast') || {}).textContent.includes('Music and notes'));
+            check(addedToCollection.some((x) => Array.isArray(x.uris) && x.uris[0] === MIXED_PAGE), `${T} Add to collection… sends https:// page instead of raw scheme (${JSON.stringify(addedToCollection)})`);
+          } else {
+            await page.keyboard.press('Escape');
+          }
+          // Non-HTTP uri alongside explicit https:// entry_uris prefers the explicit web URL over synthesizing
+          const EXPLICIT_PAGE = 'https://tidal.com/browse/track/9933';
+          state.fixtures['/favourites'] = {
+            body: { uris: [EXPLICIT_PAGE], albums: [], artists: [], tracks: [], other: [EXPLICIT_PAGE], homeserver: { connected: true, lost: false, pending: 0, stale: false } },
+          };
+          state.fixtures['/discover/describe'] = {
+            body: [{ uri: MIXED_SCHEME, page: MIXED_SCHEME, entry_uris: [EXPLICIT_PAGE], title: 'Explicit Web Drift', artist: 'Orbital', site: 'tidal.com', playable: MIXED_SCHEME, also_on: [], kind: 'track' }],
+          };
+          await fx.go(page, '/favourites');
+          await page.waitForSelector('#favother [data-dmore="0"]');
+          await page.locator('#favother [data-dmore="0"]').click();
+          await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection…' }).click();
+          await page.waitForSelector('dialog[open] [data-ppi="0"]');
+          await page.locator('dialog[open] [data-ppi="0"]').click();
+          await page.waitForFunction(() => (document.getElementById('toast') || {}).textContent.includes('Music and notes'));
+          check(addedToCollection.some((x) => Array.isArray(x.uris) && x.uris[0] === EXPLICIT_PAGE), `${T} Add to collection… prefers explicit https:// entry_uris over synthesized scheme URL (${JSON.stringify(addedToCollection)})`);
+
+          // Tag page song row with non-HTTP page (tidal:track:9922) resolves https:// URI for Add to Bookmarks,
+          // shows filled bookmark / Remove from Bookmarks / Tag… after bookmarking, and removes cleanly
+          const CANON_SCHEME_WEB = 'https://tidal.com/track/9922';
+          let putFavBody = null;
+          let delFavUri = null;
+          let schemeFavs = [];
+          await page.route('**/v1/favourites*', async (route, req) => {
+            if (req.method() === 'GET') {
+              return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uris: schemeFavs, tracks: [], albums: [], artists: [], other: [] }) });
+            }
+            if (req.method() === 'PUT') {
+              putFavBody = JSON.parse(req.postData() || '{}');
+              schemeFavs = [putFavBody.uri];
+              return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: putFavBody.uri }) });
+            }
+            if (req.method() === 'DELETE') {
+              delFavUri = new URL(req.url()).searchParams.get('uri');
+              schemeFavs = [];
+              return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+            }
+            return route.fallback();
+          });
+          state.fixtures['/home/tag'] = {
+            body: { section: 'tag', items: [{ kind: 'track', title: 'Scheme Song', artist: 'Orbital', uri: MIXED_SCHEME, page: MIXED_SCHEME, playable: MIXED_SCHEME }], tags: [] },
+          };
+          await fx.go(page, '/tag/dub');
+          await page.waitForSelector('#tagbody [data-smore="0"]');
+          await page.locator('#tagbody [data-smore="0"]').click();
+          await page.locator('.popover.menu .pop-item', { hasText: 'Add to Bookmarks' }).click();
+          await page.waitForFunction(() => (document.getElementById('toast') || {}).textContent.includes('Added to Bookmarks'));
+          check(putFavBody && putFavBody.uri === CANON_SCHEME_WEB, `${T} Tag page song ⋯ › Add to Bookmarks resolves https:// URI when page is raw scheme (${JSON.stringify(putFavBody)})`);
+          const heartOn = await page.waitForSelector('#tagbody [data-sfav="0"].on', { timeout: 3000 }).then(() => true, () => false);
+          check(heartOn, `${T} Tag page raw-scheme song heart fills after Add to Bookmarks`);
+          await page.locator('#tagbody [data-smore="0"]').click();
+          await page.waitForSelector('.popover.menu:not([hidden])');
+          const tagLabels = await page.locator('.popover.menu .pop-item').allInnerTexts();
+          check(tagLabels.includes('Remove from Bookmarks') && tagLabels.includes('Tag…'), `${T} Tag page raw-scheme song ⋯ shows Remove from Bookmarks and Tag… (${JSON.stringify(tagLabels)})`);
+          await page.locator('.popover.menu .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+          await page.waitForFunction(() => (document.getElementById('toast') || {}).textContent.includes('Removed from Bookmarks'));
+          check(delFavUri === CANON_SCHEME_WEB, `${T} Tag page raw-scheme song ⋯ › Remove from Bookmarks deletes canonical URI (${delFavUri})`);
+          await page.unroute('**/v1/favourites*');
+          state.fixtures['/favourites'] = { body: favBody() };
+          state.fixtures['/discover/describe'] = { body: otherUris.map((u) => DESCR[u]) };
+          await fx.go(page, '/favourites');
+          await page.waitForSelector('#favother [data-dmore]');
+        }
+
         // 6. Keyboard Remove from Bookmarks on first item keeps focus in #favother
         await page.locator('#favother [data-dmore="0"]').focus();
         await page.keyboard.press('Enter');
