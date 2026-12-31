@@ -401,6 +401,7 @@
     ...(songPage ? [{ say: 'song page', label: 'Go to song page', icon: 'compass', run: () => setView('item', { kind: 'song', id: songPage }) }] : []),
   ];
   const npMoreSync = () => { const b = $('#npmore', overlay); if (b) b.setAttribute('aria-label', `More: ${npMoreItems(b, npMorePage).map((i) => i.say).join(', ')}`); };
+  state.onNpMoreSync = () => { if (!overlay.hidden && overlay.dataset.npidle !== '1') npMoreSync(); };
   // The empty Now playing on a phone covers the mini player and its "Along with … · Leave" chip:
   // Leave is here then (a desktop's bar stays beside it with nothing playing). Drawn again when the
   // listen-along starts or ends (renderAlong)
