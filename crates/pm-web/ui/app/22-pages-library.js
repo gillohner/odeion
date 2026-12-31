@@ -194,9 +194,15 @@
                   focusRetry(el, kept);
                   homeCount('f:yours', 0); return;
                 }
-                if (!sc.items || !sc.items.length) { el.parentElement.remove(); homeCount('f:yours', 1); return; }
+                if (!sc.partial && (!sc.items || !sc.items.length)) {
+                  el.parentElement.remove(); homeCount('f:yours', 1);
+                  focusRetry($('#h-played .hbody', main) || $('#h-setup:not(:empty)', main) || $('.page-head h2', main), kept);
+                  return;
+                }
                 homeCount('f:yours', 0);
                 el.innerHTML = homeBody(sc, 'yours', false); el.parentElement.hidden = false; el.parentElement.classList.add('fadein'); bindHome(el, sc);
+                if (sc.partial) retryOn(el, (k2) => { holdRow(el); loadYours(k2); });
+                focusRetry(el, kept);
                 const see = $('#h-yours [data-seeall]', main); if (see) see.hidden = !(sc.items.length > 6);
                 homeCount('h:yours', Math.round(el.offsetHeight)); if (see) homeCount('s:yours', see.hidden ? 0 : 1);
               });
@@ -211,7 +217,7 @@
             if (!here()) return;
             const n = $('#h-none', main); if (!n) return;
             const anyMine = ['listening', 'played', 'collections', 'added', 'svc-lists', 'svc-albums', 'forgotten', 'yours']
-              .some((k) => { const el = document.getElementById('h-' + k); return el && !el.hidden && (el.innerHTML || '').trim().length > 0 && !(k === 'yours' && el.querySelector('.hfail')); });
+              .some((k) => { const el = document.getElementById('h-' + k); return el && !el.hidden && (el.innerHTML || '').trim().length > 0 && !(k === 'yours' && el.querySelector('.hfail') && !el.querySelector('.srow, .tile, .list-row')); });
             const hasSetup = !!$('#h-setup .card', main);
             const hasSrc = (phoneMode() ? offers('sources') : (can('own_play') || can('owner_music'))) && (state.sources || []).some((x) => !['archive', 'audius', 'jamendo', 'podcasts', 'radio', 'library'].includes(x.id) && srcHealthy(x) && !/^(previews|browser)/.test(String(x.status || '')));
             if (anyMine || hasSetup || hasSrc) { n.innerHTML = ''; n.className = ''; n.hidden = true; return; }
