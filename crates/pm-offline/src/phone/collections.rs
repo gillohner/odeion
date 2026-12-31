@@ -949,6 +949,9 @@ pub(crate) async fn add_items(
     let Some(col) = updated else {
         return err(StatusCode::NOT_FOUND, &format!("no collection {id}"));
     };
+    if col.visibility == "public" {
+        super::home::clear_cache();
+    }
     p.data_soon();
     let mut resp = detail_json(&p, &col);
     if already_in > 0 {
@@ -984,8 +987,12 @@ pub(crate) async fn remove_item(
     if let Some((st, msg)) = err_msg {
         return err(st, &msg);
     }
+    let col = updated.expect("updated");
+    if col.visibility == "public" {
+        super::home::clear_cache();
+    }
     p.data_soon();
-    Json(detail_json(&p, &updated.expect("updated"))).into_response()
+    Json(detail_json(&p, &col)).into_response()
 }
 
 /// `POST /v1/playlists/{id}/items/restore`.
@@ -1041,6 +1048,9 @@ pub(crate) async fn restore_items(
         return err(StatusCode::NOT_FOUND, &format!("no collection {id}"));
     };
     if outcome.restored > 0 {
+        if col.visibility == "public" {
+            super::home::clear_cache();
+        }
         p.data_soon();
     }
     let svc_meta = hydrate_service_tracks_cached_only(&p, &col.playlist.items, &col.local_sources);
@@ -1503,12 +1513,27 @@ pub(crate) async fn following(State(p): State<Arc<Phone>>) -> Response {
     if !has_hs {
         return Json(json!([])).into_response();
     }
-    let pairs: Vec<(String, String)> = l
-        .bookmarks
-        .keys()
-        .filter_map(|raw| parse_social_post(raw))
-        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut pairs = Vec::new();
+    for raw in l.bookmarks.keys() {
+        let Some((key, id)) = parse_social_post(raw) else {
+            continue;
+        };
+        if v1::PubkyId::try_from(key.as_str()).is_err() {
+            continue;
+        }
+        if !seen.insert((key.clone(), id.clone())) {
+            continue;
+        }
+        let link = format!("pubky://{key}/pub/social/v1/posts/{id}");
+        if l.not_collection_posts.contains(&link) {
+            continue;
+        }
+        pairs.push((key, id));
+    }
+    let candidate_count = pairs.len();
     let targets = followed_targets(pairs);
+    let unchecked_bookmarks = candidate_count.saturating_sub(targets.len());
     let reads = fetch_following(targets, {
         let p = p.clone();
         move |k, owner, id| {
@@ -1539,20 +1564,13 @@ pub(crate) async fn following(State(p): State<Arc<Phone>>) -> Response {
     let all = p.songs.list();
     let by_url = songs_by_canonical_url(&all);
     let no_local = std::collections::BTreeMap::new();
+    let local_snap = super::song_ids::LocalSnapshot::Ready(&l);
     let mut out: Vec<Value> = reads
         .into_iter()
         .filter(|r| !r.not_collection)
         .map(|r| match r.playlist {
             Some(pl) => {
-                let local_res = data::load(&p);
-                let covers = collection_covers(
-                    &p,
-                    super::song_ids::LocalSnapshot::from_result(&local_res),
-                    &pl.items,
-                    &no_local,
-                    &by_url,
-                    None,
-                );
+                let covers = collection_covers(&p, local_snap, &pl.items, &no_local, &by_url, None);
                 json!({
                     "user": r.user,
                     "id": r.id,
@@ -1585,8 +1603,34 @@ pub(crate) async fn following(State(p): State<Arc<Phone>>) -> Response {
             }),
         })
         .collect();
-    out.sort_by_key(|v| v["unchecked"].as_bool().unwrap_or(false));
-    Json(out).into_response()
+    out.sort_by(|a, b| {
+        a["unchecked"]
+            .as_bool()
+            .unwrap_or(false)
+            .cmp(&b["unchecked"].as_bool().unwrap_or(false))
+            .then_with(|| {
+                b["updated_at"]
+                    .as_i64()
+                    .unwrap_or(0)
+                    .cmp(&a["updated_at"].as_i64().unwrap_or(0))
+            })
+            .then_with(|| {
+                a["name"]
+                    .as_str()
+                    .unwrap_or("")
+                    .cmp(b["name"].as_str().unwrap_or(""))
+            })
+    });
+    let mut resp = Json(out).into_response();
+    if unchecked_bookmarks > 0 {
+        if let Ok(v) = HeaderValue::from_str(&unchecked_bookmarks.to_string()) {
+            resp.headers_mut().insert(
+                axum::http::header::HeaderName::from_static("x-unchecked-bookmarks"),
+                v,
+            );
+        }
+    }
+    resp
 }
 
 /// `GET /v1/shared/{user}/playlists` (and `/collections`).

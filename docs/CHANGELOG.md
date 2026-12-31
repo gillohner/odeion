@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-31
 
+- **In phone mode, *Collections › Following* now skips bookmarked regular Pubky posts that were already seen not to be collections, shows newest-updated collections first, and reports when more than 50 bookmarked posts could not be checked yet.** Test: `crates/pm-offline/tests/phone_social.rs` (`phone_following_skips_not_collection_posts_sorts_newest_and_sets_unchecked_header`).
+
 - **Pressing Back from a smart collection's editor to its smart collection page while deleting it now skips the deleted smart collection and editor when navigating back to *Collections*, so pressing Back from *Collections* returns to its parent page instead of repeating *Collections*.** Test: `tools/ui-smart-summary.js` (also tightened `createCollectionWith` calls in `crates/pm-web/ui/app/17-menus.js` and scoped route cleanup in `tools/ui-queue-row-menu.js`).
 - **In phone mode, opening a person’s profile page now uses your configured custom Pinakes server setting and still matches songs on your phone when a Pubky card uses `http://`, `www.`, or a hyphenated ISRC link.** Tests: `crates/pm-offline/src/phone/collections.rs` (`phone_profile_uses_configured_pinakes_base`, `phone_profile_matches_local_song_across_http_www_and_hyphenated_isrc`).
 - **In phone mode, MusicBrainz and ISRC songs on a person’s *Recently tagged* list, tag pages, and *Bookmarks* now open their song page in Odeion and play in one tap via your phone library or active streaming services (while MusicBrainz albums and artists still open externally), and an unplayable song shows why it cannot play with an *Open on MusicBrainz* action.** Test: `tools/ui-person-tag-select-and-local-tag.js`.
