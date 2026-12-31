@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-31
+
+- **In phone mode, `#tag` searches now order your tagged songs by when you tagged them (newest first) so newly tagged local or streaming songs still appear even when 20+ older local songs carry the same tag, and bulk-tagging songs now queues MusicBrainz and suggested-tag lookups just like tagging one song at a time.** Tests: `crates/pm-offline/src/phone/search.rs` (`phone_library_tag_search_sorts_by_tagged_time_and_includes_newer_hits`), `crates/pm-offline/src/phone/tags.rs` (`bulk_tags_record_wanted_songs_for_suggested_resolution`).
+
 ### 2026-12-30
 
 - **In phone mode, playing a TIDAL or Qobuz artist from top songs when the artist page fails transiently now keeps the consistent `artist:<id>` link identifier on external links (`open_on`), matching normal artist pages.** Test: `crates/pm-offline/tests/phone_artist.rs` (`play_uses_top_songs_when_the_artist_read_fails`).

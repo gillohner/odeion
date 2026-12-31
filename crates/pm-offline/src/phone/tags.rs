@@ -579,6 +579,7 @@ pub(crate) async fn bulk(State(p): State<Arc<Phone>>, Json(body): Json<BulkTag>)
     }
     let mut tagged = 0usize;
     let mut already = 0usize;
+    let mut need_suggested = false;
     if let Err(e) = data::change(&p, |l| {
         let existing: HashSet<String> = l
             .tags
@@ -618,6 +619,9 @@ pub(crate) async fn bulk(State(p): State<Arc<Phone>>, Json(body): Json<BulkTag>)
                     },
                 );
                 data::queue_tag_op(l, id, tag.uri, tag.label, true, tag.created_at, None);
+                if pm_pubky::schemas::post_uri(&url).is_none() {
+                    need_suggested |= super::suggested::record_wanted_in_local(l, &url, "track");
+                }
                 tagged += 1;
             }
         }
@@ -627,6 +631,9 @@ pub(crate) async fn bulk(State(p): State<Arc<Phone>>, Json(body): Json<BulkTag>)
     if tagged > 0 {
         home::clear_cache();
         p.data_soon();
+    }
+    if need_suggested {
+        super::suggested::spawn_if_idle(&p);
     }
     Json(json!({
         "label": label,
@@ -1543,5 +1550,46 @@ mod phone_ranking_tests {
         assert!(!super::is_known_collection_post(&p, &l, &priv_col));
         assert!(!super::is_known_collection_post(&p, &l, &own_non_col));
         assert!(!super::is_known_collection_post(&p, &l, &remote_non_col));
+    }
+
+    #[tokio::test]
+    async fn bulk_tags_record_wanted_songs_for_suggested_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: None,
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+        let u1 = "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111";
+        let u2 = "https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222";
+        let (st, resp) = read_json(
+            super::bulk(
+                State(p.clone()),
+                Json(super::BulkTag {
+                    track_ids: Vec::new(),
+                    uris: vec![u1.into(), u2.into()],
+                    label: "ambient".into(),
+                }),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{resp}");
+        assert_eq!(resp["tagged"], 2);
+        let loaded = data::load(&p).unwrap();
+        assert!(
+            loaded.suggested_wanted.contains_key(u1) && loaded.suggested_wanted.contains_key(u2),
+            "bulk-tagged songs must be recorded in suggested_wanted like single-tagged songs: {:?}",
+            loaded.suggested_wanted
+        );
     }
 }
