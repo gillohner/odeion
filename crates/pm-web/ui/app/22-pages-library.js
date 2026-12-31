@@ -419,12 +419,13 @@
           };
           // The page's songs from its head, as Bookmarks' Play songs and Shuffle: the ones that play here, in the page's
           // order; one that plays nowhere here is left out and said (playSongs). Shown once the answer has a song that plays
+          // and its rows are drawn (homeBody draws none beside an error or a sign-in); off while Try again asks once more
           const tplay = $('#tagplay', main); const tshuf = $('#tagshuffle', main);
           const paintTagPlay = (sc) => {
-            const rows = homeParts(sc, true).songs.slice(0, 60).map(asRow);
+            const rows = sc.error || sc.needs ? [] : homeParts(sc, true).songs.slice(0, 60).map(asRow);
             const n = rows.filter((t) => t.track_id != null || !!t.uri).length;
             const had = document.activeElement;
-            tplay.hidden = !n; tshuf.hidden = n < 2;
+            tplay.hidden = !n; tshuf.hidden = n < 2; tplay.disabled = false; tshuf.disabled = false;
             tplay.onclick = (e) => playSongs(rows, 0, 'replace', null, e.currentTarget, undefined, { shuffle: false });
             tshuf.onclick = (e) => playSongs(rows, 0, 'replace', null, e.currentTarget, undefined, { shuffle: true });
             // (the one the keyboard was on went with a new answer: on Play songs, else on the heading)
@@ -445,7 +446,7 @@
             cot.innerHTML = co.length ? `<div class="chips" style="margin-bottom:14px"><span class="muted small">Also tagged:</span>${co.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-add="${esc(l)}"`, title: `Narrow to ${labels.join(', ')} and ${l}` })).join('')}</div>` : '';
             $$('[data-tag-add]', cot).forEach((b) => b.onclick = () => setView('tag', [...labels, cleanTag(b.dataset.tagAdd)].join(',')));
             el.innerHTML = homeBody(sc, 'tag', true); el.classList.add('fadein'); bindHome(el, sc, true); paintTagPlay(sc);
-            retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); fill(hold); }, false);
+            retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); tplay.disabled = true; tshuf.disabled = true; fill(hold); }, false);
             if (snap) restoreTagFocus(snap, sc);
           };
           const pollTagPending = (attempt = 0) => {

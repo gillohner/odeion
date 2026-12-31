@@ -6,7 +6,8 @@
 //     level with each other; Shuffle starts the bookmarked songs with shuffle on, Play songs with it off;
 //   * a genre: Play all then Shuffle, the same; a tag page: Play songs then Shuffle, the same;
 //   * a tag page with a song that plays nowhere here: the others play and the toast says what was left out;
-//     no song that plays here (or Pubky didn't answer): no Play songs, no Shuffle; a redraw that leaves one
+//     no song that plays here (or Pubky didn't answer, or asks for a sign-in): no Play songs, no Shuffle; Try again on
+//     a page with some songs missing: both are off until the new answer is drawn, then play that one's songs; a redraw that leaves one
 //     song takes Shuffle away, and the keyboard on it goes to Play songs;
 //   * one bookmarked song (or a genre of one song): no Shuffle, Play alone;
 //   * Shuffle spins while the music starts, as every page's Play;
@@ -49,7 +50,8 @@ const PAGES = [
 const queuedIds = (page) => page.evaluate(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]') || []).map((it) => it.track_id ?? it.id).join(','));
 // (a tag page drawn; `Play songs` and `Shuffle` as they stand once its rows are there)
 const tagPage = async (page) => {
-  await page.waitForSelector('#tagbody .srow, #tagbody .hfail, #tagbody p.muted', { timeout: 8000 }).catch(() => {});
+  const drawn = await page.waitForFunction(() => { const b = document.querySelector('#tagbody'); return !!b && b.children.length > 0 && !b.querySelector('.skeleton'); }, null, { timeout: 8000 }).then(() => true, () => false);
+  if (!drawn) check(false, 'the tag page drew its answer');
   return head(page, '#tagplay', '#tagshuffle');
 };
 
@@ -128,13 +130,44 @@ const tagPage = async (page) => {
             check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
           } finally { await context.close(); }
         }
-        for (const [what, body] of [['only songs that play nowhere here', tagAnswer([elsewhere])], ['Pubky did not answer', { error: 'Pinakes: 502', items: [], tags: [] }], ['no songs, an album only', tagAnswer([{ kind: 'album', title: 'An album', artist: 'Someone', uri: 'https://example.com/album/1' }])]]) {
+        for (const [what, body] of [['only songs that play nowhere here', tagAnswer([elsewhere])], ['Pubky did not answer', { error: 'Pinakes: 502', items: [], tags: [] }], ['an error beside songs', { error: 'Pinakes: 502', items: ts.map(taggedSong), tags: [] }], ['a sign-in asked for beside songs', tagAnswer(ts.map(taggedSong), { needs: 'pubky', note: 'Sign in with Pubky Ring to see this.' })], ['no songs, an album only', tagAnswer([{ kind: 'album', title: 'An album', artist: 'Someone', uri: 'https://example.com/album/1' }])]]) {
           const { page, context, state } = await fx.create(browser, width, { tracks: ts, mobile: width < 600, fixtures: { '/home/tag': { body } } });
           try {
             await fx.go(page, '/tag/chill');
             const h = await tagPage(page);
             check(!h.play && !h.shuffle, `${at}, ${what}: no Play songs, no Shuffle`);
             check(!state.errors.length, `${at}, ${what}: no page errors ${state.errors.join(' | ')}`);
+          } finally { await context.close(); }
+        }
+        // Some of it missing, Try again: off while it asks (a press plays nothing), then on for the new answer's songs
+        {
+          const { page, context, state } = await fx.create(browser, width, { tracks: ts, mobile: width < 600, fixtures: trackReads(ts) });
+          try {
+            let n = 0; let release; const gate = new Promise((r) => { release = r; });
+            await context.route('**/v1/home/tag?*', async (r) => {
+              const first = ++n === 1;
+              if (!first) await Promise.race([gate, sleep(10000)]);
+              const body = first ? tagAnswer([taggedSong(ts[0]), taggedSong(ts[1])], { partial: true }) : tagAnswer([taggedSong(ts[2]), taggedSong(ts[1])]);
+              r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {});
+            });
+            const off = () => page.evaluate(() => ['tagplay', 'tagshuffle'].map((id) => { const b = document.getElementById(id); return !!b && !b.hidden && b.disabled; }).join(','));
+            await fx.go(page, '/tag/chill');
+            const h = await tagPage(page);
+            check(!!h.play && !!h.shuffle && (await off()) === 'false,false', `${at}, some of it missing: Play songs and Shuffle are there for what came`);
+            await page.click('#tagbody [data-hretry]');
+            await page.waitForSelector('#tagbody .skeleton', { timeout: 5000 }).catch(() => {});
+            check((await off()) === 'true,true', `${at}, Try again: Play songs and Shuffle are off while it asks (${await off()})`);
+            // (a press that is taken marks its button busy at once; seen by an observer, it can be over before the next look)
+            const taken = await page.evaluate(async () => { const b = document.querySelector('#tagplay'); if (!b) return false; let seen = false; const o = new MutationObserver(() => { seen = seen || b.classList.contains('is-busy') || b.classList.contains('starting'); }); o.observe(b, { attributes: true }); b.click(); await new Promise((r) => setTimeout(r, 300)); o.disconnect(); return seen; });
+            check(!taken, `${at}: a press while it asks is not taken`);
+            release();
+            await tagPage(page);
+            check((await off()) === 'false,false', `${at}, Try again answered: both are on again (${await off()})`);
+            await page.click('#tagplay', { timeout: 5000 }).catch(() => {});
+            await page.waitForFunction(() => (JSON.parse(localStorage.getItem('pm.browserQueue') || '[]') || []).length > 0, null, { timeout: 5000 }).catch(() => {});
+            const order = await queuedIds(page);
+            check(order === '3,2', `${at}: Play songs then queues the new answer's songs (${order})`);
+            check(!state.errors.length, `${at}, Try again: no page errors ${state.errors.join(' | ')}`);
           } finally { await context.close(); }
         }
         // Redrawn in place (Pubky still finding the songs): two songs, then one. Shuffle goes; the keyboard on it is on Play songs
