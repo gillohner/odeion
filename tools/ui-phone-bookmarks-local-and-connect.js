@@ -499,6 +499,82 @@ const DESCR = {
       await q.context.close();
     }
 
+    // Now Playing (#npfav): partial multi-alias DELETE failure keeps #npfav pressed (fav = favNow())
+    // both when refreshFavouritesQuiet() succeeds and when it fails.
+    for (const refreshOk of [true, false]) {
+      let npCurUris = [fx.SONG, TIDAL_LOCAL, 'track:1'];
+      let failFavGet = false;
+      const np = await fx.create(browser, 360, {
+        mobile: true,
+        touch: true,
+        tracks: [fx.track],
+        fixtures: {
+          '/info': { body: { name: 'This phone', version: '0', mode: 'phone', capabilities: PHONE_CAPS } },
+          '/tags': { body: { tags: [] } },
+          '/discover/uri': { body: { tags: [], faces: {} } },
+          '/library/history': { body: {} },
+          '/library/tracks/1': { body: fx.track },
+          '/offline': {
+            body: { tracks: [fx.track], albums: [], playlists: [], favourites: { track_ids: [] }, bytes: 1000 },
+          },
+          '/phone/storage': { body: { songs: 1, bytes: 1000 } },
+        },
+      });
+      await np.context.addInitScript(() => {
+        window.pmDesktop = { platform: 'android', version: '0.2.4', hasLocalOutput: true, hasUsbDac: false };
+      });
+      await np.page.route('**/v1/**', async (route, req) => {
+        const u = new URL(req.url());
+        if (req.method() === 'GET' && u.pathname === '/v1/library/tracks/1/file') {
+          return route.fulfill({ status: 200, contentType: 'audio/flac', body: '' });
+        }
+        if (u.pathname === '/v1/favourites' || u.pathname === '/v1/bookmarks') {
+          if (req.method() === 'GET') {
+            if (failFavGet) {
+              return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'refresh down' }) });
+            }
+            return route.fulfill({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify({
+                tracks: [],
+                albums: [],
+                artists: [],
+                posts: [],
+                other: npCurUris.includes(fx.SONG) ? [fx.SONG] : (npCurUris.includes(TIDAL_LOCAL) ? [TIDAL_LOCAL] : []),
+                uris: [...npCurUris],
+                groups: npCurUris.length ? { 'track:1': npCurUris.filter((x) => x !== 'track:1') } : {},
+              }),
+            });
+          }
+          if (req.method() === 'DELETE') {
+            const uri = u.searchParams.get('uri');
+            if (uri === TIDAL_LOCAL) {
+              return route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'tidal delete failed' }) });
+            }
+            npCurUris = npCurUris.filter((x) => x !== uri);
+            return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ bookmarked: false }) });
+          }
+        }
+        return route.fallback();
+      });
+      await fx.go(np.page, '/song/lib-1');
+      await np.page.waitForSelector('#iplay');
+      await np.page.click('#iplay');
+      await until(() => np.page.evaluate(() => (document.querySelector('#np')?.textContent || '').includes('Journey Through Time')), `np mini player shows track 1 (refreshOk=${refreshOk})`);
+      await np.page.click('#np');
+      await until(() => np.page.evaluate(() => !!document.querySelector('#nowplaying:not([hidden]) #npfav')), `npfav visible (refreshOk=${refreshOk})`);
+      check((await np.page.locator('#npfav').getAttribute('aria-pressed')) === 'true', `npfav initially pressed (refreshOk=${refreshOk})`);
+      if (!refreshOk) failFavGet = true;
+      await np.page.click('#npfav');
+      await until(() => np.page.evaluate(() => !!document.querySelector('#toast .toast-act')), `partial removal toast shown (refreshOk=${refreshOk})`);
+      const pressedAfter = await np.page.locator('#npfav').getAttribute('aria-pressed');
+      check(pressedAfter === 'true', `#npfav stays pressed after partial alias delete failure (refreshOk=${refreshOk}, got ${pressedAfter})`);
+      check(np.state.errors.length === 0, `no np pageerrors (refreshOk=${refreshOk}, ${JSON.stringify(np.state.errors)})`);
+      check(np.state.unhandled.length === 0, `no np unhandled endpoints (refreshOk=${refreshOk}, ${JSON.stringify(np.state.unhandled)})`);
+      await np.context.close();
+    }
+
     check(state.errors.length === 0, `no pageerrors (${JSON.stringify(state.errors)})`);
     check(state.unhandled.length === 0, `no unhandled API endpoints (${JSON.stringify(state.unhandled)})`);
     await context.close();

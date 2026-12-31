@@ -2743,6 +2743,15 @@ pub(crate) fn keys_for_uri(
     if let Some(i) = l.ready().and_then(|loc| local_isrc(loc, uri)) {
         push_isrc_str(&mut extra_isrcs, &i);
     }
+    if let Some(i) = p
+        .names
+        .get(&super::describe::cache_key(uri))
+        .or_else(|| p.names.get(uri))
+        .and_then(|c| c.isrc)
+        .and_then(|s| validated_isrc(&s))
+    {
+        push_isrc_str(&mut extra_isrcs, &i);
+    }
     let recs_of = |i: &str| p.isrc_cache.recs_of_in(l, i);
     let (mut keys, multi) = pm_pubky::song_identity::card_keys(uri, card, &extra_isrcs, recs_of);
     let parsed_uri = MusicUri::parse(uri.trim()).ok();

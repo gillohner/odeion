@@ -698,7 +698,7 @@
         try {
           const refs = !want && tid != null ? trackFavRefs(t, Number(tid)) : null;
           const ok = refs ? await removeFavourites(refs, true, false, meta) : await setFavourite(ref(), want, true, false, meta);
-          if (ok) { fav = want; drawHeart(); }
+          if (ok) { fav = favNow(); drawHeart(); }
         } catch (e) { toast(e.message, 'error'); }
       };
       if (had) $('#npfav', overlay).focus({ preventScroll: true });
