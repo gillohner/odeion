@@ -519,7 +519,12 @@
     const colCheck = colCheckFor(col, song);
     const hasColCap = can('collections') || can('owner_music');
     const sourcesList = menuSourcesOf(song || (o.sources ? { ...o, sources: o.sources } : null));
+    const extraItem = (it) => (it.run ? { ...it, run: () => keepItemFocus(it.run) } : it);
     showMenu(anchorEl, [{ title: songTitle(o) },
+      // The row's own items (head: a collection row's Move up · Move down · Remove on a phone) right under its
+      // name, as a Queue row's are: in view without a scroll. Below the song's own items, a song with two
+      // artists put Remove from collection under the fold of a 360 px phone's sheet
+      ...(o.extra || []).filter((it) => it.head).map(extraItem),
       // (a collection with nothing that plays: nothing to queue, as its Play can't be pressed)
       ...(o.noPlay ? [] : [
         { label: 'Play next', icon: 'playnext', run: () => (o.playNone ? o.playNone('next', liveBtn()) : playSongs(o.songs || [], 0, 'next', o.plays_from, liveBtn(), o.fallback)) },
@@ -562,7 +567,7 @@
       })(),
       ...(o.alsoHere && o.alsoHere.length ? [{ label: 'Also on…', icon: 'compass', run: () => { setTimeout(async () => { if (popPending) await popPending; const a = liveBtn(); showMenu(a.isConnected ? a : ($('#imore') || a), [{ title: 'Also on' }, ...o.alsoHere.map((x) => ({ label: x.label, svc: x.svc, run: () => o.switchTo(x.k) }))]); }, 0); } }] : []),
       ...(sourcesList.length >= 2 ? [{ label: 'Sources…', icon: 'zone', run: () => showSourcesSubmenu(liveBtn, song || o, sourcesList) }] : []),
-      ...(o.extra || []).filter((it) => !it.out).map((it) => (it.run ? { ...it, run: () => keepItemFocus(it.run) } : it)),
+      ...(o.extra || []).filter((it) => !it.out && !it.head).map(extraItem),
       // The owner's library: edit a song's info on the node (Your library › Node library); taking a song out is last
       ...(isOwner() && offers('library-admin') && song && song.track_id != null ? [{ label: 'Edit song info…', icon: 'notes', run: () => keepItemFocus(() => editTrackTags(song.track_id)) }] : []),
       ...(isOwner() && offers('library-admin') && /^\/album\/lib-\d+$/.test(o.path || '') ? [{ label: 'Rename album…', icon: 'disc', run: () => keepItemFocus(() => editAlbumTags(Number(o.path.split('-').pop()), o.title)) }] : []),
@@ -576,7 +581,7 @@
       // What takes it out ends the menu (Remove from library, a caller's out item: Delete collection…),
       // as Clear queue ends Queue's own ⋯
       ...(isOwner() && offers('library-admin') && song && song.track_id != null ? [{ label: 'Remove from library', icon: 'trash', run: () => keepItemFocus(() => removeFromLibrary(song.track_id, song.title)) }] : []),
-      ...(o.extra || []).filter((it) => it.out).map((it) => (it.run ? { ...it, run: () => keepItemFocus(it.run) } : it)),
+      ...(o.extra || []).filter((it) => it.out).map(extraItem),
     ], pick);
   };
   // One song row: title → song page, artist → artist page, album → album page, ⋯ = the item menu.
@@ -1131,16 +1136,16 @@
     });
     fillCards(box);
     $$('[data-calbum]', box).forEach((a) => a.onclick = (e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); setView('item', { kind: 'album', id: 'lib-' + a.dataset.calbum }); });
-    // A card's ⋯: open it, copy its link, and the row's own moves (on phones the only way to them)
+    // A card's ⋯: the row's own moves (on phones the only way to them), open it, copy its link
     $$('[data-cmore]', box).forEach((b) => b.onclick = (e) => {
       e.stopPropagation(); const k = Number(b.dataset.cmore); const t = all[k]; const web = webUrl(t.page);
       const row = b.closest('.srow'); const title = (row && $('.name', row)?.textContent) || t.title;
       const isLibAlb = t.kind === 'album' && t.albumId != null;
       showMenu(b, [{ title },
+        ...(ctx.rowExtra ? ctx.rowExtra(k, b.closest('.srow')) : []),
         ...(isLibAlb ? [{ label: 'Go to album', icon: 'disc', run: () => setView('item', { kind: 'album', id: 'lib-' + t.albumId }) }] : web ? [{ label: 'Open', icon: 'external', run: () => window.open(web, '_blank', 'noopener') }] : []),
         ...(isLibAlb && canTag() && t.canTag ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog({ uri: t.page }, t.title) }] : []),
-        { label: 'Copy link', icon: 'copy', run: () => copyWithToast(t.page) },
-        ...(ctx.rowExtra ? ctx.rowExtra(k, b.closest('.srow')) : [])]);
+        { label: 'Copy link', icon: 'copy', run: () => copyWithToast(t.page) }]);
     });
     // A song's copies: the default first; picking one plays that copy from this row on (the default stays)
     $$('[data-sver]', box).forEach((b) => b.onclick = (e) => {

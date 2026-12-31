@@ -648,7 +648,9 @@ html[data-shell="phone"] :is(#isongs, [data-skind="song"]) { container: sechead 
 .hero .actions { margin-top: var(--sp-4); }
 /* Phones and narrow windows: Play and Shuffle keep their words; Play on… is its icon, so ♡ and ⋯ stay on the row (UX sweep A16) */
 html[data-shell="phone"] .hero-zone .lbl { display: none; }
-@media (max-width: 900px) { .hero-zone .lbl { display: none; } }
+/* (up to 900 px, a shared collection's Duplicate and Copy link are their icons too, with their names, so Play,
+   Follow and both keep one row in a tablet's content column) */
+@media (max-width: 900px) { :is(.hero-zone, .actions > .hero-act) .lbl { display: none; } }
 html[data-shell="phone"] .actions > .btn { min-height: 44px; }
 /* A shared collection's Duplicate and Copy link are their icons on a phone (Copy link has the share icon, as your own
    collection's Share has), so Play, Follow and both keep one row at 360 px; the names stay on the buttons */
