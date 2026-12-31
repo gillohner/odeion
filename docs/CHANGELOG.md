@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2026-12-31
 
+- **A person's shared collections, on their page and on their *Shared by* list, are now tiles with ▶, as on tag pages and *Following*: one tap on ▶ plays a collection without leaving the page (it took two: open it, then *Play*); a tap on the tile still opens it.** Test: `tools/ui-person-shared-tiles.js`.
 - **Pressing *Unfollow* on a shared collection that was deleted or made private, then going to *Collections* before it is done, now takes it off *Following* as soon as the unfollow finishes (it used to stay there until you left *Collections* and came back).** Test: `tools/ui-person-shared-focus.js`.
 - **While you select songs, the *Select* button now looks pressed (as *Share* does), so you can see selecting is on and that a second tap ends it; on a phone, or in a narrow window, the selection bar's tag action reads *Tag*, like *Queue* and *Collection* beside it.** Test: `tools/ui-phone-select-bar.js`.
 - **Waking or refocusing Odeion now refreshes whether AI tagging is enabled, updates *Now playing*’s *⋯* menu label accordingly, and if *Tag these*, *Ask*, or *Undo last tags* hides while focused on a collection, smart collection, the queue, *Library ideas*, *Home*, the top bar, or *Now playing*, keyboard focus moves cleanly to a nearby control instead of leaving the page.** Test: `tools/ui-ai-tags.js`.

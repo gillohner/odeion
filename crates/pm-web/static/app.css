@@ -4344,8 +4344,8 @@ html[data-shell="phone"] .list-row[data-smart] {
 html[data-shell="phone"] .list-row:is([data-pl], [data-smart]) > .art { grid-area: art; }
 html[data-shell="phone"] .list-row:is([data-pl], [data-smart]) > .grow { grid-area: text; }
 html[data-shell="phone"] .list-row:is([data-pl], [data-smart]) > .pill { grid-area: pill; justify-self: start; }
-html[data-shell="phone"] .list-row:is([data-pl], [data-smart], [data-pshared], [data-shpl]) .name { white-space: normal; }
-html[data-shell="phone"] .list-row:is([data-pl], [data-smart], [data-pshared], [data-shpl]) :is(.name, .sub) { overflow-wrap: anywhere; }
+html[data-shell="phone"] .list-row:is([data-pl], [data-smart]) .name { white-space: normal; }
+html[data-shell="phone"] .list-row:is([data-pl], [data-smart]) :is(.name, .sub) { overflow-wrap: anywhere; }
 /* At 100% zoom 18ch < 160px so Create/Open keep their row at 320-412 px; with larger Android text
    zoom the fields grow and wrap Create/Open below so hints and typed text stay readable. */
 html[data-shell="phone"] #plshared { flex-basis: max(160px, 18ch); }

@@ -725,6 +725,22 @@
       if (rw) rw.drop();
     }
   };
+  // Someone's shared collections, on their page and their Shared by list, as the tiles a tag page and Following show:
+  // one look for a shared collection everywhere, and ▶ plays one in a tap (that answer has no covers: its monogram)
+  const sharedColTiles = (list, user, attr) => `<div class="grid hcols">${list.map((p) => {
+    const sub = [plCount(p), p.description].filter(Boolean).join(' · ');
+    const play = user && p.id && (phoneMode() || can('library')) ? `<span class="tile-play" data-shtplay role="button" tabindex="0" title="Play" aria-label="Play ${esc(p.name || 'this collection')}">${icon('play')}</span>` : '';
+    const art = mosaic(p.covers || [], p.name).replace(' aria-hidden="true"', '').replace(/<\/div>$/, () => `${play}</div>`);
+    return `<div class="tile" ${attr}="${esc(p.id)}" tabindex="0" role="button" aria-label="${esc([p.name, sub].filter(Boolean).join(', '))}">${art}<div class="t">${esc(p.name)}</div><div class="a">${esc(sub)}</div></div>`;
+  }).join('')}</div>`;
+  const bindSharedColTiles = (scope, user, attr) => $$(`[${attr}]`, scope).forEach((t) => {
+    const ref = { user, id: t.getAttribute(attr) };
+    const open = () => setView('shared', ref);
+    t.onclick = (e) => { if (!e.target.closest('[data-shtplay]')) open(); };
+    keyAct(t, open);
+    const b = $('[data-shtplay]', t);
+    if (b) { b.onclick = (e) => { e.stopPropagation(); return playSharedCollection(ref, { title: $('.t', t).textContent }, b); }; keyAct(b); }
+  });
   // `o.shuffle` (a page's Play or Shuffle): what is found loads with that mode, as the page's songs would;
   // `o.how` ('next', 'end'): where it goes, else in place of the queue. On a node zone the finding takes
   // the zone's turn first, so what it loads keeps its place among the zone's other changes (and its zone)
