@@ -179,7 +179,6 @@ async function runConfig(browser, cfg) {
         title: fx.track.title,
         source: 'This phone',
         uri: fx.SONG,
-        song_uri: fx.SONG,
         target: { track_id: 1 },
         artist: { name: 'Sefa, Dr. Peacock' },
         artists: [{ name: 'Sefa' }, { name: 'Dr. Peacock' }],

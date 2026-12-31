@@ -3447,6 +3447,7 @@ async fn phone_own_page_returns_track_id_target_and_structured_artists() {
             .unwrap();
         assert_eq!(r.status(), 200);
         let pg: Value = r.json().await.unwrap();
+        assert!(pg.get("song_uri").is_none(), "{path}: {pg}");
         assert_eq!(pg["target"], json!({ "track_id": 1 }), "{path}: {pg}");
         assert_eq!(pg["artist"]["name"], "Sefa, Dr. Peacock", "{path}: {pg}");
         assert_eq!(
