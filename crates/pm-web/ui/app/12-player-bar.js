@@ -655,9 +655,11 @@
   let npTagWait = null;
   const clearNpTagWait = () => { if (!npTagWait) return; const w = npTagWait; npTagWait = null; if (w.stopAct) w.stopAct(); };
   const stopIfUnused = (stopAct) => { if (stopAct && (!npTagWait || npTagWait.stopAct !== stopAct)) stopAct(); };
-  const TAG_WANT_SEL = /^#(nptagadd|nptagbtn|nptagretry)$|\[data-(nptagrm|np-tag|tsugg|hsconnect)/;
+  const TAG_WANT_SEL = /^#(nptagadd|nptagbtn|nptagai|nptagretry)$|\[data-(nptagrm|np-tag|tsugg|hsconnect)/;
   const npTagJobs = new Map();
   const npFormSaving = (song) => { for (const j of npTagJobs.values()) if (j.song === song && j.form) return true; return false; };
+  // (after a tap on a phone not the field: that would bring the keyboard up over the player, as in the Tag dialog)
+  const npBesideField = () => (shellMode() !== 'phone' || keyedLast ? $('#nptagadd', overlay) : $('[data-np-tag]', overlay) || $('#nptagbtn', overlay));
   const fillNpPubky = async (it, gen = npGen, opts = {}) => {
     const tagGen = ++npTagGen;
     const live = () => gen === npGen && tagGen === npTagGen;
@@ -856,8 +858,7 @@
       if (dr && dr.song === song && cleanTag(dr.value) === clean) state.npTagDraft = null;
       if (npTagSong === song) await fillNpPubky(it, npGen, nextOpts || {});
     };
-    // (after a tap on a phone not the field: that would bring the keyboard up over the player, as in the Tag dialog)
-    const besideField = () => (shellMode() !== 'phone' || keyedLast ? $('#nptagadd', overlay) : $('[data-np-tag]', overlay) || $('#nptagbtn', overlay));
+    const besideField = npBesideField;
     const sugBox = $('#nptagsugg', box);
     if (sugBox && !tagsErr) {
       const pickSug = (lbl, btn, ev) => {
@@ -913,9 +914,12 @@
       ta.oninput = () => { state.npTagDraft = { song, value: ta.value }; };
       if (wait && state.npWant && state.npWant.gen === gen && !state.npWant.kept && TAG_WANT_SEL.test(state.npWant.focus || '')) state.npWant.focus = null;
       npRestore();
-      if (state.npWant && state.npWant.gen === gen && state.npWant.focus === '#nptagretry' && Date.now() - state.npWant.at <= 3000 && !$('#nptagretry', box) && !tagsErr && lostFocus()) {
+      if (state.npWant && state.npWant.gen === gen && Date.now() - state.npWant.at <= 3000 && lostFocus()
+        && ((state.npWant.focus === '#nptagretry' && !$('#nptagretry', box) && !tagsErr)
+          || (state.npWant.focus === '#nptagai' && !$('#nptagai:not([hidden])', box)))) {
+        const wasAi = state.npWant.focus === '#nptagai';
         state.npWant.focus = null;
-        const to = $('[data-np-tag]', box) || besideField();
+        const to = wasAi ? besideField() : ($('[data-np-tag]', box) || besideField());
         if (to) to.focus({ preventScroll: true });
       }
       if (focusInfo && (lostFocus() || box.contains(document.activeElement))) {
@@ -935,7 +939,7 @@
                 : focusInfo.kind === 'retry'
                   ? $('#nptagretry', box) || $('[data-np-tag]', box) || besideField()
                   : focusInfo.kind === 'ai'
-                    ? $('#nptagai', box) || besideField()
+                    ? $('#nptagai:not([hidden])', box) || besideField()
                     : $('#nptagbtn', box) || besideField();
           if (to) to.focus({ preventScroll: true });
         }

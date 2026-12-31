@@ -10,7 +10,15 @@
     const itu = $('#ideas-tag-undo'); if (itu) itu.hidden = !aiTagUndoAvailable();
     const pt = $('#pltagai'); if (pt) pt.hidden = !show || pt.dataset.empty === '1';
     const st = $('#smtagai'); if (st) st.hidden = !show || st.dataset.empty === '1';
-    const nt = $('#nptagai'); if (nt) nt.hidden = !show;
+    const nt = $('#nptagai');
+    if (nt) {
+      const had = !show && document.activeElement === nt && !nt.closest('[inert]');
+      nt.hidden = !show;
+      if (had) {
+        const to = npBesideField() || $('#npmore', overlay);
+        if (to && !to.hidden && !to.disabled && to.getClientRects().length > 0 && !to.closest('[inert]')) to.focus({ preventScroll: true });
+      }
+    }
   };
 
   const undoAiTagBatch = async (batch = state.aiTagUndo, opts = null) => {
