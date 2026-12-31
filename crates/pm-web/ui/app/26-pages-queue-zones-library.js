@@ -251,12 +251,11 @@
             const tid = it.track_id ?? trackIdOf(it);
             const signed = !signedOut() && !accountForgotten;
             const hasColCap = can('collections') || can('owner_music');
-            const trackOk = tid != null && can('library');
-            const canCol = signed && hasColCap && offers('collections') && (trackOk || !!streamUri);
-            const tagTarget = trackOk ? { track_id: tid } : streamUri ? { uri: streamUri } : null;
-            const favTarget = trackOk ? { track_id: tid } : streamUri ? { uri: streamUri } : null;
+            const canCol = signed && hasColCap && offers('collections') && (tid != null || !!streamUri);
+            const tagTarget = tid != null ? { track_id: tid } : streamUri ? { uri: streamUri } : null;
+            const favTarget = tid != null ? { track_id: tid } : streamUri ? { uri: streamUri } : null;
             const canBm = signed && hasColCap && offers('bookmarks') && !!favTarget;
-            const favRow = favTarget ? { ...(trackOk ? { track_id: tid } : {}), ...(streamUri ? { uri: streamUri } : {}), ...(page ? { id: page, page } : {}) } : null;
+            const favRow = favTarget ? { ...(tid != null ? { track_id: tid } : {}), ...(streamUri ? { uri: streamUri } : {}), ...(page ? { id: page, page } : {}) } : null;
             const albPage = albumPageIdOf(it);
             const plain = () => {
               const at = live(); if (!at) return;
@@ -265,7 +264,7 @@
               const hasNavOrAct = page || albPage || canCol || (canTag() && tagTarget) || canBm;
               showMenu(at, [
                 ...head,
-                ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keep(forDrawn(() => (trackOk ? pickTrackCollection(tid, itemName(it), { uri: streamUri }) : uriMenu(at, [streamUri], itemName(it))))) }] : []),
+                ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keep(forDrawn(() => (tid != null ? pickTrackCollection(tid, itemName(it), { uri: streamUri }) : uriMenu(at, [streamUri], itemName(it))))) }] : []),
                 ...(canTag() && tagTarget ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keep(forDrawn(() => openTagDialog(tagTarget, itemName(it), { onDone: redrawAfterTag() }))) }] : []),
                 ...(canBm ? [{ label: favOn ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: favOn ? 'bookmark-fill' : 'bookmark', run: () => keep(forDrawn(async () => { try { const meta = favMeta({ title: itemName(it), artist: it.artist || '', image: it.image || null, kind: 'track', site: serviceOfUrl(streamUri || it.uri || '') }); const ok = favOn ? await removeFavourites(removeFavRefsOf(favRow), true, false, meta) : await setFavourite(favTarget, true, true, false, meta); if (ok) paintHearts(); } catch (er) { toast(er.message, 'error'); } })) }] : []),
                 ...(page ? [{ label: 'Go to song page', icon: 'compass', run: forDrawn(() => setView('item', { kind: 'song', id: page })) }] : []),
@@ -279,7 +278,7 @@
             const favWait = canBm ? ensureFavourites() : null;
             const full = (async () => {
               const [t] = await Promise.all([
-                trackOk ? api('GET', `/library/tracks/${tid}`).catch(() => null) : Promise.resolve(null),
+                tid != null && canReadLibraryTrack() ? api('GET', `/library/tracks/${tid}`).catch(() => null) : Promise.resolve(null),
                 favWait || Promise.resolve(),
               ]);
               if (t && !shown && tap === state.qMenuTap) await trackMenu(b, [t], { head, live, guard: forDrawn, qkey: qkey(it) });

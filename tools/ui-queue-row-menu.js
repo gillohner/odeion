@@ -536,6 +536,35 @@ async function runPermissions(browser) {
     check(state.errors.length === 0, `1280 listener without collections: no page errors`);
     await context.close();
   }
+
+  // Listener with collections & own, without library: local track:<id> row still offers Add to collection…, Tag…, Add to Bookmarks and skips GET /library/tracks/10
+  {
+    const localQ = [{ id: 10, uri: 'track:10', track_id: 10, title: 'Local song', artist: 'Sefa', album: 'Journey', duration_ms: 60000 }];
+    const { context, page, state } = await fx.create(browser, 1280, {
+      role: 'listener',
+      tracks,
+      collections: [fx.summary],
+      fixtures: {
+        '/info': { body: { name: 'Node', offline: false, capabilities: caps, library: { tracks: 3, albums: 1, artists: 2, files: 3, missing_files: 0 } } },
+        '/me': { body: { role: 'listener', key: 'b'.repeat(52), zones: null, can: ['session', 'zone_list', 'zone_use', 'collections', 'own'] } },
+      },
+    });
+    await context.addInitScript(([jq, a]) => { localStorage.setItem('pm.browserQueue', jq); localStorage.setItem('pm.browserAt', a); }, [JSON.stringify(localQ), JSON.stringify({ index: 0, id: localQ[0].id, pos: 0 })]);
+    await fx.go(page, '/queue');
+    await page.locator('.list.queue .list-row').first().waitFor();
+    const libBefore = state.hits.filter((h) => h.v === '/library/tracks/10').length;
+    const items = await openMenu(page, 0, false);
+    check(items.includes('Add to collection…') && items.includes('Tag…') && items.includes('Add to Bookmarks'),
+      `1280 listener collections without library: local track:<id> Queue ⋯ keeps Add to collection…, Tag…, Add to Bookmarks (${items.join(' | ')})`);
+    await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection…' }).click();
+    await page.locator('dialog[open] [data-ppi="0"]').waitFor();
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]'), null, { timeout: 5000 });
+    const libAfter = state.hits.filter((h) => h.v === '/library/tracks/10').length;
+    check(libAfter === libBefore, `1280 listener collections without library: menu and picker skip GET /library/tracks/10 (${libBefore} -> ${libAfter})`);
+    check(state.errors.length === 0, `1280 listener collections without library: no page errors`);
+    await context.close();
+  }
 }
 
 (async () => {

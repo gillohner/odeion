@@ -362,7 +362,12 @@
   // Check whether a library track lacks a canonical identity, asking the node so a track removed
   // since it was cached (404) is reported as gone; other read failures stay silent, no answer in 15 s too:
   // then what is kept of the song counts.
+  const canReadLibraryTrack = () => can('library') && (offers('library') || phoneMode());
   const trackCheck = async (tid) => {
+    if (!canReadLibraryTrack()) {
+      const cached = state.trackCache.get('track:' + tid);
+      return { local: !!(cached && !trackHasId(cached)), gone: false };
+    }
     const cut = new AbortController(); const limit = setTimeout(() => cut.abort(), PL_READ_MS);
     const libGen = state.libGen || 0;
     try {
