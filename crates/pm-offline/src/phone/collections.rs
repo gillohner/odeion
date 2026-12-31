@@ -137,25 +137,7 @@ fn collection_has_song(
     })
 }
 
-use super::song_ids::norm_uri;
-
-fn songs_by_canonical_url(all: &[songs::Song]) -> HashMap<String, Vec<&songs::Song>> {
-    let mut map: HashMap<String, Vec<&songs::Song>> = HashMap::new();
-    for s in all {
-        if let Some(u) = s.canonical.as_ref() {
-            map.entry(norm_uri(u)).or_default().push(s);
-        }
-    }
-    map
-}
-
-fn unique_song_by_url<'a>(
-    by_url: &HashMap<String, Vec<&'a songs::Song>>,
-    u: &str,
-) -> Option<&'a songs::Song> {
-    let list = by_url.get(&norm_uri(u))?;
-    (list.len() == 1).then_some(list[0])
-}
+use super::song_ids::{songs_by_canonical_url, unique_song_by_url};
 
 fn collection_covers(
     p: &Phone,

@@ -2840,14 +2840,29 @@ pub(crate) fn card_compat<'a>(
 /// Normalize a music URL for local matching while preserving path and query case
 /// (such as case-sensitive Spotify track IDs or YouTube video IDs).
 pub(crate) fn norm_uri(u: &str) -> String {
-    let t = u.trim();
-    if let Ok(m) = MusicUri::parse(t) {
-        return m.to_url();
+    pm_pubky::smart_rules::norm_uri(u)
+}
+
+/// Group local library songs by their case-preserving normalized canonical URL.
+pub(crate) fn songs_by_canonical_url(
+    all: &[super::songs::Song],
+) -> HashMap<String, Vec<&super::songs::Song>> {
+    let mut map: HashMap<String, Vec<&super::songs::Song>> = HashMap::new();
+    for s in all {
+        if let Some(u) = s.canonical.as_ref() {
+            map.entry(norm_uri(u)).or_default().push(s);
+        }
     }
-    if let Ok(parsed) = url::Url::parse(t) {
-        return parsed.into();
-    }
-    t.to_string()
+    map
+}
+
+/// Return the sole local song matching `u` by canonical URL, or `None` when ambiguous/missing.
+pub(crate) fn unique_song_by_url<'a>(
+    by_url: &HashMap<String, Vec<&'a super::songs::Song>>,
+    u: &str,
+) -> Option<&'a super::songs::Song> {
+    let list = by_url.get(&norm_uri(u))?;
+    (list.len() == 1).then_some(list[0])
 }
 
 /// Return card URLs safe to match against local songs, excluding `c.uri` when it is an

@@ -2,6 +2,7 @@
 //! to `/priv/pubky.music/prefs.json` (`smart_collections`), sharing rule types, normalization,
 //! limits, and sorting rules with `pm-api` via `pm_pubky::smart_rules`.
 
+use super::song_ids::{norm_uri, songs_by_canonical_url, unique_song_by_url};
 use super::{data, err, item, qobuz, tidal, ActiveSources, Phone};
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -10,8 +11,8 @@ use axum::Json;
 use futures_util::StreamExt;
 use pm_pubky::collections_util::checked_name;
 use pm_pubky::smart_rules::{
-    entry_keeps, format_group_reason, norm_tag, norm_url, normalize_rules, reach_matches_tags, Check,
-    RuleTarget, Rules, GROUP_TRACK_CAP,
+    entry_keeps, format_group_reason, norm_tag, normalize_rules, reach_matches_tags, Check, RuleTarget,
+    Rules, GROUP_TRACK_CAP,
 };
 use pm_pubky::SearchQuery;
 use serde::Deserialize;
@@ -198,7 +199,7 @@ pub(crate) async fn pin(
     if uri.is_empty() {
         return err(StatusCode::BAD_REQUEST, "uri is required");
     }
-    let key = norm_url(uri);
+    let key = norm_uri(uri);
     let mut updated = None;
     let mut bad_rules = None;
     let mut should_sync = false;
@@ -207,7 +208,7 @@ pub(crate) async fn pin(
             return;
         };
         let mut changed = false;
-        if !cur.rules.pinned.iter().any(|u| norm_url(u) == key) {
+        if !cur.rules.pinned.iter().any(|u| norm_uri(u) == key) {
             cur.rules.pinned.push(uri.to_string());
             changed = true;
         }
@@ -456,27 +457,6 @@ fn local_song_cand(
     }
 }
 
-fn compatible_card_also_on<'a>(
-    p: &Phone,
-    snap: super::song_ids::LocalSnapshot<'_>,
-    card: &'a pm_pubky::pinakes::Card,
-    keys: &pm_pubky::song_identity::SongKeys,
-) -> Vec<&'a str> {
-    let card_multi = pm_pubky::song_identity::card_is_multi_recording(card)
-        || keys
-            .isrcs
-            .iter()
-            .any(|i| p.isrc_cache.is_ambiguous_isrc_in(snap, i));
-    if card_multi && keys.recording.is_none() {
-        return Vec::new();
-    }
-    card.also_on
-        .iter()
-        .map(|a| a.uri.as_str())
-        .filter(|u| super::song_ids::uri_compatible_with_recording(p, snap, u, keys.recording.as_deref()))
-        .collect()
-}
-
 fn push_card_sources(
     p: &Phone,
     snap: super::song_ids::LocalSnapshot<'_>,
@@ -492,7 +472,7 @@ fn push_card_sources(
     let img_opt = card.image.as_deref().filter(|i| i.starts_with("https://"));
     let dur = pm_pubky::song_identity::card_duration_ms(card);
     for u in std::iter::once(card.uri.as_str()).chain(compat_also_on.iter().copied()) {
-        let is_card_u = norm_url(u) == norm_url(&card.uri);
+        let is_card_u = norm_uri(u) == norm_uri(&card.uri);
         if is_card_u && !super::song_ids::uri_compatible_with_recording(p, snap, u, keys.recording.as_deref())
         {
             continue;
@@ -617,10 +597,12 @@ impl<'a> PhonePool<'a> {
             .any(|c| c.song.as_ref().is_some_and(|s| s.id == tid))
     }
 
-    fn contains_url(&self, norm: &str) -> bool {
-        self.keys
-            .get(&format!("url:{norm}"))
-            .is_some_and(|v| v.iter().any(|&i| self.slots[i].is_some()))
+    fn contains_url(&self, raw: &str) -> bool {
+        let want = norm_uri(raw);
+        self.slots
+            .iter()
+            .flatten()
+            .any(|c| norm_uri(&c.uri) == want || c.entry_uris.iter().any(|u| norm_uri(u) == want))
     }
 
     fn insert(&mut self, mut cand: Cand, keys: pm_pubky::song_identity::SongKeys, is_album_group: bool) {
@@ -630,13 +612,26 @@ impl<'a> PhonePool<'a> {
         if cand.recording.is_none() {
             cand.recording = keys.recording.clone();
         }
+        let share_case_url = |a: &Cand, b: &Cand| {
+            std::iter::once(a.uri.as_str())
+                .chain(a.entry_uris.iter().map(String::as_str))
+                .any(|au| {
+                    let anu = norm_uri(au);
+                    std::iter::once(b.uri.as_str())
+                        .chain(b.entry_uris.iter().map(String::as_str))
+                        .any(|bu| norm_uri(bu) == anu)
+                })
+        };
         let key_strs = keys.to_strings();
         let mut hits: Vec<usize> = Vec::new();
         for k in &key_strs {
             if let Some(idxs) = self.keys.get(k) {
                 for &i in idxs {
                     if let Some(cur) = self.slots[i].as_ref() {
+                        let case_ok =
+                            (!k.starts_with("url:") && !k.starts_with("svc:")) || share_case_url(cur, &cand);
                         if !hits.contains(&i)
+                            && case_ok
                             && super::song_ids::keys_can_join(
                                 self.p,
                                 super::song_ids::LocalSnapshot::Ready(self.l),
@@ -940,8 +935,8 @@ async fn resolve_phone_group_taggers(
     {
         Ok(Ok(vs)) => {
             let by_u: HashMap<String, pm_pubky::nexus::ResourceView> =
-                vs.into_iter().map(|v| (norm_url(&v.resource.uri), v)).collect();
-            uris.iter().map(|u| by_u.get(&norm_url(u)).cloned()).collect()
+                vs.into_iter().map(|v| (norm_uri(&v.resource.uri), v)).collect();
+            uris.iter().map(|u| by_u.get(&norm_uri(u)).cloned()).collect()
         }
         _ => {
             let fallback_deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -979,7 +974,7 @@ async fn resolve_phone_group_taggers(
                 }
             }
         }
-        per_uri.push((norm_url(&u), by));
+        per_uri.push((norm_uri(&u), by));
     }
 
     let in_reach = in_reach_authors(nexus, &all_people, reach, viewer).await;
@@ -1284,7 +1279,7 @@ async fn expand_phone_groups(
     rules: &Rules,
     want_tags: &[String],
     local_songs: &[super::songs::Song],
-    by_url: &HashMap<String, &super::songs::Song>,
+    by_url: &HashMap<String, Vec<&super::songs::Song>>,
     net_cards: &[pm_pubky::pinakes::Card],
     net_taggers: &HashMap<String, Vec<pm_pubky::discovery::Tagger>>,
     active: ActiveSources,
@@ -1335,7 +1330,7 @@ async fn expand_phone_groups(
             if (kind == "album" && !rules.tag_albums) || (kind == "artist" && !rules.tag_artists) {
                 continue;
             }
-            let k = norm_url(&t.uri);
+            let k = norm_uri(&t.uri);
             let ent = own
                 .entry(k)
                 .or_insert_with(|| (kind, t.uri.clone(), HashSet::new()));
@@ -1370,7 +1365,7 @@ async fn expand_phone_groups(
                 Some("MusicGroup") if rules.tag_artists => "artist",
                 _ => continue,
             };
-            let key = norm_url(&card.uri);
+            let key = norm_uri(&card.uri);
             let tagged_by = net_taggers.get(&key).cloned().unwrap_or_default();
             let mut nlabels = HashSet::new();
             for tb in &tagged_by {
@@ -1529,8 +1524,7 @@ async fn expand_phone_groups(
             if let Some(tracks) = cached_phone_group_tracks(p, svc, g.kind, &sid, deadline).await {
                 if !tracks.is_empty() {
                     for tr in tracks.into_iter().take(GROUP_TRACK_CAP) {
-                        let k = norm_url(&tr.uri);
-                        let local_s = by_url.get(&k).copied().cloned();
+                        let local_s = unique_song_by_url(by_url, &tr.uri).cloned();
                         let (plays_from, stream_uri, sites, svc_lookup) = if local_s.is_some() {
                             (
                                 Some(json!({ "service": "library", "label": "This phone" })),
@@ -1791,20 +1785,17 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
     }
     let active = p.active_sources();
     let local_songs = p.songs.list();
-    let by_url: HashMap<String, &super::songs::Song> = local_songs
-        .iter()
-        .filter_map(|s| s.canonical.as_ref().map(|u| (norm_url(u), s)))
-        .collect();
+    let by_url = songs_by_canonical_url(&local_songs);
 
     // Index user's own tags per normalized URL (preserving exact canonical URL)
     let mut user_tags: HashMap<String, (String, HashSet<String>)> = HashMap::new();
     for t in l.tags.values() {
         let ent = user_tags
-            .entry(norm_url(&t.uri))
+            .entry(norm_uri(&t.uri))
             .or_insert_with(|| (t.uri.clone(), HashSet::new()));
         ent.1.insert(norm_tag(&t.label));
     }
-    let bm_urls: HashMap<String, String> = l.bookmarks.keys().map(|u| (norm_url(u), u.clone())).collect();
+    let bm_urls: HashMap<String, String> = l.bookmarks.keys().map(|u| (norm_uri(u), u.clone())).collect();
 
     let order = super::stored_play_order(p.store.as_ref());
     let mut pool = PhonePool::new(p, l);
@@ -1843,7 +1834,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         };
         for s in &local_songs {
             let uri = s.canonical.clone().unwrap_or_else(|| format!("track:{}", s.id));
-            let k = norm_url(&uri);
+            let k = norm_uri(&uri);
             let ut: HashSet<String> = user_tags.get(&k).map(|(_, set)| set.clone()).unwrap_or_default();
             let direct_tag_match = is_direct_user_song(&ut);
             let artist_refs: Vec<&str> = s.artists.iter().map(String::as_str).collect();
@@ -2163,9 +2154,9 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                     if let Some((all_cards, has_more, empty_note)) = stale_fallback {
                         let mut song_cards = Vec::new();
                         for card in all_cards {
-                            public_net_norms.insert(norm_url(&card.uri));
+                            public_net_norms.insert(norm_uri(&card.uri));
                             for a in &card.also_on {
-                                public_net_norms.insert(norm_url(&a.uri));
+                                public_net_norms.insert(norm_uri(&a.uri));
                             }
                             match card.type_.as_deref() {
                                 Some("MusicAlbum" | "MusicRelease") if rules.tag_albums => {
@@ -2217,7 +2208,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                             }
                         }
                         for card in song_cards {
-                            let k = norm_url(&card.uri);
+                            let k = norm_uri(&card.uri);
                             record_public(&card.uri);
                             let img_opt = card
                                 .image
@@ -2238,18 +2229,22 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                             );
                             let l_pre_global = data::load(p);
                             let snap = super::song_ids::LocalSnapshot::from_result(&l_pre_global);
-                            let mut keys = super::song_ids::keys_for_uri(p, snap, &card.uri, Some(&card));
-                            let compat_also_on = compatible_card_also_on(p, snap, &card, &keys);
-                            for also_u in &compat_also_on {
-                                keys.add_url(also_u);
-                            }
+                            let (keys, compat_also_on) = super::song_ids::card_compat(p, snap, &card);
                             let svc_hit = std::iter::once(card.uri.as_str())
                                 .chain(compat_also_on.iter().copied())
                                 .find_map(|u| {
                                     let (svc, kind, sid) = item::service_item_of_url(u)?;
                                     (kind == "track" && active.has(svc)).then_some((svc, sid))
                                 });
-                            let local_s = by_url.get(&k).copied().cloned();
+                            let local_s =
+                                super::song_ids::card_local_match_urls(&card, &keys, &compat_also_on)
+                                    .into_iter()
+                                    .find_map(|u| {
+                                        let s = unique_song_by_url(&by_url, u)?;
+                                        super::song_ids::song_matches_card_url(p, snap, s, &card, &keys, u)
+                                            .then_some(s)
+                                    })
+                                    .cloned();
                             let (plays_from, stream_uri, reason) = if local_s.is_some() {
                                 (
                                     Some(json!({ "service": "library", "label": "This phone" })),
@@ -2361,7 +2356,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         if u.is_empty() {
             continue;
         }
-        let nu = norm_url(u);
+        let nu = norm_uri(u);
         pinned_norms.insert(nu.clone());
         if let Some(tid) = u
             .strip_prefix("track:")
@@ -2386,9 +2381,11 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
             }
             continue;
         }
-        if !pool.contains_url(&nu) {
+        if !pool.contains_url(u) {
             record_private(u);
-            if let Some(s) = by_url.get(&nu) {
+            if let Some(s) = unique_song_by_url(&by_url, u).filter(|s| {
+                super::song_ids::local_song_matches_uri(p, super::song_ids::LocalSnapshot::Ready(l), s, u)
+            }) {
                 let sk = super::song_ids::keys_for_song(p, s);
                 let mut cand = local_song_cand(s, u.to_string(), sk.recording.clone(), vec![u.to_string()]);
                 cand.why = Some("Pinned to this collection".into());
@@ -2473,7 +2470,33 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                         if let Ok(Ok(Some(res))) =
                             tokio::time::timeout(std::time::Duration::from_secs(2), d.resource_for(u)).await
                         {
-                            let card = res.card;
+                            let card = {
+                                let mut card = res.card;
+                                if let Some(f) = res.details.facts {
+                                    if card.mbid.is_none() {
+                                        card.mbid = f.mbid.clone();
+                                    }
+                                    if card.isrc.is_none() {
+                                        let isrcs = f.isrcs();
+                                        if !isrcs.is_empty() {
+                                            card.isrc = Some(isrcs.join("; "));
+                                        }
+                                    }
+                                    if card.duration.is_none() {
+                                        card.duration = f.duration;
+                                    }
+                                    if card.album.is_none() {
+                                        card.album = f.album;
+                                    }
+                                    if card.artist.is_none() {
+                                        card.artist = f.artist;
+                                    }
+                                }
+                                if card.also_on.is_empty() && !res.details.also_on.is_empty() {
+                                    card.also_on = res.details.also_on;
+                                }
+                                card
+                            };
                             let fresh_l = super::data::load(p);
                             let snap = super::song_ids::LocalSnapshot::from_result(&fresh_l);
                             let img_opt = card
@@ -2493,7 +2516,7 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                     duration_ms: pm_pubky::song_identity::card_duration_ms(&card),
                                 }),
                             );
-                            let card_keys = super::song_ids::keys_for_uri(p, snap, u, Some(&card));
+                            let (card_keys, compat_also_on) = super::song_ids::card_compat(p, snap, &card);
                             if pinned_recording.is_none() {
                                 pinned_recording = card_keys.recording.clone();
                             }
@@ -2508,11 +2531,20 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
                                 album = card.album.clone().or(album);
                                 image = card.image.clone().or(image);
                             }
-                            let compat_also_on = compatible_card_also_on(p, snap, &card, &card_keys);
                             pool_keys = card_keys.clone();
+                            if norm_uri(u) != norm_uri(&card.uri) {
+                                let keep_isrcs = pool_keys.isrcs.clone();
+                                let keep_rec = pool_keys.recording.clone();
+                                pool_keys.add_url(u);
+                                if card_keys.isrcs.is_empty() {
+                                    pool_keys.isrcs = keep_isrcs;
+                                }
+                                if card_keys.recording.is_none() {
+                                    pool_keys.recording = keep_rec;
+                                }
+                            }
                             for also_u in &compat_also_on {
-                                pool_keys.add_url(also_u);
-                                if !pinned_entry_uris.iter().any(|x| x == *also_u) {
+                                if !pinned_entry_uris.iter().any(|x| norm_uri(x) == norm_uri(also_u)) {
                                     pinned_entry_uris.push((*also_u).to_string());
                                 }
                             }
@@ -2597,8 +2629,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
 
     let is_pinned = |c: &Cand| -> bool {
         c.song.as_ref().is_some_and(|s| pinned_tids.contains(&s.id))
-            || pinned_norms.contains(&norm_url(&c.uri))
-            || c.entry_uris.iter().any(|eu| pinned_norms.contains(&norm_url(eu)))
+            || pinned_norms.contains(&norm_uri(&c.uri))
+            || c.entry_uris.iter().any(|eu| pinned_norms.contains(&norm_uri(eu)))
     };
 
     let excl_artists: HashSet<String> = rules
@@ -2963,8 +2995,8 @@ async fn evaluate(p: &Arc<Phone>, l: &data::Local, rules: &Rules) -> Value {
         };
     }
 
-    let public_norms: HashSet<String> = sched_public.iter().map(|u| norm_url(u)).collect();
-    sched_private.retain(|u| !public_norms.contains(&norm_url(u)));
+    let public_norms: HashSet<String> = sched_public.iter().map(|u| norm_uri(u)).collect();
+    sched_private.retain(|u| !public_norms.contains(&norm_uri(u)));
     let bg_public_pending =
         !sched_public.is_empty() && super::song_ids::schedule_links(p, sched_public, true);
     let bg_private_pending =
@@ -5258,6 +5290,321 @@ mod my_network_phone_tests {
                 assert!(
                     calls.contains(&"93003".to_string()),
                     "expected TIDAL 93003 lookup: {calls:?}"
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn smart_preserves_case_sensitive_track_ids_across_pins_and_local_songs() {
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const URI_UPPER: &str = "https://open.spotify.com/track/AbCdEf";
+        const URI_LOWER: &str = "https://open.spotify.com/track/aBcDeF";
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let music_dir = data_dir.join("music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        std::fs::write(
+            music_dir.join("songs.json"),
+            serde_json::to_vec(&vec![json!({
+                "id": 801,
+                "file": "801-upper.flac",
+                "title": "Case Upper Local",
+                "artists": ["Case Artist"],
+                "album": "Case Album",
+                "year": 2025,
+                "duration_ms": 180_000,
+                "canonical": URI_UPPER,
+                "container": "flac",
+                "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                "added_at": 1
+            })])
+            .unwrap(),
+        )
+        .unwrap();
+
+        let p = Phone::new(Config {
+            dir: data_dir,
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+
+        let rules_in: Rules = serde_json::from_value(json!({
+            "reach": "me",
+            "tags": ["casetag"],
+            "limit": 20
+        }))
+        .unwrap();
+        let (st, created) = read_json(
+            super::create(
+                State(p.clone()),
+                Json(super::CreateSmart {
+                    name: "Case Check".into(),
+                    rules: rules_in,
+                }),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, StatusCode::CREATED, "{created}");
+        let smart_id = created["id"].as_str().unwrap().to_string();
+
+        let (st1, _) = read_json(
+            super::pin(
+                State(p.clone()),
+                Path(smart_id.clone()),
+                Json(super::PinSong {
+                    uri: URI_UPPER.into(),
+                }),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st1, StatusCode::OK);
+        let (st2, after_pin) = read_json(
+            super::pin(
+                State(p.clone()),
+                Path(smart_id),
+                Json(super::PinSong {
+                    uri: URI_LOWER.into(),
+                }),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st2, StatusCode::OK, "{after_pin}");
+        assert_eq!(
+            after_pin["pinned"].as_array().unwrap().len(),
+            2,
+            "pin() must preserve both case-distinct Spotify track IDs: {after_pin}"
+        );
+
+        let rules: Rules = serde_json::from_value(json!({
+            "reach": "me",
+            "tags": ["casetag"],
+            "pinned": [URI_UPPER, URI_LOWER],
+            "limit": 20
+        }))
+        .unwrap();
+        let (status, body) = read_json(preview(State(p), Json(rules)).await).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(
+            items.len(),
+            2,
+            "case-distinct Spotify track IDs must stay separate in smart preview: {body}"
+        );
+        let lower_it = items
+            .iter()
+            .find(|it| it["uri"] == URI_LOWER)
+            .unwrap_or_else(|| panic!("missing distinct lower-case pin in {body}"));
+        assert!(
+            lower_it["track_id"].is_null(),
+            "case-mismatched Spotify ID must not adopt local song: {lower_it}"
+        );
+    }
+
+    #[tokio::test]
+    async fn smart_ambiguous_or_multi_recording_card_never_plays_unproven_also_on_or_local_song() {
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const REC_1: &str = "https://musicbrainz.org/recording/aaaaaaaa-1111-4111-8111-111111111111";
+        const REC_2: &str = "https://musicbrainz.org/recording/bbbbbbbb-2222-4222-8222-222222222222";
+        const ISRC_AMB: &str = "USAMB2400099";
+        const ISRC_URI: &str = "https://musicbrainz.org/isrc/USAMB2400099";
+        const ISRC_SEARCH_URI: &str = "http://musicbrainz.org/isrc/US-AMB-24-00099";
+        const TIDAL_UNPROVEN_1: &str = "https://tidal.com/track/99901";
+        const TIDAL_UNPROVEN_2: &str = "https://tidal.com/track/99902";
+
+        let mock = Router::new()
+            .route(
+                "/v1/search",
+                get(|| async {
+                    Json(json!({
+                        "items": [
+                            {
+                                "id": "amb-search-isrc",
+                                "uri": ISRC_SEARCH_URI,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Ambiguous Search Row"
+                            },
+                            {
+                                "id": "amb-seed-album",
+                                "uri": "https://musicbrainz.org/release/90000000-0000-4000-8000-000000000099",
+                                "status": "ok",
+                                "type": "MusicAlbum",
+                                "also_on": [{"uri": REC_1}, {"uri": ISRC_URI}]
+                            }
+                        ]
+                    }))
+                }),
+            )
+            .route(
+                "/v1/resources/by-uri",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    match q.get("uri").map(String::as_str) {
+                        Some(REC_1) => Json(json!({
+                            "id": "amb-card-1",
+                            "uri": REC_1,
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Ambiguous Recording Pin",
+                            "facts": {"isrc": ISRC_AMB},
+                            "also_on": [{"uri": TIDAL_UNPROVEN_1, "site": "TIDAL"}]
+                        }))
+                        .into_response(),
+                        Some(ISRC_URI) => Json(json!({
+                            "id": "amb-card-2",
+                            "uri": ISRC_URI,
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Wrong Multi Title",
+                            "also_on": [
+                                {"uri": REC_1},
+                                {"uri": REC_2},
+                                {"uri": TIDAL_UNPROVEN_2, "site": "TIDAL"}
+                            ]
+                        }))
+                        .into_response(),
+                        _ => StatusCode::NOT_FOUND.into_response(),
+                    }
+                }),
+            );
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+        let base = format!("http://127.0.0.1:{port}");
+
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&pm_pubky::PmPubkyConfig {
+                pinakes_base: base.clone(),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            pm_pubky::NexusClient::new(&pm_pubky::PmPubkyConfig {
+                nexus_base: format!("{base}/nexus"),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        let music_dir = data_dir.join("music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        std::fs::write(
+            music_dir.join("songs.json"),
+            serde_json::to_vec(&vec![json!({
+                "id": 802,
+                "file": "802-ambig-isrc.flac",
+                "title": "Local Ambiguous ISRC Song",
+                "artists": ["Ambig Artist"],
+                "album": "Ambig Album",
+                "year": 2025,
+                "duration_ms": 180_000,
+                "canonical": ISRC_URI,
+                "container": "flac",
+                "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                "added_at": 1
+            })])
+            .unwrap(),
+        )
+        .unwrap();
+
+        let p = Phone::new(Config {
+            dir: data_dir,
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: format!("{base}/auth"),
+                login_base: format!("{base}/login"),
+                v1_base: format!("{base}/v1"),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+        let st = pm_sources::tidal::full::ModeState {
+            enabled: true,
+            session: Some(pm_sources::tidal::full::Session {
+                access_token: "AT".into(),
+                expires_at: pm_sources::now_unix() + 3600,
+                country: "CH".into(),
+                user_id: Some("phone-acct".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let sv = serde_json::to_string(&st).unwrap();
+        p.store
+            .update(pm_sources::tidal::full::STATE_KEY, &mut |_| Some(sv.clone()));
+        p.isrc_cache.save_isrc_recs(
+            ISRC_AMB,
+            &[
+                "aaaaaaaa-1111-4111-8111-111111111111".into(),
+                "bbbbbbbb-2222-4222-8222-222222222222".into(),
+            ],
+        );
+
+        let p_cloned = p.clone();
+        data::TEST_DISCOVERY
+            .scope(disc, async {
+                let rules: Rules = serde_json::from_value(json!({
+                    "reach": "all",
+                    "tags": ["ambigcheck"],
+                    "tag_albums": false,
+                    "network_limit": 5,
+                    "pinned": [REC_1, ISRC_URI],
+                    "limit": 20
+                }))
+                .unwrap();
+                let (status, body) = read_json(preview(State(p_cloned), Json(rules)).await).await;
+                assert_eq!(status, StatusCode::OK, "{body}");
+                let items = body["items"].as_array().unwrap();
+
+                let rec1_it = items
+                    .iter()
+                    .find(|it| {
+                        it["entry_uris"]
+                            .as_array()
+                            .is_some_and(|a| a.iter().any(|u| u == REC_1))
+                    })
+                    .unwrap_or_else(|| panic!("missing REC_1 in {body}"));
+                assert!(
+                    rec1_it["stream_uri"].is_null(),
+                    "pinned recording with ambiguous card ISRC must not play unproven also_on track: {rec1_it}"
+                );
+
+                let isrc_it = items
+                    .iter()
+                    .find(|it| it["uri"] == ISRC_URI || it["uri"] == ISRC_SEARCH_URI)
+                    .unwrap_or_else(|| panic!("missing ISRC_URI in {body}"));
+                assert!(
+                    isrc_it["stream_uri"].is_null()
+                        && isrc_it["plays_from"]["service"].as_str() != Some("library")
+                        && !isrc_it["sites"]
+                            .as_array()
+                            .is_some_and(|s| s.iter().any(|x| x == "This phone")),
+                    "multi-recording / ambiguous ISRC card must not play unproven also_on or local song: {isrc_it}"
+                );
+                assert_ne!(
+                    isrc_it["title"].as_str(),
+                    Some("Wrong Multi Title"),
+                    "multi-recording card must not leak card title onto ISRC entry: {isrc_it}"
                 );
             })
             .await;
