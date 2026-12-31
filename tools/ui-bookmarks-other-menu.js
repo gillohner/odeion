@@ -241,6 +241,14 @@ const DESCR = {
           await page.locator('.popover.menu .pop-item', { hasText: 'Remove from Bookmarks' }).click();
           await page.waitForFunction(() => (document.getElementById('toast') || {}).textContent.includes('Removed from Bookmarks'));
           check(delFavUri === CANON_SCHEME_WEB, `${T} Tag page raw-scheme song ⋯ › Remove from Bookmarks deletes canonical URI (${delFavUri})`);
+          putFavBody = null;
+          delFavUri = null;
+          await page.locator('#tagbody [data-sfav="0"]').click();
+          await page.waitForFunction(() => (document.getElementById('toast') || {}).textContent.includes('Added to Bookmarks'));
+          check(!!putFavBody && putFavBody.uri === CANON_SCHEME_WEB, `${T} Tag page raw-scheme song heart sends canonical URI (${JSON.stringify(putFavBody)})`);
+          await page.locator('#tagbody [data-sfav="0"]').click();
+          await page.waitForFunction(() => (document.getElementById('toast') || {}).textContent.includes('Removed from Bookmarks'));
+          check(delFavUri === CANON_SCHEME_WEB, `${T} Tag page raw-scheme song heart deletes canonical URI (${delFavUri})`);
           await page.unroute('**/v1/favourites*');
           state.fixtures['/favourites'] = { body: favBody() };
           state.fixtures['/discover/describe'] = { body: otherUris.map((u) => DESCR[u]) };
@@ -559,6 +567,42 @@ const DESCR = {
         const labels = await page.locator('.popover.menu:not([hidden]) .pop-item').allInnerTexts();
         check(!labels.some((l) => /Add to collection|Bookmarks/i.test(l)), `${T} #favother ⋯ hides Add to collection… and Bookmarks (${JSON.stringify(labels)})`);
         await page.keyboard.press('Escape');
+        check(state.errors.length === 0, `${T} no page errors (${state.errors.join('; ')})`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 11. Tablet/desktop width in phone mode (`mode: 'phone'`): Tag page raw-scheme song heart sends canonical URI + site='TIDAL'
+    {
+      const T = '1280 phoneMode raw-scheme heart:';
+      const MIXED_SCHEME = 'tidal:track:9922';
+      const CANON_SCHEME_WEB = 'https://tidal.com/track/9922';
+      let putFavBody = null;
+      const { page, context, state } = await fx.create(browser, 1280, {
+        fixtures: {
+          '/info': { body: { name: 'This phone', mode: 'phone', capabilities: ['songs', 'tags', 'bookmarks', 'collections', 'pubky'], library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 } } },
+          '/me': { body: { role: 'owner', key: null, zones: null, can: ['session', 'owner_music', 'own', 'tags', 'bookmarks', 'collections'] } },
+          '/pubky': { body: { user: 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o' } },
+          '/home/tag': { body: { section: 'tag', items: [{ kind: 'track', title: 'Scheme Song', artist: 'Orbital', uri: MIXED_SCHEME, page: MIXED_SCHEME, playable: MIXED_SCHEME }], tags: [] } },
+        },
+      });
+      await page.route('**/v1/favourites*', async (route, req) => {
+        if (req.method() === 'GET') {
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uris: [], tracks: [], albums: [], artists: [], other: [] }) });
+        }
+        if (req.method() === 'PUT') {
+          putFavBody = JSON.parse(req.postData() || '{}');
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: putFavBody.uri }) });
+        }
+        return route.fallback();
+      });
+      try {
+        await fx.go(page, '/tag/dub');
+        await page.waitForSelector('#tagbody [data-sfav="0"]');
+        await page.locator('#tagbody [data-sfav="0"]').click();
+        await page.waitForFunction(() => (document.getElementById('toast') || {}).textContent.includes('Added to Bookmarks'));
+        check(!!putFavBody && putFavBody.uri === CANON_SCHEME_WEB && putFavBody.site === 'TIDAL', `${T} sends canonical URI and site='TIDAL' (${JSON.stringify(putFavBody)})`);
         check(state.errors.length === 0, `${T} no page errors (${state.errors.join('; ')})`);
       } finally {
         await context.close();

@@ -914,6 +914,48 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
           check(!state.errors.length, `${w} pollTagPending sources/scroll: no page errors`);
         } finally { rel2 && rel2(); rel3 && rel3(); await context.close(); }
       }
+
+      // Also verify pollTagPending keeps keyboard focus on a shared collection tile's [data-hcolplay]
+      {
+        const SH_USER = 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o';
+        const SH_ID = '0035WKVKQDHSM';
+        let p4 = 0;
+        let rel4; const gate4 = new Promise((res) => { rel4 = res; });
+        let seen4; const seen4P = new Promise((res) => { seen4 = res; });
+        const { page, context, state } = await fx.create(browser, w, { mobile, touch: mobile, tracks: [fx.track, matched2] });
+        try {
+          await context.route('**/v1/home/tag?*', async (r) => {
+            p4++;
+            if (p4 >= 2) { seen4(); await Promise.race([gate4, sleep(10000)]); }
+            const body = {
+              items: p4 === 1
+                ? [{ uri: EXT_PENDING, playable: STREAM_PENDING, title: matched2.title, artist: 'Sefa, Dr. Peacock', kind: 'track', site: 'TIDAL', plays_from: { service: 'tidal', kind: 'track', id: '998877', label: 'TIDAL', url: EXT_PENDING, mode: 'full' } }]
+                : [{ uri: fx.SONG2, entry_uris: [fx.SONG2], title: matched2.title, artist: 'Sefa, Dr. Peacock', in_library: matched2, kind: 'track', site: 'Your library', plays_from: { service: 'library', kind: 'track', id: '2', label: 'Your library', url: null, mode: 'full' } }],
+              collections: [{ id: SH_ID, user: SH_USER, name: 'Night Drive', items: 4, covers: [] }],
+              tags: [['dub', 2]],
+              identity_pending: p4 < 2,
+            };
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+          });
+          await fx.go(page, '/tag/chill');
+          await page.waitForSelector('#tagbody [data-hcol="0"] [data-hcolplay="0"]', { timeout: 8000 });
+          await page.locator('#tagbody [data-hcol="0"] [data-hcolplay="0"]').focus();
+          await Promise.race([seen4P, sleep(8000).then(() => { throw new Error('hcolPlay poll 2 not sent'); })]);
+          rel4();
+          await until(page, () => !!document.querySelector('#tagbody .srow[data-tid="2"]'), null, 8000);
+          await sleep(50);
+          const hcolFocus = await page.evaluate(() => {
+            const a = document.activeElement;
+            const tile = a && a.closest('[data-hcol]');
+            return {
+              hcol: tile ? tile.dataset.hcol : null,
+              hasPlay: !!(a && a.hasAttribute('data-hcolplay')),
+            };
+          });
+          check(p4 >= 2 && hcolFocus.hcol === '0' && hcolFocus.hasPlay, `${w}: pollTagPending keeps focus on shared collection [data-hcolplay] (${JSON.stringify(hcolFocus)})`);
+          check(!state.errors.length, `${w} pollTagPending hcolPlay: no page errors`);
+        } finally { rel4 && rel4(); await context.close(); }
+      }
     }
   }
   await browser.close();

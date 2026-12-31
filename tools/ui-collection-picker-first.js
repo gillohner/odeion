@@ -148,6 +148,32 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
           await page.unroute('**/v1/playlists?*');
           await page.keyboard.press('Escape');
           await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+          // Selecting 1 raw-scheme song with an explicit https:// entry_uris prefers the explicit web URL in POST /playlists/{id}/items
+          let sentExplicit = null;
+          state.fixtures['/home/tag'] = {
+            body: {
+              section: 'tag',
+              items: [
+                { kind: 'track', title: 'Explicit Entry One', artist: 'Orbital', uri: 'tidal:track:9922', page: 'tidal:track:9922', entry_uris: ['https://tidal.com/browse/track/9922'], playable: 'tidal:track:9922' },
+                { kind: 'track', title: 'Explicit Entry Two', artist: 'Orbital', uri: 'tidal:track:9923', page: 'tidal:track:9923', playable: 'tidal:track:9923' },
+              ],
+              tags: [],
+            },
+          };
+          await page.route('**/v1/playlists/c1/items', (r) => {
+            sentExplicit = r.request().postDataJSON();
+            return r.fulfill({ json: { summary: { ...fx.summary, items: 3 }, added: 1, already: 0 } });
+          });
+          await fx.go(page, '/tag/dub2');
+          await page.waitForSelector('#hsongs [data-selstart]');
+          await tap('#hsongs [data-selstart]');
+          await page.locator('#hsongs .selbox input').first().check();
+          await tap('.selbar [data-sel="playlist"]');
+          await page.waitForSelector('dialog[open] [data-ppi="0"]');
+          await says(page, 'added to “Music and notes”', () => tap('dialog[open] [data-ppi="0"]'));
+          check(!!sentExplicit && Array.isArray(sentExplicit.uris) && sentExplicit.uris[0] === 'https://tidal.com/browse/track/9922', `${at} selection bar (1 raw-scheme song with explicit entry_uris): sends explicit web URL (${JSON.stringify(sentExplicit)})`);
+          await page.unroute('**/v1/playlists/c1/items');
         }
 
         // 5. adding to an existing collection updates state.playlists (count + recent order)
