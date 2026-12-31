@@ -361,8 +361,13 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
       }));
       check(onOwnSave.h1 === 'Nineties Updated' && onOwnSave.act === null, `${at}: Back to /smart/s2 while saving redraws the smart collection, ignores stale pre-save /tracks, and omits Open collection (${JSON.stringify(onOwnSave)})`);
 
-      // Deleting s2 and pressing Back to /smart/s2 while deleting moves back to /playlists without s2
-      await fx.go(page, '/smart/s2');
+      // Deleting s2 and pressing Back to /smart/s2 while deleting moves back to /playlists without s2,
+      // and pressing Back from Collections returns to Home instead of stacking Collections
+      await fx.go(page, '/');
+      await page.waitForSelector(phone ? '.bnav[data-bnav="playlists"]' : '.nav-item[data-view="playlists"]');
+      await page.click(phone ? '.bnav[data-bnav="playlists"]' : '.nav-item[data-view="playlists"]');
+      await page.waitForSelector('[data-smart="s2"]');
+      await page.click('[data-smart="s2"]');
       await page.waitForSelector('#smedit');
       await page.click('#smedit');
       await page.waitForSelector('#smdel');
@@ -380,6 +385,13 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
         hasS2: !!document.querySelector('[data-smart="s2"]'),
       }));
       check((afterStayDel.at === '/playlists' || afterStayDel.at === '/collections') && !afterStayDel.hasS2, `${at}: Back to /smart/s2 while deleting redirects to Collections without s2 (${JSON.stringify(afterStayDel)})`);
+      await page.goBack();
+      await page.waitForFunction(() => location.pathname === '/', null, { timeout: 5000 }).catch(() => {});
+      const backAfterStayDel = await page.evaluate(() => ({
+        path: location.pathname,
+        gone: !!document.querySelector('[data-gone], [data-failed]'),
+      }));
+      check(backAfterStayDel.path === '/' && !backAfterStayDel.gone, `${at}: Back from Collections after in-flight Back+Delete returns to Home (${JSON.stringify(backAfterStayDel)})`);
       smartList = [BARE, TIMED, RULED, SEEDED];
 
       // Deleting s2 and pressing Back to Collections while deleting refreshes Collections without s2

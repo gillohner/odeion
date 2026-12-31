@@ -482,7 +482,7 @@
     await readPlaylists();
     if (gen !== navGen || (still && !still()) || signedOut() || accountForgotten) return;
     const chk = check || (uris.length === 1 ? { has_uri: uris[0] } : null);
-    return playlistPicker((pl) => addToPlaylist(pl, [], uris), name || 'New collection', async (n) => { try { await createCollectionWith(n, { trackIds: [], uris, note: '' }, true); } catch (e) { toast(e.message, 'error'); } }, chk ? { check: chk } : {});
+    return playlistPicker((pl) => addToPlaylist(pl, [], uris), name || 'New collection', async (n) => { try { await createCollectionWith(n, { trackIds: [], uris, note: '' }); } catch (e) { toast(e.message, 'error'); } }, chk ? { check: chk } : {});
   };
   // (head: items before the song's own, e.g. a queue row's name and its Move up / Move down / Remove;
   // live: whether the menu is still wanted once its reads are in, e.g. that queue row still drawn
@@ -642,7 +642,7 @@
         const col = collectionItems(tracks.map((t) => (t && typeof t.id === 'number' && t.track_id == null ? { ...t, track_id: t.id, id: trackPageId(t) } : t)));
         if (!col.added) { toast('None of these songs has a link to add yet'); return; }
         const defName = (tracks.length === 1 && tracks[0] ? tracks[0].title : (tracks[0] && tracks[0].album ? tracks[0].album.title : 'New collection')) || 'New collection';
-        return playlistPicker((pl) => addCollectionItems(pl, col), defName, async (name) => { try { await createCollectionWith(name, col, true); } catch (e) { toast(e.message, 'error'); } });
+        return playlistPicker((pl) => addCollectionItems(pl, col), defName, async (name) => { try { await createCollectionWith(name, col); } catch (e) { toast(e.message, 'error'); } });
       }) }] : []),
       ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepRowFocus(() => openTagDialog(tracks.length === 1 ? trackTagTarget(tracks[0]) : tracks, single ? songTitle(single) : countOf(tracks.length, 'songs'), { onDone: redrawAfterTag() })) }] : []),
       ...(single && single.id != null ? dlItem('track', single.id, single.title, artists(single)) : []),
@@ -785,7 +785,7 @@
           const col = collectionItems(tracks, albUri);
           if (!col.added) { toast('None of these songs has a link to add yet'); return; }
           const colCheck = col.trackIds.length === 1 ? { has_track_id: col.trackIds[0] } : col.uris.length === 1 ? { has_uri: col.uris[0] } : null;
-          return playlistPicker((pl) => addCollectionItems(pl, col), title || 'New collection', async (name) => { try { await createCollectionWith(name, col, true); } catch (er) { toast(er.message, 'error'); } }, colCheck ? { check: colCheck } : {});
+          return playlistPicker((pl) => addCollectionItems(pl, col), title || 'New collection', async (name) => { try { await createCollectionWith(name, col); } catch (er) { toast(er.message, 'error'); } }, colCheck ? { check: colCheck } : {});
         }),
       }] : []),
       ...(canBm ? [{

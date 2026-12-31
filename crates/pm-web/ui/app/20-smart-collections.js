@@ -1,5 +1,12 @@
   // Smart collections: tag-first editor, unified songs across sources, personal play order (ADR 0015).
   let deletedSmartPop = null;
+  const leaveDeletedSmart = () => {
+    if (navDepth > 0 && (history.state?.fromPath === '/playlists' || history.state?.fromPath === '/collections')) {
+      goBack('playlists');
+      return;
+    }
+    setView('playlists', undefined, 'replace');
+  };
   const SMART_REACHES = [
     ['me', 'me', 'Your own tags, library, bookmarks, and TIDAL and Qobuz favourites'],
     ['following', 'people I follow', 'Songs they tagged on Pubky'],
@@ -367,11 +374,8 @@
     const sid = state.viewArg;
     if (deletedSmartPop && deletedSmartPop.id === String(sid) && Date.now() - deletedSmartPop.at < 5000) {
       deletedSmartPop = null;
-      if (navDepth > 0 && (history.state?.fromPath === '/playlists' || history.state?.fromPath === '/collections')) {
-        goBack('playlists');
-        return;
-      }
-      return setView('playlists', undefined, 'replace');
+      leaveDeletedSmart();
+      return;
     }
     deletedSmartPop = null;
     const pageKey = `smart:${sid}`;
@@ -1070,7 +1074,7 @@
                 }
               }
               else if (state.view === 'playlists') render();
-              else if (state.view === 'smart' && String(state.viewArg) === String(sid)) setView('playlists', undefined, 'replace');
+              else if (state.view === 'smart' && String(state.viewArg) === String(sid)) leaveDeletedSmart();
             }
             catch (e) {
               if (del.isConnected) { delete del.dataset.armed; del.innerHTML = `${icon('trash')} Delete`; }

@@ -415,7 +415,7 @@ async function runZone(browser, width) {
     let holdFavPut = null;
     let releaseFavPut = null;
     let favPutBody = null;
-    await page.route('**/v1/**', async (route, req) => {
+    const favRouteHandler = async (route, req) => {
       const u = new URL(req.url());
       const p = u.pathname.replace(/^\/v1/, '');
       if (p === '/favourites' || p === '/bookmarks') {
@@ -431,7 +431,8 @@ async function runZone(browser, width) {
         }
       }
       return route.fallback();
-    });
+    };
+    await page.route('**/v1/**', favRouteHandler);
     zf['/zones/z1/queue'].body = streamQueue;
     ws.send(JSON.stringify({ type: 'zone', seq: 12, state: { ...z1, queue: streamQueue, queue_version: 12 } }));
     await page.waitForFunction(() => document.querySelectorAll('.list.queue [data-qrow]').length === 2 && /Streamed song/.test(document.querySelector('.list.queue [data-qrow="1"]')?.textContent || ''), null, { timeout: 10000 });
@@ -456,7 +457,7 @@ async function runZone(browser, width) {
       return a && a.matches('.list.queue [data-qmore="0"]') && /Streamed song/.test(a.getAttribute('aria-label') || '') ? true : false;
     }, null, { timeout: 8000 }).then(() => true, () => false);
     check(focusAfterFav, `${width}: node zone streamed song Bookmarks keeps focus on shifted [data-qmore="0"] across in-flight queue redraw`);
-    await page.unroute('**/v1/**');
+    await page.unroute('**/v1/**', favRouteHandler);
   }
   check(state.errors.length === 0, `${width}: no page errors ${state.errors.join('; ')}`);
   await context.close();
