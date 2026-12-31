@@ -1892,71 +1892,7 @@ fn pinakes_card_hit(
         c.artist_hint().or_else(|| c.site.clone())
     };
     let compat_also_on: Vec<&str> = if kind == "song" {
-        let card_keys = super::song_ids::keys_for_uri(p, snap, &c.uri, Some(c));
-        let mut all_recs = pm_pubky::song_identity::card_recordings(c);
-        if let Some(rec) = &card_keys.recording {
-            all_recs.push(rec.clone());
-        }
-        for u in std::iter::once(c.uri.as_str()).chain(c.also_on.iter().map(|a| a.uri.as_str())) {
-            if let Ok(pm_model::MusicUri::Recording { mbid }) = pm_model::MusicUri::parse(u.trim()) {
-                all_recs.push(mbid.to_string());
-            }
-        }
-        let mut all_isrcs = card_keys.isrcs.clone();
-        if let Some(raw) = c
-            .extra
-            .get("facts")
-            .and_then(|f| f.get("isrc"))
-            .and_then(|v| v.as_str())
-        {
-            for i in pm_pubky::song_identity::isrcs_from_raw(raw) {
-                if !all_isrcs.contains(&i) {
-                    all_isrcs.push(i);
-                }
-            }
-        }
-        let card_multi = pm_pubky::song_identity::card_is_multi_recording(c)
-            || pm_pubky::song_identity::is_multi_recording(&all_recs)
-            || all_isrcs
-                .iter()
-                .any(|i| p.isrc_cache.is_ambiguous_isrc_in(snap, i));
-        if card_multi {
-            match card_keys.recording.as_deref() {
-                None => Vec::new(),
-                Some(want) => {
-                    let want_mbid = pm_pubky::song_identity::norm_mbid(want);
-                    c.also_on
-                        .iter()
-                        .map(|a| a.uri.as_str())
-                        .filter(|u| {
-                            let proven = match pm_model::MusicUri::parse(u.trim()) {
-                                Ok(pm_model::MusicUri::Recording { mbid }) => {
-                                    want_mbid.is_some()
-                                        && pm_pubky::song_identity::norm_mbid(&mbid.to_string()) == want_mbid
-                                }
-                                _ => p
-                                    .isrc_cache
-                                    .entry(u)
-                                    .filter(|e| !e.ambiguous)
-                                    .and_then(|e| {
-                                        e.mbid.as_deref().and_then(pm_pubky::song_identity::norm_mbid)
-                                    })
-                                    .is_some_and(|got| Some(got) == want_mbid),
-                            };
-                            proven && super::song_ids::uri_compatible_with_recording(p, snap, u, Some(want))
-                        })
-                        .collect()
-                }
-            }
-        } else {
-            c.also_on
-                .iter()
-                .map(|a| a.uri.as_str())
-                .filter(|u| {
-                    super::song_ids::uri_compatible_with_recording(p, snap, u, card_keys.recording.as_deref())
-                })
-                .collect()
-        }
+        super::song_ids::card_compat(p, snap, c).1
     } else {
         c.also_on.iter().map(|a| a.uri.as_str()).collect()
     };

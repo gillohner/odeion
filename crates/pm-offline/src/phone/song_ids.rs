@@ -2741,6 +2741,102 @@ pub(crate) fn keys_for_uri(
     keys
 }
 
+/// Build compatible `also_on` URLs and safe non-chaining [`SongKeys`] for a Pinakes song card,
+/// blocking unproven `also_on` links and ambiguous ISRCs when the card names multiple
+/// recordings or carries an ambiguous ISRC.
+pub(crate) fn card_compat<'a>(
+    p: &Phone,
+    snap: LocalSnapshot<'_>,
+    c: &'a pm_pubky::pinakes::Card,
+) -> (pm_pubky::song_identity::SongKeys, Vec<&'a str>) {
+    let mut card_keys = keys_for_uri(p, snap, &c.uri, Some(c));
+    let mut all_recs = pm_pubky::song_identity::card_recordings(c);
+    if let Some(rec) = &card_keys.recording {
+        all_recs.push(rec.clone());
+    }
+    for u in std::iter::once(c.uri.as_str()).chain(c.also_on.iter().map(|a| a.uri.as_str())) {
+        if let Ok(MusicUri::Recording { mbid }) = MusicUri::parse(u.trim()) {
+            all_recs.push(mbid.to_string());
+        }
+    }
+    let mut all_isrcs = card_keys.isrcs.clone();
+    if let Some(raw) = c
+        .extra
+        .get("facts")
+        .and_then(|f| f.get("isrc"))
+        .and_then(|v| v.as_str())
+    {
+        for i in pm_pubky::song_identity::isrcs_from_raw(raw) {
+            if !all_isrcs.contains(&i) {
+                all_isrcs.push(i);
+            }
+        }
+    }
+    let multi_rec = pm_pubky::song_identity::card_is_multi_recording(c)
+        || pm_pubky::song_identity::is_multi_recording(&all_recs);
+    let has_ambig_isrc = all_isrcs
+        .iter()
+        .any(|i| p.isrc_cache.is_ambiguous_isrc_in(snap, i));
+    let card_multi = multi_rec || has_ambig_isrc;
+    if card_multi {
+        let primary_rec = match MusicUri::parse(c.uri.trim()) {
+            Ok(MusicUri::Recording { mbid }) => norm_mbid(&mbid.to_string()),
+            _ if !multi_rec => card_keys.recording.clone(),
+            _ => None,
+        };
+        let compat_also_on: Vec<&str> = match primary_rec.as_deref() {
+            None => Vec::new(),
+            Some(want) => {
+                let want_mbid = norm_mbid(want);
+                c.also_on
+                    .iter()
+                    .map(|a| a.uri.as_str())
+                    .filter(|u| {
+                        let proven = match MusicUri::parse(u.trim()) {
+                            Ok(MusicUri::Recording { mbid }) => {
+                                want_mbid.is_some() && norm_mbid(&mbid.to_string()) == want_mbid
+                            }
+                            _ => p
+                                .isrc_cache
+                                .entry(u)
+                                .filter(|e| !e.ambiguous)
+                                .and_then(|e| e.mbid.as_deref().and_then(norm_mbid))
+                                .is_some_and(|got| Some(got) == want_mbid),
+                        };
+                        proven && uri_compatible_with_recording(p, snap, u, Some(want))
+                    })
+                    .collect()
+            }
+        };
+        let mut safe_keys = pm_pubky::song_identity::SongKeys::default();
+        safe_keys.add_url(&c.uri);
+        for u in &compat_also_on {
+            safe_keys.add_url(u);
+        }
+        safe_keys.recording = primary_rec;
+        safe_keys.isrcs.clear();
+        return (safe_keys, compat_also_on);
+    }
+
+    let compat_also_on: Vec<&str> = c
+        .also_on
+        .iter()
+        .map(|a| a.uri.as_str())
+        .filter(|u| uri_compatible_with_recording(p, snap, u, card_keys.recording.as_deref()))
+        .collect();
+    if compat_also_on.len() != c.also_on.len() {
+        let mut safe_keys = pm_pubky::song_identity::SongKeys::default();
+        safe_keys.add_url(&c.uri);
+        for u in &compat_also_on {
+            safe_keys.add_url(u);
+        }
+        safe_keys.recording = card_keys.recording;
+        safe_keys.isrcs = card_keys.isrcs;
+        card_keys = safe_keys;
+    }
+    (card_keys, compat_also_on)
+}
+
 /// Return whether a local library song `s` matches `uri` safely without joining across
 /// conflicting recordings or ambiguous ISRCs.
 pub(crate) fn local_song_matches_uri(

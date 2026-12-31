@@ -326,11 +326,20 @@ fn card_sources(
         .artist_hint()
         .or_else(|| cached.as_ref().and_then(|e| e.meta.artist.clone()));
 
+    let l_res = super::data::load(p);
+    let local_snap = super::song_ids::LocalSnapshot::from_result(&l_res);
+    let (card_keys, compat_also_on) = if kind == "track" {
+        super::song_ids::card_compat(p, local_snap, c)
+    } else {
+        let also = c.also_on.iter().map(|a| a.uri.as_str()).collect();
+        (
+            super::song_ids::keys_for_uri(p, local_snap, &c.uri, Some(c)),
+            also,
+        )
+    };
+
     let mut local_match: Option<super::songs::Song> = None;
     if kind == "track" {
-        let l_res = super::data::load(p);
-        let local_snap = super::song_ids::LocalSnapshot::from_result(&l_res);
-        let card_keys = super::song_ids::keys_for_uri(p, local_snap, &c.uri, Some(c));
         let card_rec = card_keys.recording.as_deref();
         let card_uris = [c.uri.clone()];
         let card_strs = card_keys.to_strings();
@@ -354,7 +363,7 @@ fn card_sources(
     if let Some(s) = &local_match {
         sources.push(library_source_meta(s));
     }
-    for u in std::iter::once(c.uri.as_str()).chain(c.also_on.iter().map(|a| a.uri.as_str())) {
+    for u in std::iter::once(c.uri.as_str()).chain(compat_also_on.iter().copied()) {
         let Some((svc, skind, id)) = super::item::service_item_of_url(u) else {
             continue;
         };
@@ -565,8 +574,11 @@ fn merge_tag_cards(
         if kind != "playlist" && sources.iter().all(|s| !s.available) {
             continue;
         }
-        let keys =
-            super::song_ids::keys_for_uri(p, super::song_ids::LocalSnapshot::Ready(l), &c.uri, Some(c));
+        let keys = if kind == "track" {
+            super::song_ids::card_compat(p, super::song_ids::LocalSnapshot::Ready(l), c).0
+        } else {
+            super::song_ids::keys_for_uri(p, super::song_ids::LocalSnapshot::Ready(l), &c.uri, Some(c))
+        };
         let also_on: Vec<Value> = c
             .also_on
             .iter()
@@ -1341,13 +1353,19 @@ fn is_known_song(c: &Card, uris: &HashSet<String>, pairs: &HashSet<(String, Stri
     false
 }
 
-fn card_matches_phone_song(c: &Card, uris: &HashSet<String>) -> Option<Value> {
-    let matched =
-        uris.contains(&norm_uri(&c.uri)) || c.also_on.iter().any(|a| uris.contains(&norm_uri(&a.uri)));
+fn card_matches_phone_song(p: &Phone, c: &Card, uris: &HashSet<String>) -> Option<Value> {
+    let kind = kind_of(c)?;
+    let matched = if kind == "track" {
+        let l_res = super::data::load(p);
+        let local_snap = super::song_ids::LocalSnapshot::from_result(&l_res);
+        let (_, compat_also_on) = super::song_ids::card_compat(p, local_snap, c);
+        uris.contains(&norm_uri(&c.uri)) || compat_also_on.iter().any(|u| uris.contains(&norm_uri(u)))
+    } else {
+        uris.contains(&norm_uri(&c.uri)) || c.also_on.iter().any(|a| uris.contains(&norm_uri(&a.uri)))
+    };
     if !matched {
         return None;
     }
-    let kind = kind_of(c)?;
     let image = c.image.as_deref().filter(|u| u.starts_with("https://"));
     Some(json!({
         "uri": c.uri,
@@ -1393,10 +1411,17 @@ fn yours_item_of(
     }
     let (sources, local) = card_sources(p, c, kind, order, active);
     if sources.iter().any(|s| s.available) {
+        let l_res = super::data::load(p);
+        let local_snap = super::song_ids::LocalSnapshot::from_result(&l_res);
+        let compat_also_on: Vec<&str> = if kind == "track" {
+            super::song_ids::card_compat(p, local_snap, c).1
+        } else {
+            c.also_on.iter().map(|a| a.uri.as_str()).collect()
+        };
         let mut entry_uris = vec![c.uri.clone()];
-        for a in &c.also_on {
-            if !a.uri.is_empty() && !entry_uris.iter().any(|u| norm_uri(u) == norm_uri(&a.uri)) {
-                entry_uris.push(a.uri.clone());
+        for u in compat_also_on {
+            if !u.is_empty() && !entry_uris.iter().any(|eu| norm_uri(eu) == norm_uri(u)) {
+                entry_uris.push(u.to_string());
             }
         }
         let full_order = full_play_order(order);
@@ -1421,7 +1446,7 @@ fn yours_item_of(
             None,
         ));
     }
-    card_matches_phone_song(c, owned_uris)
+    card_matches_phone_song(p, c, owned_uris)
 }
 
 const COLLECTION_PAGES: u32 = 6;
@@ -4230,6 +4255,288 @@ mod tests {
                 assert_eq!(
                     pl["artist"], "Alice",
                     "yours resolves shared collection author: {v}"
+                );
+            })
+            .await;
+
+        srv.abort();
+        p.close();
+    }
+
+    #[tokio::test]
+    async fn phone_yours_and_tag_skip_ambiguous_isrc_multi_recording_and_conflicting_also_on() {
+        use axum::{
+            routing::{get, post},
+            Json, Router,
+        };
+        const ALICE: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy";
+        const REC_1: &str = "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111";
+        const REC_2: &str = "https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222";
+        const REC_3: &str = "https://musicbrainz.org/recording/33333333-3333-4333-8333-333333333333";
+        const REC_4: &str = "https://musicbrainz.org/recording/44444444-4444-4444-8444-444444444444";
+        let col_id = pm_pubky::ids::timestamp_id(1_700_000_000_400_000);
+        let col_uri = format!("pubky://{ALICE}/pub/social/v1/posts/{col_id}");
+
+        let srv_app = Router::new()
+            .route(
+                "/v1/search",
+                get({
+                    let col_uri = col_uri.clone();
+                    move || {
+                        let col_uri = col_uri.clone();
+                        async move {
+                            Json(json!({
+                                "items": [
+                                    {
+                                        "id": "c-multi",
+                                        "uri": "https://open.spotify.com/track/sp-multi",
+                                        "status": "ok",
+                                        "type": "MusicRecording",
+                                        "name": "Multi Recording Track",
+                                        "recordings": [REC_1, REC_2],
+                                        "also_on": [
+                                            {"uri": REC_1},
+                                            {"uri": REC_2},
+                                            {"uri": "https://tidal.com/browse/track/8888"}
+                                        ]
+                                    },
+                                    {
+                                        "id": "c-ambig-isrc",
+                                        "uri": "https://open.spotify.com/track/sp-ambig",
+                                        "status": "ok",
+                                        "type": "MusicRecording",
+                                        "name": "Ambig ISRC Track",
+                                        "isrc": "USAMB2400001",
+                                        "also_on": [{"uri": "https://tidal.com/browse/track/7777"}]
+                                    },
+                                    {
+                                        "id": "c-multi-rec",
+                                        "uri": REC_3,
+                                        "status": "ok",
+                                        "type": "MusicRecording",
+                                        "name": "Primary Rec With Second Rec",
+                                        "also_on": [
+                                            {"uri": REC_4},
+                                            {"uri": "https://tidal.com/browse/track/6666"}
+                                        ]
+                                    },
+                                    {
+                                        "id": "c-conflict",
+                                        "uri": REC_3,
+                                        "status": "ok",
+                                        "type": "MusicRecording",
+                                        "name": "Primary Rec Conflicting Tidal",
+                                        "also_on": [{"uri": "https://tidal.com/browse/track/5555"}]
+                                    },
+                                    {
+                                        "id": "c-facts-ambig",
+                                        "uri": "https://open.spotify.com/track/sp-facts",
+                                        "status": "ok",
+                                        "type": "MusicRecording",
+                                        "name": "Facts Ambig ISRC Track",
+                                        "facts": {"isrc": "USAMB2400001"},
+                                        "also_on": [{"uri": "https://tidal.com/browse/track/4444"}]
+                                    },
+                                    {
+                                        "id": "c-rec4",
+                                        "uri": REC_4,
+                                        "status": "ok",
+                                        "type": "MusicRecording",
+                                        "name": "Separate Rec4",
+                                        "also_on": [{"uri": "https://tidal.com/browse/track/4040"}]
+                                    },
+                                    {
+                                        "id": "p-col",
+                                        "uri": col_uri,
+                                        "status": "ok",
+                                        "type": "MusicPlaylist",
+                                        "name": "Alice Collection"
+                                    }
+                                ],
+                                "facets": {"tags": [{"label": "dub", "count": 6}]},
+                                "total": 7
+                            }))
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v0/stream/users/by_ids",
+                post(|| async move { (StatusCode::SERVICE_UNAVAILABLE, "down") }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move { axum::serve(listener, srv_app).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("music")).unwrap();
+        let song = |id: i64, title: &str, canonical: Option<&str>| super::super::songs::Song {
+            id,
+            file: format!("{id}.flac"),
+            title: title.into(),
+            artists: vec!["Local".into()],
+            album: None,
+            album_artist: None,
+            year: None,
+            track_no: None,
+            disc_no: None,
+            duration_ms: Some(120_000),
+            container: "flac".into(),
+            format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+            bytes: 100,
+            cover: None,
+            canonical: canonical.map(str::to_string),
+        };
+        std::fs::write(
+            dir.path().join("music/songs.json"),
+            serde_json::to_vec(&vec![
+                song(
+                    9,
+                    "Wrong Multi Local",
+                    Some("https://tidal.com/browse/track/8888"),
+                ),
+                song(10, "Wrong Ambig ISRC Local", None),
+                song(
+                    11,
+                    "Wrong Multi Rec Local",
+                    Some("https://tidal.com/browse/track/6666"),
+                ),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let p = Phone::open(super::super::Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "test".into(),
+            pubky: Some(format!("pubky{ALICE}")),
+            tidal: Default::default(),
+        })
+        .unwrap();
+
+        p.isrc_cache.save_isrc_recs(
+            "USAMB2400001",
+            &[
+                "11111111-1111-4111-8111-111111111111".into(),
+                "22222222-2222-4222-8222-222222222222".into(),
+            ],
+        );
+        p.isrc_cache.record_song_probe(10, Some("USAMB2400001".into()));
+        p.isrc_cache.save_card(
+            "https://tidal.com/browse/track/5555",
+            &serde_json::from_value(json!({
+                "id": "seed-5555",
+                "uri": "https://tidal.com/browse/track/5555",
+                "status": "ok",
+                "type": "MusicRecording",
+                "mbid": "44444444-4444-4444-8444-444444444444"
+            }))
+            .unwrap(),
+            None,
+        );
+        pm_sources::tidal::full::update(p.store.as_ref(), |st| {
+            st.enabled = true;
+            st.session = Some(pm_sources::tidal::full::Session {
+                access_token: "tok".into(),
+                refresh_token: None,
+                expires_at: i64::MAX,
+                user_id: Some("1".into()),
+                country: "US".into(),
+                session_id: None,
+                from: None,
+                client: pm_sources::tidal::full::ClientKind::Device,
+                unconfirmed: false,
+                named_client: None,
+            });
+        });
+
+        let cfg = pm_pubky::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}"),
+            user_agent_contact: "test".into(),
+            ..Default::default()
+        };
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&cfg).unwrap(),
+            pm_pubky::NexusClient::new(&cfg).unwrap(),
+        ));
+
+        super::super::data::TEST_DISCOVERY
+            .scope(disc, async {
+                // 1) /v1/home/yours: multi-recording, ambiguous-ISRC, and conflicting also_on cards
+                // must never play another song; failed Nexus keeps playlist row with partial: true.
+                let resp = explore_section(
+                    State(p.clone()),
+                    Path("yours".into()),
+                    Query(HomeQuery::default()),
+                )
+                .await;
+                assert_eq!(resp.status(), StatusCode::OK);
+                let body = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+                let v: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(v["partial"], true, "failed author lookup marks partial: {v}");
+                let items = v["items"].as_array().unwrap();
+                let pl = items
+                    .iter()
+                    .find(|x| x["kind"] == "playlist")
+                    .expect("playlist row preserved when Nexus fails");
+                assert!(pl["artist"].is_null(), "failed Nexus leaves artist null: {pl}");
+                for forbidden in [
+                    "c-multi",
+                    "c-ambig-isrc",
+                    "c-multi-rec",
+                    "c-conflict",
+                    "c-facts-ambig",
+                ] {
+                    assert!(
+                        !items.iter().any(|x| x["pinakes_id"] == forbidden),
+                        "yours must not make unsafe card {forbidden} playable: {v}"
+                    );
+                }
+                assert!(
+                    items
+                        .iter()
+                        .any(|x| x["pinakes_id"] == "c-rec4" && x["playable"] == "tidal:track:4040"),
+                    "unrelated unambiguous card still plays: {v}"
+                );
+
+                // 2) /v1/home/tag?labels=dub: same safety, plus c-multi-rec (REC_3) never merges with c-rec4 (REC_4).
+                clear_cache();
+                let resp = explore_section(
+                    State(p.clone()),
+                    Path("tag".into()),
+                    Query(HomeQuery {
+                        labels: Some("dub".into()),
+                        ..Default::default()
+                    }),
+                )
+                .await;
+                assert_eq!(resp.status(), StatusCode::OK);
+                let body = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+                let v: Value = serde_json::from_slice(&body).unwrap();
+                let items = v["items"].as_array().unwrap();
+                for forbidden in [
+                    "c-multi",
+                    "c-ambig-isrc",
+                    "c-multi-rec",
+                    "c-conflict",
+                    "c-facts-ambig",
+                ] {
+                    assert!(
+                        !items.iter().any(|x| x["pinakes_id"] == forbidden),
+                        "tag page must not make unsafe card {forbidden} playable: {v}"
+                    );
+                }
+                let rec4 = items
+                    .iter()
+                    .find(|x| x["pinakes_id"] == "c-rec4")
+                    .expect("c-rec4 present on tag page");
+                assert_eq!(rec4["playable"], "tidal:track:4040", "{rec4}");
+                assert!(
+                    !rec4["entry_uris"]
+                        .as_array()
+                        .is_some_and(|eus| eus.iter().any(|u| u == REC_3)),
+                    "c-multi-rec (REC_3) must not merge into REC_4: {rec4}"
                 );
             })
             .await;
