@@ -95,9 +95,9 @@
           // No identity: say so; the owner's album or song leads to matching it so it can be tagged
           const unmatched = () => {
             ht.note = 'Not matched to MusicBrainz yet, so other apps can\'t tell what it is.';
-            ht.match = isListener() ? null
+            ht.match = !(isOwner() && offers('library-admin')) ? null
               : kind === 'album' ? { label: 'Match this album to tag it', tracks: songs.map((t) => t.track_id).filter((x) => x != null) }
-              : kind === 'song' && target.track_id != null && !pg.uri && isOwner() && offers('library-admin') ? { label: 'Match this song to publish tags', trackId: target.track_id, track: { id: target.track_id, title: pg.title, artists: pg.artist ? [{ name: pg.artist.name }] : [], duration_ms: pg.total_ms || 0 } }
+              : kind === 'song' && target.track_id != null && !pg.uri ? { label: 'Match this song to publish tags', trackId: target.track_id, track: { id: target.track_id, title: pg.title, artists: pg.artist ? [{ name: pg.artist.name }] : [], duration_ms: pg.total_ms || 0 } }
               : null;
           };
           if (localRef && (songOwn.needsMatch || songUnmatched)) unmatched();
@@ -112,7 +112,16 @@
             if (sc && !keys.includes(sc)) keys.push(sc);
             return keys;
           };
-          const isFav = () => !!(state.favUris && (favCanonKeys().some((k) => state.favUris.has(k)) || (target.track_id != null && state.favUris.has(`track:${target.track_id}`)) || (target.album_id != null && state.favUris.has(`album:${target.album_id}`)) || (target.artist_id != null && state.favUris.has(`artist:${target.artist_id}`))));
+          const isFav = () => !!(
+            (target.album_id != null && state.favAlbumIds && state.favAlbumIds.has(Number(target.album_id)))
+            || (target.artist_id != null && state.favArtistIds && state.favArtistIds.has(Number(target.artist_id)))
+            || (state.favUris && (
+              favCanonKeys().some((k) => state.favUris.has(k))
+              || (target.track_id != null && state.favUris.has(`track:${target.track_id}`))
+              || (target.album_id != null && state.favUris.has(`album:${target.album_id}`))
+              || (target.artist_id != null && state.favUris.has(`artist:${target.artist_id}`))
+            ))
+          );
           const fav = isFav();
           const sectionName = { albums: 'Albums', artists: 'Artists', tracks: 'Songs', home: 'Home', playlists: 'Collections' }[pg.section] || 'Home';
           const pf = pg.plays_from;
@@ -461,13 +470,32 @@
             // As it is now (the page stays on screen while it is drawn again): a second press undoes the first
             try {
               const cur = isFav();
-              const favRef = cur && target.track_id == null && target.album_id == null && target.artist_id == null
-                ? (() => {
-                    const hit = favCanonKeys().find((k) => state.favUris && state.favUris.has(k));
-                    return hit ? { uri: hit } : target;
-                  })()
-                : target;
-              if (!(await setFavourite(favRef, !cur, true, false, favMeta({ title: pg.title, artist: pg.artist && pg.artist.name, image: pg.image, kind, site: pg.source || pg.source_id })))) return;
+              const meta = favMeta({ title: pg.title, artist: pg.artist && pg.artist.name, image: pg.image, kind, site: pg.source || pg.source_id });
+              let ok;
+              if (cur && (target.album_id != null || target.artist_id != null)) {
+                const localFaved = isRefFaved(target);
+                const ownMbidUri = localFaved
+                  ? (target.album_id != null && favAlbumMbids.get(Number(target.album_id))
+                      ? `https://musicbrainz.org/release/${favAlbumMbids.get(Number(target.album_id))}`
+                      : target.artist_id != null && favArtistMbids.get(Number(target.artist_id))
+                        ? `https://musicbrainz.org/artist/${favArtistMbids.get(Number(target.artist_id))}`
+                        : null)
+                  : null;
+                const extraUris = favCanonKeys().filter((k) => state.favUris && state.favUris.has(k) && k !== ownMbidUri);
+                const refs = [...(localFaved ? [target] : []), ...extraUris.map((uri) => ({ uri }))];
+                ok = refs.length > 1
+                  ? await removeFavourites(refs, true, false, meta)
+                  : await setFavourite(refs[0] || target, false, true, false, meta);
+              } else {
+                const favRef = cur && target.track_id == null
+                  ? (() => {
+                      const hit = favCanonKeys().find((k) => state.favUris && state.favUris.has(k));
+                      return hit ? { uri: hit } : target;
+                    })()
+                  : target;
+                ok = await setFavourite(favRef, !cur, true, false, meta);
+              }
+              if (!ok) return;
               // (saved for this item; another page opened meanwhile keeps its own heart)
               if (state.view !== 'item' || state.viewArg.kind !== kind || state.viewArg.id !== id) return;
               const b = $('#ifav', main); if (b) setHeart(b, isFav(), state.itemTitle);
@@ -481,7 +509,7 @@
             ...(pf && pf.service === 'podcasts' && pg.subscribed && pg.feed_id ? [{ label: 'Unsubscribe from podcast', icon: 'close', run: async () => { try { await api('DELETE', `/podcasts/subscriptions/${encodeURIComponent(pg.feed_id)}`); homeCache.clear(); toast('Unsubscribed'); if (pg.feed_url) setView('source-item', { source: 'podcasts', id: 'feed:' + b64u(pg.feed_url) }, 'replace'); else render(); } catch (er) { toast(er.message, 'error'); } } }] : []),
           ];
           const im = $('#imore');
-          const imOpts = () => ({ kind, target, title: pg.title, songs, playNone: phoneArtist && !songs.length ? (how, b) => playAll(false, how, b) : null, plays_from: pf, svcDl: kind !== 'artist' ? svcRefOf(pg.uri) || svcRefOf(pg.link) || (phoneMode() && pf && pf.service === 'podcasts' ? { svc: 'podcasts', id: pg.feed_id || pf.id } : null) : null, dl: kind === 'album' && /^lib-\d+$/.test(String(id)) ? { kind: 'album', id: String(id).slice(4), sub: pg.artist && pg.artist.name, songs: (songs || []).length } : null, fallback, artistId: pg.artist && pg.artist.id, artistName: pg.artist && pg.artist.name, albumId: kind === 'album' ? null : pg.album && pg.album.id, openOn: pg.open_on, alsoHere: iconAlso ? alsoHere.map(({ v, k }) => ({ label: instName(v), svc: alsoSvc(v), k })) : [], switchTo: (k) => setView('item', { kind, id: pg.also_on[k].page }), path: pathFor('item', { kind, id }), uri: pg.uri, extra });
+          const imOpts = () => ({ kind, target, title: pg.title, songs, noPlay: !!pg.unavailable, playNone: phoneArtist && !songs.length ? (how, b) => playAll(false, how, b) : null, plays_from: pf, svcDl: kind !== 'artist' ? svcRefOf(pg.uri) || svcRefOf(pg.link) || (phoneMode() && pf && pf.service === 'podcasts' ? { svc: 'podcasts', id: pg.feed_id || pf.id } : null) : null, dl: kind === 'album' && /^lib-\d+$/.test(String(id)) ? { kind: 'album', id: String(id).slice(4), sub: pg.artist && pg.artist.name, songs: (songs || []).length } : null, fallback, artistId: pg.artist && pg.artist.id, artistName: pg.artist && pg.artist.name, credits: kind === 'song' ? artistCredits({ track_id: target.track_id, artists: Array.isArray(pg.artists) ? pg.artists : songs[0] && Array.isArray(songs[0].artists) ? songs[0].artists : undefined, artist: pg.artist && pg.artist.name, artist_id: pg.artist && pg.artist.id }) : null, albumId: kind === 'album' ? null : pg.album && pg.album.id, openOn: pg.open_on, alsoHere: iconAlso ? alsoHere.map(({ v, k }) => ({ label: instName(v), svc: alsoSvc(v), k })) : [], switchTo: (k) => setView('item', { kind, id: pg.also_on[k].page }), path: pathFor('item', { kind, id }), uri: pg.uri, extra });
           im._itemMenuOpts = imOpts;
           im.onclick = (e) => itemMenu(e.currentTarget, imOpts());
           // (`name`: the version's own, for "Starting…")
