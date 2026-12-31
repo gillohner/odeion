@@ -407,6 +407,57 @@ async function runZone(browser, width) {
     });
     check(qMoved && qFocus, `${width}: open [data-qmore] menu tracks its moved row across queue redraw and returns focus on Escape (${JSON.stringify({ qMoved, qFocus })})`);
   }
+  // Node zone: streamed song Add to Bookmarks held in flight across a queue redraw keeps focus on the shifted [data-qmore]
+  if (!phone) {
+    const streamItem = { id: 104, uri: 'https://listen.tidal.com/track/534050212?u=99', title: 'Streamed song', artist: 'Someone', duration_ms: 60000 };
+    const streamQueue = [items[0], streamItem];
+    const favUris = new Set();
+    let holdFavPut = null;
+    let releaseFavPut = null;
+    let favPutBody = null;
+    await page.route('**/v1/**', async (route, req) => {
+      const u = new URL(req.url());
+      const p = u.pathname.replace(/^\/v1/, '');
+      if (p === '/favourites' || p === '/bookmarks') {
+        if (req.method() === 'GET') {
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uris: [...favUris], tracks: [], albums: [], artists: [], other: [] }) });
+        }
+        if (req.method() === 'PUT') {
+          favPutBody = req.postData();
+          const b = JSON.parse(favPutBody || '{}');
+          if (holdFavPut) await holdFavPut;
+          if (b.uri) favUris.add(b.uri);
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: b.uri }) });
+        }
+      }
+      return route.fallback();
+    });
+    zf['/zones/z1/queue'].body = streamQueue;
+    ws.send(JSON.stringify({ type: 'zone', seq: 12, state: { ...z1, queue: streamQueue, queue_version: 12 } }));
+    await page.waitForFunction(() => document.querySelectorAll('.list.queue [data-qrow]').length === 2 && /Streamed song/.test(document.querySelector('.list.queue [data-qrow="1"]')?.textContent || ''), null, { timeout: 10000 });
+    await page.locator('.list.queue [data-qmore="1"]').focus();
+    await page.keyboard.press('Enter');
+    await page.locator('.popover.menu:not([hidden]) .pop-item').first().waitFor();
+    const bmIdx = (await menuItems(page)).indexOf('Add to Bookmarks');
+    check(bmIdx >= 0, `${width}: node zone streamed song ⋯ offers Add to Bookmarks`);
+    holdFavPut = new Promise((r) => { releaseFavPut = r; });
+    for (let i = 0; i < bmIdx; i++) await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    for (let k = 0; k < 100 && !favPutBody; k++) await page.waitForTimeout(30);
+    check(!!favPutBody && JSON.parse(favPutBody).uri === 'https://tidal.com/track/534050212', `${width}: node zone streamed song Add to Bookmarks sends canonical URI (${favPutBody})`);
+    await page.evaluate(() => { window.__oldStreamQmore = document.querySelector('.list.queue [data-qmore="1"]'); });
+    const shiftedStream = [streamItem];
+    zf['/zones/z1/queue'].body = shiftedStream;
+    ws.send(JSON.stringify({ type: 'zone', seq: 13, state: { ...z1, queue: shiftedStream, queue_version: 13 } }));
+    await page.waitForFunction(() => window.__oldStreamQmore && !window.__oldStreamQmore.isConnected && document.querySelectorAll('.list.queue [data-qrow]').length === 1 && /Streamed song/.test(document.querySelector('.list.queue [data-qrow="0"]')?.textContent || ''), null, { timeout: 10000 });
+    releaseFavPut(); holdFavPut = null;
+    const focusAfterFav = await page.waitForFunction(() => {
+      const a = document.activeElement;
+      return a && a.matches('.list.queue [data-qmore="0"]') && /Streamed song/.test(a.getAttribute('aria-label') || '') ? true : false;
+    }, null, { timeout: 8000 }).then(() => true, () => false);
+    check(focusAfterFav, `${width}: node zone streamed song Bookmarks keeps focus on shifted [data-qmore="0"] across in-flight queue redraw`);
+    await page.unroute('**/v1/**');
+  }
   check(state.errors.length === 0, `${width}: no page errors ${state.errors.join('; ')}`);
   await context.close();
 }

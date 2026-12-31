@@ -90,10 +90,16 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
           if (editFixtures['/smart/s2'] && editFixtures['/smart/s2'].status) {
             return route.fulfill({ status: editFixtures['/smart/s2'].status, contentType: 'application/json', body: JSON.stringify(editFixtures['/smart/s2'].body) });
           }
+          if (!smartList.some((x) => x.id === 's2')) {
+            return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Smart collection not found' }) });
+          }
           return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(ruledState) });
         }
         if (m === 'GET' && u === '/smart/s2/tracks') {
           tracksReqs++;
+          if (!smartList.some((x) => x.id === 's2')) {
+            return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'Smart collection not found' }) });
+          }
           if (holdTracks) {
             const waitTracks = holdTracks;
             holdTracks = null;
@@ -245,7 +251,30 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
       refuse = false; delCount = 0;
       await page.locator('#smdel').dblclick({ force: true });
       await page.waitForFunction(() => location.pathname === '/playlists', null, { timeout: 5000 }).catch(() => {});
-      check(delCount === 1, `${at}: double-clicking armed Delete sends DELETE once (${delCount})`);
+      const afterDelHist = await page.evaluate(() => ({ path: location.pathname, depth: history.state?.depth ?? null, v: history.state?.v ?? null }));
+      check(delCount === 1 && afterDelHist.path === '/playlists' && afterDelHist.depth === 0, `${at}: double-clicking armed Delete from direct /smart/s2 replaces deleted smart and editor entries (${delCount}, ${JSON.stringify(afterDelHist)})`);
+      smartList = [BARE, TIMED, RULED, SEEDED];
+      // Opened from Home -> Collections -> /smart/s2 -> #smedit -> Delete: lands on Collections without s2, and Back goes to Home (no 404)
+      await fx.go(page, '/');
+      await page.waitForSelector(phone ? '.bnav[data-bnav="playlists"]' : '.nav-item[data-view="playlists"]');
+      await page.click(phone ? '.bnav[data-bnav="playlists"]' : '.nav-item[data-view="playlists"]');
+      await page.waitForSelector('[data-smart="s2"]');
+      await page.click('[data-smart="s2"]');
+      await page.waitForSelector('#smedit');
+      await page.click('#smedit');
+      await page.waitForSelector('#smdel');
+      delCount = 0;
+      await page.click('#smdel');
+      await page.click('#smdel');
+      await page.waitForFunction(() => location.pathname === '/playlists' && !document.querySelector('[data-smart="s2"]'), null, { timeout: 5000 }).catch(() => {});
+      await page.goBack();
+      await page.waitForFunction(() => location.pathname === '/', null, { timeout: 5000 }).catch(() => {});
+      const backAfterColDel = await page.evaluate(() => ({
+        path: location.pathname,
+        v: history.state?.v ?? null,
+        gone: !!document.querySelector('[data-gone], [data-failed]'),
+      }));
+      check(delCount === 1 && backAfterColDel.path === '/' && !backAfterColDel.gone, `${at}: Back from Collections after Delete returns to Home without hitting deleted smart collection or editor (${JSON.stringify(backAfterColDel)})`);
       smartList = [BARE, TIMED, RULED, SEEDED];
       // A save answered after they went on to another page doesn't pull them back and offers Open collection
       await fx.go(page, '/smart/s2');

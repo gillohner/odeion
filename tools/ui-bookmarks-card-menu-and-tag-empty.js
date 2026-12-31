@@ -108,6 +108,13 @@ const closeMenuEsc = async (page) => {
         },
       });
 
+      let ws = null;
+      await context.routeWebSocket(/\/v1\/events/, (w) => {
+        ws = w;
+        w.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') w.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        w.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
+      });
+
       await page.route('**/v1/**', async (route, req) => {
         const u = new URL(req.url());
         const p = u.pathname.replace(/^\/v1/, '');
@@ -265,7 +272,7 @@ const closeMenuEsc = async (page) => {
         await until(() => page.evaluate(() => !document.querySelector('#albumgrid [data-album="11"]') && !!document.querySelector('#albumgrid [data-album="12"]')), 5000, 'filtered release-group album 11 removed');
         check(deletedReqs.some((d) => d.uri === `https://musicbrainz.org/release-group/${MB_RG_11}`), `${T} removing release-group-bookmarked album sends DELETE ?uri=release-group and updates #albumgrid`);
 
-        // 3b. Library › Albums: context menu Add to collection… adds the album's songs and returns keyboard focus to the tile
+        // 3b. Library › Albums: context menu Add to collection… adds the album's songs and returns keyboard focus to the replaced tile across a live grid redraw
         await page.click('[data-lfav]');
         await page.waitForSelector('#albumgrid [data-album="10"]');
         const addHitCount = state.hits.filter((h) => h.m === 'POST' && h.v === '/playlists/c1/items').length;
@@ -279,13 +286,35 @@ const closeMenuEsc = async (page) => {
           await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection…' }).click();
         }
         await page.waitForSelector('dialog[open] [data-ppi="0"]');
-        await page.locator('dialog[open] [data-ppi="0"]').click();
+        if (!cfg.mobile && ws) {
+          await page.evaluate(() => { window.__oldAlb10 = document.querySelector('#albumgrid [data-album="10"]'); });
+          ws.send(JSON.stringify({ type: 'library_changed', seq: 1, rev: 1 }));
+          await until(() => page.evaluate(() => window.__oldAlb10 && !window.__oldAlb10.isConnected && !!document.querySelector('#albumgrid [data-album="10"]')), 5000, 'albumgrid redrawn while picker open');
+          await page.locator('dialog[open] [data-ppi="0"]').focus();
+          await page.keyboard.press('Enter');
+        } else {
+          await page.locator('dialog[open] [data-ppi="0"]').click();
+        }
         await until(() => page.evaluate(() => !document.querySelector('dialog[open]')), 5000, 'collection picker closed');
         const albAddHit = await until(() => state.hits.slice(addHitCount).find((h) => h.m === 'POST' && h.v === '/playlists/c1/items'), 5000, 'POST /playlists/c1/items');
         check(albAddHit && JSON.parse(albAddHit.body).track_ids?.join(',') === '1', `${T} Library › Albums Add to collection… sends track_ids [1] (${albAddHit && albAddHit.body})`);
         if (!cfg.mobile) {
           const focusAfterCol = await until(() => page.evaluate(() => document.activeElement?.dataset?.album || null), 5000, 'focus returned to album 10');
-          check(focusAfterCol === '10', `${T} keyboard Add to collection… returns focus to #albumgrid [data-album="10"] (${focusAfterCol})`);
+          check(focusAfterCol === '10', `${T} keyboard Add to collection… returns focus to redrawn #albumgrid [data-album="10"] (${focusAfterCol})`);
+          // Also cancel the picker with Escape after a grid redraw while dialog is open
+          await page.keyboard.press('Shift+F10');
+          await pickMenuKey('Add to collection…');
+          await page.waitForSelector('dialog[open] [data-ppi="0"]');
+          if (ws) {
+            await page.evaluate(() => { window.__oldAlb10Esc = document.querySelector('#albumgrid [data-album="10"]'); });
+            await page.waitForTimeout(1100);
+            ws.send(JSON.stringify({ type: 'library_changed', seq: 2, rev: 2 }));
+            await until(() => page.evaluate(() => window.__oldAlb10Esc && !window.__oldAlb10Esc.isConnected && !!document.querySelector('#albumgrid [data-album="10"]')), 5000, 'albumgrid redrawn before Escape cancel');
+          }
+          await page.keyboard.press('Escape');
+          await until(() => page.evaluate(() => !document.querySelector('dialog[open]')), 5000, 'collection picker closed on Escape');
+          const focusAfterEsc = await until(() => page.evaluate(() => document.activeElement?.dataset?.album || null), 5000, 'focus returned to album 10 after Escape');
+          check(focusAfterEsc === '10', `${T} Escape on collection picker after redraw returns focus to #albumgrid [data-album="10"] (${focusAfterEsc})`);
         }
 
         // Reset albums list pref for subsequent viewport runs

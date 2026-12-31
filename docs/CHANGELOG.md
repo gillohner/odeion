@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2026-12-31
+
+- **Deleting a smart collection from its editor now replaces the deleted smart collection and editor history entries so pressing Back from *Collections* does not return to the deleted smart collection or its editor.** Test: `tools/ui-smart-summary.js` (also strengthened focus-recovery coverage in `tools/ui-bookmarks-card-menu-and-tag-empty.js` and `tools/ui-queue-row-menu.js`).
+
 ### 2026-12-30
 
 - **In phone mode, playing a TIDAL or Qobuz artist from top songs when the artist page fails transiently now keeps the consistent `artist:<id>` link identifier on external links (`open_on`), matching normal artist pages.** Test: `crates/pm-offline/tests/phone_artist.rs` (`play_uses_top_songs_when_the_artist_read_fails`).
