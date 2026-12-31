@@ -789,6 +789,32 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         check(!!toShunfollow, `${tag}: succeeded #shunfollowRetry moves focus to #shunfollow (${await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)})`);
         goneShared = false; bmPosts = [];
 
+        // #shunfollow (gone shared collection): leaving for /playlists while DELETE /bookmarks is in flight
+        // drops the collection from Following once it is done, without leaving and coming back.
+        {
+          const goneLink = `pubky://${PK1}/pub/social/v1/posts/${SH1}`;
+          goneShared = true; bmPosts = [goneLink];
+          followingCols = [{ id: SH1, name: 'Late Night Dub', link: goneLink, items: 20, user: PK1 }];
+          await fx.go(page, `/shared/${PK1}/${SH1}`);
+          await page.waitForSelector('#shunfollow');
+          let relGoneDel; bmWriteGate = new Promise((res) => { relGoneDel = res; });
+          const seenGoneDel = new Promise((res) => { bmWriteSeen = res; });
+          await page.click('#shunfollow');
+          await Promise.race([seenGoneDel, sleep(5000).then(() => { throw new Error('DELETE /bookmarks (gone Unfollow) not sent'); })]);
+          const waitFollowingGone = new Promise((res) => { followingDone = res; });
+          await page.click(mobile ? '#bottomnav [data-bnav="playlists"]' : '.nav [data-view="playlists"]');
+          await until(() => page.evaluate(() => location.pathname === '/playlists'));
+          await Promise.race([waitFollowingGone, sleep(5000).then(() => { throw new Error('GET /shared/following not sent'); })]);
+          const staleShown = await until(() => page.evaluate(() => !!document.querySelector('#plfollowed [data-followed="0"]')), 4000);
+          followingDone = null; bmWriteGate = null; bmWriteSeen = null;
+          relGoneDel();
+          const goneDropped = await until(() => page.evaluate(() => !document.querySelector('#plfollowed [data-followed]')), 4000);
+          const goneStayed = await page.evaluate(() => location.pathname === '/playlists');
+          check(!!staleShown && !!goneDropped && goneStayed, `${tag}: leaving a gone shared collection for /playlists while Unfollow is in flight drops it from Following once done (${!!staleShown}, ${!!goneDropped}, ${goneStayed})`);
+          await page.screenshot({ path: path.join(SHOTS, `gone-unfollow-playlists-${tag}.png`) });
+          goneShared = false; bmPosts = []; followingCols = [];
+        }
+
         if (mobile) {
           // Phone mode: playSharedAt non-add overtaken by This browser add stays silent
           shPhoneMode = true;
