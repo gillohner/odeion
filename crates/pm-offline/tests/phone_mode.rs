@@ -3389,3 +3389,76 @@ async fn phone_mode_qobuz_a_late_answer_never_undoes_what_the_person_did_meanwhi
     );
     srv.abort();
 }
+
+#[tokio::test]
+async fn phone_own_page_returns_track_id_target_and_structured_artists() {
+    const MB_ART: &str = "88888888-8888-4888-8888-888888888888";
+    let dir = tempfile::tempdir().unwrap();
+    let phone = Phone::open(Config {
+        dir: dir.path().to_path_buf(),
+        cache: dir.path().join("streams"),
+        version: "0.0.0-test".into(),
+        pubky: None,
+        tidal: TidalConf::default(),
+    })
+    .unwrap();
+    let (addr, srv) = phone::serve(phone.clone()).await.unwrap();
+    let base = format!("http://127.0.0.1:{}", addr.port());
+    let http = reqwest::Client::new();
+
+    let bytes = tagged_flac(&[
+        "TITLE=Dual Artist Song",
+        "ARTIST=Sefa",
+        "ARTIST=Dr. Peacock",
+        &format!("MUSICBRAINZ_TRACKID={MB_ART}"),
+    ]);
+    let up: Value = http
+        .post(format!("{base}/v1/library/uploads"))
+        .bearer_auth(phone.key())
+        .json(&json!({ "name": "dual-artist.flac", "size": bytes.len() }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let up_id = up["id"].as_str().unwrap();
+    let done: Value = http
+        .put(format!("{base}/v1/library/uploads/{up_id}?offset=0"))
+        .bearer_auth(phone.key())
+        .body(bytes)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(done["state"], "stored", "{done}");
+
+    for path in [
+        "/v1/item/song/lib-1".to_string(),
+        format!("/v1/item/song/mb-{MB_ART}"),
+    ] {
+        let r = http
+            .get(format!("{base}{path}"))
+            .bearer_auth(phone.key())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let pg: Value = r.json().await.unwrap();
+        assert_eq!(pg["target"], json!({ "track_id": 1 }), "{path}: {pg}");
+        assert_eq!(pg["artist"]["name"], "Sefa, Dr. Peacock", "{path}: {pg}");
+        assert_eq!(
+            pg["artists"],
+            json!([{ "name": "Sefa" }, { "name": "Dr. Peacock" }]),
+            "{path}: {pg}"
+        );
+        assert_eq!(
+            pg["songs"][0]["artists"],
+            json!([{ "name": "Sefa" }, { "name": "Dr. Peacock" }]),
+            "{path}: {pg}"
+        );
+    }
+    srv.abort();
+}

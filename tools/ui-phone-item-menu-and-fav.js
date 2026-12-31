@@ -172,26 +172,47 @@ async function runConfig(browser, cfg) {
     section: 'artists',
   };
 
-  const twoArtistSong = {
-    kind: 'song',
-    id: 'lib-1',
-    title: fx.track.title,
-    source: 'Your library',
-    source_id: 'library',
-    uri: fx.SONG,
-    target: { track_id: 1 },
-    artist: { id: 'lib-11', name: 'Sefa, Dr. Peacock' },
-    album: { id: 'lib-7', name: 'Journey' },
-    songs: [],
-    about: [],
-    also_on: [],
-    versions: [],
-    albums: [],
-    open_on: [],
-    connect: [],
-    plays_from: { service: 'library', label: 'Your library' },
-    section: 'tracks',
-  };
+  const twoArtistSong = phoneMode
+    ? {
+        kind: 'song',
+        id: 'lib-1',
+        title: fx.track.title,
+        source: 'This phone',
+        uri: fx.SONG,
+        song_uri: fx.SONG,
+        target: { track_id: 1 },
+        artist: { name: 'Sefa, Dr. Peacock' },
+        artists: [{ name: 'Sefa' }, { name: 'Dr. Peacock' }],
+        album: { id: 'lib-7', name: 'Journey' },
+        songs: [{ no: 1, title: fx.track.title, artist: 'Sefa, Dr. Peacock', artists: [{ name: 'Sefa' }, { name: 'Dr. Peacock' }], track_id: 1, id: 'lib-1', page: fx.SONG }],
+        about: [],
+        also_on: [],
+        versions: [],
+        albums: [],
+        open_on: [],
+        connect: [],
+        section: 'home',
+      }
+    : {
+        kind: 'song',
+        id: 'lib-1',
+        title: fx.track.title,
+        source: 'Your library',
+        source_id: 'library',
+        uri: fx.SONG,
+        target: { track_id: 1 },
+        artist: { id: 'lib-11', name: 'Sefa, Dr. Peacock' },
+        album: { id: 'lib-7', name: 'Journey' },
+        songs: [],
+        about: [],
+        also_on: [],
+        versions: [],
+        albums: [],
+        open_on: [],
+        connect: [],
+        plays_from: { service: 'library', label: 'Your library' },
+        section: 'tracks',
+      };
 
   const { context, page, state } = await fx.create(browser, width, {
     mobile,
@@ -373,7 +394,11 @@ async function runConfig(browser, cfg) {
 
     // 3. Two-artist library song page /song/lib-1 lists one Go to / Search per artist in #imore
     await fx.go(page, '/song/lib-1');
-    await until(() => page.evaluate(() => document.querySelectorAll('[data-artist-credit]').length >= 2), 5000, 'hydrated artist credits');
+    if (libCap) {
+      await until(() => page.evaluate(() => document.querySelectorAll('[data-artist-credit]').length >= 2), 5000, 'hydrated artist credits');
+    } else {
+      await page.waitForSelector('#imore');
+    }
     const twoArtMenu = await openMore(page, mobile);
     if (libCap) {
       check(
