@@ -346,7 +346,8 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
           tags: [],
         },
       }));
-      await until(page, () => !!document.querySelector('#tagbody .hcols') && !!document.querySelector('#tagbody [data-hopen]'));
+      const drawn = await until(page, () => !!document.querySelector('#tagbody [data-hgrid] [data-hcol]') && !!document.querySelector('#tagbody [data-hopen]'));
+      check(drawn === true, `${w}: collections from three fields are drawn, the shared one in the tiles' grid (${drawn})`);
       const named = await page.evaluate(() => document.querySelectorAll('#tagbody h3, #tagbody .hkind').length);
       check(named === 0, `${w}: collections only, from three fields, name no kind (${named} headings)`);
       await context.close();
@@ -366,6 +367,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       const mixedHome = {
         items: [
           { kind: 'track', title: 'Song One', artist: 'Artist', uri: fx.SONG },
+          { kind: 'playlist', title: 'Night Mix', artist: 'Alice', uri: `pubky://${PK}/pub/social/v1/posts/0035WKVKQDHSQ` },
           { kind: 'album', title: 'Album One', artist: 'Artist', uri: 'https://musicbrainz.org/release-group/b1a9c0e9-d987-4042-ae91-78d6a3267d69' },
           { kind: 'concert', title: 'Live set', description: 'Sat 20:00', site: 'ra.co', uri: 'https://ra.co/events/1' },
         ],
@@ -397,6 +399,19 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       check(hg.length === 4 && hg.every((px) => px >= 16), `${w}: full Home section keeps vertical gaps (${JSON.stringify(hg)})`);
       const hk = await page.evaluate(() => [...document.querySelectorAll('#hsfull > .hkind > .section-head > h3')].map((h) => h.textContent));
       check(JSON.stringify(hk) === JSON.stringify(['Songs', 'Albums', 'Collections', 'People', 'Concerts']), `${w}: full Home section names each kind (${JSON.stringify(hk)})`);
+      // The collection Pinakes knows and the shared one lie in one grid here too, and each opens its own collection
+      const hc = await page.evaluate(() => {
+        const sec = [...document.querySelectorAll('#hsfull > .hkind')].find((x) => x.querySelector('h3').textContent === 'Collections');
+        return sec ? { grids: sec.querySelectorAll('.grid').length, tiles: [...sec.querySelectorAll('.grid > .tile .t')].map((t) => t.textContent) } : null;
+      });
+      check(!!hc && hc.grids === 1 && hc.tiles.join('|') === 'Night Mix|Dawn Drone', `${w}: full Home section puts both collections in one grid (${JSON.stringify(hc)})`);
+      for (const [sel, id] of [['.tile[title="Night Mix"]', '0035WKVKQDHSQ'], ['[data-hcol="0"]', '0035WKVKQDHSP']]) {
+        await page.click(`#hsfull [data-hgrid] ${sel}`, { timeout: 5000 });
+        const to = await until(page, () => (location.pathname !== '/home/following' ? location.pathname : null), null, 4000);
+        check(to === `/shared/${PK}/${id}`, `${w}: full Home section: the tile opens its own collection (${to})`);
+        await page.goBack();
+        await until(page, () => location.pathname === '/home/following' && !!document.querySelector('#hsfull [data-hcol]'));
+      }
       await fx.go(page, '/search');
       await until(page, () => !!document.querySelector('#ex-following .hbody [data-hopen]') && !!document.querySelector('#ex-following .hbody .hpeople'));
       const cg = await page.evaluate(() => {
