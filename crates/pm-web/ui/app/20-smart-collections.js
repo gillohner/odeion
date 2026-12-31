@@ -270,27 +270,32 @@
         extra: (t, k) => `<span class="sg-actions"><button type="button" class="icon-btn sg-add" data-sgadd="${k}" title="${kind === 'smart' ? 'Pin to collection' : 'Add to collection'}" aria-label="${esc((kind === 'smart' ? 'Pin ' : 'Add ') + t.title)}">${icon('plus')}</button><button type="button" class="btn sm ghost sg-no" data-sgno="${k}" aria-label="Not this: ${esc(t.title)}">Not this</button></span>`,
       });
       bindSongRows(box, rows, {});
-      const writeSuggestion = async (e, r, fn, after) => {
+      const writing = entry.writing || (entry.writing = new Set());
+      const writeSuggestion = (e, r, fn, after) => {
         e.stopPropagation();
-        if (!r || !r.rawUri) return;
-        entry.usedNav = navGen;
-        entry.reqSeq++;
-        const had = captureFocus();
-        const act = had ? watchAct(true) : null;
-        try {
-          await fn(r);
-        } catch (er) {
-          if (entry.want !== entry.offset) entry.want = null;
-          throw er;
-        } finally {
-          if (act) act.stop();
-        }
-        if (!isCurrent()) return;
-        const hadOnWrite = captureFocus();
-        clearPendingFocus();
-        removeSuggestion(r.rawUri);
-        if (hadOnWrite) entry.pendingFocus = { ...hadOnWrite, nav: navGen, act: watchAct(true) };
-        after(r);
+        if (!r || !r.rawUri || writing.has(r.rawUri)) return;
+        writing.add(r.rawUri);
+        return (async () => {
+          entry.reqSeq++;
+          const had = captureFocus();
+          const act = had ? watchAct(true) : null;
+          try {
+            await fn(r);
+            entry.usedNav = navGen;
+          } catch (er) {
+            if (entry.want !== entry.offset) entry.want = null;
+            throw er;
+          } finally {
+            writing.delete(r.rawUri);
+            if (act) act.stop();
+          }
+          if (!isCurrent()) return;
+          const hadOnWrite = captureFocus();
+          clearPendingFocus();
+          removeSuggestion(r.rawUri);
+          if (hadOnWrite) entry.pendingFocus = { ...hadOnWrite, nav: navGen, act: watchAct(true) };
+          after(r);
+        })();
       };
       $$('[data-sgadd]', box).forEach((btn) => {
         btn.onclick = (e) => writeSuggestion(e, rows[Number(btn.dataset.sgadd)], async (r) => {

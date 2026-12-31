@@ -338,6 +338,62 @@ const shot = async (page, name) => {
           check(!state.errors.length, `${at}: no page errors`);
         } finally { await context.close(); }
       }
+
+      // 4. Conflicting + and Not this on the same suggested song while write is in flight fires once,
+      //    and a failed write shows an error toast without dropping the row or leaving the section pinned open on empty redraw.
+      if (width === 390) {
+        const at = `${at0} conflicting add/dismiss while in flight and failed write`;
+        let pinHold = fx.held();
+        let pinCalls = 0;
+        let dismissCalls = 0;
+        let failPin = true;
+        const { context, page, state } = await fx.create(browser, width, {
+          mobile,
+          tracks: [fx.track, fx.track2],
+          collections: [{ ...fx.summary, items: 2 }],
+          fixtures: {
+            ...fx.twoSongs,
+            '/smart/sm-1/tracks': {
+              body: {
+                playlist: { id: 'sm-1', name: 'Chill tags', tags: ['ambient'], reach: 'all', match: 'any', items: 1 },
+                items: [{ uri: fx.SONG, track: fx.track, track_id: 1, plays_from: { service: 'library', label: 'Your library' } }],
+                matched: 1,
+                partial: false,
+              },
+            },
+          },
+        });
+        await page.route(/\/v1\/smart\/sm-1\/suggestions/, (route) => {
+          const u = new URL(route.request().url());
+          if (u.pathname.endsWith('/dismiss')) {
+            dismissCalls++;
+            return json(route, {});
+          }
+          return json(route, { items: [sugItem(1)], total: 1, offset: 0, has_more: false });
+        });
+        await page.route(/\/v1\/smart\/sm-1\/pin$/, async (route) => {
+          if (route.request().method() !== 'POST') return route.fallback();
+          pinCalls++;
+          if (pinHold) await pinHold.wait;
+          if (failPin) return json(route, { error: 'Could not pin song' }, 500);
+          return json(route, { id: 'sm-1', pinned: [sugItem(1).uri] });
+        });
+        try {
+          await fx.go(page, '/smart/sm-1');
+          await waitFor(page, () => !!document.querySelector('#smsuggest [data-sgadd="0"]'), null, `${at}: wait sgadd`);
+          const pinReq = page.waitForRequest((r) => r.method() === 'POST' && /\/v1\/smart\/sm-1\/pin$/.test(r.url()), { timeout: 10000 });
+          await page.click('#smsuggest [data-sgadd="0"]');
+          await pinReq;
+          // Tap "Not this" on the same song while POST /pin is still in flight -> must be ignored
+          await page.click('#smsuggest [data-sgno="0"]');
+          await page.waitForTimeout(80);
+          check(pinCalls === 1 && dismissCalls === 0, `${at}: dismiss ignored while pin is in flight on same song (pin=${pinCalls}, dismiss=${dismissCalls})`);
+          const h = pinHold; pinHold = null; h.go();
+          await waitFor(page, () => /Could not pin song/.test(document.querySelector('#toast')?.textContent || ''), null, `${at}: error toast on failed pin`);
+          check((await page.locator('#smsuggest [data-sgadd="0"]').count()) === 1, `${at}: failed pin keeps suggestion row on screen`);
+          check(!state.errors.length, `${at}: no page errors`);
+        } finally { await context.close(); }
+      }
     }
   } catch (e) {
     check(false, `run: ${e.message}`);

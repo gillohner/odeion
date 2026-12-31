@@ -232,6 +232,10 @@ fn phone_candidate(s: &songs::Song, source: SuggestionSource, reason: String, we
     }
 }
 
+fn play_order_rank(order: &[String], svc: &str) -> usize {
+    order.iter().position(|o| o == svc).unwrap_or(usize::MAX)
+}
+
 fn fallback_phone_url(service: &str, stream_uri: Option<&str>, id: &str) -> String {
     let raw_id = stream_uri
         .and_then(|u| u.rsplit(':').next())
@@ -630,7 +634,7 @@ async fn gather_and_rank_phone(
             let fresh_l = super::data::load(p);
             let snap = super::song_ids::LocalSnapshot::from_result(&fresh_l);
             let active_now = p.active_sources();
-            let (tidal_on, qobuz_on) = (active_now.tidal, active_now.qobuz);
+            let order = super::stored_play_order(p.store.as_ref());
             for (lbl, card) in per_tag_cards {
                 if is_blocked_uri(&blocked_uris, &card.uri) {
                     continue;
@@ -670,13 +674,15 @@ async fn gather_and_rank_phone(
                 });
                 let svc_match = std::iter::once(card.uri.as_str())
                     .chain(compat_also_on.iter().copied())
-                    .find_map(|u| {
-                        item::service_item_of_url(u)
-                            .filter(|(s, k, _)| {
-                                *k == "track" && ((*s == "tidal" && tidal_on) || (*s == "qobuz" && qobuz_on))
-                            })
-                            .map(|(s, _, sid)| (s, sid, u))
-                    });
+                    .filter_map(|u| {
+                        let (s, k, sid) = item::service_item_of_url(u)?;
+                        if k != "track" || !active_now.has(s) {
+                            return None;
+                        }
+                        let su = item::playable_uri(s, "track", &sid)?;
+                        Some((s, u, su))
+                    })
+                    .min_by_key(|(s, _, _)| play_order_rank(&order, s));
                 if local.is_none() && svc_match.is_none() {
                     continue;
                 }
@@ -706,12 +712,10 @@ async fn gather_and_rank_phone(
                     (None, true) => format!("#{lbl}, like {hits_here} songs here"),
                     (None, false) => format!("#{lbl} in your network"),
                 };
-                let stream_uri = svc_match
-                    .as_ref()
-                    .map(|(svc, sid, _)| format!("{svc}:track:{sid}"));
+                let stream_uri = svc_match.as_ref().map(|(_, _, su)| su.clone());
                 let cached = if local.is_none() {
                     let mut m = cached_item_meta(p, &card.uri);
-                    if let Some((_, _, svc_url)) = svc_match {
+                    if let Some((_, svc_url, _)) = svc_match {
                         merge_cached_item_meta(&mut m, p, svc_url);
                     }
                     m
@@ -2081,6 +2085,212 @@ mod phone_song_suggestions_tests {
                     items.iter().all(|x| x["title"] != "Completely Different Title" && x["uri"] != "qobuz:track:66602"),
                     "losing also_on alias already in smart collection must be excluded from suggestions: {body}"
                 );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn phone_network_suggestions_honor_play_order_and_active_playable_services() {
+        use super::super::{Config, TidalConf};
+        use axum::extract::Query as AxumQuery;
+        use axum::routing::get;
+        use axum::Router;
+        use pm_sources::SessionStore;
+        use std::collections::HashMap;
+
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const REC_1: &str = "https://musicbrainz.org/recording/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        const REC_2: &str = "https://musicbrainz.org/recording/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        const TIDAL_U: &str = "https://listen.tidal.com/track/11101";
+        const QOBUZ_U: &str = "https://open.qobuz.com/track/22202";
+        const JAMENDO_U: &str = "https://www.jamendo.com/track/33303/free-drift";
+
+        let mock = Router::new().route(
+            "/v1/search",
+            get(|AxumQuery(q): AxumQuery<HashMap<String, String>>| async move {
+                if q.get("tags").map(String::as_str) == Some("ambient") {
+                    return Json(serde_json::json!({
+                        "items": [
+                            {
+                                "id": "c-order",
+                                "uri": REC_1,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Preferred Order Track",
+                                "artist": "Order Artist",
+                                "also_on": [
+                                    {"uri": TIDAL_U, "site": "TIDAL"},
+                                    {"uri": QOBUZ_U, "site": "Qobuz"}
+                                ]
+                            },
+                            {
+                                "id": "c-jamendo",
+                                "uri": REC_2,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Jamendo Open Track",
+                                "artist": "Open Artist",
+                                "also_on": [
+                                    {"uri": JAMENDO_U, "site": "Jamendo"}
+                                ]
+                            }
+                        ]
+                    }));
+                }
+                Json(serde_json::json!({ "items": [] }))
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let base = format!("http://127.0.0.1:{port}");
+
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&pm_pubky::PmPubkyConfig {
+                pinakes_base: base.clone(),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            pm_pubky::NexusClient::new(&pm_pubky::PmPubkyConfig {
+                nexus_base: format!("{base}/nexus"),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:1/auth".into(),
+                login_base: "http://127.0.0.1:1/login".into(),
+                v1_base: "http://127.0.0.1:1/v1".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+
+        let t_st = pm_sources::tidal::full::ModeState {
+            enabled: true,
+            session: Some(pm_sources::tidal::full::Session {
+                access_token: "AT".into(),
+                expires_at: pm_sources::now_unix() + 3600,
+                country: "CH".into(),
+                user_id: Some("phone-tidal".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        p.store.update(pm_sources::tidal::full::STATE_KEY, &mut |_| {
+            Some(serde_json::to_string(&t_st).unwrap())
+        });
+
+        let q_app = pm_sources::qobuz::App {
+            id: "app1".into(),
+            secret: "sec1".into(),
+            private_key: None,
+            from: "test".into(),
+            bundle_url: None,
+        };
+        let q_st = pm_sources::qobuz::ModeState {
+            enabled: true,
+            quality: "cd".into(),
+            session: Some(pm_sources::qobuz::Session {
+                token: "qtok".into(),
+                user_id: Some("99".into()),
+                ..Default::default()
+            }),
+            health: None,
+        };
+        p.store
+            .put(
+                pm_sources::qobuz::APP_KEY,
+                Some(&serde_json::to_string(&q_app).unwrap()),
+            )
+            .unwrap();
+        p.store
+            .put(
+                pm_sources::qobuz::STATE_KEY,
+                Some(&serde_json::to_string(&q_st).unwrap()),
+            )
+            .unwrap();
+        p.set_jamendo("http://127.0.0.1:1", "jam-id");
+        p.store
+            .put(
+                super::super::PLAY_ORDER_KEY,
+                Some(&serde_json::to_string(&vec!["qobuz", "tidal", "jamendo"]).unwrap()),
+            )
+            .unwrap();
+
+        let now = pm_pubky::ids::now_micros();
+        data::change(&p, |l| {
+            let pl = pm_pubky::Playlist::new("Order Crate", None, None, vec![]);
+            l.playlists.insert(
+                "pl_ord".into(),
+                data::StoredCollection {
+                    id: "pl_ord".into(),
+                    playlist: pl,
+                    visibility: "private".into(),
+                    synced: true,
+                    priv_head: None,
+                    pub_head: None,
+                    base: None,
+                    pub_retry: false,
+                    local_sources: Default::default(),
+                },
+            );
+            let post_uri = data::own_collection_uri(&p, "pl_ord").unwrap();
+            l.tags.insert(
+                "tk_col".into(),
+                data::StoredTag {
+                    uri: post_uri,
+                    label: "ambient".into(),
+                    created_at: now,
+                    synced: true,
+                    path: None,
+                },
+            );
+        })
+        .unwrap();
+
+        data::TEST_DISCOVERY
+            .scope(disc, async {
+                let resp = playlist_suggestions(
+                    State(p.clone()),
+                    Path("pl_ord".into()),
+                    Query(SuggestQuery::default()),
+                )
+                .await;
+                assert_eq!(resp.status(), StatusCode::OK);
+                let body = read_body_json(resp).await;
+                let items = body["items"].as_array().unwrap();
+                let ord_item = items
+                    .iter()
+                    .find(|x| x["title"] == "Preferred Order Track")
+                    .expect("Preferred Order Track present");
+                assert_eq!(
+                    ord_item["plays_from"].as_str(),
+                    Some("qobuz"),
+                    "Qobuz ahead of TIDAL in play order must win over Pinakes list order: {ord_item}"
+                );
+                assert_eq!(
+                    ord_item["stream_uri"].as_str(),
+                    Some("qobuz:track:22202"),
+                    "stream_uri must come from winning Qobuz link: {ord_item}"
+                );
+                let jam_item = items
+                    .iter()
+                    .find(|x| x["title"] == "Jamendo Open Track")
+                    .expect("Jamendo active playable suggestion must be included");
+                assert_eq!(jam_item["plays_from"].as_str(), Some("jamendo"));
+                assert_eq!(jam_item["stream_uri"].as_str(), Some("jamendo:track:33303"));
             })
             .await;
     }
