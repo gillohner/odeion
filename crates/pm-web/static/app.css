@@ -653,6 +653,12 @@ html[data-shell="phone"] .actions > .btn { min-height: 44px; }
 html[data-shell="phone"] .actions > :is(.hero-zone, #imore, #plmore, #qmenu) { min-width: 44px; padding-left: var(--sp-2h); padding-right: var(--sp-2h); justify-content: center; }
 /* (the narrowest phones: a playlist's, a service album's, Bookmarks' and a genre's Shuffle is its word, as on an album, so ⋯ stays on the row) */
 @media (max-width: 379px) { html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle, #tagshuffle) > .ic { display: none; } html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle, #tagshuffle):is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] .actions > :is(#plshuffle, #ashuffle, #favshuffle, #gshuffle, #tagshuffle):is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
+/* A tag page's Make a collection is "+ Collection" on a phone, so Play songs, Shuffle and it keep one row at
+   360 and 412 px (its whole words: 148 px, one row had 113 px left at 360); its name stays Make a collection */
+#tagmkcol > .mk-short { display: none; }
+html[data-shell="phone"] #tagmkcol > .mk-long { display: none; }
+html[data-shell="phone"] #tagmkcol > .mk-short { display: inline; }
+html[data-shell="phone"] .page-head > .actions > #tagmkcol { min-height: 44px; } /* (level with them) */
 /* (and Songs' Play all is its word there, so the filter, Play all and + keep one row with a larger font size) */
 /* Songs' Shuffle and Add music beside Play all: their icons under 900 px (as Play on…), so the head
    stays one row on a tablet with Select beside the title. */

@@ -12,6 +12,8 @@
 //   * one bookmarked song (or a genre of one song): no Shuffle, Play alone;
 //   * Shuffle spins while the music starts, as every page's Play;
 //   * nothing wider than the screen; on the narrowest phones Shuffle is its word only, as elsewhere.
+//   * a tag page's Make a collection is "+ Collection" on a phone (its name stays Make a collection), so the head
+//     keeps Play songs, Shuffle and it on one row at 360 and 412 px; before, it took a second row.
 // At 1280, 1024 and 768 px, and the phone shell at 412 and 360 px. Isolated API fixtures; no node needed.
 //   node tools/ui-bookmarks-shuffle.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -79,6 +81,25 @@ const tagPage = async (page) => {
             check(h.shuffle.icon === (width >= 380 ? '#i-shuffle' : null), `${at}: ${width >= 380 ? 'the shuffle icon' : 'its word only on the narrowest phones'} (${h.shuffle.icon})`);
             check(h.play.next === shuffle.slice(1) && Math.abs(h.play.mid - h.shuffle.mid) <= 1 && h.shuffle.left > h.play.right, `${at}: Shuffle comes right after ${playWords}, on its row (${h.play.mid} / ${h.shuffle.mid})`);
             check(h.shuffle.right <= width && h.sw <= h.iw, `${at}: nothing wider than the screen (right ${h.shuffle.right}, scrollWidth ${h.sw} / ${h.iw})`);
+            // A tag page's Make a collection: "+ Collection" on a phone, on Play songs' row; its whole words elsewhere
+            if (play === '#tagplay') {
+              const mk = await page.evaluate(() => {
+                const b = document.querySelector('#tagmkcol'); const p = document.querySelector('#tagplay'); if (!b || !p) return null;
+                const r = b.getBoundingClientRect(); const pr = p.getBoundingClientRect();
+                const seen = [...b.querySelectorAll(':scope > span')].filter((x) => getComputedStyle(x).display !== 'none').map((x) => x.textContent).join('') || b.textContent.trim();
+                return { seen, name: b.getAttribute('aria-label') || b.textContent.trim(), icon: !!b.querySelector(':scope > svg.ic use[href="#i-plus"]'), mid: Math.round(r.top + r.height / 2), pmid: Math.round(pr.top + pr.height / 2), right: Math.round(r.right), h: Math.round(r.height) };
+              });
+              const phone = width < 600;
+              check(!!mk, `${at}: Make a collection is in the head`);
+              if (mk) {
+                check(mk.seen === (phone ? 'Collection' : 'Make a collection') && mk.icon, `${at}: Make a collection reads "${phone ? '+ Collection' : '+ Make a collection'}" (${mk.seen})`);
+                check(mk.name === 'Make a collection', `${at}: its name is Make a collection (${mk.name})`);
+                if (phone) {
+                  check(Math.abs(mk.mid - mk.pmid) <= 1 && mk.right <= width, `${at}: it is on Play songs' row, inside the screen (${mk.mid} / ${mk.pmid}, right ${mk.right})`);
+                  check(mk.h >= 44, `${at}: it is 44 px tall, level with them (${mk.h})`);
+                }
+              }
+            }
             // Shuffle: the songs, shuffle on, and it spins while they start
             await page.click(shuffle);
             const spun = await page.waitForFunction((s) => { const el = document.querySelector(s); return el && el.classList.contains('starting'); }, shuffle, { timeout: 2000 }).then(() => true, () => false);
