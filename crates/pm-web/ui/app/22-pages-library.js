@@ -449,15 +449,20 @@
             retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); tplay.disabled = true; tshuf.disabled = true; fill(hold); }, false);
             if (snap) restoreTagFocus(snap, sc);
           };
-          const pollTagPending = (attempt = 0) => {
-            if (attempt >= 8 || state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
+          // Each read of the page (the first, a Try again) has a number, taken when it is asked. Once one has drawn, a slower
+          // answer asked before it (a poll for songs still being identified) is dropped, and that read's polls stop. Until
+          // then the older one still draws: a Try again that never answers doesn't keep the page empty
+          let tagRead = 0; let tagDrawn = 0;
+          const pollTagPending = (attempt, read) => {
+            const live = () => read === tagDrawn && state.view === 'tag' && navGen === tagNav && el.isConnected;
+            if (attempt >= 8 || !live()) return;
             const timer = setTimeout(async () => {
-              await waitListFree(() => state.view === 'tag' && navGen === tagNav && el.isConnected);
-              if (state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
+              await waitListFree(live);
+              if (!live()) return;
               const sc = await api('GET', `/home/tag?${new URLSearchParams({ labels: labels.join(','), limit: 60 })}`).catch(() => null);
-              if (!sc || state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
-              await waitListFree(() => state.view === 'tag' && navGen === tagNav && el.isConnected);
-              if (state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
+              if (!sc || !live()) return;
+              await waitListFree(live);
+              if (!live()) return;
               const mr = main.getBoundingClientRect();
               const anchor = main.scrollTop > 0 ? $$('.srow', el).find((r) => r.getBoundingClientRect().bottom >= mr.top) : null;
               const anchorTid = anchor ? anchor.dataset.tid : null;
@@ -468,16 +473,18 @@
                 const matched = (anchorTid ? $(`.srow[data-tid="${CSS.escape(anchorTid)}"]`, el) : null) || rowForSuri(sc, anchorUri);
                 if (matched) { const delta = matched.getBoundingClientRect().top - beforeTop; if (delta) main.scrollTop += delta; }
               }
-              if (sc.identity_pending) pollTagPending(attempt + 1);
+              if (sc.identity_pending) pollTagPending(attempt + 1, read);
             }, attempt === 0 ? 150 : Math.min(800, 200 * attempt));
             if (navCtl) navCtl.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
           };
           const fill = async (place) => {
+            const read = ++tagRead;
             const sc = await api('GET', `/home/tag?${new URLSearchParams({ labels: labels.join(','), limit: 60 })}`).catch((e) => ({ items: [], tags: [], error: e.message }));
-            if (state.view !== 'tag' || !el.isConnected) return;
+            if (read < tagDrawn || state.view !== 'tag' || !el.isConnected) return;
+            tagDrawn = read;
             paintTag(sc);
             if (place) place('[data-hretry]');
-            if (sc.identity_pending) pollTagPending(0);
+            if (sc.identity_pending) pollTagPending(0, read);
           };
           await fill(null);
           break;
