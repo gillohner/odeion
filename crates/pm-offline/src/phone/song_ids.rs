@@ -2837,6 +2837,64 @@ pub(crate) fn card_compat<'a>(
     (card_keys, compat_also_on)
 }
 
+/// Normalize a music URL for local matching while preserving path and query case
+/// (such as case-sensitive Spotify track IDs or YouTube video IDs).
+pub(crate) fn norm_uri(u: &str) -> String {
+    let t = u.trim();
+    if let Ok(m) = MusicUri::parse(t) {
+        return m.to_url();
+    }
+    if let Ok(parsed) = url::Url::parse(t) {
+        return parsed.into();
+    }
+    t.to_string()
+}
+
+/// Return card URLs safe to match against local songs, excluding `c.uri` when it is an
+/// ISRC URL whose `card_compat` check cleared ISRCs (ambiguous ISRC or multi-recording card).
+pub(crate) fn card_local_match_urls<'a>(
+    c: &'a pm_pubky::pinakes::Card,
+    card_keys: &pm_pubky::song_identity::SongKeys,
+    compat_also_on: &[&'a str],
+) -> Vec<&'a str> {
+    let primary_is_unsafe_isrc =
+        matches!(MusicUri::parse(c.uri.trim()), Ok(MusicUri::Isrc { .. })) && card_keys.isrcs.is_empty();
+    let mut out = Vec::with_capacity(1 + compat_also_on.len());
+    if !primary_is_unsafe_isrc {
+        out.push(c.uri.as_str());
+    }
+    out.extend_from_slice(compat_also_on);
+    out
+}
+
+/// Return whether local song `s` can safely match card `c` via `matched_url` without
+/// joining conflicting recording MBIDs or ambiguous ISRCs.
+pub(crate) fn song_matches_card_url(
+    p: &Phone,
+    local: LocalSnapshot<'_>,
+    s: &super::songs::Song,
+    c: &pm_pubky::pinakes::Card,
+    card_keys: &pm_pubky::song_identity::SongKeys,
+    matched_url: &str,
+) -> bool {
+    let song_keys = keys_for_song(p, s);
+    let song_uris: Vec<String> = s.canonical.iter().cloned().collect();
+    let card_uris = [c.uri.clone()];
+    let shared_key = match MusicUri::parse(matched_url.trim()) {
+        Ok(MusicUri::Isrc { isrc }) => format!("isrc:{isrc}"),
+        _ => norm_uri(matched_url),
+    };
+    keys_can_join(
+        p,
+        local,
+        card_keys.recording.as_deref(),
+        &card_uris,
+        song_keys.recording.as_deref(),
+        &song_uris,
+        &shared_key,
+    )
+}
+
 /// Return whether a local library song `s` matches `uri` safely without joining across
 /// conflicting recordings or ambiguous ISRCs.
 pub(crate) fn local_song_matches_uri(

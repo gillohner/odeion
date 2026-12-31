@@ -137,17 +137,24 @@ fn collection_has_song(
     })
 }
 
-fn norm_uri(u: &str) -> String {
-    let lo = u.trim().to_ascii_lowercase();
-    pm_model::MusicUri::parse(u)
-        .map(|m| m.to_url().to_ascii_lowercase())
-        .unwrap_or(lo)
+use super::song_ids::norm_uri;
+
+fn songs_by_canonical_url(all: &[songs::Song]) -> HashMap<String, Vec<&songs::Song>> {
+    let mut map: HashMap<String, Vec<&songs::Song>> = HashMap::new();
+    for s in all {
+        if let Some(u) = s.canonical.as_ref() {
+            map.entry(norm_uri(u)).or_default().push(s);
+        }
+    }
+    map
 }
 
-fn songs_by_canonical_url(all: &[songs::Song]) -> HashMap<String, &songs::Song> {
-    all.iter()
-        .filter_map(|s| s.canonical.as_ref().map(|u| (norm_uri(u), s)))
-        .collect()
+fn unique_song_by_url<'a>(
+    by_url: &HashMap<String, Vec<&'a songs::Song>>,
+    u: &str,
+) -> Option<&'a songs::Song> {
+    let list = by_url.get(&norm_uri(u))?;
+    (list.len() == 1).then_some(list[0])
 }
 
 fn collection_covers(
@@ -155,15 +162,14 @@ fn collection_covers(
     local: super::song_ids::LocalSnapshot<'_>,
     items: &[PlaylistItem],
     local_sources: &std::collections::BTreeMap<String, String>,
-    song_map: &HashMap<String, &songs::Song>,
+    song_map: &HashMap<String, Vec<&songs::Song>>,
     svc_meta: Option<&HashMap<String, SvcTrackMeta>>,
 ) -> Vec<String> {
     let order = super::visible_play_order(p, super::stored_play_order(p.store.as_ref()));
     let active = p.active_sources();
     let mut covers = Vec::new();
     for it in items.iter().take(60) {
-        let cover = song_map
-            .get(&norm_uri(&it.uri))
+        let cover = unique_song_by_url(song_map, &it.uri)
             .and_then(|s| s.cover.is_some().then(|| s.album_id()).flatten())
             .map(|aid| format!("/v1/library/albums/{aid}/cover"))
             .or_else(|| {
@@ -205,7 +211,7 @@ fn summary_json(
     p: &Phone,
     local: super::song_ids::LocalSnapshot<'_>,
     col: &data::StoredCollection,
-    song_map: &HashMap<String, &songs::Song>,
+    song_map: &HashMap<String, Vec<&songs::Song>>,
     svc_meta: Option<&HashMap<String, SvcTrackMeta>>,
 ) -> Value {
     let covers = collection_covers(
@@ -371,8 +377,7 @@ fn detail_json_with_meta(
     let mut entries = Vec::with_capacity(col.playlist.items.len());
     for (index, it) in col.playlist.items.iter().enumerate() {
         let kind = it.kind();
-        let tr = by_url
-            .get(&norm_uri(&it.uri))
+        let tr = unique_song_by_url(&by_url, &it.uri)
             .map(|s| {
                 let mut v = s.track();
                 if v["duration_ms"].as_u64() == Some(0) {
@@ -1871,7 +1876,7 @@ fn pinakes_card_hit(
     p: &Phone,
     snap: super::song_ids::LocalSnapshot<'_>,
     c: &pm_pubky::pinakes::Card,
-    by_url: &HashMap<String, &songs::Song>,
+    by_url: &HashMap<String, Vec<&songs::Song>>,
     order: &[String],
     active: super::ActiveSources,
 ) -> Option<pm_sources::search::SearchHit> {
@@ -1892,15 +1897,21 @@ fn pinakes_card_hit(
     } else {
         c.artist_hint().or_else(|| c.site.clone())
     };
-    let compat_also_on: Vec<&str> = if kind == "song" {
-        super::song_ids::card_compat(p, snap, c).1
+    let (card_keys, compat_also_on) = if kind == "song" {
+        super::song_ids::card_compat(p, snap, c)
     } else {
-        c.also_on.iter().map(|a| a.uri.as_str()).collect()
+        (
+            pm_pubky::song_identity::SongKeys::default(),
+            c.also_on.iter().map(|a| a.uri.as_str()).collect(),
+        )
     };
     if kind == "song" {
-        let local_match = std::iter::once(c.uri.as_str())
-            .chain(compat_also_on.iter().copied())
-            .find_map(|u| by_url.get(&norm_uri(u)).copied());
+        let local_match = super::song_ids::card_local_match_urls(c, &card_keys, &compat_also_on)
+            .into_iter()
+            .find_map(|u| {
+                let s = unique_song_by_url(by_url, u)?;
+                super::song_ids::song_matches_card_url(p, snap, s, c, &card_keys, u).then_some(s)
+            });
         if let Some(s) = local_match {
             return Some(pm_sources::search::SearchHit {
                 kind: "song".into(),
@@ -2987,5 +2998,387 @@ mod tests {
                 assert_eq!(tagged[1]["track_id"], 2, "{pg}");
             })
             .await;
+    }
+
+    #[tokio::test]
+    async fn phone_profile_skips_ambiguous_primary_isrc_and_duplicate_canonical_songs() {
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const BOB: &str = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
+        const REC_A: &str = "11111111-1111-4111-8111-111111111111";
+        const REC_B: &str = "22222222-2222-4222-8222-222222222222";
+        const REC_C: &str = "33333333-3333-4333-8333-333333333333";
+
+        let mock = Router::new()
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(|| async {
+                    Json(json!([{
+                        "details": {"id": BOB, "name": "Bob", "links": []},
+                        "counts": {"followers": 1, "following": 1}
+                    }]))
+                }),
+            )
+            .route(
+                "/v1/search",
+                get(|| async {
+                    Json(json!({
+                        "items": [
+                            {
+                                "id": "c-ambig-primary",
+                                "uri": "http://musicbrainz.org/isrc/US-AMB-24-00001",
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Ambiguous Primary ISRC",
+                                "site": "musicbrainz.org",
+                                "artists": ["Artist One"]
+                            },
+                            {
+                                "id": "c-dup-local",
+                                "uri": "http://musicbrainz.org/isrc/US-DUP-24-00002",
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Shared Canonical Local",
+                                "site": "musicbrainz.org",
+                                "artists": ["Artist Two"]
+                            },
+                            {
+                                "id": "c-multi-rec",
+                                "uri": "http://musicbrainz.org/isrc/US-MLT-24-00003",
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Multi Recording Card",
+                                "site": "musicbrainz.org",
+                                "artists": ["Artist Three"],
+                                "also_on": [
+                                    {"uri": format!("https://musicbrainz.org/recording/{REC_B}"), "site": "musicbrainz.org"},
+                                    {"uri": format!("https://musicbrainz.org/recording/{REC_C}"), "site": "musicbrainz.org"}
+                                ]
+                            }
+                        ]
+                    }))
+                }),
+            );
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+        let base = format!("http://127.0.0.1:{port}");
+
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&pm_pubky::PmPubkyConfig {
+                pinakes_base: base.clone(),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            pm_pubky::NexusClient::new(&pm_pubky::PmPubkyConfig {
+                nexus_base: format!("{base}/nexus"),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let music_dir = dir.path().join("data/music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        std::fs::write(
+            music_dir.join("songs.json"),
+            serde_json::to_vec(&vec![
+                json!({
+                    "id": 1,
+                    "file": "1-ambig.flac",
+                    "title": "Ambiguous Local Song",
+                    "artists": ["Artist One"],
+                    "album": "Album One",
+                    "album_artist": "Artist One",
+                    "year": 2024,
+                    "container": "flac",
+                    "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                    "bytes": 1234,
+                    "canonical": "https://musicbrainz.org/isrc/USAMB2400001"
+                }),
+                json!({
+                    "id": 2,
+                    "file": "2-dup-a.flac",
+                    "title": "Dup Local A",
+                    "artists": ["Artist Two"],
+                    "album": "Album Two",
+                    "album_artist": "Artist Two",
+                    "year": 2024,
+                    "container": "flac",
+                    "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                    "bytes": 1234,
+                    "canonical": "https://musicbrainz.org/isrc/USDUP2400002"
+                }),
+                json!({
+                    "id": 3,
+                    "file": "3-dup-b.flac",
+                    "title": "Dup Local B",
+                    "artists": ["Artist Two"],
+                    "album": "Album Two B",
+                    "album_artist": "Artist Two",
+                    "year": 2024,
+                    "container": "flac",
+                    "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                    "bytes": 1234,
+                    "canonical": "https://musicbrainz.org/isrc/USDUP2400002"
+                }),
+                json!({
+                    "id": 4,
+                    "file": "4-multi.flac",
+                    "title": "Multi Rec Local",
+                    "artists": ["Artist Three"],
+                    "album": "Album Three",
+                    "album_artist": "Artist Three",
+                    "year": 2024,
+                    "container": "flac",
+                    "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                    "bytes": 1234,
+                    "canonical": "https://musicbrainz.org/isrc/USMLT2400003"
+                }),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+        p.isrc_cache
+            .save_isrc_recs("USAMB2400001", &[REC_A.into(), REC_B.into()]);
+
+        data::TEST_DISCOVERY
+            .scope(disc, async {
+                let (status, pg) = read_json(profile(State(p), Path(BOB.into())).await).await;
+                assert_eq!(status, StatusCode::OK, "{pg}");
+                let tagged = pg["tagged"].as_array().expect("tagged array");
+                assert_eq!(tagged.len(), 3, "{pg}");
+                for row in tagged {
+                    assert!(
+                        row["track_id"].is_null(),
+                        "ambiguous/multi/duplicate ISRC must not bind a local track_id: {row}"
+                    );
+                }
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn phone_collections_and_profile_preserve_case_sensitive_track_ids() {
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const BOB: &str = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
+
+        let mock = Router::new()
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(|| async {
+                    Json(json!([{
+                        "details": {"id": BOB, "name": "Bob", "links": []},
+                        "counts": {"followers": 1, "following": 1}
+                    }]))
+                }),
+            )
+            .route(
+                "/v1/search",
+                get(|| async {
+                    Json(json!({
+                        "items": [
+                            {
+                                "id": "c-upper",
+                                "uri": "http://www.open.spotify.com/track/AbCdEf",
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Case Upper",
+                                "site": "open.spotify.com",
+                                "artists": ["Artist A"]
+                            },
+                            {
+                                "id": "c-lower",
+                                "uri": "https://open.spotify.com/track/abcdef",
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Case Lower",
+                                "site": "open.spotify.com",
+                                "artists": ["Artist B"]
+                            },
+                            {
+                                "id": "c-unparsed-match",
+                                "uri": "HTTP://Example.COM/Track/XyZ",
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Right Case Unparsed",
+                                "site": "example.com",
+                                "artists": ["Artist C"]
+                            },
+                            {
+                                "id": "c-unparsed-mismatch",
+                                "uri": "HTTP://Example.COM/Track/xyz",
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Wrong Case Unparsed",
+                                "site": "example.com",
+                                "artists": ["Artist C"]
+                            }
+                        ]
+                    }))
+                }),
+            );
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+        let base = format!("http://127.0.0.1:{port}");
+
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&pm_pubky::PmPubkyConfig {
+                pinakes_base: base.clone(),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            pm_pubky::NexusClient::new(&pm_pubky::PmPubkyConfig {
+                nexus_base: format!("{base}/nexus"),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let music_dir = dir.path().join("data/music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        std::fs::write(
+            music_dir.join("songs.json"),
+            serde_json::to_vec(&vec![
+                json!({
+                    "id": 10,
+                    "file": "10-upper.flac",
+                    "title": "Case Upper",
+                    "artists": ["Artist A"],
+                    "album": "Album A",
+                    "album_artist": "Artist A",
+                    "year": 2024,
+                    "container": "flac",
+                    "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                    "bytes": 1234,
+                    "canonical": "https://open.spotify.com/track/AbCdEf"
+                }),
+                json!({
+                    "id": 11,
+                    "file": "11-lower.flac",
+                    "title": "Case Lower",
+                    "artists": ["Artist B"],
+                    "album": "Album B",
+                    "album_artist": "Artist B",
+                    "year": 2024,
+                    "container": "flac",
+                    "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                    "bytes": 1234,
+                    "canonical": "https://open.spotify.com/track/abcdef"
+                }),
+                json!({
+                    "id": 12,
+                    "file": "12-unparsed.flac",
+                    "title": "Unparsed Mixed",
+                    "artists": ["Artist C"],
+                    "album": "Album C",
+                    "album_artist": "Artist C",
+                    "year": 2024,
+                    "container": "flac",
+                    "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                    "bytes": 1234,
+                    "canonical": "https://example.com/Track/XyZ"
+                }),
+                json!({
+                    "id": 13,
+                    "file": "13-unparsed-http.flac",
+                    "title": "Unparsed HTTP",
+                    "artists": ["Artist D"],
+                    "album": "Album D",
+                    "album_artist": "Artist D",
+                    "year": 2024,
+                    "container": "flac",
+                    "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                    "bytes": 1234,
+                    "canonical": "http://example.com/Track/XyZ"
+                }),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+
+        data::TEST_DISCOVERY
+            .scope(disc, async {
+                let (status, pg) = read_json(profile(State(p.clone()), Path(BOB.into())).await).await;
+                assert_eq!(status, StatusCode::OK, "{pg}");
+                let tagged = pg["tagged"].as_array().expect("tagged array");
+                assert_eq!(tagged.len(), 4, "{pg}");
+                assert_eq!(tagged[0]["track_id"], 10, "{pg}");
+                assert_eq!(tagged[1]["track_id"], 11, "{pg}");
+                assert_eq!(tagged[2]["track_id"], 13, "{pg}");
+                assert!(
+                    tagged[3]["track_id"].is_null(),
+                    "case-mismatched unparsed URL must not match local song: {}",
+                    tagged[3]
+                );
+            })
+            .await;
+
+        let saved = super::save_collection_items(
+            &p,
+            "Case Mix".into(),
+            None,
+            None,
+            None,
+            vec![
+                pm_pubky::PlaylistItem::new(
+                    &pm_model::MusicUri::parse("https://open.spotify.com/track/AbCdEf").unwrap(),
+                ),
+                pm_pubky::PlaylistItem::new(
+                    &pm_model::MusicUri::parse("https://open.spotify.com/track/abcdef").unwrap(),
+                ),
+                pm_pubky::PlaylistItem::new(
+                    &pm_model::MusicUri::parse("https://open.spotify.com/track/aBcDeF").unwrap(),
+                ),
+            ],
+        )
+        .unwrap();
+        let col_id = saved["summary"]["id"].as_str().unwrap().to_string();
+        let (st, detail) = read_json(super::get(State(p), Path(col_id)).await).await;
+        assert_eq!(st, StatusCode::OK, "{detail}");
+        let tracks = detail["tracks"].as_array().expect("tracks");
+        assert_eq!(tracks[0]["id"], 10, "{detail}");
+        assert_eq!(tracks[1]["id"], 11, "{detail}");
+        assert!(
+            tracks[2].is_null(),
+            "case-mismatched Spotify ID must not adopt local track: {detail}"
+        );
     }
 }

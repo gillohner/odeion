@@ -1307,12 +1307,7 @@ pub(crate) fn item_of(c: &Card, order: &[String], active: ActiveSources) -> Opti
     }))
 }
 
-fn norm_uri(u: &str) -> String {
-    let lo = u.trim().to_ascii_lowercase();
-    pm_model::MusicUri::parse(u)
-        .map(|m| m.to_url().to_ascii_lowercase())
-        .unwrap_or(lo)
-}
+use super::song_ids::norm_uri;
 
 fn known_track_keys(p: &Phone) -> (HashSet<String>, HashSet<(String, String)>) {
     let mut uris = HashSet::new();
@@ -1358,8 +1353,10 @@ fn card_matches_phone_song(p: &Phone, c: &Card, uris: &HashSet<String>) -> Optio
     let matched = if kind == "track" {
         let l_res = super::data::load(p);
         let local_snap = super::song_ids::LocalSnapshot::from_result(&l_res);
-        let (_, compat_also_on) = super::song_ids::card_compat(p, local_snap, c);
-        uris.contains(&norm_uri(&c.uri)) || compat_also_on.iter().any(|u| uris.contains(&norm_uri(u)))
+        let (card_keys, compat_also_on) = super::song_ids::card_compat(p, local_snap, c);
+        super::song_ids::card_local_match_urls(c, &card_keys, &compat_also_on)
+            .into_iter()
+            .any(|u| uris.contains(&norm_uri(u)))
     } else {
         uris.contains(&norm_uri(&c.uri)) || c.also_on.iter().any(|a| uris.contains(&norm_uri(&a.uri)))
     };
