@@ -1725,7 +1725,7 @@ pub(crate) async fn duplicate(
     let Ok(owner) = v1::PubkyId::try_from(key.as_str()) else {
         return err(StatusCode::BAD_REQUEST, "invalid Pubky key");
     };
-    let Some(hs) = data::homeserver() else {
+    let Some(hs) = p.test_homeserver().or(data::homeserver()) else {
         return err(StatusCode::SERVICE_UNAVAILABLE, "Pubky unavailable");
     };
     let mut pl = match read_shared_collection(&p, hs, &key, &owner, &id).await {
@@ -1854,6 +1854,133 @@ pub(crate) async fn profiles_batch(State(p): State<Arc<Phone>>, Query(q): Query<
     Json(cards).into_response()
 }
 
+fn card_kind_of_type(t: Option<&str>) -> Option<&'static str> {
+    Some(match t? {
+        "MusicRecording" | "MusicComposition" => "song",
+        "MusicAlbum" | "MusicRelease" => "album",
+        "MusicGroup" | "Person" => "artist",
+        "MusicPlaylist" => "playlist",
+        "PodcastSeries" | "PodcastEpisode" => "podcast",
+        "MusicEvent" => "concert",
+        _ => return None,
+    })
+}
+
+fn pinakes_card_hit(
+    c: &pm_pubky::pinakes::Card,
+    by_url: &HashMap<String, &songs::Song>,
+    order: &[String],
+    active: super::ActiveSources,
+) -> Option<pm_sources::search::SearchHit> {
+    if !c.is_ok() {
+        return None;
+    }
+    let kind = card_kind_of_type(c.type_.as_deref())?;
+    let mut keys = Vec::new();
+    if let Some(g) = &c.group {
+        keys.push(format!("g:{}", g.id));
+    }
+    let title = c
+        .name
+        .clone()
+        .unwrap_or_else(|| format!("Untitled on {}", c.site.clone().unwrap_or_default()));
+    let subtitle = if kind == "concert" {
+        c.start.clone().map(|st| st.get(..10).unwrap_or(&st).to_string())
+    } else {
+        c.artist_hint().or_else(|| c.site.clone())
+    };
+    if kind == "song" {
+        let local_match = std::iter::once(c.uri.as_str())
+            .chain(c.also_on.iter().map(|a| a.uri.as_str()))
+            .find_map(|u| by_url.get(&u.trim().to_ascii_lowercase()).copied());
+        if let Some(s) = local_match {
+            return Some(pm_sources::search::SearchHit {
+                kind: "song".into(),
+                title: s.title.clone(),
+                subtitle: (!s.artists.is_empty()).then(|| s.artists.join(", ")).or(subtitle),
+                image: s
+                    .cover
+                    .is_some()
+                    .then(|| s.album_id())
+                    .flatten()
+                    .map(|a| format!("/v1/library/albums/{a}/cover"))
+                    .or_else(|| c.image.clone()),
+                id: format!("lib-{}", s.id),
+                track_id: Some(s.id),
+                album: s.album.clone(),
+                album_id: s.album_id().map(|a| format!("lib-{a}")),
+                duration_ms: s.duration_ms.filter(|&d| d > 0),
+                year: s.year,
+                page: s.canonical.clone().or_else(|| Some(c.uri.clone())),
+                keys,
+                site: c.site.clone(),
+                ..Default::default()
+            });
+        }
+    }
+    let active_link = matches!(kind, "song" | "album" | "artist")
+        .then(|| {
+            let want = if kind == "song" { "track" } else { kind };
+            std::iter::once(c.uri.as_str())
+                .chain(c.also_on.iter().map(|a| a.uri.as_str()))
+                .filter_map(|u| {
+                    let (svc, skind, sid) = item::service_item_of_url(u)?;
+                    (active.has(svc) && skind == want).then(|| (svc, skind, sid, u.to_string()))
+                })
+                .min_by_key(|(svc, _, _, _)| order.iter().position(|o| o == svc).unwrap_or(usize::MAX))
+        })
+        .flatten();
+    let (id, uri, page, site) = if let Some((svc, skind, sid, chosen_url)) = active_link {
+        let site = if chosen_url == c.uri {
+            c.site.clone()
+        } else {
+            url::Url::parse(&chosen_url)
+                .ok()
+                .and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string()))
+                .or_else(|| c.site.clone())
+        };
+        (
+            pm_sources::pages::page_id(&chosen_url),
+            item::playable_uri(svc, skind, &sid),
+            Some(chosen_url),
+            site,
+        )
+    } else {
+        (
+            pm_sources::pages::page_id(&c.uri),
+            pm_sources::pages::service_link(&c.uri)
+                .and_then(|(svc, skind, sid)| item::playable_uri(svc, skind, &sid)),
+            Some(c.uri.clone()),
+            c.site.clone(),
+        )
+    };
+    Some(pm_sources::search::SearchHit {
+        kind: kind.into(),
+        title,
+        subtitle,
+        image: c.image.clone(),
+        id,
+        uri,
+        page,
+        keys,
+        site,
+        ..Default::default()
+    })
+}
+
+fn clean_pinakes_err(err: &pm_pubky::pinakes::PinakesError) -> String {
+    if matches!(err, pm_pubky::pinakes::PinakesError::RateLimited { .. }) {
+        "Pubky is busy (429). Wait a minute.".into()
+    } else if matches!(
+        err,
+        pm_pubky::pinakes::PinakesError::Transport(e) if e.is_timeout()
+    ) {
+        "Pubky did not answer in time.".into()
+    } else {
+        "Pubky did not answer.".into()
+    }
+}
+
 /// `GET /v1/profiles/{id}`.
 pub(crate) async fn profile(State(p): State<Arc<Phone>>, Path(id): Path<String>) -> Response {
     let id = id.trim().to_ascii_lowercase();
@@ -1875,18 +2002,81 @@ pub(crate) async fn profile(State(p): State<Arc<Phone>>, Path(id): Path<String>)
             .filter(|f| pending || now_secs.saturating_sub(f.at) <= 3600)
             .map(|f| f.on)
     });
+    let mut tags: Vec<(String, i64)> = Vec::new();
+    let mut tagged: Vec<pm_sources::search::SearchHit> = Vec::new();
+    let mut tagged_error: Option<String> = None;
+
     let (view, nexus_ok) = if let Some(d) = data::discovery() {
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(4),
-            d.nexus()
-                .users_by_ids(std::slice::from_ref(&id), me_raw.as_deref()),
-        )
-        .await
-        {
+        let search_q = pm_pubky::pinakes::SearchQuery {
+            author: Some(id.clone()),
+            collapse: Some("group".into()),
+            facet: Some("tags".into()),
+            sort: Some("recent".into()),
+            limit: Some(40),
+            ..Default::default()
+        };
+        let (nexus_res, pinakes_res) = tokio::join!(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(4),
+                d.nexus()
+                    .users_by_ids(std::slice::from_ref(&id), me_raw.as_deref()),
+            ),
+            tokio::time::timeout(std::time::Duration::from_secs(5), d.pinakes().search(&search_q)),
+        );
+        match pinakes_res {
+            Ok(Ok(r)) => {
+                tags = r
+                    .facets
+                    .as_ref()
+                    .map(|f| f.tags.iter().map(|t| (t.label.clone(), t.count)).collect())
+                    .unwrap_or_default();
+                let all_songs = p.songs.list();
+                let by_url: HashMap<String, &songs::Song> = all_songs
+                    .iter()
+                    .filter_map(|s| s.canonical.as_ref().map(|u| (u.trim().to_ascii_lowercase(), s)))
+                    .collect();
+                let order = super::visible_play_order(&p, super::stored_play_order(p.store.as_ref()));
+                let active = p.active_sources();
+                tagged = r
+                    .items
+                    .iter()
+                    .filter_map(|c| pinakes_card_hit(c, &by_url, &order, active))
+                    .collect();
+            }
+            Ok(Err(e)) => {
+                tracing::warn!("phone person tagged lookup: {e}");
+                tagged_error = Some(clean_pinakes_err(&e));
+            }
+            Err(_) => tagged_error = Some("Pubky did not answer in time.".into()),
+        }
+        match nexus_res {
             Ok(Ok(mut list)) => (list.pop(), true),
             _ => (None, false),
         }
     } else {
+        let mut tag_counts: HashMap<String, i64> = HashMap::new();
+        if let Some(hs) = p.test_homeserver().or(data::homeserver()) {
+            match tokio::time::timeout(std::time::Duration::from_secs(4), hs.read_music_tags(&id)).await {
+                Ok(Ok(rt)) => {
+                    for t in rt.tags {
+                        *tag_counts.entry(t.label).or_insert(0) += 1;
+                    }
+                    if rt.incomplete {
+                        tagged_error = Some(
+                            rt.first_error
+                                .unwrap_or_else(|| "Some tags could not be loaded".into()),
+                        );
+                    }
+                }
+                Ok(Err(e)) => tagged_error = Some(format!("Could not load their tags: {e}")),
+                Err(_) => tagged_error = Some("Their homeserver took too long to answer".into()),
+            }
+        } else {
+            tagged_error = Some("Pubky unavailable on this phone".into());
+        }
+        let mut sorted: Vec<(String, i64)> = tag_counts.into_iter().collect();
+        sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        tags = sorted;
         (None, false)
     };
     let known = view.is_some();
@@ -1908,30 +2098,22 @@ pub(crate) async fn profile(State(p): State<Arc<Phone>>, Path(id): Path<String>)
     let bio = view
         .as_ref()
         .and_then(|u| u.details.bio.clone())
-        .filter(|b| !b.is_empty());
-    let mut tag_counts: HashMap<String, usize> = HashMap::new();
-    let mut tagged_error: Option<String> = None;
-    if let Some(hs) = data::homeserver() {
-        match tokio::time::timeout(std::time::Duration::from_secs(4), hs.read_music_tags(&id)).await {
-            Ok(Ok(rt)) => {
-                for t in rt.tags {
-                    *tag_counts.entry(t.label).or_insert(0) += 1;
-                }
-                if rt.incomplete {
-                    tagged_error = Some(
-                        rt.first_error
-                            .unwrap_or_else(|| "Some tags could not be loaded".into()),
-                    );
-                }
-            }
-            Ok(Err(e)) => tagged_error = Some(format!("Could not load their tags: {e}")),
-            Err(_) => tagged_error = Some("Their homeserver took too long to answer".into()),
-        }
-    } else {
-        tagged_error = Some("Pubky unavailable on this phone".into());
-    }
-    let mut tags: Vec<(String, usize)> = tag_counts.into_iter().collect();
-    tags.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        .filter(|b| !b.trim().is_empty());
+    let status = view
+        .as_ref()
+        .and_then(|u| u.details.status.clone())
+        .filter(|s| !s.trim().is_empty());
+    let links: Vec<pm_pubky::nexus::UserLink> = view
+        .as_ref()
+        .map(|u| {
+            u.details
+                .links
+                .iter()
+                .filter(|l| l.url.starts_with("http"))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
     Json(json!({
         "id": id,
         "name": name,
@@ -1943,9 +2125,10 @@ pub(crate) async fn profile(State(p): State<Arc<Phone>>, Path(id): Path<String>)
         "followers": followers,
         "following_count": following_count,
         "bio": bio,
-        "links": [],
+        "status": status,
+        "links": links,
         "tags": tags,
-        "tagged": [],
+        "tagged": tagged,
         "tagged_error": tagged_error,
         "known": known,
         "profile_url": format!("https://pubky.app/profile/{id}"),
@@ -2009,4 +2192,310 @@ async fn set_follow(p: &Phone, id: &str, on: bool) -> Response {
     }
     p.data_soon();
     Json(json!({ "id": id, "following": on })).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{data, Config, Phone, TidalConf};
+    use super::profile;
+    use axum::body::to_bytes;
+    use axum::extract::{Path, Query, State};
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+    use pm_sources::SessionStore;
+    use serde_json::{json, Value};
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    async fn read_json(resp: axum::response::Response) -> (StatusCode, Value) {
+        let st = resp.status();
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        (st, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn phone_profile_loads_pinakes_tagged_items_tags_status_and_links() {
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const BOB: &str = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
+        const LOCAL_REC: &str = "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111";
+        const SHARED_URI: &str =
+            "pubky://o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy/pub/social/v1/posts/0035WKVKQDHSC";
+
+        let mock = Router::new()
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(|| async {
+                    Json(json!([{
+                        "details": {
+                            "id": BOB,
+                            "name": "Bob",
+                            "bio": "Deep ambient",
+                            "status": "Spinning records",
+                            "links": [
+                                {"title": "Site", "url": "https://example.org/bob"},
+                                {"title": "Bad", "url": "javascript:alert(1)"}
+                            ]
+                        },
+                        "counts": {"followers": 12, "following": 4},
+                        "relationship": {"following": true, "followed_by": false}
+                    }]))
+                }),
+            )
+            .route(
+                "/v1/search",
+                get(|Query(q): Query<HashMap<String, String>>| async move {
+                    assert_eq!(q.get("author").map(String::as_str), Some(BOB));
+                    assert_eq!(q.get("facet").map(String::as_str), Some("tags"));
+                    assert_eq!(q.get("sort").map(String::as_str), Some("recent"));
+                    Json(json!({
+                        "items": [
+                            {
+                                "id": "c-local",
+                                "uri": LOCAL_REC,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Local Match",
+                                "site": "musicbrainz.org",
+                                "artists": ["Local Artist"]
+                            },
+                            {
+                                "id": "c-local-also",
+                                "uri": "https://open.spotify.com/track/sp-local",
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Local Via Also On",
+                                "site": "open.spotify.com",
+                                "artists": ["Local Artist"],
+                                "also_on": [
+                                    {"uri": LOCAL_REC, "site": "musicbrainz.org"}
+                                ]
+                            },
+                            {
+                                "id": "c-stream",
+                                "uri": "https://open.spotify.com/track/sp1",
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Cross Song",
+                                "site": "open.spotify.com",
+                                "artists": ["Stream Artist"],
+                                "also_on": [
+                                    {"uri": "https://tidal.com/browse/track/9988", "site": "tidal.com"}
+                                ]
+                            },
+                            {
+                                "id": "c-album",
+                                "uri": "https://musicbrainz.org/release-group/22222222-2222-4222-8222-222222222222",
+                                "status": "ok",
+                                "type": "MusicAlbum",
+                                "name": "Cross Album",
+                                "site": "musicbrainz.org",
+                                "artists": ["Album Artist"],
+                                "also_on": [
+                                    {"uri": "https://tidal.com/browse/album/555", "site": "tidal.com"}
+                                ]
+                            },
+                            {
+                                "id": "c-shared",
+                                "uri": SHARED_URI,
+                                "status": "ok",
+                                "type": "MusicPlaylist",
+                                "name": "Night Mix",
+                                "site": "pubky.app"
+                            }
+                        ],
+                        "facets": {
+                            "tags": [
+                                {"label": "ambient", "count": 4},
+                                {"label": "dub", "count": 2}
+                            ]
+                        }
+                    }))
+                }),
+            );
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+        let base = format!("http://127.0.0.1:{port}");
+
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&pm_pubky::PmPubkyConfig {
+                pinakes_base: base.clone(),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            pm_pubky::NexusClient::new(&pm_pubky::PmPubkyConfig {
+                nexus_base: format!("{base}/nexus"),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let music_dir = dir.path().join("data/music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        std::fs::write(
+            music_dir.join("songs.json"),
+            serde_json::to_vec(&vec![json!({
+                "id": 7,
+                "file": "7-local.flac",
+                "title": "Local Match",
+                "artists": ["Local Artist"],
+                "album": "Local Album",
+                "album_artist": "Local Artist",
+                "year": 2024,
+                "container": "flac",
+                "format": {"kind": "pcm", "bits": 16, "rate_hz": 44100, "channels": 2},
+                "bytes": 1234,
+                "canonical": LOCAL_REC
+            })])
+            .unwrap(),
+        )
+        .unwrap();
+
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+
+        let st = pm_sources::tidal::full::ModeState {
+            enabled: true,
+            session: Some(pm_sources::tidal::full::Session {
+                access_token: "AT".into(),
+                expires_at: pm_sources::now_unix() + 3600,
+                country: "CH".into(),
+                user_id: Some("phone-acct".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let sv = serde_json::to_string(&st).unwrap();
+        p.store
+            .update(pm_sources::tidal::full::STATE_KEY, &mut |_| Some(sv.clone()));
+
+        data::TEST_DISCOVERY
+            .scope(disc, async {
+                let (status, pg) = read_json(profile(State(p), Path(BOB.into())).await).await;
+                assert_eq!(status, StatusCode::OK, "{pg}");
+                assert_eq!(pg["status"], "Spinning records", "{pg}");
+                assert_eq!(
+                    pg["links"],
+                    json!([{"title": "Site", "url": "https://example.org/bob"}]),
+                    "{pg}"
+                );
+                assert_eq!(pg["tags"], json!([["ambient", 4], ["dub", 2]]), "{pg}");
+                assert!(pg["tagged_error"].is_null(), "{pg}");
+                let tagged = pg["tagged"].as_array().expect("tagged array");
+                assert_eq!(tagged.len(), 5, "{pg}");
+
+                assert_eq!(tagged[0]["kind"], "song");
+                assert_eq!(tagged[0]["id"], "lib-7");
+                assert_eq!(tagged[0]["track_id"], 7);
+                assert_eq!(tagged[0]["page"], LOCAL_REC);
+
+                assert_eq!(tagged[1]["kind"], "song");
+                assert_eq!(tagged[1]["id"], "lib-7");
+                assert_eq!(tagged[1]["track_id"], 7);
+                assert_eq!(tagged[1]["page"], LOCAL_REC);
+
+                assert_eq!(tagged[2]["kind"], "song");
+                assert_eq!(tagged[2]["id"], "tidal-9988");
+                assert_eq!(tagged[2]["uri"], "tidal:track:9988");
+                assert_eq!(tagged[2]["page"], "https://tidal.com/browse/track/9988");
+
+                assert_eq!(tagged[3]["kind"], "album");
+                assert_eq!(tagged[3]["id"], "tidal-555");
+                assert_eq!(tagged[3]["page"], "https://tidal.com/browse/album/555");
+
+                assert_eq!(tagged[4]["kind"], "playlist");
+                assert_eq!(tagged[4]["page"], SHARED_URI);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn phone_profile_reports_pinakes_error() {
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const BOB: &str = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
+
+        let mock = Router::new()
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(|| async {
+                    Json(json!([{
+                        "details": {"id": BOB, "name": "Bob", "links": []},
+                        "counts": {"followers": 1, "following": 1}
+                    }]))
+                }),
+            )
+            .route(
+                "/v1/search",
+                get(|| async {
+                    (StatusCode::BAD_GATEWAY, "check settings or contact upstream").into_response()
+                }),
+            );
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+        let base = format!("http://127.0.0.1:{port}");
+
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&pm_pubky::PmPubkyConfig {
+                pinakes_base: base.clone(),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            pm_pubky::NexusClient::new(&pm_pubky::PmPubkyConfig {
+                nexus_base: format!("{base}/nexus"),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+
+        data::TEST_DISCOVERY
+            .scope(disc, async {
+                let (status, pg) = read_json(profile(State(p), Path(BOB.into())).await).await;
+                assert_eq!(status, StatusCode::OK, "{pg}");
+                assert_eq!(pg["known"], true, "{pg}");
+                assert_eq!(pg["name"], "Bob", "{pg}");
+                assert_eq!(pg["tagged"], json!([]));
+                assert_eq!(pg["tags"], json!([]));
+                let err = pg["tagged_error"].as_str().expect("tagged_error");
+                assert_eq!(err, "Pubky did not answer.");
+            })
+            .await;
+    }
 }
