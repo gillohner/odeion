@@ -268,6 +268,10 @@ pub struct Local {
     /// fetch to be ordinary social posts rather than Odeion collections (even when bookmarked).
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     pub not_collection_posts: HashSet<String>,
+    /// Unix timestamp (seconds) until which `following()` skips re-fetching a cached
+    /// `not_collection_posts` entry; missing or expired entries revalidate once.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub not_collection_post_until: BTreeMap<String, i64>,
     #[serde(default)]
     pub smart: BTreeMap<String, StoredSmart>,
     #[serde(default)]
@@ -934,6 +938,9 @@ async fn bookmark(p: &Arc<Phone>, it: &Item, on: bool) -> Response {
                 l.bookmarks.remove(&alias);
             }
             l.bookmarks.insert(url.clone(), at);
+            if let Some(post) = pm_pubky::schemas::post_uri(&url) {
+                l.not_collection_post_until.remove(&post);
+            }
             l.pending.retain(
                 |op| !matches!(op, Pending::Bookmark { url: u, .. } if bookmark_key(u).as_ref() == canon),
             );

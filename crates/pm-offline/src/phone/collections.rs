@@ -1438,6 +1438,8 @@ fn read_err_resp(e: ReadError) -> Response {
     }
 }
 
+const NOT_COLLECTION_TTL_SECS: i64 = 86_400;
+
 fn update_not_collection_posts(p: &Phone, updates: &[(String, bool)]) {
     if updates.is_empty() {
         return;
@@ -1445,18 +1447,27 @@ fn update_not_collection_posts(p: &Phone, updates: &[(String, bool)]) {
     let Ok(cur) = data::load(p) else {
         return;
     };
-    if !updates
-        .iter()
-        .any(|(link, is_not)| cur.not_collection_posts.contains(link) != *is_not)
-    {
+    let now = pm_sources::now_unix();
+    let until = now + NOT_COLLECTION_TTL_SECS;
+    if !updates.iter().any(|(link, is_not)| {
+        cur.not_collection_posts.contains(link) != *is_not
+            || (*is_not
+                && cur
+                    .not_collection_post_until
+                    .get(link)
+                    .copied()
+                    .is_none_or(|u| u <= now))
+    }) {
         return;
     }
     let _ = data::change(p, |l| {
         for (link, is_not) in updates {
             if *is_not {
                 l.not_collection_posts.insert(link.clone());
+                l.not_collection_post_until.insert(link.clone(), until);
             } else {
                 l.not_collection_posts.remove(link);
+                l.not_collection_post_until.remove(link);
             }
         }
     });
@@ -1495,6 +1506,7 @@ pub(crate) async fn following(State(p): State<Arc<Phone>>) -> Response {
     if !has_hs {
         return Json(json!([])).into_response();
     }
+    let now = pm_sources::now_unix();
     let mut seen = std::collections::HashSet::new();
     let mut pairs = Vec::new();
     for raw in l.bookmarks.keys() {
@@ -1508,7 +1520,12 @@ pub(crate) async fn following(State(p): State<Arc<Phone>>) -> Response {
             continue;
         }
         let link = format!("pubky://{key}/pub/social/v1/posts/{id}");
-        if l.not_collection_posts.contains(&link) {
+        if l.not_collection_posts.contains(&link)
+            && l.not_collection_post_until
+                .get(&link)
+                .copied()
+                .is_some_and(|until| until > now)
+        {
             continue;
         }
         pairs.push((key, id));

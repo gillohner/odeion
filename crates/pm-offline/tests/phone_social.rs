@@ -5786,3 +5786,217 @@ async fn phone_following_skips_not_collection_posts_sorts_newest_and_sets_unchec
 
     srv.abort();
 }
+
+#[tokio::test]
+async fn phone_following_rediscovers_post_edited_into_collection_on_rebookmark() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    p.set_homeserver_for_test(acct.hs.clone());
+    let http = reqwest::Client::new();
+    let owner_z32 = hs.owner_z32();
+
+    let pid = pm_pubky::ids::timestamp_id(1_790_100_000_000_000);
+    let plain_path = format!("/pub/social/v1/posts/{pid}/{pid}.json");
+    hs.store
+        .files
+        .lock()
+        .unwrap()
+        .insert(plain_path.clone(), br#"{"content":"ordinary post"}"#.to_vec());
+
+    let uri = format!("pubky://{owner_z32}/pub/social/v1/posts/{pid}");
+    let (st, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/bookmarks",
+        Some(json!({ "uri": uri })),
+    )
+    .await;
+    assert_eq!(st, 200);
+
+    // Initial Following read caches `pid` as not a collection.
+    let resp1: Vec<Value> = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(resp1.is_empty(), "{resp1:?}");
+
+    // Author edits the same post into a valid music collection.
+    let edit_id = pm_pubky::ids::timestamp_id(1_790_100_500_000_000);
+    let mu =
+        pm_model::MusicUri::parse("https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111")
+            .unwrap();
+    let pl = pm_pubky::Playlist::new(
+        "Edited Into Collection",
+        None,
+        None,
+        vec![pm_pubky::PlaylistItem::new(&mu)],
+    );
+    let obj = pm_pubky::v1::to_v1(&pm_pubky::MusicContent::Playlist(pl)).unwrap();
+    {
+        let mut files = hs.store.files.lock().unwrap();
+        files.remove(&plain_path);
+        files.insert(
+            format!("/pub/social/v1/posts/{pid}/{edit_id}.json"),
+            serde_json::to_vec(&obj.to_json()).unwrap(),
+        );
+    }
+
+    // Re-bookmarking clears the negative cache entry so Following rediscovers the collection.
+    let del_resp = http
+        .delete(format!("{base}/v1/bookmarks"))
+        .bearer_auth(&key)
+        .query(&[("uri", uri.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), 200);
+    let (st, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/bookmarks",
+        Some(json!({ "uri": uri })),
+    )
+    .await;
+    assert_eq!(st, 200);
+
+    let resp2: Vec<Value> = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp2.len(),
+        1,
+        "re-bookmarking must rediscover edited collection: {resp2:?}"
+    );
+    assert_eq!(resp2[0]["name"].as_str(), Some("Edited Into Collection"));
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn phone_following_revalidates_expired_and_legacy_not_collection_posts() {
+    let (dir, hs, acct, p, base, key, srv) = phone_env().await;
+    p.set_homeserver_for_test(acct.hs.clone());
+    let http = reqwest::Client::new();
+    let owner_z32 = hs.owner_z32();
+
+    let mut pids = Vec::new();
+    let mut uris = Vec::new();
+    let mut plain_paths = Vec::new();
+    for i in 0..3_i64 {
+        let pid = pm_pubky::ids::timestamp_id(1_790_200_000_000_000 + i * 1_000);
+        let path = format!("/pub/social/v1/posts/{pid}/{pid}.json");
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .insert(path.clone(), br#"{"content":"ordinary post"}"#.to_vec());
+        let uri = format!("pubky://{owner_z32}/pub/social/v1/posts/{pid}");
+        let (st, _) = call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            "/v1/bookmarks",
+            Some(json!({ "uri": uri })),
+        )
+        .await;
+        assert_eq!(st, 200);
+        pids.push(pid);
+        uris.push(uri);
+        plain_paths.push(path);
+    }
+
+    // Seed negative cache entries for all 3 posts.
+    let resp1: Vec<Value> = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(resp1.is_empty(), "{resp1:?}");
+
+    // Replace posts 0 and 1 with valid collections; post 2 stays an ordinary post.
+    let mu =
+        pm_model::MusicUri::parse("https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111")
+            .unwrap();
+    for (idx, title) in [
+        (0usize, "Expired TTL Collection"),
+        (1usize, "Legacy Upgrade Collection"),
+    ] {
+        let pid = &pids[idx];
+        let edit_id = pm_pubky::ids::timestamp_id(1_790_200_500_000_000 + idx as i64 * 1_000);
+        let pl = pm_pubky::Playlist::new(title, None, None, vec![pm_pubky::PlaylistItem::new(&mu)]);
+        let obj = pm_pubky::v1::to_v1(&pm_pubky::MusicContent::Playlist(pl)).unwrap();
+        let mut files = hs.store.files.lock().unwrap();
+        files.remove(&plain_paths[idx]);
+        files.insert(
+            format!("/pub/social/v1/posts/{pid}/{edit_id}.json"),
+            serde_json::to_vec(&obj.to_json()).unwrap(),
+        );
+    }
+
+    // Simulate: post 0 TTL expired (until=1), post 1 pre-upgrade entry (no TTL recorded),
+    // post 2 still has a fresh TTL.
+    let data_path = dir.path().join("data.json");
+    let mut local: Value = serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+    {
+        let map = local["not_collection_post_until"].as_object_mut().unwrap();
+        assert!(map.contains_key(&uris[2]), "{local}");
+        map.insert(uris[0].clone(), json!(1));
+        map.remove(&uris[1]);
+    }
+    std::fs::write(&data_path, serde_json::to_vec(&local).unwrap()).unwrap();
+
+    hs.store.get_paths.lock().unwrap().clear();
+    let resp2: Vec<Value> = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let fetched = hs.store.get_paths.lock().unwrap().clone();
+    assert!(
+        !fetched.iter().any(|path| path.contains(&pids[2])),
+        "unexpired post 2 must stay skipped: {fetched:?}"
+    );
+    let names: Vec<&str> = resp2.iter().filter_map(|r| r["name"].as_str()).collect();
+    assert_eq!(
+        resp2.len(),
+        2,
+        "expired + legacy posts must revalidate: {resp2:?}"
+    );
+    assert!(names.contains(&"Expired TTL Collection"), "{names:?}");
+    assert!(names.contains(&"Legacy Upgrade Collection"), "{names:?}");
+
+    let after: Value = serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+    let after_set = after["not_collection_posts"].as_array().unwrap();
+    assert!(!after_set.iter().any(|v| v.as_str() == Some(&uris[0])), "{after}");
+    assert!(!after_set.iter().any(|v| v.as_str() == Some(&uris[1])), "{after}");
+    assert!(after_set.iter().any(|v| v.as_str() == Some(&uris[2])), "{after}");
+    let after_until = after["not_collection_post_until"].as_object().unwrap();
+    assert!(!after_until.contains_key(&uris[0]), "{after}");
+    assert!(!after_until.contains_key(&uris[1]), "{after}");
+    assert!(after_until.contains_key(&uris[2]), "{after}");
+
+    srv.abort();
+}
