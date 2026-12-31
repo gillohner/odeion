@@ -244,7 +244,14 @@
     const gotInfo = infoRes.status === 'fulfilled';
     const gotZones = zonesRes.status === 'fulfilled';
     if (!gotInfo && !gotZones) { link.httpOk = false; noteZonesFail(); return false; }
-    if (gotInfo) { state.info = infoRes.value; watchScan(state.info); }
+    if (gotInfo) {
+      state.info = infoRes.value;
+      watchScan(state.info);
+      if (reason === 'wake') {
+        if (offers('ai')) loadAiStatus().catch(() => {});
+        else syncAiControls();
+      }
+    }
     if (!gotZones) {
       link.httpOk = false;
       noteZonesFail();

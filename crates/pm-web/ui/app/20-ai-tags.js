@@ -5,20 +5,16 @@
     const show = aiReady() && canTag();
     const z = currentZone();
     const q = (isBrowser() ? state.browserQueue : (state.queueZone === state.zone ? state.queue : (z && z.queue) || [])) || [];
-    const qt = $('#qtag'); if (qt) qt.hidden = !show || !q.length;
-    const qu = $('#qtagundo'); if (qu) qu.hidden = !aiTagUndoAvailable();
-    const itu = $('#ideas-tag-undo'); if (itu) itu.hidden = !aiTagUndoAvailable();
-    const pt = $('#pltagai'); if (pt) pt.hidden = !show || pt.dataset.empty === '1';
-    const st = $('#smtagai'); if (st) st.hidden = !show || st.dataset.empty === '1';
-    const nt = $('#nptagai');
-    if (nt) {
-      const had = !show && document.activeElement === nt && !nt.closest('[inert]');
-      nt.hidden = !show;
-      if (had) {
-        const to = npBesideField() || $('#npmore', overlay);
-        if (to && !to.hidden && !to.disabled && to.getClientRects().length > 0 && !to.closest('[inert]')) to.focus({ preventScroll: true });
-      }
-    }
+    const pt = $('#pltagai');
+    const st = $('#smtagai');
+    const ideasFallback = () => $$('#ideas-body button', main).find((b) => !b.closest('#ideas-ai') && !b.hidden && !b.disabled && b.getClientRects().length > 0 && !b.closest('[inert]'));
+    hideControl($('#qtag'), !show || !q.length, ['#qtagundo', '#qask', '#qsave', '#qclear', '#qshuffle', '#qradio', '#qmenu']);
+    hideControl($('#qtagundo'), !aiTagUndoAvailable(), ['#qtag', '#qask', '#qsave', '#qclear', '#qshuffle', '#qradio', '#qmenu']);
+    hideControl($('#ideas-tag-undo'), !show || !aiTagUndoAvailable(), [...(show ? ['#ideas-ai-run'] : []), ideasFallback]);
+    hideControl(pt, !show || (!!pt && pt.dataset.empty === '1'), ['#plplay', '#plshuffle', '#plzone', '#plshare', '#plmore']);
+    hideControl(st, !show || (!!st && st.dataset.empty === '1'), ['#smplay', '#smshuffle', '#smedit']);
+    hideControl($('#nptagai', overlay), !show, [() => npBesideField(), '#npmore', '#npclose'], overlay);
+    if (typeof state.onNpMoreSync === 'function') state.onNpMoreSync();
   };
 
   const undoAiTagBatch = async (batch = state.aiTagUndo, opts = null) => {

@@ -60,10 +60,19 @@ const smartItem = (t) => ({
         role: 'owner',
         tracks: smartTracks,
         fixtures: {
+          '/info': {
+            body: {
+              name: 'Fixture node',
+              offline: false,
+              capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'home', 'ai'],
+              library: { tracks: smartTracks.length, albums: 1, artists: 2, files: smartTracks.length, missing_files: 0 },
+            },
+          },
           '/me': { body: ME },
           '/pubky': { body: { user: PK, sync: { running: false } } },
           '/smart': { body: [SMART_RULE] },
           '/smart/sm1': { body: SMART_RULE },
+          '/ai/status': { body: { available: true, enabled: true, configured: true, provider: 'openai_compatible', model: 'tag-model', running: false, disclosure: 'Sends song details and tag spellings.' } },
         },
       });
 
@@ -114,12 +123,61 @@ const smartItem = (t) => ({
         });
       });
 
-      await page.route(/\/v1\/tags/, async (r) => {
+      await page.route(/\/v1\/(?:tags|ai\/tag)/, async (r) => {
         const req = r.request();
         const u = new URL(req.url());
         const m = req.method();
         if (u.pathname === '/v1/tags/suggestions') {
           return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ mine: [], following: [], network: [], suggested: [], genres: [] }) });
+        }
+        if (u.pathname === '/v1/ai/tag-proposals' && m === 'POST') {
+          const body = JSON.parse(req.postData() || '{}');
+          return r.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              reply: '',
+              items: (body.items || []).map((it) => ({
+                uri: it.uri || SONG3,
+                track_id: it.track_id ?? null,
+                title: it.title || '',
+                artist: it.artist || '',
+                existing_tags: [],
+                proposed: [{ label: 'skip', reason: 'you use this tag', grounded: true }],
+              })),
+            }),
+          });
+        }
+        if (u.pathname === '/v1/ai/tags/apply' && m === 'POST') {
+          const body = JSON.parse(req.postData() || '{}');
+          const added = [];
+          for (const pair of (body.pairs || [])) {
+            const matchTrack = smartTracks.find((t) => (pair.track_id != null && t.id === Number(pair.track_id)) || (pair.uri && t.canonical_uri === pair.uri));
+            const lbl = String(pair.label || '').toLowerCase();
+            if (matchTrack) {
+              const list = songTags.get(matchTrack.id) || [];
+              if (!list.includes(lbl)) list.push(lbl);
+              songTags.set(matchTrack.id, list);
+            }
+            added.push(pair);
+          }
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ added, skipped_existing: 0 }) });
+        }
+        if (u.pathname === '/v1/ai/tags/undo' && m === 'POST') {
+          const body = JSON.parse(req.postData() || '{}');
+          let removed = 0;
+          for (const pair of (body.pairs || [])) {
+            const matchTrack = smartTracks.find((t) => (pair.track_id != null && t.id === Number(pair.track_id)) || (pair.uri && t.canonical_uri === pair.uri));
+            const lbl = String(pair.label || '').toLowerCase();
+            if (matchTrack) {
+              const prev = songTags.get(matchTrack.id) || [];
+              if (prev.includes(lbl)) {
+                songTags.set(matchTrack.id, prev.filter((x) => x !== lbl));
+                removed++;
+              }
+            }
+          }
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ removed }) });
         }
         if (u.pathname === '/v1/tags/tracks' && m === 'POST') {
           if (holdBulkTag) {
@@ -342,6 +400,48 @@ const smartItem = (t) => ({
           return a && a.matches('#smsongs [data-smore="0"]') ? 'smore0' : a === document.body ? 'body' : (a?.tagName || 'other');
         }), `${at}: focus restored after early-dismissed Select -> Tag…`, 4000).catch(() => 'timeout');
         check(lateFocus === 'smore0', `${at}: keyboard focus restored to remaining row after early-dismissed Select -> Tag… (${lateFocus})`);
+
+        // 7. Smart collection: Select -> Tag these -> Publish #skip -> redraws to 1 song, then Undo restores 3 songs and focuses #smtagai
+        songTags.set(1, ['ambient']);
+        songTags.set(2, ['ambient']);
+        songTags.set(3, ['ambient']);
+        await fx.go(page, '/smart/sm1');
+        await until(() => page.evaluate(() => document.querySelectorAll('#smsongs [data-srow]').length === 3), `${at}: smart collection reset to 3 songs for Tag these`);
+        await page.click('#smsongs [data-selstart]');
+        await page.waitForSelector('.selbar [data-sel="tag-ai"]');
+        await page.locator('#smsongs [data-srow="0"] .selbox input').check();
+        await page.locator('#smsongs [data-srow="1"] .selbox input').check();
+        await page.locator('.selbar [data-sel="tag-ai"]').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.aitag-dialog #aitagpub');
+        await page.locator('.aitag-dialog #aitagpub').focus();
+        await page.keyboard.press('Enter');
+        await until(() => page.evaluate(() => !document.querySelector('.aitag-dialog')), `${at}: Select -> Tag these dialog closed`);
+        const afterTagTheseSmart = await until(() => page.evaluate(() => {
+          const rows = [...document.querySelectorAll('#smsongs [data-srow] .name')].map((x) => x.textContent.trim());
+          return !document.querySelector('.selbar') && rows.length === 1 ? rows : null;
+        }), `${at}: smart collection closes Select and redraws to 1 song after Select -> Tag these`, 4000).catch(() => null);
+        check(!!afterTagTheseSmart && afterTagTheseSmart[0] === 'Sunset Echo', `${at}: Select -> Tag these updates smart collection (${JSON.stringify(afterTagTheseSmart)})`);
+        const tagTheseFocus = await until(() => page.evaluate(() => {
+          const a = document.activeElement;
+          return a && a.matches('#smsongs [data-smore="0"]') ? 'smore0' : a === document.body ? 'body' : (a?.tagName || 'other');
+        }), `${at}: focus moves to remaining row after Select -> Tag these`, 4000).catch(() => 'timeout');
+        check(tagTheseFocus === 'smore0', `${at}: keyboard focus restored to remaining row after Select -> Tag these (${tagTheseFocus})`);
+
+        const smartUndoBtn = page.locator('.toast .toast-act');
+        await smartUndoBtn.waitFor({ state: 'visible' });
+        await smartUndoBtn.focus();
+        const smartUndoPost = page.waitForResponse((res) => res.url().endsWith('/v1/ai/tags/undo') && res.status() === 200);
+        await page.keyboard.press('Enter');
+        await smartUndoPost;
+        const afterSmartUndo = await until(() => page.evaluate(() => {
+          const rows = [...document.querySelectorAll('#smsongs [data-srow] .name')].map((x) => x.textContent.trim());
+          return rows.length === 3 ? rows : null;
+        }), `${at}: smart collection redraws back to 3 songs after Undo`, 4000).catch(() => null);
+        check(!!afterSmartUndo && afterSmartUndo.length === 3, `${at}: Select -> Tag these Undo restores all 3 songs on smart collection (${JSON.stringify(afterSmartUndo)})`);
+        await page.locator('.toast', { hasText: 'Removed' }).waitFor({ state: 'visible' });
+        const smartUndoFocus = await until(() => page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none'), `${at}: focus moves to #smtagai after smart Undo`, 4000).catch(() => 'timeout');
+        check(smartUndoFocus === 'smtagai', `${at}: keyboard focus restores to #smtagai after Select -> Tag these Undo (${smartUndoFocus})`);
 
         check(!state.errors.length, `${at}: zero page errors (${JSON.stringify(state.errors)})`);
       } finally {

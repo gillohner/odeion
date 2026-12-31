@@ -91,8 +91,11 @@
       const sum = rev.summary || {};
       const songN = sum.tracks ?? sum.track_count ?? 0;
       const albumN = sum.albums ?? sum.album_count ?? 0;
+      const sig = `${songN}:${albumN}`;
+      const existing = $('#aireview-banner', box);
+      if (existing && !box.hidden && existing.dataset.sig === sig) return;
       box.hidden = false;
-      box.innerHTML = `<section class="section fadein" id="aireview-banner">`
+      box.innerHTML = `<section class="section fadein" id="aireview-banner" data-sig="${sig}">`
         + `<div class="card ai-review-card">`
         + `<div class="section-head"><h3>${icon('ai')} Want me to go through your music?</h3></div>`
         + `<p class="muted small">Looks over ${countOf(songN, 'songs')} across ${countOf(albumN, 'albums')} to suggest collections, tag groups in your style, and missing songs near your albums. ${esc(AI_REVIEW_DISCLOSURE_SHORT())}</p>`

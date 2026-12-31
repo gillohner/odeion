@@ -11,17 +11,44 @@
   const aiSessionMap = () => (state.aiSessionsByZone || (state.aiSessionsByZone = new Map()));
   const aiUndoAvailable = (zid = state.zone) => aiUndoMap().has(zid);
 
+  const hideControl = (el, shouldHide, fallbacks, scope = main) => {
+    if (!el) return;
+    const active = document.activeElement;
+    const had = shouldHide && !!active && (active === el || el.contains(active)) && !el.closest('[inert]');
+    el.hidden = shouldHide;
+    if (!had) return;
+    for (const target of fallbacks) {
+      const to = typeof target === 'function' ? target() : $(target, scope);
+      if (to && !to.hidden && !to.disabled && to.getClientRects().length > 0 && !to.closest('[inert]')) {
+        to.focus({ preventScroll: true });
+        if (document.activeElement === to) return;
+      }
+    }
+    if (scope !== overlay && typeof focusPage === 'function') focusPage();
+  };
+
   const syncAiControls = () => {
     const show = aiReady();
-    const top = $('#askopen'); if (top) top.hidden = !show;
-    const h = $('#h-ask'); if (h) h.hidden = !show;
-    const q = $('#qask'); if (q) q.hidden = !show;
-    const qu = $('#qundo'); if (qu) qu.hidden = !aiUndoAvailable(state.zone);
-    const iSec = $('#ideas-ai'); if (iSec) iSec.hidden = !show;
-    $$('[data-untaggedai]').forEach((b) => { b.hidden = !show; });
+    hideControl($('#askopen'), !show, ['#search', '#me'], document);
+    hideControl($('#h-ask'), !show, ['#hedit']);
+    hideControl($('#qask'), !show, ['#qundo', ...(show ? ['#qtag'] : []), '#qtagundo', '#qsave', '#qclear', '#qshuffle', '#qradio', '#qmenu']);
+    hideControl($('#qundo'), !aiUndoAvailable(state.zone), ['#qask', '#qtag', '#qtagundo', '#qsave', '#qclear', '#qshuffle', '#qradio', '#qmenu']);
+    $$('[data-untaggedai]').forEach((b) => {
+      hideControl(b, !show, ['[data-untaggedman]', '[data-ideanotthis]'], b.closest('.ideas-item-card') || main);
+    });
     const hRev = $('#h-aireview');
-    if (hRev && typeof mountAiReviewBanner === 'function') mountAiReviewBanner(hRev);
+    if (hRev && typeof mountAiReviewBanner === 'function') {
+      const hadInRev = !!(document.activeElement && hRev.contains(document.activeElement) && !hRev.closest('[inert]'));
+      mountAiReviewBanner(hRev);
+      if (hadInRev && (hRev.hidden || !hRev.contains(document.activeElement)) && lostFocus()) {
+        const to = ['#h-ask', '#hedit'].map((s) => $(s, main)).find((el) => el && !el.hidden && !el.disabled && el.getClientRects().length > 0 && !el.closest('[inert]'));
+        if (to) to.focus({ preventScroll: true });
+        else if (typeof focusPage === 'function') focusPage();
+      }
+    }
     if (typeof state.onAiControlsSync === 'function') state.onAiControlsSync();
+    const ideasFallback = () => $$('#ideas-body button', main).find((b) => !b.closest('#ideas-ai') && !b.hidden && !b.disabled && b.getClientRects().length > 0 && !b.closest('[inert]'));
+    hideControl($('#ideas-ai'), !show, [ideasFallback]);
   };
 
   const loadAiStatus = async () => {
