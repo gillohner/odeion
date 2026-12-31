@@ -428,6 +428,8 @@ pub(crate) struct CachedLinkEntry {
     pub mbid: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub ambiguous: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub legacy_case_folded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isrc_checked_at: Option<i64>,
     #[serde(flatten, default)]
@@ -460,6 +462,8 @@ impl<'a> LocalSnapshot<'a> {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct StoredIsrcCache {
+    #[serde(default, skip_serializing_if = "is_false")]
+    links_case_preserved: bool,
     #[serde(default)]
     links: std::collections::BTreeMap<String, CachedLinkEntry>,
     #[serde(default)]
@@ -542,7 +546,7 @@ impl IsrcCacheInner {
 impl IsrcCache {
     pub(crate) fn open(dir: &std::path::Path) -> Self {
         let path = dir.join(ISRC_CACHE_FILE);
-        let (state, unreadable) = match std::fs::read(&path) {
+        let (mut state, unreadable) = match std::fs::read(&path) {
             Ok(bytes) => match serde_json::from_slice::<StoredIsrcCache>(&bytes) {
                 Ok(v) => (v, false),
                 Err(e) => {
@@ -553,7 +557,13 @@ impl IsrcCache {
                     (StoredIsrcCache::default(), true)
                 }
             },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (StoredIsrcCache::default(), false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+                StoredIsrcCache {
+                    links_case_preserved: true,
+                    ..Default::default()
+                },
+                false,
+            ),
             Err(e) => {
                 tracing::error!(
                     path = %path.display(),
@@ -562,6 +572,16 @@ impl IsrcCache {
                 (StoredIsrcCache::default(), true)
             }
         };
+        if !unreadable && !state.links_case_preserved {
+            // Pre-upgrade v0 caches folded case-sensitive URLs into lowercase; mark all
+            // lowercase non-numeric/non-MBID entries so they never leak across cases.
+            for (k, e) in state.links.iter_mut() {
+                if !is_case_insensitive_uri(k) && !has_uppercase_path_or_query(k) {
+                    e.legacy_case_folded = true;
+                }
+            }
+            state.links_case_preserved = true;
+        }
         Self {
             inner: Arc::new(IsrcCacheInner {
                 path,
@@ -658,7 +678,7 @@ impl IsrcCache {
         let k = Self::norm_key(uri);
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(hit) = st.links.get(&k) {
-            return Some(hit.clone());
+            return (!hit.legacy_case_folded).then(|| hit.clone());
         }
         // Safe legacy lowercase-cache fallback: never attach an old lowercase entry to a
         // mixed-case URL or when another case-distinct key shares that lowercase spelling.
@@ -670,7 +690,11 @@ impl IsrcCache {
                 .keys()
                 .any(|other| other != &legacy_k && pm_pubky::smart_rules::norm_url(other) == legacy_k)
         {
-            return st.links.get(&legacy_k).cloned();
+            return st
+                .links
+                .get(&legacy_k)
+                .filter(|hit| !hit.legacy_case_folded)
+                .cloned();
         }
         None
     }
@@ -940,6 +964,9 @@ impl IsrcCache {
                     .is_some_and(|recs| pm_pubky::song_identity::is_multi_recording(recs));
             let cur = st.links.entry(key).or_default();
             let before = cur.clone();
+            if cur.legacy_case_folded {
+                *cur = CachedLinkEntry::default();
+            }
             if let Some(i) = norm_i {
                 cur.isrc = Some(i);
                 cur.isrc_checked_at = None;
@@ -1173,7 +1200,7 @@ impl IsrcCache {
             });
         let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         for (url, entry) in &st.links {
-            if entry.isrc.as_deref() != Some(norm_i.as_str()) || entry.ambiguous {
+            if entry.isrc.as_deref() != Some(norm_i.as_str()) || entry.ambiguous || entry.legacy_case_folded {
                 continue;
             }
             if let Some(ref want) = want_rec {
@@ -2863,6 +2890,23 @@ pub(crate) fn card_has_multiple_recordings(c: &pm_pubky::pinakes::Card, extra_re
 /// (such as case-sensitive Spotify track IDs or YouTube video IDs).
 pub(crate) fn norm_uri(u: &str) -> String {
     pm_pubky::smart_rules::norm_uri(u)
+}
+
+fn is_case_insensitive_uri(k: &str) -> bool {
+    let Ok(mu) = MusicUri::parse(k.trim()) else {
+        return false;
+    };
+    match mu {
+        MusicUri::Recording { .. }
+        | MusicUri::Release { .. }
+        | MusicUri::ReleaseGroup { .. }
+        | MusicUri::Artist { .. }
+        | MusicUri::Isrc { .. } => true,
+        MusicUri::Service(l) => {
+            l.id.as_deref()
+                .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        }
+    }
 }
 
 fn has_uppercase_path_or_query(k: &str) -> bool {

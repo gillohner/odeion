@@ -5525,6 +5525,108 @@ mod my_network_phone_tests {
     }
 
     #[tokio::test]
+    async fn legacy_lowercase_isrc_cache_never_leaks_mbid_to_case_distinct_pin() {
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const REC_UPPER: &str = "11111111-1111-4111-8111-111111111111";
+        const SPOTIFY_UPPER: &str = "https://open.spotify.com/track/AbCdEf";
+        const SPOTIFY_LOWER_LEGACY: &str = "https://open.spotify.com/track/abcdef";
+        const UNPARSED_LOWER_LEGACY: &str = "https://example.com/track/abcdef";
+        const TIDAL_NUMERIC: &str = "https://tidal.com/track/101";
+
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        // Seed a pre-upgrade v0 isrc-cache.json (no `links_case_preserved` flag), where an
+        // earlier version folded `.../AbCdEf` into `.../abcdef`.
+        std::fs::write(
+            data_dir.join("isrc-cache.json"),
+            serde_json::to_vec(&json!({
+                "links": {
+                    SPOTIFY_LOWER_LEGACY: { "mbid": REC_UPPER, "title": "Old Upper Spotify" },
+                    UNPARSED_LOWER_LEGACY: { "mbid": REC_UPPER, "title": "Old Upper Unparsed" },
+                    TIDAL_NUMERIC: { "mbid": REC_UPPER, "title": "Numeric Tidal" }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let p = Phone::new(Config {
+            dir: data_dir.clone(),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+
+        assert!(
+            p.isrc_cache.entry(SPOTIFY_LOWER_LEGACY).is_none(),
+            "legacy lowercase Spotify key must not expose potentially case-folded MBID"
+        );
+        assert!(
+            p.isrc_cache.entry(UNPARSED_LOWER_LEGACY).is_none(),
+            "legacy lowercase unparsed key must not expose potentially case-folded MBID"
+        );
+        assert!(
+            p.isrc_cache.entry(TIDAL_NUMERIC).is_some(),
+            "numeric TIDAL entry in v0 cache must remain readable"
+        );
+
+        p.isrc_cache.save_link(
+            SPOTIFY_UPPER,
+            None,
+            Some(REC_UPPER),
+            Some(&super::super::song_ids::CachedLinkMeta {
+                title: Some("Fresh Upper Spotify".into()),
+                ..Default::default()
+            }),
+        );
+        let rules: Rules = serde_json::from_value(json!({
+            "reach": "me",
+            "tags": ["legacycase"],
+            "pinned": [SPOTIFY_UPPER, SPOTIFY_LOWER_LEGACY, UNPARSED_LOWER_LEGACY],
+            "limit": 20
+        }))
+        .unwrap();
+        let (status, body) = read_json(preview(State(p.clone()), Json(rules)).await).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let items = body["items"].as_array().unwrap();
+        assert_eq!(
+            items.len(),
+            3,
+            "legacy lowercase pins must not inherit REC_UPPER and merge with SPOTIFY_UPPER: {body}"
+        );
+
+        // Fresh post-upgrade save on the lowercase URI marks it case-preserving across reload.
+        p.isrc_cache.save_link(
+            SPOTIFY_LOWER_LEGACY,
+            None,
+            None,
+            Some(&super::super::song_ids::CachedLinkMeta {
+                title: Some("Fresh Lower Spotify".into()),
+                ..Default::default()
+            }),
+        );
+        p.isrc_cache.flush();
+        let reopened = super::super::song_ids::IsrcCache::open(&data_dir);
+        let got = reopened
+            .entry(SPOTIFY_LOWER_LEGACY)
+            .expect("refreshed lowercase entry must survive reload");
+        assert_eq!(got.meta.title.as_deref(), Some("Fresh Lower Spotify"));
+        assert!(
+            got.mbid.is_none(),
+            "refreshing legacy entry must drop old possibly-folded MBID: {got:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn smart_ambiguous_or_multi_recording_card_never_plays_unproven_also_on_or_local_song() {
         const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
         const REC_1: &str = "https://musicbrainz.org/recording/aaaaaaaa-1111-4111-8111-111111111111";
