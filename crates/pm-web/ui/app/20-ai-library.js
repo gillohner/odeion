@@ -4,6 +4,8 @@
   const invalidateAiReviewCache = () => {
     state.aiReviewCache = null;
     state.aiReviewOfferCache = null;
+    state.aiReviewOfferReq = null;
+    state.aiReviewOfferSeq = (state.aiReviewOfferSeq || 0) + 1;
   };
 
   const reviewTrackCover = (item) => {
@@ -75,17 +77,41 @@
     return keys.join('|');
   };
 
+  const restoreAiBannerFocus = (box, hadInRev, hadId) => {
+    if (!hadInRev || !box.isConnected || box.closest('[inert]')) return;
+    if (!box.hidden && box.contains(document.activeElement)) return;
+    if (hadId && !box.hidden) {
+      const same = $(`#${hadId}`, box);
+      if (same && !same.hidden && !same.disabled && same.getClientRects().length > 0 && !same.closest('[inert]')) {
+        same.focus({ preventScroll: true });
+        if (document.activeElement === same) return;
+      }
+    }
+    if (!lostFocus()) return;
+    const to = ['#h-ask', '#hedit'].map((s) => $(s, main)).find((el) => el && !el.hidden && !el.disabled && el.getClientRects().length > 0 && !el.closest('[inert]'));
+    if (to) to.focus({ preventScroll: true });
+    else if (typeof focusPage === 'function') focusPage();
+  };
+
   const mountAiReviewBanner = (box) => {
     if (!box) return;
-    if (!aiReady()) {
+    const clearBanner = () => {
+      if (!box.isConnected) return;
+      const active = document.activeElement;
+      const hadInRev = !!(active && box.contains(active) && !box.closest('[inert]'));
+      const hadId = hadInRev && active.id ? active.id : null;
       box.innerHTML = '';
       box.hidden = true;
+      restoreAiBannerFocus(box, hadInRev, hadId);
+    };
+    if (!aiReady()) {
+      clearBanner();
       return;
     }
     const drawBanner = (rev) => {
-      if (!box.isConnected || !aiReady() || !rev || !rev.offer_review || rev.dismissed) {
-        box.innerHTML = '';
-        box.hidden = true;
+      if (!box.isConnected) return;
+      if (!aiReady() || !rev || !rev.offer_review || rev.dismissed) {
+        clearBanner();
         return;
       }
       const sum = rev.summary || {};
@@ -94,6 +120,9 @@
       const sig = `${songN}:${albumN}`;
       const existing = $('#aireview-banner', box);
       if (existing && !box.hidden && existing.dataset.sig === sig) return;
+      const active = document.activeElement;
+      const hadInRev = !!(active && box.contains(active) && !box.closest('[inert]'));
+      const hadId = hadInRev && active.id ? active.id : null;
       box.hidden = false;
       box.innerHTML = `<section class="section fadein" id="aireview-banner" data-sig="${sig}">`
         + `<div class="card ai-review-card">`
@@ -119,10 +148,10 @@
           state.aiReviewCache.dismissed = true;
           state.aiReviewCache.offer_review = false;
         }
-        box.innerHTML = '';
-        box.hidden = true;
+        clearBanner();
         toast('Got it, won’t ask again until enough new music arrives.');
       }, ev);
+      restoreAiBannerFocus(box, hadInRev, hadId);
     };
 
     const cached = state.aiReviewOfferCache || state.aiReviewCache;
@@ -130,15 +159,29 @@
       drawBanner(cached);
       return;
     }
-    api('GET', '/ai/library-review?offer=1')
-      .then((rev) => {
-        state.aiReviewOfferCache = rev;
-        drawBanner(rev);
-      })
-      .catch(() => {
-        box.innerHTML = '';
-        box.hidden = true;
-      });
+    if (!state.aiReviewOfferReq) {
+      const seq = (state.aiReviewOfferSeq = (state.aiReviewOfferSeq || 0) + 1);
+      state.aiReviewOfferReq = api('GET', '/ai/library-review?offer=1')
+        .then((rev) => {
+          if (seq !== state.aiReviewOfferSeq || signedOut() || isOffline()) return null;
+          state.aiReviewOfferCache = rev;
+          return rev;
+        })
+        .catch(() => null)
+        .finally(() => {
+          if (seq === state.aiReviewOfferSeq) state.aiReviewOfferReq = null;
+        });
+    }
+    const req = state.aiReviewOfferReq;
+    const reqSeq = state.aiReviewOfferSeq;
+    if (box._aiOfferReq === req) return;
+    box._aiOfferReq = req;
+    req.then((rev) => {
+      if (box._aiOfferReq === req) box._aiOfferReq = null;
+      if (reqSeq !== state.aiReviewOfferSeq) return;
+      if (!rev) { clearBanner(); return; }
+      drawBanner(rev);
+    });
   };
 
   const renderIdeasPage = async (main, apiCall = api, opts = null) => {

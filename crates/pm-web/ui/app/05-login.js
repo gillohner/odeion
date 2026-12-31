@@ -46,10 +46,14 @@
   let accountForgotten = false;
   const forgetAccount = () => {
     const mine = state.token; state.token = ''; accountForgotten = true; stopJobs();
+    state.aiStatusSeq = (state.aiStatusSeq || 0) + 1;
     state.aiStatus = null;
     if (state.aiUndoByZone) state.aiUndoByZone.clear();
     if (state.aiSessionsByZone) state.aiSessionsByZone.clear();
     state.aiTagUndo = null;
+    state.aiReviewOfferSeq = (state.aiReviewOfferSeq || 0) + 1;
+    state.aiReviewOfferReq = null;
+    state.aiReviewOfferCache = null;
     state.aiReviewCache = null;
     state.aiLibraryResult = null;
     state.aiLibraryAutoRun = false;

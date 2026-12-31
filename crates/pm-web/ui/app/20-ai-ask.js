@@ -37,21 +37,14 @@
       hideControl(b, !show, ['[data-untaggedman]', '[data-ideanotthis]'], b.closest('.ideas-item-card') || main);
     });
     const hRev = $('#h-aireview');
-    if (hRev && typeof mountAiReviewBanner === 'function') {
-      const hadInRev = !!(document.activeElement && hRev.contains(document.activeElement) && !hRev.closest('[inert]'));
-      mountAiReviewBanner(hRev);
-      if (hadInRev && (hRev.hidden || !hRev.contains(document.activeElement)) && lostFocus()) {
-        const to = ['#h-ask', '#hedit'].map((s) => $(s, main)).find((el) => el && !el.hidden && !el.disabled && el.getClientRects().length > 0 && !el.closest('[inert]'));
-        if (to) to.focus({ preventScroll: true });
-        else if (typeof focusPage === 'function') focusPage();
-      }
-    }
+    if (hRev && typeof mountAiReviewBanner === 'function') mountAiReviewBanner(hRev);
     if (typeof state.onAiControlsSync === 'function') state.onAiControlsSync();
     const ideasFallback = () => $$('#ideas-body button', main).find((b) => !b.closest('#ideas-ai') && !b.hidden && !b.disabled && b.getClientRects().length > 0 && !b.closest('[inert]'));
     hideControl($('#ideas-ai'), !show, [ideasFallback]);
   };
 
   const loadAiStatus = async () => {
+    const seq = (state.aiStatusSeq = (state.aiStatusSeq || 0) + 1);
     if (!offers('ai') || isOffline() || signedOut()) {
       state.aiStatus = null;
       syncAiControls();
@@ -59,10 +52,12 @@
     }
     try {
       const st = await api('GET', '/ai/status');
+      if (seq !== state.aiStatusSeq || signedOut() || isOffline()) return null;
       state.aiStatus = st;
       syncAiControls();
       return st;
     } catch {
+      if (seq !== state.aiStatusSeq) return null;
       state.aiStatus = null;
       syncAiControls();
       return null;

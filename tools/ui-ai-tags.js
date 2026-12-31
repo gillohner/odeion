@@ -107,6 +107,7 @@ function installAiTagRoutes(page, opts = {}) {
   let failUndo = opts.failUndo || null;
   let holdTagGet = opts.holdTagGet || null;
   let hideInfoAi = false;
+  let statusHandler = null;
 
   return page.route('**/*', async (route) => {
     const req = route.request();
@@ -148,6 +149,7 @@ function installAiTagRoutes(page, opts = {}) {
       });
     }
     if (url.pathname === '/v1/ai/status') {
+      if (statusHandler) return statusHandler(route);
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -273,6 +275,7 @@ function installAiTagRoutes(page, opts = {}) {
     setHoldTagGet: (v) => { holdTagGet = v; },
     setHideInfoAi: (v) => { hideInfoAi = !!v; },
     setEnabled: (v) => { enabled = !!v; },
+    setStatusHandler: (fn) => { statusHandler = fn; },
   }));
 }
 
@@ -714,6 +717,50 @@ function installAiTagRoutes(page, opts = {}) {
         await statusOnQ;
         await p.locator('#qtag').waitFor({ state: 'visible', timeout: 3000 });
 
+        // Stale /v1/ai/status response settling after a newer wake keeps #qtag visible & focused
+        let relStaleStatus; let seenStaleStatus;
+        const staleStatusWait = new Promise((r) => { relStaleStatus = r; });
+        const staleStatusSeen = new Promise((r) => { seenStaleStatus = r; });
+        let statusN = 0;
+        tracker.setStatusHandler(async (route) => {
+          statusN += 1;
+          const n = statusN;
+          if (n === 1) {
+            seenStaleStatus();
+            await staleStatusWait;
+            return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"busy"}' });
+          }
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              available: true,
+              enabled: true,
+              configured: true,
+              provider: 'openai_compatible',
+              model: 'tag-model',
+              running: false,
+              disclosure: 'Sends your song details and tag spellings.',
+            }),
+          });
+        });
+        await p.locator('#qtag').focus();
+        await p.waitForTimeout(120);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await Promise.race([staleStatusSeen, new Promise((_, rej) => setTimeout(() => rej(new Error('first /v1/ai/status not sent')), 5000))]);
+        await p.waitForTimeout(120);
+        const freshStatusRes = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await freshStatusRes;
+        relStaleStatus();
+        await p.waitForTimeout(120);
+        tracker.setStatusHandler(null);
+        const afterStaleStatus = await p.evaluate(() => ({
+          id: document.activeElement?.id || document.activeElement?.tagName || 'none',
+          qtagHidden: !!document.querySelector('#qtag')?.hidden,
+        }));
+        check(afterStaleStatus.id === 'qtag' && !afterStaleStatus.qtagHidden, `${tag} stale 503 /v1/ai/status after newer 200 keeps #qtag visible and focused (${JSON.stringify(afterStaleStatus)})`);
+
         // Queue #qask and topbar #askopen focus preservation when AI turns off via syncAiControls()
         await p.locator('#qask').waitFor({ state: 'visible', timeout: 3000 });
         await p.locator('#qask').focus();
@@ -750,20 +797,42 @@ function installAiTagRoutes(page, opts = {}) {
         await p.locator('#askopen').waitFor({ state: 'visible', timeout: 3000 });
 
         // Home #h-ask and #h-aireview focus preservation on wake (staying focused when enabled, moving to #hedit when disabled)
-        await p.route('**/v1/ai/library-review*', (r) => r.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            offer_review: true,
-            dismissed: false,
-            summary: { tracks: 6, albums: 6, artists: 6, tags: [{ name: 'dub', count: 1 }] },
-            groups: [],
-            missing_albums: [],
-            untagged_groups: [],
-            dismissed_items: [],
-          }),
-        }));
+        // Also verify an in-flight /v1/ai/library-review?offer=1 is deduplicated across a wake instead of firing overlapping requests
+        let offerCalls = 0;
+        let relOffer1; let seenOffer1;
+        let holdOffer1 = true;
+        const offer1Wait = new Promise((r) => { relOffer1 = r; });
+        const offer1Seen = new Promise((r) => { seenOffer1 = r; });
+        await p.route('**/v1/ai/library-review*', async (r) => {
+          offerCalls += 1;
+          if (holdOffer1 && offerCalls === 1) {
+            seenOffer1();
+            await offer1Wait;
+          }
+          return r.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              offer_review: true,
+              dismissed: false,
+              summary: { tracks: 6, albums: 6, artists: 6, tags: [{ name: 'dub', count: 1 }] },
+              groups: [],
+              missing_albums: [],
+              untagged_groups: [],
+              dismissed_items: [],
+            }),
+          });
+        });
         await fx.go(p, '/');
+        await Promise.race([offer1Seen, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /v1/ai/library-review?offer=1 not sent')), 5000))]);
+        await p.waitForTimeout(120);
+        const statusDuringOffer = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusDuringOffer;
+        await p.waitForTimeout(60);
+        check(offerCalls === 1, `${tag} wake during in-flight /v1/ai/library-review?offer=1 deduplicates request (offerCalls=${offerCalls})`);
+        holdOffer1 = false;
+        relOffer1();
         await p.locator('#h-ask').waitFor({ state: 'visible', timeout: 3000 });
         await p.locator('#aireview-go').waitFor({ state: 'visible', timeout: 3000 });
         await p.locator('#aireview-go').focus();
