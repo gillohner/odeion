@@ -578,7 +578,7 @@ async function setupBookmarks(browser, width, opts = {}) {
         await until(async () => (await toastInfo(page)).btn === 'Undo', 'Undo toast shown');
         await page.click('#toast .toast-act');
         await until(async () => (await page.locator('#favsongs .track').count()) === 1, 'merged song restored');
-        assert.deepEqual(ref.puts, [{ track_id: 1 }, { uri: TIDAL_URI }]);
+        assert.deepEqual(ref.puts, [{ track_id: 1 }, { uri: TIDAL_URI, verbatim: true }]);
         assert.deepEqual(state.errors, []);
       } finally { await context.close(); }
     });
