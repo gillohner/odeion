@@ -1055,11 +1055,31 @@ pub(crate) async fn smart_suggestions(
                 exclude_uris.insert(uri.to_string());
                 push_target_uri(&mut target_uris_for_tags, uri);
             }
+            if let Some(pg) = it["page"].as_str().filter(|s| !s.is_empty()) {
+                exclude_uris.insert(pg.to_string());
+                push_target_uri(&mut target_uris_for_tags, pg);
+            }
             if let Some(su) = it["stream_uri"].as_str() {
                 exclude_uris.insert(su.to_string());
                 if let Some(("tidal", "track", tid)) = item::service_item_of_url(su) {
                     if tidal_seeds.len() < 3 && !tidal_seeds.iter().any(|x: &(String, String)| x.0 == tid) {
                         tidal_seeds.push((tid.to_string(), it["title"].as_str().unwrap_or("").into()));
+                    }
+                }
+            }
+            if let Some(eus) = it["entry_uris"].as_array() {
+                for eu in eus.iter().filter_map(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                    exclude_uris.insert(eu.to_string());
+                    push_target_uri(&mut target_uris_for_tags, eu);
+                }
+            }
+            if let Some(srcs) = it["sources"].as_array() {
+                for src in srcs {
+                    if let Some(u) = src["url"].as_str().filter(|s| !s.is_empty()) {
+                        exclude_uris.insert(u.to_string());
+                    }
+                    if let Some(su) = src["stream_uri"].as_str().filter(|s| !s.is_empty()) {
+                        exclude_uris.insert(su.to_string());
                     }
                 }
             }
@@ -1877,5 +1897,191 @@ mod phone_song_suggestions_tests {
         let mut names2 = Vec::new();
         push_cached_artists(&known, &mut seen2, &mut names2, "Cached Artist, Unknown Guest");
         assert_eq!(names2, vec!["Cached Artist, Unknown Guest", "Cached Artist"]);
+    }
+
+    #[tokio::test]
+    async fn smart_suggestions_excludes_losing_also_on_source_aliases() {
+        use super::super::{Config, TidalConf};
+        use axum::extract::Query as AxumQuery;
+        use axum::routing::get;
+        use axum::Router;
+        use pm_sources::SessionStore;
+        use std::collections::HashMap;
+
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const REC_WIN: &str = "https://musicbrainz.org/recording/77777777-7777-4777-8777-777777777777";
+        const TIDAL_WIN: &str = "https://tidal.com/track/55501";
+        const QOBUZ_LOSE: &str = "https://open.qobuz.com/track/66602";
+        const QOBUZ_FRESH: &str = "https://open.qobuz.com/track/66699";
+
+        let mock = Router::new().route(
+            "/v1/search",
+            get(|AxumQuery(q): AxumQuery<HashMap<String, String>>| async move {
+                let tags = q.get("tags").map(String::as_str).unwrap_or("");
+                if tags.contains("ambient") {
+                    return Json(serde_json::json!({
+                        "items": [{
+                            "id": "c-win",
+                            "uri": REC_WIN,
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Winner Card",
+                            "artist": "Alias Artist",
+                            "also_on": [
+                                {"uri": TIDAL_WIN, "site": "TIDAL"},
+                                {"uri": QOBUZ_LOSE, "site": "Qobuz"}
+                            ]
+                        }]
+                    }));
+                }
+                if tags == "nettag" {
+                    return Json(serde_json::json!({
+                        "items": [
+                            {
+                                "id": "c-lose-alias",
+                                "uri": QOBUZ_LOSE,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Completely Different Title",
+                                "artist": "Other Artist",
+                                "site": "Qobuz"
+                            },
+                            {
+                                "id": "c-fresh",
+                                "uri": QOBUZ_FRESH,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Truly Fresh Suggestion",
+                                "artist": "Fresh Artist",
+                                "site": "Qobuz"
+                            }
+                        ]
+                    }));
+                }
+                Json(serde_json::json!({ "items": [] }))
+            }),
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let base = format!("http://127.0.0.1:{port}");
+
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&pm_pubky::PmPubkyConfig {
+                pinakes_base: base.clone(),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            pm_pubky::NexusClient::new(&pm_pubky::PmPubkyConfig {
+                nexus_base: format!("{base}/nexus"),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:1/auth".into(),
+                login_base: "http://127.0.0.1:1/login".into(),
+                v1_base: "http://127.0.0.1:1/v1".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+
+        let t_st = pm_sources::tidal::full::ModeState {
+            enabled: true,
+            session: Some(pm_sources::tidal::full::Session {
+                access_token: "AT".into(),
+                expires_at: pm_sources::now_unix() + 3600,
+                country: "CH".into(),
+                user_id: Some("phone-tidal".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let t_sv = serde_json::to_string(&t_st).unwrap();
+        p.store
+            .update(pm_sources::tidal::full::STATE_KEY, &mut |_| Some(t_sv.clone()));
+
+        let q_app = pm_sources::qobuz::App {
+            id: "app1".into(),
+            secret: "sec1".into(),
+            private_key: None,
+            from: "test".into(),
+            bundle_url: None,
+        };
+        let q_st = pm_sources::qobuz::ModeState {
+            enabled: true,
+            quality: "cd".into(),
+            session: Some(pm_sources::qobuz::Session {
+                token: "qtok".into(),
+                user_id: Some("99".into()),
+                ..Default::default()
+            }),
+            health: None,
+        };
+        p.store
+            .put(
+                pm_sources::qobuz::APP_KEY,
+                Some(&serde_json::to_string(&q_app).unwrap()),
+            )
+            .unwrap();
+        p.store
+            .put(
+                pm_sources::qobuz::STATE_KEY,
+                Some(&serde_json::to_string(&q_st).unwrap()),
+            )
+            .unwrap();
+
+        let now = pm_pubky::ids::now_micros() / 1_000_000;
+        data::change(&p, |l| {
+            l.smart.insert(
+                "sm_alias".into(),
+                data::StoredSmart {
+                    id: "sm_alias".into(),
+                    name: "Smart Alias".into(),
+                    rules: serde_json::from_value(serde_json::json!({
+                        "rules": [],
+                        "tags": ["ambient", "nettag"],
+                        "reach": "all"
+                    }))
+                    .unwrap(),
+                    updated_at: now,
+                },
+            );
+        })
+        .unwrap();
+
+        data::TEST_DISCOVERY
+            .scope(disc, async {
+                let resp = smart_suggestions(
+                    State(p.clone()),
+                    Path("sm_alias".into()),
+                    Query(SuggestQuery::default()),
+                )
+                .await;
+                assert_eq!(resp.status(), StatusCode::OK);
+                let body = read_body_json(resp).await;
+                let items = body["items"].as_array().unwrap();
+                assert!(
+                    items.iter().any(|x| x["uri"] == "qobuz:track:66699" || x["title"] == "Truly Fresh Suggestion"),
+                    "fresh suggestion should appear: {body}"
+                );
+                assert!(
+                    items.iter().all(|x| x["title"] != "Completely Different Title" && x["uri"] != "qobuz:track:66602"),
+                    "losing also_on alias already in smart collection must be excluded from suggestions: {body}"
+                );
+            })
+            .await;
     }
 }

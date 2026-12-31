@@ -1867,6 +1867,8 @@ fn card_kind_of_type(t: Option<&str>) -> Option<&'static str> {
 }
 
 fn pinakes_card_hit(
+    p: &Phone,
+    snap: super::song_ids::LocalSnapshot<'_>,
     c: &pm_pubky::pinakes::Card,
     by_url: &HashMap<String, &songs::Song>,
     order: &[String],
@@ -1889,9 +1891,78 @@ fn pinakes_card_hit(
     } else {
         c.artist_hint().or_else(|| c.site.clone())
     };
+    let compat_also_on: Vec<&str> = if kind == "song" {
+        let card_keys = super::song_ids::keys_for_uri(p, snap, &c.uri, Some(c));
+        let mut all_recs = pm_pubky::song_identity::card_recordings(c);
+        if let Some(rec) = &card_keys.recording {
+            all_recs.push(rec.clone());
+        }
+        for u in std::iter::once(c.uri.as_str()).chain(c.also_on.iter().map(|a| a.uri.as_str())) {
+            if let Ok(pm_model::MusicUri::Recording { mbid }) = pm_model::MusicUri::parse(u.trim()) {
+                all_recs.push(mbid.to_string());
+            }
+        }
+        let mut all_isrcs = card_keys.isrcs.clone();
+        if let Some(raw) = c
+            .extra
+            .get("facts")
+            .and_then(|f| f.get("isrc"))
+            .and_then(|v| v.as_str())
+        {
+            for i in pm_pubky::song_identity::isrcs_from_raw(raw) {
+                if !all_isrcs.contains(&i) {
+                    all_isrcs.push(i);
+                }
+            }
+        }
+        let card_multi = pm_pubky::song_identity::card_is_multi_recording(c)
+            || pm_pubky::song_identity::is_multi_recording(&all_recs)
+            || all_isrcs
+                .iter()
+                .any(|i| p.isrc_cache.is_ambiguous_isrc_in(snap, i));
+        if card_multi {
+            match card_keys.recording.as_deref() {
+                None => Vec::new(),
+                Some(want) => {
+                    let want_mbid = pm_pubky::song_identity::norm_mbid(want);
+                    c.also_on
+                        .iter()
+                        .map(|a| a.uri.as_str())
+                        .filter(|u| {
+                            let proven = match pm_model::MusicUri::parse(u.trim()) {
+                                Ok(pm_model::MusicUri::Recording { mbid }) => {
+                                    want_mbid.is_some()
+                                        && pm_pubky::song_identity::norm_mbid(&mbid.to_string()) == want_mbid
+                                }
+                                _ => p
+                                    .isrc_cache
+                                    .entry(u)
+                                    .filter(|e| !e.ambiguous)
+                                    .and_then(|e| {
+                                        e.mbid.as_deref().and_then(pm_pubky::song_identity::norm_mbid)
+                                    })
+                                    .is_some_and(|got| Some(got) == want_mbid),
+                            };
+                            proven && super::song_ids::uri_compatible_with_recording(p, snap, u, Some(want))
+                        })
+                        .collect()
+                }
+            }
+        } else {
+            c.also_on
+                .iter()
+                .map(|a| a.uri.as_str())
+                .filter(|u| {
+                    super::song_ids::uri_compatible_with_recording(p, snap, u, card_keys.recording.as_deref())
+                })
+                .collect()
+        }
+    } else {
+        c.also_on.iter().map(|a| a.uri.as_str()).collect()
+    };
     if kind == "song" {
         let local_match = std::iter::once(c.uri.as_str())
-            .chain(c.also_on.iter().map(|a| a.uri.as_str()))
+            .chain(compat_also_on.iter().copied())
             .find_map(|u| by_url.get(&u.trim().to_ascii_lowercase()).copied());
         if let Some(s) = local_match {
             return Some(pm_sources::search::SearchHit {
@@ -1922,7 +1993,7 @@ fn pinakes_card_hit(
         .then(|| {
             let want = if kind == "song" { "track" } else { kind };
             std::iter::once(c.uri.as_str())
-                .chain(c.also_on.iter().map(|a| a.uri.as_str()))
+                .chain(compat_also_on.iter().copied())
                 .filter_map(|u| {
                     let (svc, skind, sid) = item::service_item_of_url(u)?;
                     (active.has(svc) && skind == want).then(|| (svc, skind, sid, u.to_string()))
@@ -2037,10 +2108,12 @@ pub(crate) async fn profile(State(p): State<Arc<Phone>>, Path(id): Path<String>)
                     .collect();
                 let order = super::visible_play_order(&p, super::stored_play_order(p.store.as_ref()));
                 let active = p.active_sources();
+                let local_res = data::load(&p);
+                let snap = super::song_ids::LocalSnapshot::from_result(&local_res);
                 tagged = r
                     .items
                     .iter()
-                    .filter_map(|c| pinakes_card_hit(c, &by_url, &order, active))
+                    .filter_map(|c| pinakes_card_hit(&p, snap, c, &by_url, &order, active))
                     .collect();
             }
             Ok(Err(e)) => {
@@ -2496,6 +2569,166 @@ mod tests {
                 assert_eq!(pg["tags"], json!([]));
                 let err = pg["tagged_error"].as_str().expect("tagged_error");
                 assert_eq!(err, "Pubky did not answer.");
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn phone_profile_skips_ambiguous_also_on_and_multi_recording_aliases() {
+        const ME: &str = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const BOB: &str = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
+        const REC_1: &str = "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111";
+        const REC_2: &str = "https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222";
+        const REC_3: &str = "https://musicbrainz.org/recording/33333333-3333-4333-8333-333333333333";
+        const REC_4: &str = "https://musicbrainz.org/recording/44444444-4444-4444-8444-444444444444";
+
+        let mock = Router::new()
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(|| async {
+                    Json(json!([{
+                        "details": {"id": BOB, "name": "Bob", "links": []},
+                        "counts": {"followers": 1, "following": 1}
+                    }]))
+                }),
+            )
+            .route(
+                "/v1/search",
+                get(|| async {
+                    Json(json!({
+                        "items": [
+                            {
+                                "id": "c-multi",
+                                "uri": "https://open.spotify.com/track/sp-multi",
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Original Mix",
+                                "site": "open.spotify.com",
+                                "artists": ["Artist A"],
+                                "recordings": [REC_1, REC_2],
+                                "also_on": [
+                                    {"uri": REC_1, "site": "musicbrainz.org"},
+                                    {"uri": REC_2, "site": "musicbrainz.org"},
+                                    {"uri": "https://tidal.com/browse/track/8888", "site": "tidal.com"}
+                                ]
+                            },
+                            {
+                                "id": "c-ambig-isrc",
+                                "uri": "https://open.spotify.com/track/sp-ambig",
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Ambig ISRC Song",
+                                "site": "open.spotify.com",
+                                "artists": ["Artist B"],
+                                "isrc": "USAMB2400001",
+                                "also_on": [
+                                    {"uri": "https://tidal.com/browse/track/7777", "site": "tidal.com"}
+                                ]
+                            },
+                            {
+                                "id": "c-multi-rec",
+                                "uri": REC_3,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Multi With Rec Primary",
+                                "site": "musicbrainz.org",
+                                "artists": ["Artist C"],
+                                "also_on": [
+                                    {"uri": REC_4, "site": "musicbrainz.org"},
+                                    {"uri": "https://tidal.com/browse/track/6666", "site": "tidal.com"}
+                                ]
+                            }
+                        ]
+                    }))
+                }),
+            );
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(l, mock).await.unwrap() });
+        let base = format!("http://127.0.0.1:{port}");
+
+        let disc = Arc::new(pm_pubky::Discovery::new(
+            pm_pubky::PinakesClient::new(&pm_pubky::PmPubkyConfig {
+                pinakes_base: base.clone(),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+            pm_pubky::NexusClient::new(&pm_pubky::PmPubkyConfig {
+                nexus_base: format!("{base}/nexus"),
+                user_agent_contact: "test".into(),
+                ..Default::default()
+            })
+            .unwrap(),
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: Some(ME.into()),
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+
+        p.isrc_cache.save_isrc_recs(
+            "USAMB2400001",
+            &[
+                "11111111-1111-4111-8111-111111111111".into(),
+                "22222222-2222-4222-8222-222222222222".into(),
+            ],
+        );
+
+        let st = pm_sources::tidal::full::ModeState {
+            enabled: true,
+            session: Some(pm_sources::tidal::full::Session {
+                access_token: "AT".into(),
+                expires_at: pm_sources::now_unix() + 3600,
+                country: "CH".into(),
+                user_id: Some("phone-acct".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let sv = serde_json::to_string(&st).unwrap();
+        p.store
+            .update(pm_sources::tidal::full::STATE_KEY, &mut |_| Some(sv.clone()));
+
+        data::TEST_DISCOVERY
+            .scope(disc, async {
+                let (status, pg) = read_json(profile(State(p), Path(BOB.into())).await).await;
+                assert_eq!(status, StatusCode::OK, "{pg}");
+                let tagged = pg["tagged"].as_array().expect("tagged array");
+                assert_eq!(tagged.len(), 3, "{pg}");
+
+                assert!(
+                    tagged[0]["uri"].is_null(),
+                    "multi-recording card must not adopt unverified TIDAL also_on link: {}",
+                    tagged[0]
+                );
+                assert_eq!(tagged[0]["page"], "https://open.spotify.com/track/sp-multi");
+
+                assert!(
+                    tagged[1]["uri"].is_null(),
+                    "ambiguous-ISRC card must not adopt unverified TIDAL also_on link: {}",
+                    tagged[1]
+                );
+                assert_eq!(tagged[1]["page"], "https://open.spotify.com/track/sp-ambig");
+
+                assert!(
+                    tagged[2]["uri"].is_null(),
+                    "multi-recording card with primary MBID must not adopt unverified TIDAL also_on link: {}",
+                    tagged[2]
+                );
+                assert_eq!(tagged[2]["page"], REC_3);
             })
             .await;
     }
