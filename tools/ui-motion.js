@@ -117,7 +117,11 @@ const settledLyricsScroll = (page) => page.$eval('#nplyrics .lyric-lines', (box)
     state.send({ ...zone, now_playing: { ...np, position_ms: 61000 } });
     await page.waitForFunction(() => {
       const box = document.querySelector('#nplyrics .lyric-lines');
-      return box?.querySelector('.on')?.dataset.ms === '60000' && !box.dataset.auto && box.scrollTop > 400;
+      const on = box?.querySelector('.on');
+      if (!on || on.dataset.ms !== '60000' || on.dataset.seen !== '1' || box.dataset.auto || box.scrollTop <= 400) return false;
+      const b = box.getBoundingClientRect(); const o = on.getBoundingClientRect();
+      const frac = (o.top - b.top + o.height / 2) / b.height;
+      return box.scrollTop >= box.scrollHeight - box.clientHeight - 2 || (frac > 0.15 && frac < 0.50);
     });
     const beforeWheel = await settledLyricsScroll(page);
     // A scroll by hand holds the following off: the box stays where the finger left it
@@ -181,7 +185,11 @@ const settledLyricsScroll = (page) => page.$eval('#nplyrics .lyric-lines', (box)
       state.send({ ...zone, now_playing: { ...np, position_ms: 61000 } });
       await page.waitForFunction(() => {
         const box = document.querySelector('#nplyrics .lyric-lines');
-        return box?.querySelector('.on')?.dataset.ms === '60000' && !box.dataset.auto && box.scrollTop > 400;
+        const on = box?.querySelector('.on');
+        if (!on || on.dataset.ms !== '60000' || on.dataset.seen !== '1' || box.dataset.auto || box.scrollTop <= 400) return false;
+        const b = box.getBoundingClientRect(); const o = on.getBoundingClientRect();
+        const frac = (o.top - b.top + o.height / 2) / b.height;
+        return box.scrollTop >= box.scrollHeight - box.clientHeight - 2 || (frac > 0.15 && frac < 0.50);
       });
       const beforeDelay = await settledLyricsScroll(page);
       const slowQueue = async (route) => { await sleep(700); await route.fulfill({ contentType: 'application/json', body: JSON.stringify([...queue, { id: 3, uri: 'track:3', title: 'End', artist: 'Dr. Peacock, Sefa' }]) }); };
