@@ -141,13 +141,18 @@
     const people = sec.people || [];
     if (!sec.items.length && !cols.length && !people.length) return `<p class="muted small">${esc(sec.note || 'Nothing yet.')}</p>${partialLine(sec)}`;
     const { songs, tileGroups, eventGroups } = homeParts(sec, full);
-    const colHtml = cols.length ? `<div class="grid hcols">${cols.slice(0, full ? 60 : 8).map((c, k) => {
+    const colTiles = cols.slice(0, full ? 60 : 8).map((c, k) => {
       const sub = c.reason || `${countOf(c.items, 'songs')}${c.user ? ` · ${authorName(c.user)}` : ''}`;
       const subHtml = c.reason ? esc(c.reason) : `${esc(countOf(c.items, 'songs'))}${c.user ? ` · ${authorKey(c.user)}` : ''}`;
       const play = c.user && c.id && (phoneMode() || can('library')) ? `<span class="tile-play" data-hcolplay="${k}" role="button" tabindex="0" title="Play" aria-label="Play ${esc(c.name || 'this collection')}">${icon('play')}</span>` : '';
       const art = mosaic(c.covers || [], c.name).replace(' aria-hidden="true"', '').replace(/<\/div>$/, () => `${play}</div>`);
       return `<div class="tile" data-hcol="${k}" tabindex="0" role="button" aria-label="${esc([c.name, sub].filter(Boolean).join(', '))}">${art}<div class="t">${esc(c.name)}</div><div class="a">${subHtml}</div></div>`;
-    }).join('')}</div>` : '';
+    }).join('');
+    // On a whole page (a tag page, a See all) the collections people share go into the same grid as the collection tiles
+    // Pinakes knows, under Collections, so they flow on side by side: two grids put one tile on a row of its own at any
+    // width. (A Home row keeps them apart from its album tiles: its kinds are not named)
+    const colsInto = full && colTiles ? tileGroups.findIndex(([n]) => n === 'Collections') : -1;
+    const colHtml = colTiles && colsInto < 0 ? `<div class="grid hcols">${colTiles}</div>` : '';
     const peopleHtml = people.length ? `<div class="list hpeople">${people.slice(0, full ? 60 : 8).map((p) => {
       const chips = (p.tags || []).slice(0, 3).map((l) => tagChip(l, { attrs: `data-tag-open="${esc(l)}"`, title: `#${l}` })).join('');
       const followLabel = `${p.following ? 'Following' : 'Follow'} ${p.name}`;
@@ -157,7 +162,7 @@
     }).join('')}</div>` : '';
     const groups = [
       ['Songs', songs.length ? songRows(songs.slice(0, full ? 60 : 6).map(asRow), { numbers: 'index', ...(name === 'tag' ? { badge: true } : {}), under: reasonLine }) : ''],
-      ...tileGroups.map(([n, list], g) => [n, `<div data-hgrid="${g}">${itemTileGrid(list.map(asTile), 'album')}</div>`]),
+      ...tileGroups.map(([n, list], g) => [n, `<div data-hgrid="${g}">${itemTileGrid(list.map(asTile), 'album').replace(/<\/div>$/, () => `${g === colsInto ? colTiles : ''}</div>`)}</div>`]),
       ['Collections', colHtml],
       ['People', peopleHtml],
       ...eventGroups.map(([n, list], g) => [n, `<div class="list" data-hevents="${g}">${list.map((it, k) => `<div class="list-row clickable" data-hopen="${k}" tabindex="0" role="${sharedOf(it) ? 'button' : 'link'}"><div class="grow"><div class="name">${esc(itemName(it))}</div><div class="sub">${esc([it.reason, it.description, it.site].filter(Boolean).join(' · '))}</div></div>${sharedOf(it) ? icon('chevron', 'ic right') : (webUrl(it.page || it.uri) ? icon('external') : '')}</div>`).join('')}</div>`]),

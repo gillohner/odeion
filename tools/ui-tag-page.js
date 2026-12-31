@@ -64,7 +64,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
 
 (async () => {
   const browser = await chromium.launch({ args: ZOOM_ARGS });
-  for (const w of [360, 390, 1440]) {
+  for (const w of [360, 390, 768, 1440]) {
     // ---- two tags, Pubky answers with an error ----
     {
       const { page, context, state, asked, release } = await open(browser, w, '/tag/apple-music,dracula', (l) => (l.length > 1 ? { status: 502, body: { error: PINAKES }, hold: true } : { body: { items: [item('On dracula')], tags: [] } }));
@@ -275,15 +275,25 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       // collection under one heading (Pinakes' tile, the shared one, the post), its heading nearer its rows than the kind before
       const kinds = await page.evaluate(() => [...document.querySelectorAll('#tagbody > .hkind')].map((sec) => {
         const h = sec.querySelector(':scope > .section-head > h3'); const parts = [...sec.children].filter((x) => !x.matches('.section-head'));
-        const what = (x) => (x.matches('[data-hgrid]') ? `tiles:${[...x.querySelectorAll('.tile')].map((t) => t.title).join('|')}` : x.matches('.hcols') ? 'collections' : x.matches('.hpeople') ? 'people' : x.querySelector('[data-hopen]') ? `rows:${[...x.querySelectorAll('[data-hopen] .name')].map((t) => t.textContent).join('|')}` : x.matches('.list') ? 'songs' : '?');
+        const what = (x) => (x.matches('[data-hgrid]') ? `tiles:${[...x.querySelectorAll('.tile')].map((t) => t.title || t.querySelector('.t').textContent).join('|')}` : x.matches('.hcols') ? 'collections' : x.matches('.hpeople') ? 'people' : x.querySelector('[data-hopen]') ? `rows:${[...x.querySelectorAll('[data-hopen] .name')].map((t) => t.textContent).join('|')}` : x.matches('.list') ? 'songs' : '?');
         const prev = sec.previousElementSibling;
         return { name: h ? h.textContent : '', has: parts.map(what).join(' + '),
           below: parts[0] ? Math.round(parts[0].getBoundingClientRect().top - h.getBoundingClientRect().bottom) : 0,
           inner: parts.slice(1).map((x, i) => Math.round(x.getBoundingClientRect().top - parts[i].getBoundingClientRect().bottom)),
           above: prev ? Math.round(sec.getBoundingClientRect().top - prev.getBoundingClientRect().bottom) : null };
       }));
-      const want = [['Songs', 'songs'], ['Albums', 'tiles:Album One'], ['Collections', 'tiles:Night Mix + collections + rows:Morning Mix'], ['People', 'people'], ['Concerts', 'rows:Live set']];
+      // (Pinakes' tile and the shared one in one grid: two grids put each tile on a row of its own)
+      const want = [['Songs', 'songs'], ['Albums', 'tiles:Album One'], ['Collections', 'tiles:Night Mix|Dawn Drone + rows:Morning Mix'], ['People', 'people'], ['Concerts', 'rows:Live set']];
       check(JSON.stringify(kinds.map((k) => [k.name, k.has])) === JSON.stringify(want), `${w}: mixed tag page names each kind over its own rows, every collection under one (${JSON.stringify(kinds.map((k) => [k.name, k.has]))})`);
+      // The collection tiles fill a row before they start the next one, as many on a row as the grid has columns
+      const colRows = await page.evaluate(() => {
+        const sec = [...document.querySelectorAll('#tagbody > .hkind')].find((x) => /Collections/.test(x.querySelector('h3').textContent));
+        const tiles = sec ? [...sec.querySelectorAll('.tile')] : [];
+        const grid = sec && sec.querySelector('.grid');
+        const cols = grid ? getComputedStyle(grid).gridTemplateColumns.split(' ').length : 0;
+        return { tiles: tiles.length, cols, rows: new Set(tiles.map((t) => Math.round(t.getBoundingClientRect().top))).size };
+      });
+      check(colRows.tiles === 2 && colRows.cols > 0 && colRows.rows === Math.ceil(colRows.tiles / colRows.cols), `${w}: the tag page's collection tiles share rows (${colRows.tiles} tiles, ${colRows.cols} columns, ${colRows.rows} rows)`);
       check(kinds.length === want.length && kinds.every((k) => k.below > 0 && k.below <= 16 && (k.above == null || k.above >= 24) && k.inner.every((px) => px >= 16)), `${w}: a kind's heading sits nearer its own rows (<= 16 px) than the kind before (>= 24 px), parts under one heading 16 px apart (${JSON.stringify(kinds.map((k) => [k.above, k.below, k.inner]))})`);
       // Each tile and row opens its own item: the album's tile is the first of its group, the collections' come before it
       const opens = async (sel) => {
@@ -297,6 +307,8 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       check(album.startsWith('/album/'), `${w}: the album's tile opens the album (${album})`);
       const mix = await opens('#tagbody [data-hgrid] .tile[title="Night Mix"]');
       check(mix.startsWith('/shared/') && mix.endsWith('0035WKVKQDHSQ'), `${w}: the collection's tile opens that shared collection (${mix})`);
+      const dawn = await opens('#tagbody [data-hgrid] [data-hcol="0"]');
+      check(dawn.startsWith('/shared/') && dawn.endsWith('0035WKVKQDHSP'), `${w}: the shared collection's tile in the same grid opens that collection (${dawn})`);
       const post = await opens('#tagbody [data-hevents] [data-hopen]');
       check(post.startsWith('/shared/') && post.endsWith('0035WKVKQDHSR'), `${w}: the shared post's row opens that collection, not the concert (${post})`);
       check(!state.errors.length, `${w}: no page errors on mixed tag page`);
