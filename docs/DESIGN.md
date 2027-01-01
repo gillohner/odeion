@@ -55,6 +55,7 @@ For every change to the page in `crates/pm-web`. The layouts with their measurem
   opacity, so nothing reflows; a progress bar may change its width. With reduced motion the durations are 0.
 - **Both themes, always.** Every pair of colours is at WCAG AA (`tools/palette-contrast.js`).
 - **Icons come from `icon()`**, never emoji or symbols in text. Every button has a component class *(lint)*.
+- **No rule for a control that has gone.** Every `#id` a stylesheet names is one the page or the script can draw *(lint)*.
 - **Covers carry a small mark** of where the music plays from. No other logos or copied layouts.
 - **Tags look as on pubky.app:** the same colour for the same word (`tools/tag-colour-check.js`), with the
   people who tagged it. They sit in the top card of a song, album or artist. A chip is 32 px high everywhere;
