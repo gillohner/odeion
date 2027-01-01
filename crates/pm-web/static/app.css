@@ -583,6 +583,7 @@ html[data-shell="phone"] .dialog:has(> #dfbox)[open] > #dfmsg:empty { margin-top
 .section { }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: var(--sp-3); }
 #hsongs:not(.hkind) > .section-head { justify-content: flex-end; }
+#favsongs > .section-head:not(:has(> h3)) { justify-content: flex-end; }
 /* Songs: Select at the end of the title's line. On a phone the title keeps Play all and + beside it
    (a short list, a wide phone): Select goes under them, on the right; where the filter's row takes a
    line of its own anyway, Select goes up beside the title, so the list stays straight under that row */
