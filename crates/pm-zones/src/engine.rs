@@ -59,6 +59,9 @@ struct Current {
     /// Where the track was before a seek that hasn't given a block yet: a stream that took the
     /// seek and then fails to read goes on from there instead of ending.
     seek_from: Option<u64>,
+    /// The track has ended and its chain still holds the end of it, which the next track's may go
+    /// on from ([`Engine::end_chain`]).
+    unfinished: bool,
     /// The track has given audio (a block): one that ends without is not started again at once
     /// (`Engine::silent`).
     gave_audio: bool,
@@ -918,9 +921,6 @@ impl Engine {
             });
             return;
         }
-        if !reopening {
-            c.proc.sought();
-        }
         c.base_ms = ms;
         // (a track sought to its end before its first block is no track without audio)
         c.gave_audio = true;
@@ -1000,6 +1000,8 @@ impl Engine {
                 let fps = u64::from(fresh.format().frames_per_second());
                 tracing::info!(zone = %self.id, "the stream failed after a seek ({why}); going on from {before} ms");
                 c.source = Box::new(crate::source::SkipFrames::new(fresh, before * fps / 1000));
+                // (it gives again what the chain still holds)
+                c.proc.sought();
                 self.back_to(before, &why);
                 if let Some(ms) = r.sought {
                     self.seek(ms);
@@ -1255,19 +1257,27 @@ impl Engine {
                 Ok(p) => proc = p,
                 Err(e) => tracing::warn!(zone = %self.id, "planning again: {e}"),
             }
-            if stale {
-                if let Some(mut s) = self.sink.take() {
-                    // A paused device never plays its buffer out: discarded, not waited for
-                    let r = if self.sink_paused { s.flush() } else { s.drain() };
-                    if let Err(e) = r {
-                        if let Some(why) = e.gone_reason() {
-                            s.gone_reported();
-                            self.pending_gone = Some(why);
-                        }
+        }
+        // Now it is settled how this song plays: on from the one before, or after the end of it
+        let same_stream = self
+            .sink
+            .as_ref()
+            .is_some_and(|s| !stale && s.format() == proc.output_format());
+        if !self.end_chain(same_stream.then_some(&mut *proc)) {
+            return false;
+        }
+        if self.incoming.is_none() && stale {
+            if let Some(mut s) = self.sink.take() {
+                // A paused device never plays its buffer out: discarded, not waited for
+                let r = if self.sink_paused { s.flush() } else { s.drain() };
+                if let Err(e) = r {
+                    if let Some(why) = e.gone_reason() {
+                        s.gone_reported();
+                        self.pending_gone = Some(why);
                     }
                 }
-                self.sink_paused = false;
             }
+            self.sink_paused = false;
         }
         let fmt = proc.output_format();
         // A track started while paused (next, a queue item) starts on a fresh sink: the paused
@@ -1328,6 +1338,7 @@ impl Engine {
             fading: false,
             format,
             seek_from: None,
+            unfinished: false,
             gave_audio: false,
             reopening: None,
         });
@@ -1353,7 +1364,11 @@ impl Engine {
         let read = cur.source.next_block();
         // (an empty block: still on its way to where it was sought)
         if matches!(&read, Ok(b) if b.as_ref().is_none_or(|b| !b.is_empty())) {
-            cur.seek_from = None;
+            // The stream is where it was sought: what the chain holds is from before. (Not
+            // earlier: one that can't follow goes on from where it was, and the chain with it)
+            if cur.seek_from.take().is_some() {
+                cur.proc.sought();
+            }
         }
         let had_audio = cur.gave_audio;
         if matches!(&read, Ok(Some(b)) if !b.is_empty()) {
@@ -1463,26 +1478,11 @@ impl Engine {
         if !cur.gave_audio {
             self.silent.insert(cur.item.id);
         }
-        self.join_next(&mut cur);
-        // Stages with delay (resampler) hand back their tail now.
-        match cur.proc.finish() {
-            Ok(Some(tail)) if !tail.is_empty() => {
-                let tail = if self.incoming.is_some() {
-                    self.mix(tail)
-                } else {
-                    tail
-                };
-                if !self.make_room(&tail) {
-                    return;
-                }
-                if let Some(sink) = self.sink.as_mut() {
-                    if let Err(e) = sink.write(&tail) {
-                        tracing::warn!(zone = %self.id, "writing tail: {e}");
-                    }
-                }
-            }
-            Ok(_) => {}
-            Err(e) => tracing::warn!(zone = %self.id, "finish: {e}"),
+        // Stages with delay (resampler) hand back their tail now, unless the next track's chain
+        // may go on from them
+        cur.unfinished = self.next_may_join(&mut cur);
+        if !cur.unfinished && !self.write_tail(&mut cur) {
+            return;
         }
         let verify_ok = cur.source.finalize();
         self.emit(ZoneEvent::TrackEnded {
@@ -1528,6 +1528,10 @@ impl Engine {
                 other => {
                     if let Some(p) = other {
                         self.park(p);
+                    }
+                    // (the queue changed just now: that one may take its time)
+                    if !self.end_chain(None) {
+                        return;
                     }
                     // At most OPENS_IN_FLIGHT per zone: a given-up one ends first
                     while self.parked_running() >= OPENS_IN_FLIGHT {
@@ -1588,6 +1592,9 @@ impl Engine {
             }
         }
         // End of the queue: let the tail play out, then close.
+        if !self.end_chain(None) {
+            return;
+        }
         self.current = None;
         self.drop_prefetch();
         if let Some(mut s) = self.sink.take() {
@@ -1605,31 +1612,60 @@ impl Engine {
         self.emit(ZoneEvent::Stopped { queue_ended });
     }
 
-    /// The track has ended: the next one's chain goes on from what this one's holds, when they
-    /// play one after the other into the same stream (two DSD tracks as PCM).
-    fn join_next(&mut self, cur: &mut Current) {
-        let fmt = cur.proc.output_format();
-        let Some(tail) = cur.proc.tail() else {
-            return;
-        };
-        if self.incoming.is_some() {
-            return;
+    /// Whether the next track, open already, may go on from what the chain of `cur` holds (two DSD
+    /// tracks as PCM): it then keeps its end until [`Self::begin`] knows how the next one plays.
+    fn next_may_join(&mut self, cur: &mut Current) -> bool {
+        if self.incoming.is_some() || cur.proc.tail().is_none() {
+            return false;
         }
         let next = {
             let q = self.queue.lock().expect("queue poisoned");
             q.after_end(cur.item.id).and_then(|i| q.get(i)).map(|i| i.id)
         };
-        let Some(p) = self.prefetch.as_mut().filter(|p| Some(p.item.id) == next) else {
-            return;
+        self.prefetch
+            .as_mut()
+            .filter(|p| Some(p.item.id) == next)
+            .is_some_and(|p| p.settle(PREFETCH_SETTLE) && matches!(p.result, Prefetch::Done(Ok(_))))
+    }
+
+    /// The end of a track whose chain still holds some of it: `next` goes on from there, or it is
+    /// played now. False when the sink has no room for it and no fresh one could open.
+    fn end_chain(&mut self, next: Option<&mut dyn Processor>) -> bool {
+        let Some(mut cur) = self.current.take_if(|c| c.unfinished) else {
+            return true;
         };
-        if !p.settle(PREFETCH_SETTLE) {
-            return;
-        }
-        if let Prefetch::Done(Ok((_, proc))) = &mut p.result {
-            if proc.output_format() == fmt {
-                proc.take_over(tail);
+        cur.unfinished = false;
+        let joined = match (next, cur.proc.tail()) {
+            (Some(next), Some(tail)) => next.take_over(tail),
+            _ => false,
+        };
+        let written = joined || self.write_tail(&mut cur);
+        self.current = Some(cur);
+        written
+    }
+
+    /// Play what the chain of a track that has ended still holds.
+    fn write_tail(&mut self, cur: &mut Current) -> bool {
+        match cur.proc.finish() {
+            Ok(Some(tail)) if !tail.is_empty() => {
+                let tail = if self.incoming.is_some() {
+                    self.mix(tail)
+                } else {
+                    tail
+                };
+                if !self.make_room(&tail) {
+                    return false;
+                }
+                if let Some(sink) = self.sink.as_mut() {
+                    if let Err(e) = sink.write(&tail) {
+                        tracing::warn!(zone = %self.id, "writing tail: {e}");
+                    }
+                }
             }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(zone = %self.id, "finish: {e}"),
         }
+        true
     }
 
     // ---- crossfade ----
@@ -1813,6 +1849,7 @@ impl Engine {
             fading: false,
             format,
             seek_from: None,
+            unfinished: false,
             // (it gave the audio of the fade)
             gave_audio: true,
             reopening: None,

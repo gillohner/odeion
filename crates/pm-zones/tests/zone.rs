@@ -1324,6 +1324,46 @@ async fn the_next_track_takes_over_what_the_chain_holds() {
     assert_eq!(*rec.samples.lock().unwrap(), want);
 }
 
+/// The output's settings change at the join of two such tracks: the next one opens afresh and has
+/// nothing to do with the end of the one before, which is then played where it belongs.
+#[tokio::test]
+async fn a_chain_ends_by_itself_when_the_next_track_opens_afresh() {
+    let (zone, gate, rec) = behind(&[("a", RATE, 200), ("b", RATE, 200)]);
+    zone.enqueue(vec![QueueItem::new("a"), QueueItem::new("b")], Insert::End);
+    zone.play();
+    gate.allow(1);
+    gate.blocked().await;
+    rec.reopen.store(true, Ordering::SeqCst);
+    gate.allow(1000);
+    assert_eq!(zone.wait_stopped().await.error, None);
+    let mut want = frames(0, 100);
+    want.extend([-1; 100]);
+    want.extend(frames(0, 100));
+    want.extend([-1; 100]);
+    assert_eq!(*rec.samples.lock().unwrap(), want);
+    assert_eq!(*rec.opens.lock().unwrap(), 2);
+}
+
+/// A seek the stream turns out not to follow: it goes on from where it was, and so does its chain,
+/// with nothing of the song lost; a stream opened again plays what the chain held only once.
+#[tokio::test]
+async fn a_seek_that_fails_loses_nothing_the_chain_holds() {
+    for uri in ["a-later-noseek", "a-later-brokenseek"] {
+        let (zone, gate, rec) = behind(&[(uri, RATE, 1000)]);
+        zone.enqueue(vec![QueueItem::new(uri)], Insert::End);
+        zone.play();
+        gate.allow(3);
+        wait_for(|| rec.samples.lock().unwrap().len() == 200).await;
+        gate.blocked().await;
+        zone.seek_ms(70);
+        gate.allow(1000);
+        assert_eq!(zone.wait_stopped().await.error, None);
+        let mut want = frames(0, 900);
+        want.extend([-1; 100]);
+        assert_eq!(*rec.samples.lock().unwrap(), want, "{uri}");
+    }
+}
+
 #[tokio::test]
 async fn pause_resume_seek_positions() {
     let mut r = rig(&[("a", RATE, 1000)]);

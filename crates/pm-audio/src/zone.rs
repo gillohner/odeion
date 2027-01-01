@@ -115,14 +115,12 @@ impl Processor for Plan {
     }
 
     fn tail(&mut self) -> Option<&mut dyn std::any::Any> {
-        self.dsd_to_pcm().map(|d| d as &mut dyn std::any::Any)
+        self.converts_dsd().then_some(self)
     }
 
     fn take_over(&mut self, tail: &mut dyn std::any::Any) -> bool {
-        match (self.dsd_to_pcm(), tail.downcast_mut()) {
-            (Some(ours), Some(before)) => ours.take_over(before),
-            _ => false,
-        }
+        tail.downcast_mut()
+            .is_some_and(|before| Plan::take_over(self, before))
     }
 }
 

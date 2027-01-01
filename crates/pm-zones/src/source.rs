@@ -280,14 +280,14 @@ pub trait Processor: Send {
     }
     /// The source was sought: what the stages hold is from before it and is not to be heard.
     fn sought(&mut self) {}
-    /// What the next track's chain may take over when this one's track has ended, before
-    /// [`Self::finish`]: the state of a stage that can't be cut between two tracks without a
-    /// seam (DSD to PCM). `None` when there is no such stage.
+    /// What the next track's chain may take over when this one's track has ended, in place of
+    /// [`Self::finish`]: a chain that can't be cut between two tracks without a seam (DSD to
+    /// PCM). `None` for any other.
     fn tail(&mut self) -> Option<&mut dyn std::any::Any> {
         None
     }
-    /// Go on from the [`Self::tail`] of the track before; false when it doesn't fit this chain
-    /// (both tracks then end and begin on their own).
+    /// Go on from the [`Self::tail`] of the track before; false (and nothing changed) when it
+    /// doesn't fit this chain: both tracks then end and begin on their own.
     fn take_over(&mut self, _tail: &mut dyn std::any::Any) -> bool {
         false
     }

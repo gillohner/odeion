@@ -15,7 +15,7 @@
 //!
 //! **Joins.** A DSD stream cut anywhere is not at rest, so beginning or ending one abruptly
 //! clicks. A stream that begins or ends on its own fades over 2 ms; two tracks that follow each
-//! other are filtered as the one stream they are ([`DsdToPcm::take_over`]).
+//! other are filtered as the one stream they are ([`crate::Plan::take_over`]).
 
 use pm_model::AudioFormat;
 use std::f64::consts::PI;
@@ -151,10 +151,8 @@ pub struct DsdToPcm {
     state: State,
     /// Output not given out yet (interleaved): the last frames may have to fade.
     held: Vec<f64>,
-    /// Frames of the fade-in done; all of them when the stream goes on from another.
+    /// Frames of the fade-in done.
     faded_in: usize,
-    /// Another conversion goes on with this stream: nothing to fade, the filters are empty.
-    handed_over: bool,
 }
 
 impl std::fmt::Debug for DsdToPcm {
@@ -170,7 +168,9 @@ impl std::fmt::Debug for DsdToPcm {
 impl DsdToPcm {
     /// `in_rate` is a multiple of DSD64's bit rate, `out_rate` one of [`PCM_RATES`].
     pub fn new(in_rate: u32, out_rate: u32, channels: usize) -> Result<Self, String> {
-        if in_rate == 0 || !in_rate.is_multiple_of(AudioFormat::DSD64_RATE) {
+        // (no more than DSD1024: the tables grow with the rate a file claims)
+        let known = AudioFormat::DSD64_RATE..=2 * AudioFormat::DSD512_RATE;
+        if !known.contains(&in_rate) || !in_rate.is_multiple_of(AudioFormat::DSD64_RATE) {
             return Err(format!("{in_rate} is no DSD rate"));
         }
         if !PCM_RATES.contains(&out_rate) || channels == 0 {
@@ -196,7 +196,6 @@ impl DsdToPcm {
             },
             held: Vec::new(),
             faded_in: 0,
-            handed_over: false,
         };
         s.reset();
         Ok(s)
@@ -242,22 +241,6 @@ impl DsdToPcm {
         };
         self.held.clear();
         self.faded_in = 0;
-        self.handed_over = false;
-    }
-
-    /// Go on with the stream of `before`, whose track has ended, as if this one's were the same:
-    /// no gap and no fade between them. False (and nothing changed) when they differ in rate or
-    /// channels, or one of them has begun or ended otherwise.
-    pub fn take_over(&mut self, before: &mut DsdToPcm) -> bool {
-        let same = (self.in_rate, self.out_rate, self.channels)
-            == (before.in_rate, before.out_rate, before.channels);
-        if !same || self.state.bytes_in > 0 || before.state.bytes_in == 0 {
-            return false;
-        }
-        std::mem::swap(&mut self.state, &mut before.state);
-        self.faded_in = before.faded_in;
-        before.handed_over = true;
-        true
     }
 
     /// Feed DSD in the `pm_model` layout (one byte per channel, oldest bit first); gives the
@@ -273,9 +256,9 @@ impl DsdToPcm {
         std::mem::replace(&mut self.held, rest)
     }
 
-    /// The end of the stream: all that is left, faded out unless another one goes on with it.
+    /// The end of the stream: all that is left, faded out.
     pub fn finish(&mut self) -> Vec<f64> {
-        if !self.handed_over && self.state.bytes_in > 0 {
+        if self.state.bytes_in > 0 {
             let bytes_in = self.state.bytes_in;
             let target = self.frames_for(bytes_in);
             let silence = (self.reach_bytes() + self.bytes_per_frame()) as usize;
@@ -616,38 +599,6 @@ mod tests {
     /// The largest step between two samples of `x`, the click a join would be.
     fn step(x: &[f64]) -> f64 {
         x.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f64::max)
-    }
-
-    /// Two tracks cut out of one recording anywhere come out as the recording does, sample by
-    /// sample: nothing is heard of the cut, and no frame is added or lost.
-    #[test]
-    fn a_track_goes_on_from_the_one_before_without_a_seam() {
-        for out_rate in PCM_RATES {
-            let dsd = synth::sine(RATES[1], 440.0, 0.5, 120_000, 2);
-            let whole = convert(&mut DsdToPcm::new(RATES[1], out_rate, 2).unwrap(), &dsd, 8192);
-            // (not at a whole output frame either)
-            let (a, b) = dsd.split_at(2 * 50_003);
-            let mut one = DsdToPcm::new(RATES[1], out_rate, 2).unwrap();
-            let mut two = DsdToPcm::new(RATES[1], out_rate, 2).unwrap();
-            let mut out = Vec::new();
-            a.chunks(8192).for_each(|p| out.extend(one.push(p)));
-            assert!(two.take_over(&mut one));
-            out.extend(one.finish());
-            let first = out.len() / 2;
-            b.chunks(8192).for_each(|p| out.extend(two.push(p)));
-            out.extend(two.finish());
-            assert_eq!(out, whole, "to {out_rate}");
-            // The first track ends within a few milliseconds of where its bits end
-            let ends = one.frames_for(50_003) as i64;
-            assert!(
-                (first as i64 - ends).abs() < i64::from(out_rate) / 200,
-                "{first} of {ends}"
-            );
-        }
-        // Another rate is another stream
-        let mut one = DsdToPcm::new(RATES[0], 88_200, 2).unwrap();
-        one.push(&[DSD_SILENCE; 800]);
-        assert!(!DsdToPcm::new(RATES[1], 88_200, 2).unwrap().take_over(&mut one));
     }
 
     /// A stream that begins (a start, a seek) or ends in the middle of a loud tone makes no step:

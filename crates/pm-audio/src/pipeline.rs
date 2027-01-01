@@ -207,6 +207,8 @@ pub struct Plan {
     output: AudioFormat,
     stages: Vec<Stage>,
     path: SignalPath,
+    /// What DSD as PCM was planned with ([`Plan::take_over`]).
+    chain: Option<Box<PipelineConfig>>,
 }
 
 impl std::fmt::Debug for Plan {
@@ -460,6 +462,7 @@ impl Plan {
             output,
             stages,
             path,
+            chain: None,
         })
     }
 
@@ -522,6 +525,7 @@ impl Plan {
                 output: source,
                 stages: Vec::new(),
                 path,
+                chain: None,
             });
         }
         let ch = source.channels as usize;
@@ -543,6 +547,7 @@ impl Plan {
             output: dop_pcm,
             stages,
             path,
+            chain: None,
         })
     }
 
@@ -577,6 +582,7 @@ impl Plan {
         );
         let mut plan = Self::negotiate_pcm(pcm, caps, cfg, loudness_db, path, true)?;
         plan.source = source;
+        plan.chain = Some(Box::new(cfg.clone()));
         plan.stages.insert(0, Stage::DsdToPcm(Box::new(convert)));
         Ok(plan)
     }
@@ -587,17 +593,46 @@ impl Plan {
             match stage {
                 Stage::DsdToPcm(d) => d.reset(),
                 Stage::Resample(r) => r.reset(),
-                _ => {}
+                Stage::Eq(eq) => eq.reset(),
+                Stage::Convolve(c) => c.reset(),
+                Stage::Crossfeed(c) => c.reset(),
+                Stage::DoP { pending, .. } => pending.clear(),
+                // (nothing held: each sample on its own)
+                Stage::Gain { .. } | Stage::Pad { .. } | Stage::Dither { .. } | Stage::Requantize { .. } => {}
             }
         }
     }
 
-    /// The conversion of a DSD source, which the next track's may go on from.
-    pub fn dsd_to_pcm(&mut self) -> Option<&mut crate::dsd_pcm::DsdToPcm> {
-        match self.stages.first_mut() {
-            Some(Stage::DsdToPcm(d)) => Some(d),
-            _ => None,
+    /// Whether the source is DSD converted to PCM: a stream with a seam where it is cut.
+    pub fn converts_dsd(&self) -> bool {
+        matches!(self.stages.first(), Some(Stage::DsdToPcm(_)))
+    }
+
+    /// Go on with the stream of `before`, a DSD track that has ended (without [`Self::finish`]),
+    /// as if this one's were the same: no gap, no fade, no frame more or less. All that hold part
+    /// of it come along, from the conversion to the room correction; the gains stay this track's.
+    /// False (and nothing changed) when the two chains are not the same.
+    pub fn take_over(&mut self, before: &mut Plan) -> bool {
+        let kind = std::mem::discriminant::<Stage>;
+        let same = self.converts_dsd()
+            && self.chain.is_some()
+            && self.chain == before.chain
+            && (self.source, self.output) == (before.source, before.output)
+            && self.stages.len() == before.stages.len()
+            && self
+                .stages
+                .iter()
+                .zip(&before.stages)
+                .all(|(a, b)| kind(a) == kind(b));
+        if !same {
+            return false;
         }
+        for (ours, theirs) in self.stages.iter_mut().zip(&mut before.stages) {
+            if !matches!(ours, Stage::Gain { .. }) {
+                std::mem::swap(ours, theirs);
+            }
+        }
+        true
     }
 
     /// Record that the source itself is lossy (MP3, AAC, Vorbis): the decode
@@ -1495,6 +1530,123 @@ mod tests {
         // Loudness on, but nothing known to apply: the bits stay
         let cfg = with(|c| c.loudness = Loudness::Track);
         assert!(Plan::negotiate(dsd, &dac, &cfg).unwrap().is_bit_perfect());
+    }
+
+    /// A recording in DSD and the chains that hold part of it: DSD to PCM alone at every rate, and
+    /// with all that may follow (48 kHz, equalizer, room correction, crossfeed).
+    fn dsd_chains(dir: &std::path::Path) -> (AudioFormat, Vec<u8>, Vec<(OutputCaps, PipelineConfig)>) {
+        let src = AudioFormat::dsd(AudioFormat::DSD128_RATE, 2);
+        let dsd = crate::dsd_pcm::synth::sine(src.rate_hz, 440.0, 0.5, 120_000, 2);
+        let mut ir = vec![0.5; 2];
+        ir.resize(3000, 0.0);
+        ir.push(0.25);
+        let path = dir.join("room.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w = hound::WavWriter::create(&path, spec).unwrap();
+        ir.iter()
+            .for_each(|s| w.write_sample((s * f64::from(i32::MAX)) as i32).unwrap());
+        w.finalize().unwrap();
+        let plain = PipelineConfig {
+            dither: false,
+            ..Default::default()
+        };
+        let all = PipelineConfig {
+            headroom_db: Some(-6.0),
+            eq: vec![crate::dsp::EqBand::peaking(300.0, 4.0, 1.0)],
+            convolution: Some(ConvolutionConfig {
+                path: path.to_string_lossy().into_owned(),
+                gain_db: 0.0,
+                enabled: true,
+            }),
+            crossfeed: Some(Default::default()),
+            ..plain.clone()
+        };
+        let mut chains: Vec<_> = [176_400, 88_200, 44_100, 48_000]
+            .map(|rate| (caps(&[rate], 24, None), plain.clone()))
+            .into();
+        chains.push((caps(&[48_000], 24, None), all));
+        (src, dsd, chains)
+    }
+
+    /// What `plan` gives for `dsd`, without its end.
+    fn feed(plan: &mut Plan, src: AudioFormat, dsd: &[u8]) -> Vec<i32> {
+        let mut out = Vec::new();
+        for part in dsd.chunks(8192) {
+            let block = plan.process(AudioBlock::dsd(src, part.to_vec())).unwrap();
+            if !block.is_empty() {
+                out.extend(ints(block));
+            }
+        }
+        out
+    }
+
+    fn ints(block: AudioBlock) -> Vec<i32> {
+        match block.samples {
+            Samples::PcmI32(v) => v,
+            _ => panic!("no PCM"),
+        }
+    }
+
+    fn end(plan: &mut Plan) -> Vec<i32> {
+        plan.finish().unwrap().map(ints).unwrap_or_default()
+    }
+
+    /// Two tracks cut out of one recording anywhere come out as the recording does, sample by
+    /// sample, through every stage: nothing is heard of the cut, and no frame is added or lost.
+    #[test]
+    fn a_track_goes_on_from_the_one_before_without_a_seam() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dsd, chains) = dsd_chains(dir.path());
+        // (not at a whole output frame either)
+        let (a, b) = dsd.split_at(2 * 50_003);
+        for (caps, cfg) in &chains {
+            let plan = || Plan::negotiate(src, caps, cfg).unwrap();
+            let mut one = plan();
+            let mut whole = feed(&mut one, src, &dsd);
+            whole.extend(end(&mut one));
+            let (mut one, mut two) = (plan(), plan());
+            let mut out = feed(&mut one, src, a);
+            assert!(two.take_over(&mut one));
+            out.extend(feed(&mut two, src, b));
+            out.extend(end(&mut two));
+            assert!(out == whole, "{:?}", two.signal_path());
+        }
+        // Another source, or another chain, is another stream: each then has its own end
+        let (caps, cfg) = &chains[0];
+        let mut one = Plan::negotiate(src, caps, cfg).unwrap();
+        feed(&mut one, src, a);
+        let d64 = AudioFormat::dsd(AudioFormat::DSD64_RATE, 2);
+        assert!(!Plan::negotiate(d64, caps, cfg).unwrap().take_over(&mut one));
+        let quieter = PipelineConfig {
+            headroom_db: Some(-3.0),
+            ..cfg.clone()
+        };
+        assert!(!Plan::negotiate(src, caps, &quieter).unwrap().take_over(&mut one));
+        assert!(!end(&mut one).is_empty());
+    }
+
+    /// After a seek every stage begins anew: nothing from before it is heard, nor counted.
+    #[test]
+    fn a_seek_leaves_nothing_behind_in_any_stage() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, dsd, chains) = dsd_chains(dir.path());
+        for (caps, cfg) in &chains {
+            let mut plan = Plan::negotiate(src, caps, cfg).unwrap();
+            let mut fresh = feed(&mut plan, src, &dsd);
+            fresh.extend(end(&mut plan));
+            let mut plan = Plan::negotiate(src, caps, cfg).unwrap();
+            // (full scale, and no whole block of any stage)
+            feed(&mut plan, src, &vec![0xFF; 77_778]);
+            plan.reset();
+            let mut out = feed(&mut plan, src, &dsd);
+            out.extend(end(&mut plan));
+            assert!(out == fresh, "{:?}", plan.signal_path());
+        }
     }
 
     /// The whole chain: a sine in DSD comes out at the right level and length on a 24-bit
