@@ -27,7 +27,8 @@
 
   const tagTargetQs = (target) => new URLSearchParams(Object.entries(target).map(([k, v]) => [k, String(v)])).toString();
 
-  const tagNoticeHtml = () => (hasSeenTagNotice() ? '' : '<p class="muted small tag-d1" role="note">Tags are public on Pubky so others can find your picks. Nothing is added until you tap one.</p>');
+  // (`picks`: suggestions are on screen. Without any, "until you tap one" would point at nothing)
+  const tagNoticeHtml = (picks = true) => (hasSeenTagNotice() ? '' : `<p class="muted small tag-d1" role="note">Tags are public on Pubky so others can find your picks.${picks ? ' Nothing is added until you tap one.' : ''}</p>`);
 
   // Keeps a pressed control's busy() mark across redraws while its async change is in flight.
   const trackBusyJob = (jobs, key, sel, ev, fn, extra = null) => {
@@ -211,7 +212,7 @@
     const d = document.createElement('dialog'); d.className = 'dialog tagdialog';
     d.innerHTML = `<div class="tagdlg-head"><h2>Tag ${esc(title || (multi ? countOf(items.length, itemNoun) : 'item'))}</h2><button type="button" class="icon-btn" id="tdclose" aria-label="Close">${icon('close')}</button></div>
       <div id="tdbody">${multi ? '' : '<p class="muted small"><span class="spin"></span> Loading tags…</p>'}</div>
-      <div id="tdnotice">${tagNoticeHtml()}</div>
+      <div id="tdnotice">${tagNoticeHtml(false)}</div>
       <div id="tdsugg"></div>
       <form class="toolbar tagdlg-form" id="tdform"><input class="input" id="tdinput" placeholder="New tag…" maxlength="20" autocomplete="off" enterkeyhint="done" aria-label="Add a new tag"><button class="btn primary" type="submit" id="tdadd">${multi ? `Tag ${items.length === 1 ? itemNoun.replace(/s$/, '') : itemNoun}` : 'Add tag'}</button></form>
       <p class="muted small" id="tdmsg" role="status"></p>`;
@@ -279,9 +280,9 @@
             : curAct?.hasAttribute?.('data-tdconnect') ? '[data-tdconnect]'
               : curAct?.hasAttribute?.('data-tdmatch') ? '[data-tdmatch]'
                 : null;
-      $('#tdnotice', d).innerHTML = tagNoticeHtml();
       if (applied) sugg = newTagsOnly(sugg, applied.map((t) => t.label));
       const suggHtml = blocked ? '' : tagSuggestionsHtml(sugg);
+      $('#tdnotice', d).innerHTML = tagNoticeHtml(!!suggHtml);
       if (!multi && applied) {
         const body = $('#tdbody', d);
         const hsNote = hsState && (!hsState.connected || hsState.lost)
