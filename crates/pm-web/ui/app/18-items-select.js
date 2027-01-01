@@ -258,14 +258,24 @@
     const check = opts && opts.check && Object.keys(opts.check).length ? opts.check : null;
     const hasSet = new Set();
     let curList = [];
+    // (the name New collection makes with nothing typed: when you already have a collection of that
+    // name, the next free number, "Song 2", so a tap beside "Song · already in it" doesn't make a
+    // second "Song" that can't be told apart on Collections)
+    const freeName = () => {
+      if (newName === 'New collection') return newName;
+      const have = new Set(state.playlists.map((p) => String(p.name || '').trim().toLowerCase()));
+      let name = newName;
+      for (let n = 2; have.has(name.trim().toLowerCase()); n++) name = `${newName} ${n}`;
+      return name;
+    };
     const draw = () => {
       const q = $('#ppq', d).value.trim().toLowerCase();
       const list = [...state.playlists].sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0)).filter((p) => !q || p.name.toLowerCase().includes(q));
-      curList = list;
+      curList = list; const dflt = freeName();
       // (unread: New collection only once a name is typed; with nothing typed it would make one
       // named after the song, maybe beside one you already have)
-      $('#pplist', d).innerHTML = (unread() && !q ? '' : `<button class="list-row" data-ppnew>${icon('plus')}<div class="grow"><div class="name">New collection${q ? `: “${esc($('#ppq', d).value.trim())}”` : newName !== 'New collection' ? `: “${esc(newName)}”` : ''}</div></div></button>`) + list.map((p, k) => `<button class="list-row" data-ppi="${k}">${mosaic(p.covers, p.name, 'pl-thumb')}<div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}${hasSet.has(p.id) || (check && p.already_has) ? '<span data-pphas> · already in it</span>' : ''}</div></div></button>`).join('');
-      if ($('[data-ppnew]', d)) $('[data-ppnew]', d).onclick = () => { const name = $('#ppq', d).value.trim() || newName; done(undefined, () => makeNew(name)); };
+      $('#pplist', d).innerHTML = (unread() && !q ? '' : `<button class="list-row" data-ppnew>${icon('plus')}<div class="grow"><div class="name">New collection${q ? `: “${esc($('#ppq', d).value.trim())}”` : newName !== 'New collection' ? `: “${esc(dflt)}”` : ''}</div></div></button>`) + list.map((p, k) => `<button class="list-row" data-ppi="${k}">${mosaic(p.covers, p.name, 'pl-thumb')}<div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}${hasSet.has(p.id) || (check && p.already_has) ? '<span data-pphas> · already in it</span>' : ''}</div></div></button>`).join('');
+      if ($('[data-ppnew]', d)) $('[data-ppnew]', d).onclick = () => { const name = $('#ppq', d).value.trim() || dflt; done(undefined, () => makeNew(name)); };
       $$('[data-ppi]', d).forEach((b) => b.onclick = () => { const pl = list[Number(b.dataset.ppi)]; done(undefined, () => add(pl)); });
     };
     const refreshHas = () => {

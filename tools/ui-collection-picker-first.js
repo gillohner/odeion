@@ -9,6 +9,9 @@
 //   * typing a name: the row says that name, and New collection makes it with that name;
 //   * one collection: "Find a collection", New collection: “<song title>”, the collection listed,
 //     and a tap on New collection makes one with that name;
+//   * a collection already named after the song: New collection says and makes "<title> 2" (the
+//     next free number), so a second tap doesn't make two collections of one name; a typed name is
+//     made as typed;
 //   * the selection bar's Add to collection… (no one title to take): a plain New collection;
 // at 360 and 412 px (phone shell, in the Android app) and 1280 px. Real candidate assets on the
 // fixture origin (ui-fixture.js).
@@ -92,6 +95,28 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
         await page.waitForTimeout(400);
         check(JSON.stringify(posts(state, n0)) === JSON.stringify([fx.track.title]), `${at} one collection: New collection makes the one it said (${JSON.stringify(posts(state, n0))})`);
+
+        // 3b. a collection already named after the song: New collection says and makes the next free
+        // number, never a second collection of the same name (names compared without case)
+        for (const [have, want] of [[[fx.track.title], `${fx.track.title} 2`], [[fx.track.title.toUpperCase(), `${fx.track.title.toLowerCase()} 2`], `${fx.track.title} 3`]]) {
+          state.collections = have.map((name, k) => ({ ...fx.summary, id: `same${k}`, name }));
+          p = await openPicker(page, phone);
+          check(p.row === `New collection: “${want}”` && p.listed === have.length, `${at} ${JSON.stringify(have)} already there: New collection says “${want}” ("${p.row}", ${p.listed} listed)`);
+          if (have.length === 1) await page.screenshot({ path: path.join(SHOTS, `picker-same-name-${width}.png`) });
+          n0 = state.hits.length;
+          await tap('dialog[open] [data-ppnew]');
+          await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+          await page.waitForTimeout(400);
+          check(JSON.stringify(posts(state, n0)) === JSON.stringify([want]), `${at} ${JSON.stringify(have)} already there: New collection makes “${want}” (${JSON.stringify(posts(state, n0))})`);
+        }
+        // (a name typed is made as typed, even one you have: you asked for it)
+        state.collections = [{ ...fx.summary, id: 'same0', name: fx.track.title }];
+        await openPicker(page, phone);
+        await page.locator('dialog[open] #ppq').fill(fx.track.title);
+        const typedSame = await page.evaluate(() => document.querySelector('dialog[open] [data-ppnew]').textContent.trim());
+        check(typedSame === `New collection: “${fx.track.title}”`, `${at} the same name typed: the row says it as typed ("${typedSame}")`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
 
         // 4. the selection bar (songs picked on an album page): its default is the generic name, the
         // row stays a plain New collection (not New collection: “New collection”), and picking 1 song
