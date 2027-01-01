@@ -17,6 +17,8 @@
 //   * on Kitchen, a collection's Play from the Collections list (the node's answer held here) and then
 //     Bookmarks' Play: the collection's "Queued 3 songs; 1 not playable here", or its failure, is not said
 //     over Bookmarks' Play, and Bookmarks' songs are sent; with nothing pressed since, it is said.
+//     With an album's Play pressed since whose songs are gone from the library, that Play says so: a
+//     collection that failed meanwhile never leaves the press with no message at all.
 //   * Search's Top result played on Kitchen, then the zone switched to This browser while the album's
 //     page is read: with Bookmarks played there after the switch, Bookmarks' songs stay the queue once
 //     the album comes; with nothing pressed there since, the album plays on This browser, as before;
@@ -304,6 +306,54 @@ const toBookmarks = async (page) => { await toLibView(page, 'favourites'); await
             check(said === 1, `${at}: the collection's "Queued 3 songs; 1 not playable here" is said (${said} toasts)`);
           }
           await page.screenshot({ path: path.join(SHOTS, `collection-kitchen-${answer}-${later ? 'later' : 'alone'}-${width}.png`) });
+        }
+        check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
+      } finally { relPlay(); await context.close(); }
+    }
+    // ---- Kitchen: a collection's Play that fails, an album's Play pressed since whose songs are gone ------
+    // (the album was removed after its tile was drawn: the node answers with no songs, so nothing plays at all)
+    {
+      const at = `${width} Kitchen, a collection's Play fails after an album's whose songs are gone`;
+      let relPlay = null; const playHeld = new Promise((r) => { relPlay = r; });
+      let playSeen = false; let playDone = false; let albumDone = false;
+      const gone = { ...fx.track.album, id: 8, title: 'Gone album', album_artist: 'Sefa', artists: fx.artists, year: 2020, tracks: 2 };
+      const fixtures = { ...kitchenFixtures, '/zones/kitchen/shuffle': { body: kitchen }, '/library/albums': { body: [gone] } };
+      const { page, context, state } = await fx.create(browser, width, { tracks, zone: 'kitchen', fixtures, collections: [fx.summary] });
+      try {
+        await kitchenEvents(context);
+        await page.route('**/v1/playlists/c1/play', async (r) => {
+          if (r.request().method() !== 'POST') return r.fallback();
+          playSeen = true; await playHeld;
+          await r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'Kitchen is not answering' }) }).then(() => { playDone = true; }, () => {});
+        });
+        await page.route('**/v1/library/albums/8/tracks', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ tracks: [] }) }).then(() => { albumDone = true; }, () => {}));
+        await fx.go(page, '/playlists');
+        const there = await page.locator('[data-plplay]').first().waitFor({ timeout: 5000 }).then(() => true, () => false);
+        check(there, `${at}: the collection's Play is there`);
+        if (there) {
+          await page.waitForFunction(() => /Kitchen/.test(document.querySelector('.player')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+          await page.evaluate(() => {
+            window.__toasts = [];
+            const t = document.querySelector('#toast');
+            if (t) new MutationObserver(() => { const s = t.textContent.trim(); if (s && t.classList.contains('show')) window.__toasts.push(s); }).observe(t, { childList: true, subtree: true, characterData: true, attributes: true });
+          });
+          await page.locator('[data-plplay]').first().click();
+          for (let k = 0; k < 100 && !playSeen; k++) await page.waitForTimeout(50);
+          await toLibView(page, 'albums');
+          const tile = page.locator('.tile[data-album="8"] [data-tileplay]');
+          await tile.waitFor({ state: 'attached', timeout: 5000 });
+          await tile.click({ force: true, timeout: 5000 });
+          for (let k = 0; k < 100 && !albumDone; k++) await page.waitForTimeout(50);
+          relPlay();
+          for (let k = 0; k < 100 && !playDone; k++) await page.waitForTimeout(50);
+          check(playSeen && albumDone && playDone, `${at}: both Plays went to the node and were answered (${playSeen}, ${albumDone}, ${playDone})`);
+          await page.waitForTimeout(800);
+          const said = await page.evaluate(() => window.__toasts);
+          check(said.some((s) => /None of these songs is in the library any more/.test(s)), `${at}: the album's Play says its songs are gone (${JSON.stringify(said)})`);
+          check(!said.some((s) => /Kitchen is not answering/.test(s)), `${at}: the collection's failure is not said over it`);
+          const hangs = await page.evaluate(() => !!document.querySelector('.starting') || /Starting on/.test(document.querySelector('.player')?.textContent || ''));
+          check(!hangs, `${at}: nothing keeps saying it is starting`);
+          await page.screenshot({ path: path.join(SHOTS, `collection-kitchen-fail-gone-album-${width}.png`) });
         }
         check(!state.errors.length, `${at}: no page errors ${state.errors.join(' | ')}`);
       } finally { relPlay(); await context.close(); }

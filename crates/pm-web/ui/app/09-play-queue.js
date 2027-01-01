@@ -579,7 +579,9 @@
   const playTracks = async (tracks, replace = true, at = 'end', o = {}) => {
     const gen = o.gen ?? navGen;
     tracks = (tracks || []).filter((t) => t && t.id != null);
-    if (!tracks.length) return false;
+    // (a Play whose songs were read and came back empty, an album removed since its page was drawn: it says so,
+    // also because an earlier Play's own message is no longer said once this one was pressed)
+    if (!tracks.length) { if (replace && o.ask && !overtaken(o.ask)) toast('None of these songs is in the library any more', 'error'); return false; }
     rememberTracks(tracks, o.libGen);
     const zid = zoneOf(o);
     if (!onBrowser(o) && !needZone(zid, { play: true, gen, ref: o.ref })) return false;
