@@ -168,6 +168,19 @@ pub(crate) fn keep_song_links(lib: &Library, uri: &str, from: &str, links: Vec<S
     }
 }
 
+/// Forgets every link a Pinakes named: the node asks another one now.
+pub(crate) fn forget_pinakes_links(lib: &Library) {
+    for (key, json) in lib.settings_with_prefix(SONG_LINKS_PREFIX).unwrap_or_default() {
+        let was: Vec<SongLink> = serde_json::from_str(&json).unwrap_or_default();
+        let left: Vec<&SongLink> = was.iter().filter(|l| !l.from.starts_with("pinakes")).collect();
+        if left.is_empty() {
+            let _ = lib.delete_setting(&key);
+        } else if let Ok(json) = serde_json::to_string(&left) {
+            let _ = lib.set_setting(&key, &json);
+        }
+    }
+}
+
 fn kept_song_links(lib: &Library, uri: &str) -> Vec<SongLink> {
     lib.get_setting(&format!("{SONG_LINKS_PREFIX}{}", link_key(uri)))
         .ok()

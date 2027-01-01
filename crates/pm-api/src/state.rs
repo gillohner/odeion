@@ -1324,6 +1324,7 @@ impl NodeState {
                 let _ = lib.delete_setting(crate::suggested_tags::HOUR_BUDGET_KEY);
                 let _ = lib.delete_setting(crate::suggested_tags::SOURCE_SIG_KEY);
                 let _ = lib.clear_pinakes_cache();
+                crate::song_identity::forget_pinakes_links(&lib);
                 self.pinakes_reader.clear(new_epoch);
                 crate::home::forget_tag_cache();
             } else {

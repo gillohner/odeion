@@ -38,6 +38,8 @@ pub(crate) const SUGGESTED_TAGS_KEY: &str = "discover.suggested_tags";
 pub(crate) const COOLDOWN_KEY: &str = "suggested_tags.cooldown_until";
 pub(crate) const HOUR_BUDGET_KEY: &str = "suggested_tags.hour_budget";
 pub(crate) const SOURCE_SIG_KEY: &str = "suggested_tags.source_sig";
+/// Set once the cards of recordings read before their links were kept have been made due again.
+pub(crate) const LINKS_READ_KEY: &str = "suggested_tags.links_read";
 pub(crate) const CATALOGUE_ON_KEY: &str = "suggested_tags.catalogue_on";
 /// The last [`LabelsCheck`], as JSON.
 pub(crate) const LABELS_CHECK_KEY: &str = "suggested_tags.labels_check";
@@ -570,6 +572,12 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
             let new = format!("{here}|cat:?");
             let _ = lib.set_setting(SOURCE_SIG_KEY, &new);
             sig = Some(new);
+        }
+        // Cards read before this version are good for 90 days and their links weren't kept: read the
+        // recordings' ones once more, at the usual pace
+        let links_read = lib.get_setting(LINKS_READ_KEY).ok().flatten().is_some();
+        if enabled(lib) && !links_read && lib.renew_recording_cards().is_ok() {
+            let _ = lib.set_setting(LINKS_READ_KEY, "1");
         }
         (
             enabled(lib),

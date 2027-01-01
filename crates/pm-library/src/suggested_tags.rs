@@ -520,6 +520,16 @@ impl Library {
         Ok(())
     }
 
+    /// Makes the cards of MusicBrainz recordings due; their tags stay until the answer replaces them.
+    pub fn renew_recording_cards(&self) -> Result<()> {
+        self.lock().execute(
+            "UPDATE pinakes_tag_cache SET next_retry_at = 0
+             WHERE uri LIKE 'https://musicbrainz.org/recording/%'",
+            [],
+        )?;
+        Ok(())
+    }
+
     /// Wipe the local Pinakes cache when the configured Pinakes base address changes so results from
     /// the previous server never mix with or hide results from the new server.
     pub fn clear_pinakes_cache(&self) -> Result<u64> {
