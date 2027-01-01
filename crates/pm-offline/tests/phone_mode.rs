@@ -1777,14 +1777,19 @@ async fn phone_mode_bookmarks_describe_tidal_and_qobuz() {
     let qobuz_mock = Router::new()
         .route(
             "/track/get",
-            get(|| async {
-                Json(json!({
-                    "id": 404,
-                    "title": "Qobuz Song",
-                    "performer": {"name": "Qobuz Artist"},
-                    "album": {"id": "qa1", "title": "Qobuz Album", "image": {"large": "https://img.qobuz/track.jpg"}}
-                }))
-            }),
+            get(
+                |req: axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+                    if req.get("track_id").is_some_and(|id| id == "401") {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({})));
+                    }
+                    (StatusCode::OK, Json(json!({
+                        "id": 404,
+                        "title": "Qobuz Song",
+                        "performer": {"name": "Qobuz Artist"},
+                        "album": {"id": "qa1", "title": "Qobuz Album", "image": {"large": "https://img.qobuz/track.jpg"}}
+                    })))
+                },
+            ),
         )
         .route(
             "/album/get",
@@ -1897,6 +1902,25 @@ async fn phone_mode_bookmarks_describe_tidal_and_qobuz() {
     assert_eq!(rows[4]["title"], "Qobuz Album");
     assert_eq!(rows[5]["title"], "Qobuz Artist");
     assert_eq!(rows[5]["kind"], "artist");
+
+    // Qobuz refuses a name: the row says so, and nobody is signed out (the page asks for names by itself)
+    let r = f
+        .http
+        .post(format!("{}/v1/discover/describe", f.base))
+        .bearer_auth(f.phone.key())
+        .json(&json!({ "uris": ["https://open.qobuz.com/track/401"] }))
+        .send()
+        .await
+        .unwrap();
+    let rows: Vec<Value> = r.json().await.unwrap();
+    assert!(rows[0]["title"].is_null(), "{rows:?}");
+    assert_eq!(rows[0]["error"], pm_sources::qobuz::SESSION_ENDED, "{rows:?}");
+    let (_, st) = f.json("/v1/sources/qobuz/unofficial").await;
+    assert_eq!(
+        (&st["signed_in"], &st["enabled"]),
+        (&json!(true), &json!(true)),
+        "{st}"
+    );
 }
 
 #[tokio::test]
