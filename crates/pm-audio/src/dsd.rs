@@ -14,6 +14,7 @@
 //! `ID3 ` chunk at the top level or inside `DIIN`. The raw bytes are exposed
 //! through [`DsdReader::id3_bytes`] and parsed by `pm-library`.
 
+use crate::dsd_pcm::DSD_SILENCE;
 use crate::error::AudioError;
 use pm_model::{AudioBlock, AudioFormat};
 use std::fs::File;
@@ -336,7 +337,8 @@ impl DsdReader {
             DsdContainer::Dsf => {
                 // One block set: block_size bytes for each channel.
                 let bs = self.dsf_block_size;
-                let mut raw = vec![0u8; bs * ch];
+                // (silence where the file ends before it should: zeros are full scale in DSD)
+                let mut raw = vec![DSD_SILENCE; bs * ch];
                 let n = read_up_to(&mut self.file, &mut raw)?;
                 if n == 0 {
                     self.frames_read = self.total_frames;
@@ -422,7 +424,7 @@ fn read_id3_at<R: Read + Seek>(r: &mut R, offset: u64) -> std::io::Result<Vec<u8
 
 /// DSF and DFF writers for this crate's tests.
 #[cfg(test)]
-mod write {
+pub(crate) mod write {
     use super::*;
     use std::io::Write;
 
@@ -669,6 +671,21 @@ mod tests {
             r.seek_ms(1).unwrap();
             assert_eq!(r.read_all().unwrap().len(), (frames - 352) * ch);
         }
+    }
+
+    /// A DSF file cut short in its last block ends in silence: zeros would be a full-scale pop.
+    #[test]
+    fn a_dsf_cut_short_ends_in_silence() {
+        let fmt = AudioFormat::dsd(AudioFormat::DSD64_RATE, 2);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("cut.dsf");
+        write_dsf(&p, fmt, &pattern(4096, 2), None).unwrap();
+        let whole = std::fs::read(&p).unwrap();
+        std::fs::write(&p, &whole[..whole.len() - 100]).unwrap();
+        let read = DsdReader::open(&p).unwrap().read_all().unwrap();
+        assert_eq!(read.len(), 8192);
+        // (the last 100 bytes of the second channel)
+        assert!(read.chunks(2).skip(3996).all(|f| f[1].count_ones() == 4));
     }
 
     #[test]

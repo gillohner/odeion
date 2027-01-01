@@ -184,6 +184,94 @@ async fn the_original_with_resumable_ranges() {
     );
 }
 
+/// A stereo DSD64 file in the DSF container, `blocks` × 4096 bytes per channel: a 689 Hz square
+/// wave at half scale, in bits.
+fn dsf(blocks: usize) -> Vec<u8> {
+    let data = blocks * 4096 * 2;
+    let mut f = b"DSD ".to_vec();
+    for n in [28u64, 92 + data as u64, 0] {
+        f.extend(n.to_le_bytes());
+    }
+    f.extend(b"fmt ");
+    f.extend(52u64.to_le_bytes());
+    for n in [1u32, 0, 2, 2, 2_822_400, 1] {
+        f.extend(n.to_le_bytes());
+    }
+    f.extend((blocks as u64 * 4096 * 8).to_le_bytes());
+    f.extend(4096u32.to_le_bytes());
+    f.extend(0u32.to_le_bytes());
+    f.extend(b"data");
+    f.extend((12 + data as u64).to_le_bytes());
+    // 256 bytes up (six ones of eight), 256 down; the same in both channels
+    f.extend((0..data).map(|i| if i / 256 % 2 == 0 { 0xEE } else { 0x11 }));
+    f
+}
+
+/// A browser, the app's own player and Subsonic apps can't read DSD: what they stream is a WAV
+/// file, with ranges as any file has. A download is the file as it is.
+#[tokio::test]
+async fn a_dsd_file_streams_as_wav_and_downloads_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = node(dir.path());
+    let file = dir.path().join("01 Song.dsf");
+    let stored = dsf(40);
+    std::fs::write(&file, &stored).unwrap();
+    let id = add_track(&s, &file, "dsf");
+    let app = router(s.clone());
+    let uri = format!("/v1/library/tracks/{id}/file");
+
+    let wav = get(&app, OWNER, &uri, &[]).await;
+    assert_eq!(wav.status, StatusCode::OK);
+    assert_eq!(h(&wav, "content-type"), "audio/wav");
+    assert_eq!(h(&wav, "content-disposition"), "inline; filename=\"01 Song.wav\"");
+    // 40 blocks are 163,840 bytes per channel, four per frame at 88.2 kHz
+    assert_eq!(wav.body.len(), 44 + 40_960 * 6);
+    assert_eq!(h(&wav, "content-length"), wav.body.len().to_string());
+    assert_eq!(&wav.body[..4], b"RIFF");
+    assert_eq!(wav.body[24..28], 88_200u32.to_le_bytes());
+    assert_eq!(wav.body[34..36], 24u16.to_le_bytes());
+    let loudest = wav.body[44..]
+        .chunks(3)
+        .map(|b| i32::from_le_bytes([0, b[0], b[1], b[2]]).unsigned_abs() >> 8)
+        .max()
+        .unwrap();
+    assert!((3_900_000..5_500_000).contains(&loudest), "{loudest}");
+
+    // A seek: the same bytes as in the whole, under the same tag
+    let etag = h(&wav, "etag").to_string();
+    let ask = [("range", "bytes=100001-150000"), ("if-range", etag.as_str())];
+    let part = get(&app, OWNER, &uri, &ask).await;
+    assert_eq!(part.status, StatusCode::PARTIAL_CONTENT);
+    assert!(part.body == wav.body[100_001..=150_000]);
+    assert_eq!(
+        h(&part, "content-range"),
+        format!("bytes 100001-150000/{}", wav.body.len())
+    );
+    let past = get(&app, OWNER, &uri, &[("range", "bytes=99999999-")]).await;
+    assert_eq!(past.status, StatusCode::RANGE_NOT_SATISFIABLE);
+
+    let download = get(&app, OWNER, &format!("/v1/library/tracks/{id}/download"), &[]).await;
+    assert!(download.body == stored, "the download is the file");
+    assert_ne!(h(&download, "etag"), etag);
+
+    let sub = |call: &str| format!("/rest/{call}id={id}&u=pubky&p={OWNER}&v=1.16.1&c=test&f=json");
+    let streamed = get(&app, OWNER, &sub("stream?"), &[]).await;
+    assert_eq!(h(&streamed, "content-type"), "audio/wav");
+    assert!(streamed.body == wav.body);
+    for call in ["download?", "stream?format=raw&"] {
+        let raw = get(&app, OWNER, &sub(call), &[]).await;
+        assert_eq!(h(&raw, "content-type"), "audio/x-dsf", "{call}");
+        assert!(raw.body == stored, "{call}");
+    }
+    let song = get(&app, OWNER, &sub("getSong?"), &[]).await;
+    let song: serde_json::Value = serde_json::from_slice(&song.body).unwrap();
+    let song = &song["subsonic-response"]["song"];
+    assert_eq!(
+        (&song["suffix"], &song["transcodedSuffix"]),
+        (&"dsf".into(), &"wav".into())
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_transcode_is_made_once_and_served_from_the_cache() {

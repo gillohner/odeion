@@ -18,7 +18,11 @@
 //!   shown as a `Lossy` `resample` stage. With `resample = false` the plan
 //!   fails with [`PipelineError::ConversionRequired`] instead.
 //! * DSD plays native when the output takes it, else as DoP (`Lossless`
-//!   packing into 24-bit PCM at 1/16 the DSD rate), else fails.
+//!   packing into 24-bit PCM at 1/16 the DSD rate), else as PCM: a `Lossy`
+//!   `dsd_to_pcm` stage ([`crate::dsd_pcm`]) to 24 bit at the highest rate of
+//!   the 44.1 kHz family the output takes, at most 176.4 kHz, then the stages
+//!   above. Nothing but [`OutputCaps::dsd`], the zone's settings and its
+//!   `dsd_mode` decides, and the stage's note says which of them did.
 
 use pm_model::{
     AudioBlock, AudioFormat, DsdSupport, OutputCaps, PathStage, Quality, QualityCeiling, SampleKind, Samples,
@@ -28,12 +32,15 @@ use pm_model::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DsdMode {
-    /// Native if the output takes it, else DoP, else fail.
+    /// Native if the output takes it, else DoP, else PCM; PCM too when the zone changes the
+    /// sound (EQ, volume, loudness…), which a DSD stream does not allow.
     #[default]
     Auto,
+    /// Native or not at all.
     Native,
+    /// DoP or not at all.
     DoP,
-    /// DSD → PCM conversion. Not implemented yet.
+    /// Always converted to PCM.
     ToPcm,
 }
 
@@ -126,6 +133,24 @@ impl PipelineConfig {
             || self.convolution.as_ref().is_some_and(|c| c.enabled)
             || self.crossfeed.as_ref().is_some_and(|c| c.enabled)
     }
+
+    /// What this zone does to the sound of a stream of `channels`, in words: what a DSD stream
+    /// has to become PCM for.
+    fn sound_changes(&self, channels: u8, loudness_db: Option<f32>) -> Option<&'static str> {
+        let on = |d: Option<f32>| d.is_some_and(|d| d != 0.0);
+        let convolution = self.convolution.as_ref().is_some_and(|c| c.enabled);
+        let crossfeed = channels == 2 && self.crossfeed.as_ref().is_some_and(|c| c.enabled);
+        [
+            (self.eq.iter().any(|b| b.enabled), "the equalizer"),
+            (convolution, "room correction"),
+            (crossfeed, "crossfeed"),
+            (loudness_db.is_some(), "loudness"),
+            (on(self.volume_db), "software volume"),
+            (on(self.headroom_db), "headroom"),
+        ]
+        .into_iter()
+        .find_map(|(on, name)| on.then_some(name))
+    }
 }
 
 #[derive(Debug, thiserror::Error, PartialEq)]
@@ -136,12 +161,10 @@ pub enum PipelineError {
         to: AudioFormat,
         reason: String,
     },
-    #[error("output takes no DSD and DSD to PCM conversion is not implemented yet")]
-    NoDsdPath,
-    #[error("DSD to PCM conversion is not implemented yet")]
-    DsdToPcmUnsupported,
-    #[error("DSD cannot be processed in float (headroom/volume); use hardware volume or DSD to PCM")]
-    DsdNotProcessable,
+    #[error("this zone is set to {0}, which its output can't take for this file; set DSD to Automatic")]
+    NoDsdPath(&'static str),
+    #[error("this zone is set to {mode}, which {stage} can't change; set DSD to Automatic")]
+    DsdNotProcessable { mode: &'static str, stage: &'static str },
     #[error("invalid source format: {0}")]
     InvalidFormat(String),
     #[error("output accepts no usable PCM bit depth")]
@@ -149,6 +172,8 @@ pub enum PipelineError {
 }
 
 enum Stage {
+    /// Only ever the first one.
+    DsdToPcm(Box<crate::dsd_pcm::DsdToPcm>),
     Resample(Box<crate::resample::Resampler>),
     Eq(Box<crate::dsp::Equalizer>),
     Convolve(Box<crate::convolve::Convolver>),
@@ -218,17 +243,20 @@ impl Plan {
         path.push(PathStage::passthrough("decode", source));
         let loudness_db = cfg.loudness.gain_db(replay_gain).filter(|g| *g != 0.0);
         match source.kind {
-            SampleKind::Pcm => Self::negotiate_pcm(source, caps, cfg, loudness_db, path),
-            SampleKind::Dsd => Self::negotiate_dsd(source, caps, cfg, path),
+            SampleKind::Pcm => Self::negotiate_pcm(source, caps, cfg, loudness_db, path, false),
+            SampleKind::Dsd => Self::negotiate_dsd(source, caps, cfg, loudness_db, path),
         }
     }
 
+    /// `converted`: the stream comes in float from a stage before these (DSD to PCM), not in
+    /// integers from the decoder.
     fn negotiate_pcm(
         source: AudioFormat,
         caps: &OutputCaps,
         cfg: &PipelineConfig,
         loudness_db: Option<f32>,
         mut path: SignalPath,
+        converted: bool,
     ) -> Result<Plan, PipelineError> {
         let (ceil_rate, ceil_bits) = match caps.quality_ceiling {
             QualityCeiling::LosslessUpTo { rate_hz, bits } => (rate_hz, bits),
@@ -294,7 +322,7 @@ impl Plan {
         };
         let mut stages = Vec::new();
 
-        if cfg.wants_float() || resample_to.is_some() || loudness_db.is_some() {
+        if converted || cfg.wants_float() || resample_to.is_some() || loudness_db.is_some() {
             let mut cur = source;
             let fbits = AudioFormat {
                 bits: 32,
@@ -391,7 +419,10 @@ impl Plan {
                 bits: out_bits,
                 dither,
             });
-            path.push(PathStage::new("requantize", cur, output, q).with_note(note));
+            // (straight from the conversion to its own 24 bits is part of the conversion)
+            if !converted || cur != output {
+                path.push(PathStage::new("requantize", cur, output, q).with_note(note));
+            }
         } else if out_bits > source.bits {
             stages.push(Stage::Pad {
                 shift: (out_bits - source.bits) as u32,
@@ -436,14 +467,9 @@ impl Plan {
         source: AudioFormat,
         caps: &OutputCaps,
         cfg: &PipelineConfig,
+        loudness_db: Option<f32>,
         mut path: SignalPath,
     ) -> Result<Plan, PipelineError> {
-        if cfg.wants_float() {
-            return Err(PipelineError::DsdNotProcessable);
-        }
-        if cfg.dsd_mode == DsdMode::ToPcm {
-            return Err(PipelineError::DsdToPcmUnsupported);
-        }
         if source.channels > caps.max_channels {
             let to = AudioFormat {
                 channels: caps.max_channels,
@@ -460,18 +486,36 @@ impl Plan {
         let dop_pcm = AudioFormat::pcm(source.rate_hz / 16, 24, source.channels);
         let dop_ok = matches!(caps.dsd, Some(DsdSupport::DoP { max_rate }) if source.rate_hz <= max_rate)
             && caps.accepts(&dop_pcm);
-        let use_native = match cfg.dsd_mode {
-            DsdMode::Auto => native_ok,
-            DsdMode::Native => {
-                if !native_ok {
-                    return Err(PipelineError::NoDsdPath);
-                }
-                true
-            }
-            DsdMode::DoP => false,
-            DsdMode::ToPcm => unreachable!(),
+        let to_pcm =
+            |why: &str| Self::negotiate_dsd_to_pcm(source, caps, cfg, loudness_db, path.clone(), why);
+        // A mode chosen by hand is kept to, or the track says why it can't be. (Loudness is left
+        // out of a stream kept as it is.)
+        let by_hand = |mode, ok: bool| match cfg.sound_changes(source.channels, None) {
+            _ if !ok => Err(PipelineError::NoDsdPath(mode)),
+            Some(stage) => Err(PipelineError::DsdNotProcessable { mode, stage }),
+            None => Ok(()),
         };
-        if use_native {
+        match cfg.dsd_mode {
+            DsdMode::Native => by_hand("Native DSD", native_ok)?,
+            DsdMode::DoP => by_hand("DoP", dop_ok)?,
+            DsdMode::ToPcm => return to_pcm("the zone is set to convert DSD"),
+            DsdMode::Auto => match caps.dsd {
+                None => return to_pcm("the output takes no DSD"),
+                Some(d) if source.rate_hz > d.max_rate() => {
+                    let max = d.max_rate() / 44_100;
+                    return to_pcm(&format!("the output takes DSD up to DSD{max}"));
+                }
+                Some(_) => {
+                    if let Some(stage) = cfg.sound_changes(source.channels, loudness_db) {
+                        return to_pcm(&format!("{stage} is on, which needs PCM"));
+                    }
+                    if !native_ok && !dop_ok {
+                        return to_pcm("the output can't take its DoP stream");
+                    }
+                }
+            },
+        }
+        if native_ok && cfg.dsd_mode != DsdMode::DoP {
             path.push(PathStage::passthrough("output", source));
             return Ok(Plan {
                 source,
@@ -479,9 +523,6 @@ impl Plan {
                 stages: Vec::new(),
                 path,
             });
-        }
-        if !dop_ok {
-            return Err(PipelineError::NoDsdPath);
         }
         let ch = source.channels as usize;
         let stages = vec![Stage::DoP {
@@ -503,6 +544,60 @@ impl Plan {
             stages,
             path,
         })
+    }
+
+    /// DSD as PCM: converted to 24 bit at the best rate of its family the output takes, then
+    /// planned like any PCM source.
+    fn negotiate_dsd_to_pcm(
+        source: AudioFormat,
+        caps: &OutputCaps,
+        cfg: &PipelineConfig,
+        loudness_db: Option<f32>,
+        mut path: SignalPath,
+        why: &str,
+    ) -> Result<Plan, PipelineError> {
+        let ceiling = match caps.quality_ceiling {
+            QualityCeiling::LosslessUpTo { rate_hz, .. } => rate_hz,
+            _ => u32::MAX,
+        };
+        // An output with none of them (48 kHz only) gets the best one, resampled
+        let rate = crate::dsd_pcm::PCM_RATES
+            .into_iter()
+            .find(|r| *r <= ceiling && caps.pcm_rates.contains(r))
+            .unwrap_or(crate::dsd_pcm::PCM_RATES[0]);
+        let pcm = AudioFormat::pcm(rate, 24, source.channels);
+        let convert = crate::dsd_pcm::DsdToPcm::new(source.rate_hz, rate, source.channels.into())
+            .map_err(PipelineError::InvalidFormat)?;
+        path.push(
+            PathStage::new("dsd_to_pcm", source, pcm, Quality::Lossy).with_note(format!(
+                "DSD{} → 24/{} PCM, 0 dB DSD at -6 dBFS: {why}",
+                source.dsd_multiple().unwrap_or(0),
+                f64::from(rate) / 1000.0,
+            )),
+        );
+        let mut plan = Self::negotiate_pcm(pcm, caps, cfg, loudness_db, path, true)?;
+        plan.source = source;
+        plan.stages.insert(0, Stage::DsdToPcm(Box::new(convert)));
+        Ok(plan)
+    }
+
+    /// The source was sought: stages that hold part of the stream drop it.
+    pub fn reset(&mut self) {
+        for stage in &mut self.stages {
+            match stage {
+                Stage::DsdToPcm(d) => d.reset(),
+                Stage::Resample(r) => r.reset(),
+                _ => {}
+            }
+        }
+    }
+
+    /// The conversion of a DSD source, which the next track's may go on from.
+    pub fn dsd_to_pcm(&mut self) -> Option<&mut crate::dsd_pcm::DsdToPcm> {
+        match self.stages.first_mut() {
+            Some(Stage::DsdToPcm(d)) => Some(d),
+            _ => None,
+        }
     }
 
     /// Record that the source itself is lossy (MP3, AAC, Vorbis): the decode
@@ -559,6 +654,10 @@ impl Plan {
         let mut out: Option<AudioBlock> = None;
         for idx in 0..self.stages.len() {
             let tail = match &mut self.stages[idx] {
+                Stage::DsdToPcm(d) => {
+                    let v = d.finish();
+                    (!v.is_empty()).then_some((d.out_rate(), v))
+                }
                 Stage::Resample(r) => {
                     let rate = r.out_rate();
                     let v = r.finish()?;
@@ -573,11 +672,7 @@ impl Plan {
             let Some((rate, samples)) = tail else {
                 continue;
             };
-            let fmt = AudioFormat {
-                rate_hz: rate,
-                bits: 32,
-                ..self.source
-            };
+            let fmt = AudioFormat::pcm(rate, 32, self.source.channels);
             let block = self.run_from(
                 idx + 1,
                 AudioBlock {
@@ -606,6 +701,7 @@ impl Plan {
             .rev()
             .find_map(|s| match s {
                 Stage::Resample(r) => Some(r.out_rate()),
+                Stage::DsdToPcm(d) => Some(d.out_rate()),
                 _ => None,
             })
             .unwrap_or(self.source.rate_hz)
@@ -615,6 +711,13 @@ impl Plan {
         let mut block = block;
         for stage in self.stages.iter_mut().skip(start) {
             block = match stage {
+                Stage::DsdToPcm(d) => match block.samples {
+                    Samples::Dsd(v) => AudioBlock::pcm_f64(
+                        AudioFormat::pcm(d.out_rate(), 32, block.format.channels),
+                        d.push(&v),
+                    ),
+                    _ => return Err(PipelineError::InvalidFormat("dsd_to_pcm expects DSD".into())),
+                },
                 Stage::Resample(r) => {
                     let b = block.to_f64();
                     match b.samples {
@@ -1227,34 +1330,209 @@ mod tests {
         assert_eq!(out.samples, Samples::PcmI32(vec![expect_l, expect_r]));
         assert!(expect_l < 0, "0xFA marker words are negative 24-bit values");
 
-        let none = caps(&[44_100], 24, None);
-        assert_eq!(
-            Plan::negotiate(dsd, &none, &PipelineConfig::default()).unwrap_err(),
-            PipelineError::NoDsdPath
-        );
-        let cfg = PipelineConfig {
-            dsd_mode: DsdMode::ToPcm,
-            ..Default::default()
-        };
-        assert_eq!(
-            Plan::negotiate(dsd, &native, &cfg).unwrap_err(),
-            PipelineError::DsdToPcmUnsupported
-        );
-        let cfg = PipelineConfig {
-            volume_db: Some(-3.0),
-            ..Default::default()
-        };
-        assert_eq!(
-            Plan::negotiate(dsd, &native, &cfg).unwrap_err(),
-            PipelineError::DsdNotProcessable
-        );
-        let cfg = PipelineConfig {
+        // A mode chosen by hand is never swapped for another: the error says what to choose
+        let native_only = PipelineConfig {
             dsd_mode: DsdMode::Native,
             ..Default::default()
         };
         assert_eq!(
-            Plan::negotiate(dsd, &dop, &cfg).unwrap_err(),
-            PipelineError::NoDsdPath
+            Plan::negotiate(dsd, &dop, &native_only).unwrap_err(),
+            PipelineError::NoDsdPath("Native DSD")
         );
+        let loud = PipelineConfig {
+            volume_db: Some(-3.0),
+            ..native_only
+        };
+        let e = Plan::negotiate(dsd, &native, &loud).unwrap_err();
+        assert!(e.to_string().contains("software volume"), "{e}");
+    }
+
+    fn names(plan: &Plan) -> Vec<&str> {
+        plan.signal_path()
+            .stages
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect()
+    }
+
+    /// What an output takes decides how DSD reaches it: as it is, as DoP, or as PCM at the best
+    /// rate of its family, and the signal path says which and why.
+    #[test]
+    fn automatic_takes_native_then_dop_then_pcm() {
+        let auto = PipelineConfig::default();
+        let d = |m: u32| AudioFormat::dsd(AudioFormat::DSD64_RATE * m, 2);
+        let pcm = |rate, bits| AudioFormat::pcm(rate, bits, 2);
+        let all = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800];
+        let native = |max_rate| Some(DsdSupport::Native { max_rate });
+        let dop = |max_rate| Some(DsdSupport::DoP { max_rate });
+        let (d64, d128) = (AudioFormat::DSD64_RATE, AudioFormat::DSD128_RATE);
+        let airplay = OutputCaps {
+            quality_ceiling: QualityCeiling::AIRPLAY,
+            ..caps(&[44_100], 16, None)
+        };
+        // (source, output, what it is played as, the stages between decode and output, the note)
+        let cases = [
+            (d(2), caps(&all, 32, native(d128)), d(2), "", ""),
+            (
+                d(2),
+                caps(&all, 32, dop(d128)),
+                pcm(352_800, 24),
+                "dop",
+                "packed as DoP",
+            ),
+            (
+                d(2),
+                caps(&all, 24, native(d64)),
+                pcm(176_400, 24),
+                "dsd_to_pcm",
+                "takes DSD up to DSD64",
+            ),
+            // A DAC said to take DoP that lacks the rate DSD128 needs for it
+            (
+                d(2),
+                caps(&all[..6], 24, dop(d128)),
+                pcm(176_400, 24),
+                "dsd_to_pcm",
+                "can't take its DoP",
+            ),
+            (
+                d(2),
+                caps(&all[..6], 24, None),
+                pcm(176_400, 24),
+                "dsd_to_pcm",
+                "DSD128 → 24/176.4 PCM",
+            ),
+            (
+                d(4),
+                caps(&all[..4], 24, None),
+                pcm(88_200, 24),
+                "dsd_to_pcm",
+                "the output takes no DSD",
+            ),
+            (
+                d(1),
+                airplay,
+                pcm(44_100, 16),
+                "dsd_to_pcm requantize",
+                "DSD64 → 24/44.1 PCM",
+            ),
+            (
+                d(8),
+                caps(&[48_000], 24, None),
+                pcm(48_000, 24),
+                "dsd_to_pcm resample requantize",
+                "DSD512 → 24/176.4 PCM",
+            ),
+        ];
+        for (source, caps, out, between, note) in cases {
+            let what = format!("{source} to {out}");
+            let plan = Plan::negotiate(source, &caps, &auto).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!((plan.source_format(), plan.output_format()), (source, out));
+            assert!(caps.accepts(&out), "{what}");
+            let stages = names(&plan);
+            assert_eq!(stages[1..stages.len() - 1].join(" "), between, "{what}");
+            assert!(plan.signal_path().is_continuous(), "{what}");
+            let noted = plan.signal_path().stages[1].note.clone().unwrap_or_default();
+            assert!(noted.contains(note), "{what}: {noted}");
+            if between.contains("dsd_to_pcm") {
+                assert_eq!(plan.signal_path().headline(), Quality::Lossy, "{what}");
+            }
+        }
+        // Mono and surround keep their channels
+        for ch in [1u8, 6] {
+            let plan = Plan::negotiate(AudioFormat::dsd(d64, ch), &caps(&all, 24, None), &auto).unwrap();
+            assert_eq!(plan.output_format(), AudioFormat::pcm(176_400, 24, ch));
+        }
+    }
+
+    /// A DAC that takes DSD gets PCM when the zone is set to it, or when the zone changes the
+    /// sound.
+    #[test]
+    fn a_zone_that_changes_the_sound_gets_pcm() {
+        let dsd = AudioFormat::dsd(AudioFormat::DSD128_RATE, 2);
+        let dac = OutputCaps::unlimited();
+        let rg = Some(pm_zones::ReplayGain {
+            track_db: Some(-4.0),
+            album_db: None,
+        });
+        let with = |change: fn(&mut PipelineConfig)| {
+            let mut cfg = PipelineConfig::default();
+            change(&mut cfg);
+            cfg
+        };
+        let cases = [
+            (with(|c| c.dsd_mode = DsdMode::ToPcm), "output", "set to convert"),
+            (
+                with(|c| c.eq = vec![crate::dsp::EqBand::peaking(100.0, -3.0, 1.0)]),
+                "eq",
+                "the equalizer is on",
+            ),
+            (
+                with(|c| c.volume_db = Some(-9.0)),
+                "volume",
+                "software volume is on",
+            ),
+            (with(|c| c.headroom_db = Some(-3.0)), "headroom", "headroom is on"),
+            (
+                with(|c| c.loudness = Loudness::Track),
+                "loudness",
+                "loudness is on",
+            ),
+            (
+                with(|c| c.crossfeed = Some(Default::default())),
+                "crossfeed",
+                "crossfeed is on",
+            ),
+        ];
+        for (cfg, stage, why) in cases {
+            let plan = Plan::negotiate_for(dsd, &dac, &cfg, rg).unwrap();
+            assert_eq!(plan.output_format(), AudioFormat::pcm(176_400, 24, 2), "{why}");
+            assert_eq!(names(&plan)[1..3], ["dsd_to_pcm", stage], "{why}");
+            let note = plan.signal_path().stages[1].note.clone().unwrap();
+            assert!(note.contains(why), "{why}: {note}");
+            assert!(plan.signal_path().is_continuous(), "{why}");
+        }
+        // Loudness on, but nothing known to apply: the bits stay
+        let cfg = with(|c| c.loudness = Loudness::Track);
+        assert!(Plan::negotiate(dsd, &dac, &cfg).unwrap().is_bit_perfect());
+    }
+
+    /// The whole chain: a sine in DSD comes out at the right level and length on a 24-bit
+    /// output, on AirPlay's format and on one that only takes 48 kHz, and a seek drops what the
+    /// stages held.
+    #[test]
+    fn dsd_plays_through_the_chain_as_pcm() {
+        let src = AudioFormat::dsd(AudioFormat::DSD64_RATE, 2);
+        // Half a second of 1 kHz at 0 dB DSD
+        let dsd = crate::dsd_pcm::synth::sine(src.rate_hz, 1000.0, 0.5, 176_400, 2);
+        for (rate, bits) in [(176_400u32, 24u8), (44_100, 16), (48_000, 24)] {
+            let c = caps(&[rate], bits, None);
+            let mut plan = Plan::negotiate(src, &c, &PipelineConfig::default()).unwrap();
+            let mut play = || {
+                let mut out = Vec::new();
+                let blocks = dsd
+                    .chunks(8192)
+                    .map(|part| plan.process(AudioBlock::dsd(src, part.to_vec())).unwrap())
+                    .collect::<Vec<_>>();
+                for b in blocks.into_iter().chain(plan.finish().unwrap()) {
+                    assert!(b.is_empty() || b.format == AudioFormat::pcm(rate, bits, 2));
+                    if let Samples::PcmI32(v) = b.samples {
+                        out.extend(v);
+                    }
+                }
+                // (full scale, left behind by a seek)
+                plan.process(AudioBlock::dsd(src, vec![0xFF; 8192])).unwrap();
+                plan.reset();
+                out
+            };
+            let (out, again) = (play(), play());
+            assert_eq!(out.len(), rate as usize, "{rate}");
+            let peak = out.iter().map(|s| s.abs()).max().unwrap();
+            let peak = f64::from(peak) / (1i64 << (bits - 1)) as f64;
+            assert!((peak - 0.5).abs() < 0.005, "{rate}: {peak}");
+            // (the dither goes on where it was)
+            let off = out.iter().zip(&again).map(|(a, b)| (a - b).abs()).max().unwrap();
+            assert!(off <= 4, "{rate}: {off} steps from the first time");
+        }
     }
 }

@@ -63,6 +63,14 @@ impl Resampler {
         self.out_rate
     }
 
+    /// Forget the stream so far (a seek): the next frames are the first of a new one.
+    pub fn reset(&mut self) {
+        self.inner.reset();
+        self.pending.clear();
+        (self.frames_in, self.frames_out) = (0, 0);
+        self.skip = self.inner.output_delay();
+    }
+
     /// Feed interleaved f64 frames; returns the interleaved output ready so far.
     pub fn push(&mut self, interleaved: &[f64]) -> Result<Vec<f64>, PipelineError> {
         self.frames_in += (interleaved.len() / self.channels) as u64;

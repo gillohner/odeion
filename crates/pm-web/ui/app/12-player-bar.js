@@ -9,12 +9,13 @@
     const fmtLine = np.signal_path ? fmtFormat(np.source_format) + ' → ' + fmtFormat(np.output_format) : '';
     return `<div class="path${cls ? ' ' + cls : ''}">
       <div class="path-head"><span class="qdot" style="width:10px;height:10px;border-radius:50%;background:${h ? Q_COLOUR[h] : 'var(--muted)'}"></span>${h ? LABEL[h] : playedBy()}<span class="muted" style="font-weight:400;margin-left:auto">${esc(fmtLine)}</span></div>
-      ${np.signal_path ? np.signal_path.stages.map((st) => `<div class="path-row"><span class="pd" style="background:${Q_COLOUR[st.quality]}"></span><span class="pn">${esc(st.name)}</span><span class="pf">${esc(fmtFormat(st.in_format))} → ${esc(fmtFormat(st.out_format))}</span>${st.note ? `<span class="pnote">${esc(st.note)}</span>` : ''}</div>`).join('') : ''}
+      ${np.signal_path ? np.signal_path.stages.map((st) => `<div class="path-row"><span class="pd" style="background:${Q_COLOUR[st.quality]}"></span><span class="pn">${esc(st.name.replace(/_/g, ' '))}</span><span class="pf">${esc(fmtFormat(st.in_format))} → ${esc(fmtFormat(st.out_format))}</span>${st.note ? `<span class="pnote">${esc(st.note)}</span>` : ''}</div>`).join('') : ''}
     </div>`;
   };
   // Stages that are DSP, not conversion: the pill says "DSP" when the path has one
   const DSP_STAGES = ['eq', 'convolution', 'crossfeed', 'loudness', 'headroom', 'volume'];
   const dspOn = (np) => !!(np && np.signal_path && np.signal_path.stages.some((s) => DSP_STAGES.includes(s.name)));
+  const hasStage = (np, name) => !!(np.signal_path && np.signal_path.stages.some((s) => s.name === name));
   // "24/96", "DSD64": bits and rate of a format, the short way
   const rateBits = (f) => (!f ? '' : f.kind === 'dsd' ? `DSD${Math.round(f.rate_hz / 44100)}` : `${f.bits}/${kHz(f.rate_hz)}`);
   // The pill's words (owner, 2026-10-29): what arrives, what the zone plays, and the verdict:
@@ -22,8 +23,10 @@
   const pathSummary = (np) => {
     const f = np.format; const sf = np.source_format; const of = np.output_format;
     const h = np.signal_path ? headline(np.signal_path) : null;
-    const arrive = f ? (f.lossless || !f.codec ? `${f.codec || ''} ${rateBits(sf)}`.trim() : `${f.codec}${f.bitrate_kbps ? ` ${f.bitrate_kbps} kbps` : ''}`) : rateBits(sf);
-    const out = of ? rateBits(of) : '';
+    // (DSD names its own format, and PCM is worth a word where it was DSD: "DSD128 → 24/176.4 PCM · Lossy")
+    const dsd = !!sf && sf.kind === 'dsd';
+    const arrive = dsd ? rateBits(sf) : f ? (f.lossless || !f.codec ? `${f.codec || ''} ${rateBits(sf)}`.trim() : `${f.codec}${f.bitrate_kbps ? ` ${f.bitrate_kbps} kbps` : ''}`) : rateBits(sf);
+    const out = of ? rateBits(of) + (!dsd || of.kind === 'dsd' ? '' : hasStage(np, 'dop') ? ' DoP' : ' PCM') : '';
     return [arrive + (out ? ` → ${out}` : ''), h ? LABEL[h] : ''].filter(Boolean).join(' · ');
   };
   // What is arriving, as people say it (STEWARD-UX-PLAYER-SOURCES §2): "FLAC 44.1/16 · TIDAL",
@@ -40,7 +43,7 @@
     const tier = f.tier ? ` ${f.tier.charAt(0).toUpperCase()}${f.tier.slice(1)}` : '';
     // (in the app's own player, "stream", a library song comes from the node's or the phone's library, not a file here)
     const from = f.preview ? 'preview' : svc === 'library' ? (f.service === 'stream' ? 'your library' : 'local file') : svc === 'stream' ? 'stream' : svc === 'download' ? 'downloaded' : `${SERVICE_NAMES[svc] || srcName(svc)}${tier}`;
-    const conv = sf && of && sf.kind !== 'dsd' && of.kind !== 'dsd' ? (of.rate_hz !== sf.rate_hz ? ` → ${kHz(of.rate_hz)} kHz` : f.lossless && of.bits < sf.bits ? ` → ${of.bits} bit` : '') : '';
+    const conv = hasStage(np, 'dsd_to_pcm') && of ? ` → ${kHz(of.rate_hz)}/${of.bits} PCM` : sf && of && sf.kind !== 'dsd' && of.kind !== 'dsd' ? (of.rate_hz !== sf.rate_hz ? ` → ${kHz(of.rate_hz)} kHz` : f.lossless && of.bits < sf.bits ? ` → ${of.bits} bit` : '') : '';
     return `${what}${conv} · ${from}`;
   };
   // Why the node converts, from the signal path's own notes (resample, requantize, DSD to PCM)

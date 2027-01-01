@@ -768,7 +768,11 @@ impl Engine {
         let at = c.paused_at_ms.take().unwrap_or(0);
         // (the place it goes on from: the clock says what is heard, also in a stream that leaves out
         // what the output held at the pause)
-        c.base_ms = c.source.resume_ms(at).unwrap_or_else(|e| {
+        let from = c.source.resume_ms(at);
+        if from.as_ref().is_ok_and(|from| *from == at) {
+            c.proc.sought();
+        }
+        c.base_ms = from.unwrap_or_else(|e| {
             // A live or forward-only stream (internet radio, a controller's HTTP flow): carry on
             // from where it is; only the audio buffered at the pause is skipped.
             tracing::info!(zone = %self.id, "resume without seeking back ({e})");
@@ -913,6 +917,9 @@ impl Engine {
                 message: format!("{CANNOT_SEEK} ({e})"),
             });
             return;
+        }
+        if !reopening {
+            c.proc.sought();
         }
         c.base_ms = ms;
         // (a track sought to its end before its first block is no track without audio)
@@ -1456,6 +1463,7 @@ impl Engine {
         if !cur.gave_audio {
             self.silent.insert(cur.item.id);
         }
+        self.join_next(&mut cur);
         // Stages with delay (resampler) hand back their tail now.
         match cur.proc.finish() {
             Ok(Some(tail)) if !tail.is_empty() => {
@@ -1595,6 +1603,33 @@ impl Engine {
         // stopped) still counts: this is then no end the queue reached by itself
         let queue_ended = !self.stop_or_play_waits();
         self.emit(ZoneEvent::Stopped { queue_ended });
+    }
+
+    /// The track has ended: the next one's chain goes on from what this one's holds, when they
+    /// play one after the other into the same stream (two DSD tracks as PCM).
+    fn join_next(&mut self, cur: &mut Current) {
+        let fmt = cur.proc.output_format();
+        let Some(tail) = cur.proc.tail() else {
+            return;
+        };
+        if self.incoming.is_some() {
+            return;
+        }
+        let next = {
+            let q = self.queue.lock().expect("queue poisoned");
+            q.after_end(cur.item.id).and_then(|i| q.get(i)).map(|i| i.id)
+        };
+        let Some(p) = self.prefetch.as_mut().filter(|p| Some(p.item.id) == next) else {
+            return;
+        };
+        if !p.settle(PREFETCH_SETTLE) {
+            return;
+        }
+        if let Prefetch::Done(Ok((_, proc))) = &mut p.result {
+            if proc.output_format() == fmt {
+                proc.take_over(tail);
+            }
+        }
     }
 
     // ---- crossfade ----

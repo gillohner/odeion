@@ -12,7 +12,8 @@
 //! the PATH); without it they answer 501 and the original stays available. At most one transcode
 //! per CPU runs at a time, each within a time limit (killed past it), and a file is never read
 //! into memory whole: the cache fills and answers in bounded chunks. The browser stream
-//! (`/v1/library/tracks/{id}/file`) and Subsonic's `stream` answer the same way (`stream_file`).
+//! (`/v1/library/tracks/{id}/file`) and Subsonic's `stream` answer the same way (`stream_file`),
+//! but for DSD files, which they send as WAV, converted here without ffmpeg.
 
 use crate::state::NodeState;
 use crate::ApiError;
@@ -502,36 +503,10 @@ pub(crate) async fn serve(
 ) -> Result<Response, ApiError> {
     let io = |e: std::io::Error| ApiError::not_found(format!("download: {e}"));
     let meta = tokio::fs::metadata(path).await.map_err(io)?;
-    let total = meta.len();
-    let mtime = meta
-        .modified()
-        .ok()
-        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
-    let etag = format!("\"{total:x}-{mtime:x}\"");
-    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
-        return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response());
-    }
-    // A range only applies to the same file (If-Range with our ETag, or no If-Range)
-    let same = headers
-        .get(header::IF_RANGE)
-        .and_then(|v| v.to_str().ok())
-        .is_none_or(|v| v == etag);
-    let range = headers
-        .get(header::RANGE)
-        .and_then(|v| v.to_str().ok())
-        .filter(|_| same)
-        .map(|v| parse_range(v, total));
-    let (status, start, len) = match range {
-        Some(Some((a, b))) => (StatusCode::PARTIAL_CONTENT, a, b - a + 1),
-        Some(None) => {
-            return Ok((
-                StatusCode::RANGE_NOT_SATISFIABLE,
-                [(header::CONTENT_RANGE, format!("bytes */{total}"))],
-            )
-                .into_response())
-        }
-        None => (StatusCode::OK, 0, total),
+    let etag = etag_of(&meta, meta.len());
+    let (status, start, len) = match answer_for(headers, meta.len(), &etag) {
+        Ok(part) => part,
+        Err(answer) => return Ok(*answer),
     };
     let mut f = tokio::fs::File::open(path).await.map_err(io)?;
     f.seek(std::io::SeekFrom::Start(start)).await.map_err(io)?;
@@ -546,14 +521,117 @@ pub(crate) async fn serve(
                 Err(e) => Some((Err(e), (r, buf))),
             }
         });
-    let mut resp = Response::new(axum::body::Body::from_stream(stream));
+    let body = axum::body::Body::from_stream(stream);
+    let part = (status, start, len, meta.len());
+    Ok(ranged(body, part, &etag, mime, disposition))
+}
+
+/// Serve the DSD file at `path` as a WAV file ([`pm_audio::DsdWav`]), converted while it is sent:
+/// what a browser, the app's own player and Subsonic apps play. Ranges work as on a stored file.
+async fn serve_dsd(
+    path: &FsPath,
+    headers: &HeaderMap,
+    disposition: Option<(&str, &str)>,
+) -> Result<Response, ApiError> {
+    use std::io::{Read, Seek};
+    let meta = tokio::fs::metadata(path)
+        .await
+        .map_err(|e| ApiError::not_found(format!("download: {e}")))?;
+    let from = path.to_path_buf();
+    let wav = tokio::task::spawn_blocking(move || pm_audio::DsdWav::open(from))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| ApiError::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, e.to_string()))?;
+    let total = wav.len();
+    // (the WAV's length: never the stored file's tag)
+    let etag = etag_of(&meta, total);
+    let (status, start, len) = match answer_for(headers, total, &etag) {
+        Ok(part) => part,
+        Err(answer) => return Ok(*answer),
+    };
+    let stream = futures_util::stream::unfold((Some(wav), start, len), |(wav, at, left)| async move {
+        let mut wav = wav.filter(|_| left > 0)?;
+        let read = tokio::task::spawn_blocking(move || {
+            let mut buf = vec![0u8; left.min(CHUNK as u64) as usize];
+            wav.seek(std::io::SeekFrom::Start(at))?;
+            wav.read_exact(&mut buf)?;
+            Ok::<_, std::io::Error>((wav, buf))
+        })
+        .await
+        .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        Some(match read {
+            Ok((wav, buf)) => {
+                let n = buf.len() as u64;
+                (Ok(bytes::Bytes::from(buf)), (Some(wav), at + n, left - n))
+            }
+            Err(e) => (Err(e), (None, at, 0)),
+        })
+    });
+    let body = axum::body::Body::from_stream(stream);
+    Ok(ranged(
+        body,
+        (status, start, len, total),
+        &etag,
+        "audio/wav",
+        disposition,
+    ))
+}
+
+/// The tag of an answer of `total` bytes made from the file `meta` is of.
+fn etag_of(meta: &std::fs::Metadata, total: u64) -> String {
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    format!("\"{total:x}-{mtime:x}\"")
+}
+
+/// What the request asks for of `total` bytes: the status, the first byte and how many; or the
+/// answer that sends none (not modified, a range past the end).
+fn answer_for(headers: &HeaderMap, total: u64, etag: &str) -> Result<(StatusCode, u64, u64), Box<Response>> {
+    if headers.get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()) == Some(etag) {
+        let answer = (StatusCode::NOT_MODIFIED, [(header::ETAG, etag.to_string())]);
+        return Err(Box::new(answer.into_response()));
+    }
+    // A range only applies to the same file (If-Range with our ETag, or no If-Range)
+    let same = headers
+        .get(header::IF_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .is_none_or(|v| v == etag);
+    let range = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .filter(|_| same)
+        .map(|v| parse_range(v, total));
+    match range {
+        Some(Some((a, b))) => Ok((StatusCode::PARTIAL_CONTENT, a, b - a + 1)),
+        Some(None) => {
+            let past = [(header::CONTENT_RANGE, format!("bytes */{total}"))];
+            Err(Box::new(
+                (StatusCode::RANGE_NOT_SATISFIABLE, past).into_response(),
+            ))
+        }
+        None => Ok((StatusCode::OK, 0, total)),
+    }
+}
+
+/// An answer with `len` of `total` bytes from `start` on.
+fn ranged(
+    body: axum::body::Body,
+    (status, start, len, total): (StatusCode, u64, u64, u64),
+    etag: &str,
+    mime: &str,
+    disposition: Option<(&str, &str)>,
+) -> Response {
+    let mut resp = Response::new(body);
     *resp.status_mut() = status;
     let h = resp.headers_mut();
     let hv = |v: &str| HeaderValue::from_str(v).unwrap_or_else(|_| HeaderValue::from_static(""));
     h.insert(header::CONTENT_TYPE, hv(mime));
     h.insert(header::CONTENT_LENGTH, hv(&len.to_string()));
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-    h.insert(header::ETAG, hv(&etag));
+    h.insert(header::ETAG, hv(etag));
     if status == StatusCode::PARTIAL_CONTENT {
         h.insert(
             header::CONTENT_RANGE,
@@ -570,11 +648,17 @@ pub(crate) async fn serve(
             hv(&format!("{kind}; filename=\"{safe}\"")),
         );
     }
-    Ok(resp)
+    resp
+}
+
+/// Whether files of this container are DSD, which players other than the node's can't read.
+pub(crate) fn is_dsd(container: &str) -> bool {
+    matches!(container, "dsf" | "dff")
 }
 
 /// A library track's file for a player (the browser stream, Subsonic's `stream`): the local file,
-/// or the cached copy of one on a share or a drive, with ranges, never read whole.
+/// or the cached copy of one on a share or a drive, with ranges, never read whole. A DSD file is
+/// sent as WAV.
 pub(crate) async fn stream_file(
     s: &NodeState,
     id: i64,
@@ -584,6 +668,14 @@ pub(crate) async fn stream_file(
     disposition: Option<(&str, &str)>,
 ) -> Result<Response, ApiError> {
     let src = local_original(s, id, &file.path, file.size_bytes, file.mtime_unix).await?;
+    if is_dsd(&file.container) {
+        let named = disposition.map(|(kind, name)| {
+            let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+            (kind, format!("{stem}.wav"))
+        });
+        let named = named.as_ref().map(|(kind, name)| (*kind, name.as_str()));
+        return serve_dsd(&src, headers, named).await;
+    }
     serve(&src, headers, mime, disposition).await
 }
 
