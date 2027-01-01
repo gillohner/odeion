@@ -14,6 +14,7 @@
 //! `ID3 ` chunk at the top level or inside `DIIN`. The raw bytes are exposed
 //! through [`DsdReader::id3_bytes`] and parsed by `pm-library`.
 
+use crate::dsd_pcm::DSD_SILENCE;
 use crate::error::AudioError;
 use pm_model::{AudioBlock, AudioFormat};
 use std::fs::File;
@@ -122,7 +123,20 @@ impl DsdReader {
             return Err(AudioError::Malformed("dsf: missing data chunk".into()));
         }
         let data_start = 28 + 52 + 12;
-        let total_frames = sample_count.div_ceil(8);
+        // No more audio than the data chunk and the file hold, whatever the header says its length
+        // is. A last block cut short counts whole: what it lacks is silence
+        let in_file = file.get_ref().metadata()?.len().saturating_sub(data_start);
+        let in_chunk = u64::from_le_bytes(data[4..12].try_into().unwrap()).saturating_sub(12);
+        // (a chunk that says nothing: a writer that never came back to fill it in)
+        let held = if in_chunk == 0 {
+            in_file
+        } else {
+            in_file.min(in_chunk)
+        };
+        let block = block_size as u64;
+        let total_frames = sample_count
+            .div_ceil(8)
+            .min(held.div_ceil(block * u64::from(channels)) * block);
 
         let id3 = if metadata_ptr != 0 {
             read_id3_at(&mut file, metadata_ptr).ok()
@@ -336,7 +350,8 @@ impl DsdReader {
             DsdContainer::Dsf => {
                 // One block set: block_size bytes for each channel.
                 let bs = self.dsf_block_size;
-                let mut raw = vec![0u8; bs * ch];
+                // (silence where the file ends before it should: zeros are full scale in DSD)
+                let mut raw = vec![DSD_SILENCE; bs * ch];
                 let n = read_up_to(&mut self.file, &mut raw)?;
                 if n == 0 {
                     self.frames_read = self.total_frames;
@@ -422,7 +437,7 @@ fn read_id3_at<R: Read + Seek>(r: &mut R, offset: u64) -> std::io::Result<Vec<u8
 
 /// DSF and DFF writers for this crate's tests.
 #[cfg(test)]
-mod write {
+pub(crate) mod write {
     use super::*;
     use std::io::Write;
 
@@ -669,6 +684,52 @@ mod tests {
             r.seek_ms(1).unwrap();
             assert_eq!(r.read_all().unwrap().len(), (frames - 352) * ch);
         }
+    }
+
+    /// A DSF file cut short in its last block ends in silence: zeros would be a full-scale pop.
+    #[test]
+    fn a_dsf_cut_short_ends_in_silence() {
+        let fmt = AudioFormat::dsd(AudioFormat::DSD64_RATE, 2);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("cut.dsf");
+        write_dsf(&p, fmt, &pattern(4096, 2), None).unwrap();
+        let whole = std::fs::read(&p).unwrap();
+        std::fs::write(&p, &whole[..whole.len() - 100]).unwrap();
+        let read = DsdReader::open(&p).unwrap().read_all().unwrap();
+        assert_eq!(read.len(), 8192);
+        // (the last 100 bytes of the second channel)
+        assert!(read.chunks(2).skip(3996).all(|f| f[1].count_ones() == 4));
+    }
+
+    /// A DSF header that says more than there is (its data chunk, or the whole file) gives what
+    /// there is: no length, and no silence, without end.
+    #[test]
+    fn a_dsf_is_no_longer_than_its_audio() {
+        let fmt = AudioFormat::dsd(AudioFormat::DSD64_RATE, 2);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("lies.dsf");
+        let data = pattern(3 * 4096, 2);
+        write_dsf(&p, fmt, &data, None).unwrap();
+        let whole = std::fs::read(&p).unwrap();
+        let chunk = |size: u64| size.to_le_bytes();
+        for (size, tail, frames) in [
+            (chunk(12 + 6 * 4096), 0usize, 3 * 4096),
+            (chunk(12 + 6 * 4096), 50_000, 3 * 4096),
+            (chunk(u64::MAX), 0, 3 * 4096),
+            (chunk(0), 0, 3 * 4096),
+            (chunk(12 + 2 * 4096), 0, 4096),
+        ] {
+            let mut bytes = whole.clone();
+            bytes[64..72].copy_from_slice(&u64::MAX.to_le_bytes());
+            bytes[84..92].copy_from_slice(&size);
+            bytes.resize(bytes.len() + tail, 0);
+            std::fs::write(&p, &bytes).unwrap();
+            let mut r = DsdReader::open(&p).unwrap();
+            assert_eq!(r.total_frames(), frames as u64);
+            assert!(r.read_all().unwrap() == data[..frames * 2]);
+        }
+        std::fs::write(&p, &whole[..92]).unwrap();
+        assert_eq!(DsdReader::open(&p).unwrap().total_frames(), 0);
     }
 
     #[test]
