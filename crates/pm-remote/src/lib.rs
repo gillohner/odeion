@@ -6,6 +6,9 @@
 //! - A controller runs a [`ClientTunnel`]: a TCP listener on `127.0.0.1:<random>` whose connections each
 //!   become one stream to the node. A webview pointed at that address sees the node as if it were
 //!   local.
+//! - A [`LocalDoor`] is the address an app shows the node's pages at: it stays, and is asked for again
+//!   at the next start, while tunnels come and go behind it. So the page keeps its origin, and with it
+//!   what the webview already loaded.
 //!
 //! iroh dials by key, punches through NATs, and falls back to a relay. [`Route`] says which one a
 //! connection uses, so the UI can say "direct" or "relayed".
@@ -642,12 +645,27 @@ pub enum Route {
     Relayed,
 }
 
-/// The controller's end: `http://{local_addr}` is the node.
-pub struct ClientTunnel {
-    local: SocketAddr,
+/// The way to the node that a tunnel's connections share.
+#[derive(Clone)]
+struct Way {
     endpoint: Endpoint,
     conn: Arc<Mutex<Option<Connection>>>,
     node: EndpointAddr,
+}
+
+impl Way {
+    async fn carry(self, tcp: TcpStream) {
+        match open_stream(&self.endpoint, &self.conn, &self.node).await {
+            Ok((send, recv)) => pipe(tcp, send, recv, None, None).await,
+            Err(e) => tracing::warn!("cannot reach the node over the tunnel: {e:#}"),
+        }
+    }
+}
+
+/// The controller's end: `http://{local_addr}` is the node.
+pub struct ClientTunnel {
+    local: SocketAddr,
+    way: Way,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -658,26 +676,18 @@ impl ClientTunnel {
         let endpoint = bind(None, relays, vec![]).await?;
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let local = listener.local_addr()?;
-        let conn: Arc<Mutex<Option<Connection>>> = Arc::new(Mutex::new(None));
-        let (ep, c, n) = (endpoint.clone(), conn.clone(), node.clone());
+        let way = Way {
+            endpoint,
+            conn: Arc::new(Mutex::new(None)),
+            node,
+        };
+        let to = way.clone();
         let task = tokio::spawn(async move {
             while let Ok((tcp, _)) = listener.accept().await {
-                let (ep, c, n) = (ep.clone(), c.clone(), n.clone());
-                tokio::spawn(async move {
-                    match open_stream(&ep, &c, &n).await {
-                        Ok((send, recv)) => pipe(tcp, send, recv, None, None).await,
-                        Err(e) => tracing::warn!("cannot reach the node over the tunnel: {e:#}"),
-                    }
-                });
+                tokio::spawn(to.clone().carry(tcp));
             }
         });
-        Ok(Self {
-            local,
-            endpoint,
-            conn,
-            node,
-            task,
-        })
+        Ok(Self { local, way, task })
     }
 
     pub fn local_addr(&self) -> SocketAddr {
@@ -686,13 +696,14 @@ impl ClientTunnel {
 
     /// Connect now (rather than on the first request) and say how.
     pub async fn connect(&self) -> anyhow::Result<Route> {
-        let conn = connection(&self.endpoint, &self.conn, &self.node).await?;
+        let conn = connection(&self.way.endpoint, &self.way.conn, &self.way.node).await?;
         Ok(route(&conn))
     }
 
     /// The current route, if connected.
     pub async fn route(&self) -> Option<Route> {
-        self.conn
+        self.way
+            .conn
             .lock()
             .await
             .as_ref()
@@ -702,13 +713,89 @@ impl ClientTunnel {
 
     pub async fn close(self) {
         self.task.abort();
-        self.endpoint.close().await;
+        self.way.endpoint.close().await;
     }
 }
 
-/// One let go of without [`ClientTunnel::close`] (a dial given up halfway) stops listening too:
-/// dropping the task's handle alone would leave it running for good.
+/// One let go of without [`ClientTunnel::close`] (a dial given up halfway, the node answered at its
+/// address first) stops listening too: dropping the task's handle alone would leave it running for
+/// good. The node hears that the connection is over, instead of waiting for it to time out.
 impl Drop for ClientTunnel {
+    fn drop(&mut self) {
+        self.task.abort();
+        if let (false, Ok(rt)) = (
+            self.way.endpoint.is_closed(),
+            tokio::runtime::Handle::try_current(),
+        ) {
+            let endpoint = self.way.endpoint.clone();
+            rt.spawn(async move { endpoint.close().await });
+        }
+    }
+}
+
+/// The address on this device where a node is shown while it is reached through a tunnel. It stays
+/// bound for as long as it lives, whether or not a tunnel is behind it, so nothing else on this device
+/// can answer there; with no tunnel, connections are closed at once.
+pub struct LocalDoor {
+    local: SocketAddr,
+    way: Arc<std::sync::Mutex<Option<Way>>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl LocalDoor {
+    /// At `127.0.0.1:{port}`; an error when something else has that port.
+    pub async fn open_at(port: u16) -> std::io::Result<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+        let local = listener.local_addr()?;
+        let way: Arc<std::sync::Mutex<Option<Way>>> = Arc::default();
+        let to = way.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                match listener.accept().await {
+                    Ok((tcp, _)) => {
+                        let now = to.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                        if let Some(way) = now {
+                            tokio::spawn(way.carry(tcp));
+                        }
+                    }
+                    // (out of files, a connection gone before it was taken: the address stays ours)
+                    Err(e) => {
+                        tracing::debug!("the tunnel's local address: {e}");
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                }
+            }
+        });
+        Ok(Self { local, way, task })
+    }
+
+    /// At `port` when it is known and free, else at a free one.
+    pub async fn open(port: Option<u16>) -> std::io::Result<Self> {
+        if let Some(port) = port.filter(|p| *p != 0) {
+            match Self::open_at(port).await {
+                Ok(door) => return Ok(door),
+                Err(e) => tracing::info!(port, "the node's kept local port is taken, using another: {e}"),
+            }
+        }
+        Self::open_at(0).await
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local
+    }
+
+    /// New connections go through `tunnel` from now on.
+    pub fn lead_to(&self, tunnel: &ClientTunnel) {
+        *self.way.lock().unwrap_or_else(|e| e.into_inner()) = Some(tunnel.way.clone());
+    }
+
+    /// No tunnel behind it any more.
+    pub fn shut(&self) {
+        self.way.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+}
+
+impl Drop for LocalDoor {
     fn drop(&mut self) {
         self.task.abort();
     }
@@ -1345,5 +1432,119 @@ mod tests {
 
         client.close().await;
         node.close().await;
+    }
+
+    /// What `at` answers to `msg` through an echoing node; `None` when the connection is just closed.
+    async fn echoed(at: SocketAddr, msg: &[u8]) -> Option<Vec<u8>> {
+        let mut tcp = TcpStream::connect(at).await.expect("something listens there");
+        let read = async {
+            tcp.write_all(msg).await.ok()?;
+            tcp.shutdown().await.ok()?;
+            let mut out = Vec::new();
+            tcp.read_to_end(&mut out).await.ok()?;
+            (!out.is_empty()).then_some(out)
+        };
+        tokio::time::timeout(Duration::from_secs(5), read)
+            .await
+            .expect("answered or closed")
+    }
+
+    /// The local address stays the same while tunnels come and go behind it, and is this app's the
+    /// whole time: nothing else can take it, also while there is no tunnel.
+    #[tokio::test]
+    async fn the_local_door_keeps_its_address_while_tunnels_change() {
+        let (target, _) = echo_target().await;
+        let node = NodeTunnel::start(SecretKey::generate(), &Relays::Off, target)
+            .await
+            .unwrap();
+        let door = LocalDoor::open(None).await.unwrap();
+        let at = door.local_addr();
+        assert_eq!(echoed(at, b"no tunnel yet").await, None);
+        assert!(TcpListener::bind(at).await.is_err(), "held with no tunnel");
+
+        let first = ClientTunnel::start(node.addr(), &Relays::Off).await.unwrap();
+        door.lead_to(&first);
+        assert_eq!(echoed(at, b"first").await.as_deref(), Some(&b"first"[..]));
+
+        let second = ClientTunnel::start(node.addr(), &Relays::Off).await.unwrap();
+        door.lead_to(&second);
+        first.close().await;
+        assert_eq!(echoed(at, b"second").await.as_deref(), Some(&b"second"[..]));
+
+        door.shut();
+        drop(second);
+        assert_eq!(echoed(at, b"gone").await, None);
+        assert!(TcpListener::bind(at).await.is_err(), "still held");
+        node.close().await;
+    }
+
+    /// The kept port is asked for again; one that something else has is left to it, and the node is
+    /// shown at a free one.
+    #[tokio::test]
+    async fn a_kept_port_is_used_again_and_a_taken_one_is_not() {
+        let theirs = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let taken = theirs.local_addr().unwrap().port();
+        assert!(LocalDoor::open_at(taken).await.is_err());
+        let door = LocalDoor::open(Some(taken)).await.unwrap();
+        let port = door.local_addr().port();
+        assert_ne!(port, taken);
+        assert!(door.local_addr().ip().is_loopback());
+
+        // The next start
+        drop(door);
+        let again = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match LocalDoor::open_at(port).await {
+                    Ok(door) => return door,
+                    Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
+        })
+        .await
+        .expect("a door let go of gives its port back");
+        assert_eq!(again.local_addr().port(), port);
+    }
+
+    /// A tunnel let go of without closing it (the node answered at its address first) leaves nothing,
+    /// also with a request still open through it: its address is free, and the node hears that the
+    /// connection ended instead of waiting for it to time out.
+    #[tokio::test]
+    async fn a_dropped_tunnel_leaves_no_listener_and_no_connection() {
+        let node = bind(Some(SecretKey::generate()), &Relays::Off, vec![ALPN.to_vec()])
+            .await
+            .unwrap();
+        let client = ClientTunnel::start(node.addr(), &Relays::Off).await.unwrap();
+        let at = client.local_addr();
+        let (gone, mut ended) = tokio::sync::oneshot::channel();
+        let (asked, got) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let conn = node.accept().await.unwrap().await.unwrap();
+            let (_send, mut recv) = conn.accept_bi().await.unwrap();
+            let mut first = [0u8; 3];
+            recv.read_exact(&mut first).await.unwrap();
+            let _ = asked.send(());
+            let _ = gone.send(conn.closed().await);
+            node.close().await;
+        });
+        let mut open = TcpStream::connect(at).await.unwrap();
+        open.write_all(b"GET").await.unwrap();
+        got.await.unwrap();
+
+        drop(client);
+        let why = tokio::time::timeout(Duration::from_secs(5), &mut ended)
+            .await
+            .expect("the node hears it within 5 s")
+            .unwrap();
+        assert!(
+            matches!(why, iroh::endpoint::ConnectionError::ApplicationClosed(_)),
+            "closed, not lost: {why:?}"
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while TcpStream::connect(at).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("nothing listens there any more");
     }
 }

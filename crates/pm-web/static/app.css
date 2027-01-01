@@ -667,6 +667,23 @@ html[data-shell="phone"] #tagmkcol > .mk-short { display: inline; }
 /* It is a button of the same size as Play songs on a computer; on a phone it keeps a small button's sides and text
    so the row still fits at 360 px (44 px tall, level with them, from the phone's .actions rule) */
 html[data-shell="phone"] .page-head > .actions > #tagmkcol { padding-left: var(--sp-2h); padding-right: var(--sp-2h); font-size: var(--fs-sm); }
+/* (and where the row is short for its words, on a 320 px phone or with a larger font size: Shuffle drops its icon, then
+   it is its icon only (as Songs' Shuffle on a phone, its name stays Shuffle), then Play songs drops its icon, then the
+   sides and gaps tighten, so + Collection stays on Play songs' row. Measured: the words are 22.5ch (Shuffle's 5.7ch),
+   the rest 175 px; the steps count ch, which Android's font size grows, as the hero rows' steps do; the icon is as tall as
+   Play songs, which grows with the words) */
+html[data-shell="phone"] #main .page-head:has(> .actions > #tagmkcol) { container: taghead / inline-size; }
+@container taghead (width < calc(177px + 22.5ch)) { html[data-shell="phone"] .page-head > .actions:has(> #tagmkcol) > #tagshuffle > .ic { display: none; } html[data-shell="phone"] .page-head > .actions:has(> #tagmkcol) > #tagshuffle:is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] .page-head > .actions:has(> #tagmkcol) > #tagshuffle:is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
+@container taghead (width < calc(151px + 22.5ch)) {
+  html[data-shell="phone"] .page-head > .actions:has(> #tagmkcol) > #tagshuffle > .lbl { display: none; }
+  html[data-shell="phone"] .page-head > .actions:has(> #tagmkcol) > #tagshuffle:not(.starting, .is-spinning) > .ic { display: inline-block; }
+  html[data-shell="phone"] .page-head > .actions:has(> #tagmkcol) > #tagshuffle { min-width: 44px; width: 44px; align-self: stretch; padding-left: 0; padding-right: 0; justify-content: center; }
+}
+@container taghead (width < calc(166px + 16.8ch)) { html[data-shell="phone"] .page-head > .actions:has(> #tagmkcol) > #tagplay > .ic { display: none; } html[data-shell="phone"] .page-head > .actions:has(> #tagmkcol) > #tagplay:is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] .page-head > .actions:has(> #tagmkcol) > #tagplay:is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
+@container taghead (width < calc(140px + 16.8ch)) {
+  html[data-shell="phone"] .page-head > .actions:has(> #tagmkcol) { gap: var(--sp-1); }
+  html[data-shell="phone"] .page-head > .actions:has(> #tagmkcol) > #tagplay { padding-left: var(--sp-2h); padding-right: var(--sp-2h); }
+}
 /* (and Songs' Play all is its word there, so the filter, Play all and + keep one row with a larger font size) */
 /* Songs' Shuffle and Add music beside Play all: their icons under 900 px (as Play on…), so the head
    stays one row on a tablet with Select beside the title. */
@@ -2601,7 +2618,8 @@ html[data-shell="phone"] #iglobal::before { content: ''; position: absolute; ins
    doesn't push the pubky.app link down a row; the link says only "pubky.app" (its name stays the whole phrase),
    so both keep one row at 320 px up to 130 % font size, and from 360 px up to 200 % */
 html[data-shell="phone"] #main > .hero.person > div:not(.art) > #pfollowArea .actions > .btn { min-height: 48px; padding: 0 var(--sp-3h); }
-html[data-shell="phone"] #main > .hero.person > div:not(.art) > #pfollowArea .actions > #pfollow { min-width: calc(56px + 7.9ch); justify-content: center; }
+/* (Follow as wide as Following in both layouts: on a computer too, tapping it left the link 15 px further right) */
+#main > .hero.person > div:not(.art) > #pfollowArea .actions > #pfollow { min-width: calc(56px + 7.9ch); justify-content: center; }
 html[data-shell="phone"] #ppubky .p-long { display: none; }
 /* (short for its words, at the largest font sizes: both drop their icons. Follow at its widest (Following) and the
    link: 124 px + 16.1ch, each about 56 px plus its word. Follow's spinner then stands over its word, as an album's

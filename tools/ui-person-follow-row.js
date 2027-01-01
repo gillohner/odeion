@@ -4,7 +4,7 @@
 // at 320, 360 and 412 px and with Android's larger font sizes (text zoom 130 %, and 200 % from 360 px, where both
 // drop their icons). While Follow or unfollow is on its way the spinner moves nothing either: it takes the icon's
 // place, or stands over the word where the icon is dropped, which waits unseen (also in forced colours).
-// The desktop layout keeps the whole words.
+// The desktop layout keeps the whole words, and there too Follow is as wide as Following, so the link stays put.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-person-follow-row.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -27,7 +27,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
 // [width, text zoom, Android stub, phone layout, forced colours]
 const CASES = [
   [320, 1, true, true], [320, 1.3, true, true], [360, 1, true, true], [360, 1.3, false, true], [360, 2, false, true],
-  [412, 1, false, true], [412, 1.3, true, true], [412, 2, false, true], [360, 2, false, true, true], [1280, 1, false, false],
+  [412, 1, false, true], [412, 1.3, true, true], [412, 2, false, true], [360, 2, false, true, true], [1280, 1, false, false], [1024, 1, false, false], [768, 1, false, false],
 ];
 
 const measure = (page) => page.evaluate(() => {
@@ -91,7 +91,7 @@ const measure = (page) => page.evaluate(() => {
         if (b) {
           check(JSON.stringify(sent) === '["PUT"]', `${at}: Follow is sent once (${JSON.stringify(sent)})`);
           check(b.f.top === b.l.top, `${at}: after Follow both still share one row (tops ${b.f.top} / ${b.l.top})`);
-          if (phone) check(b.f.w === a.f.w && b.l.l === a.l.l, `${at}: Following is as wide as Follow and the link stays where it was (${a.f.w} → ${b.f.w}, left ${a.l.l} → ${b.l.l})`);
+          check(b.f.w === a.f.w && b.l.l === a.l.l, `${at}: Following is as wide as Follow and the link stays where it was (${a.f.w} → ${b.f.w}, left ${a.l.l} → ${b.l.l})`);
           await page.screenshot({ path: path.join(shots, `${at.replace(/[ %]+/g, '-').replace(/-$/, '')}-following.png`) });
           await press(b, 'Following');
           const c = await until(async () => { const v = await measure(page); return v.fText === 'Follow' && v.f && v.l && !v.busy ? v : null; });
