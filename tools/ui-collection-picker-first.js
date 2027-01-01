@@ -10,8 +10,8 @@
 //   * one collection: "Find a collection", New collection: “<song title>”, the collection listed,
 //     and a tap on New collection makes one with that name;
 //   * a collection already named after the song: New collection says and makes "<title> 2" (the
-//     next free number), so a second tap doesn't make two collections of one name; a typed name is
-//     made as typed;
+//     next free number), so a second tap doesn't make two collections of one name; a long title is
+//     cut so that the number fits in the 100 characters of a name; a typed name is made as typed;
 //   * the selection bar's Add to collection… (no one title to take): a plain New collection;
 // at 360 and 412 px (phone shell, in the Android app) and 1280 px. Real candidate assets on the
 // fixture origin (ui-fixture.js).
@@ -109,6 +109,21 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
           await page.waitForTimeout(400);
           check(JSON.stringify(posts(state, n0)) === JSON.stringify([want]), `${at} ${JSON.stringify(have)} already there: New collection makes “${want}” (${JSON.stringify(posts(state, n0))})`);
         }
+        // (a name holds 100 characters: a long title is cut so that the number fits, counted as the
+        // node counts, 𝄞 as one; otherwise the node refuses the name and the tap makes nothing)
+        const long = [...`𝄞 ${'Long title '.repeat(12)}`].slice(0, 100).join(''); const cut = (n) => [...long].slice(0, n).join('');
+        for (const [title, have, want] of [[long, [long], `${cut(98)} 2`], [long, [long, ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => `${cut(98)} ${n}`)], `${cut(97)} 10`], [cut(98), [cut(98)], `${cut(98)} 2`]]) {
+          const what = `${at} a title of ${[...title].length} characters, ${have.length} there`;
+          state.tracks = [{ ...fx.track, title }, fx.track2];
+          state.collections = have.map((name, k) => ({ ...fx.summary, id: `long${k}`, name }));
+          p = await openPicker(page, phone);
+          const sent = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/playlists'));
+          await tap('dialog[open] [data-ppnew]');
+          const { name } = (await sent).postDataJSON();
+          check([...want].length <= 100 && name === want && p.row === `New collection: “${want}”`, `${what}: New collection says and makes one of ${[...want].length} ending in "${want.slice(-6)}" (${[...name].length}, "${name.slice(-6)}")`);
+          await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        }
+        state.tracks = [fx.track, fx.track2];
         // (a name typed is made as typed, even one you have: you asked for it)
         state.collections = [{ ...fx.summary, id: 'same0', name: fx.track.title }];
         await openPicker(page, phone);

@@ -260,12 +260,13 @@
     let curList = [];
     // (the name New collection makes with nothing typed: when you already have a collection of that
     // name, the next free number, "Song 2", so a tap beside "Song · already in it" doesn't make a
-    // second "Song" that can't be told apart on Collections)
+    // second "Song" that can't be told apart on Collections. A name holds 100 characters, as
+    // PLAYLIST_NAME_MAX in pm-pubky: a long title is cut so that its number still fits)
     const freeName = () => {
       if (newName === 'New collection') return newName;
       const have = new Set(state.playlists.map((p) => String(p.name || '').trim().toLowerCase()));
       let name = newName;
-      for (let n = 2; have.has(name.trim().toLowerCase()); n++) name = `${newName} ${n}`;
+      for (let n = 2; have.has(name.trim().toLowerCase()); n++) { const end = ` ${n}`; name = [...newName.trim()].slice(0, 100 - end.length).join('').trimEnd() + end; }
       return name;
     };
     const draw = () => {
