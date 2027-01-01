@@ -397,7 +397,13 @@ const PERSONS_KEYS: [&str; 13] = [
     "pm.pendingLogin",
     "pm.tagPublicNoticeSeen",
 ];
-const PERSONS_PREFIXES: [&str; 4] = ["pm.up.", "pm.srcmine.", "pm.svclib.", "pm.svchome."];
+const PERSONS_PREFIXES: [&str; 5] = [
+    "pm.up.",
+    "pm.srcmine.",
+    "pm.svclib.",
+    "pm.svchome.",
+    "pm.searches.",
+];
 
 /// Scripts for `pm.app.gave`: which token the app handed to the page at this address last, as a short
 /// hash (the page's log out leaves it). Another token there is from someone who logged in on the page
