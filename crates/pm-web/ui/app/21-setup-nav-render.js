@@ -1015,6 +1015,7 @@
     const ownDrawing = lastDrawing; // (this draw's own, render above: a stale Settings draw ends when the newer one is drawn)
     // The search box is a combobox over the results page only
     if (state.view !== 'search') { search.setAttribute('aria-expanded', 'false'); search.removeAttribute('aria-controls'); search.removeAttribute('aria-activedescendant'); $('#sprog').hidden = true; }
+    recentSync(); // (the box emptied on Search: back on the page it was opened from, Recent is under it)
     const v = state.view;
     // The dashboard is a full screen of its own (a TV or tablet): no sidebar, bars or player
     document.body.classList.toggle('kiosk', v === 'dashboard');

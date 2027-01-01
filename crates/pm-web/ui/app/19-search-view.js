@@ -546,11 +546,11 @@
     };
     // Bind: rows and tiles use the shared components.
     const songsSec = $('[data-skind="song"]', box);
-    if (songsSec && byKind.song.length) { const ss = byKind.song.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle })); bindSongRows(songsSec, ss, {}); enableSelect(songsSec, ss); }
+    if (songsSec && byKind.song.length) { const ss = byKind.song.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle })); bindSongRows(songsSec, ss, { play: (list, k, ...o) => { keepResult('song', list[k]); return playSongs(list, k, ...o); } }); enableSelect(songsSec, ss); }
     dropStaleSelect(); // (no songs left to select from)
     for (const kind of ['album', 'artist']) { const sec = $(`[data-skind="${kind}"]`, box); if (sec && shown[kind].length) bindItemTiles(sec, shown[kind].slice(0, 12), kind); }
     $$('[data-sother]', box).forEach((r) => r.onclick = () => { const [k, n] = r.dataset.sother.split(':'); const h = byKind[k][Number(n)]; if (k === 'person') setView('person', h.id); else if (k === 'podcast' && h.sources.includes('podcasts')) setView('source-item', { source: 'podcasts', id: h.id }); else if (k === 'playlist' && h.sources.includes('library')) setView('playlist', h.id); else { const shared = k === 'playlist' ? sharedOf(h) : null; if (shared) setView('shared', shared); else openWebOrTell(h.page); } });
-    const openTop = () => { const si = sourceItemOf(top); if (si) return setView('source-item', si); setView('item', { kind: top.kind === 'song' ? 'song' : top.kind, id: top.id }); };
+    const openTop = () => { keepResult(top.kind, top); const si = sourceItemOf(top); if (si) return setView('source-item', si); setView('item', { kind: top.kind === 'song' ? 'song' : top.kind, id: top.id }); };
     const to = $('[data-sopen="top"]', box); if (to) to.onclick = inAppClick(openTop);
     const topCard = $('#stop .toprow', box); if (topCard && to) topCard.onclick = (e) => { if (e.target.closest('button, a') || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || String(window.getSelection()).trim()) return; openTop(); };
     const tp = $('[data-splaytop]', box);

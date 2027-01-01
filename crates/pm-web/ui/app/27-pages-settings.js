@@ -128,8 +128,8 @@
               + group('', row('Connect to a node', 'Connect to your home music library and control its speakers.', '<button class="btn primary" id="phoneleave">Connect to a node</button>'));
             const wantJump = argJump();
             const wantAiJump = wantJump === 'ai';
-            const placed = put(tabs.page(`${panel('accounts', phoneAcc + phoneSug)}${hasPhoneSources ? panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>') : ''}${panel('playback', phonePlay)}${panel('device', phoneDev)}`));
-            tabs.wire(main, onTab);
+            const placed = put(tabs.page(`${panel('accounts', phoneAcc + recentSetting(group, row) + phoneSug)}${hasPhoneSources ? panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>') : ''}${panel('playback', phonePlay)}${panel('device', phoneDev)}`));
+            tabs.wire(main, onTab); bindRecentSetting();
             markConsumed(); placed();
             { const a = wantJump === 'app' && $('#odeionapp', main); if (a) a.scrollIntoView({ block: 'start', behavior: 'instant' }); }
             state.drawnPage = 'settings';
@@ -198,6 +198,7 @@
             const accOpenAdv = (active === 'accounts' && askedAdv()) || openAdvs.has('accounts');
             const accPanel = group('You', row(esc((who && who.name) || 'Signed in with Pubky Ring'), keyHtml(me.key), `<button class="btn" id="lsignout">${icon('logout')} Log out</button>`) + hsRow)
               + group('Your sign-ins on this node', '<div id="mysignins" class="pa-rows"></div>')
+              + recentSetting(group, row)
               + `<details class="set-adv" data-adv="accounts" ${accOpenAdv ? 'open' : ''}><summary>Advanced</summary>`
               + group('What you can do here', `<div class="set-row set-block" id="lcando">${canDo}</div>`)
               + group('Privacy', '<div id="usageme"></div>')
@@ -205,7 +206,7 @@
             const playPanel = group('', block('Where songs play from', 'Your personal source order applies to every collection.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:120px"></div></div></div>'));
             const devPanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + appGroup();
             const placed = put(tabs.page(`${panel('accounts', accPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playPanel)}${panel('device', devPanel)}`));
-            tabs.wire(main, onTab);
+            tabs.wire(main, onTab); bindRecentSetting();
             markConsumed(!(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services') && (!window.PM_USAGE || wantJump !== 'privacy')); placed();
             let userMoved = false;
             const onMove = () => { userMoved = true; jumpDone(); };
@@ -299,6 +300,7 @@
               + (pk.user ? row('Your music', 'Your files on the homeserver, saving and tagging are in Your library.', '<button class="btn ghost" data-view-go="library">Open Your library</button>') : '')
             ) : row('Pubky', 'Pubky is not set up on this node.', ''))
             + group('Browsers and apps signed in as you', '<div id="pmine" class="pa-rows"></div>')
+            + recentSetting(group, row)
             + group('ListenBrainz', block('', '', '<div id="lbcard"><div id="lbbody"><div class="skeleton" style="height:80px"></div></div></div>'))
             + group('Last.fm', block('', '', '<div id="lfcard"><div id="lfbody"><div class="skeleton" style="height:80px"></div></div></div>'))
             + `<details class="set-adv" data-adv="accounts" ${accAdvOpen ? 'open' : ''}><summary>Advanced</summary>`
@@ -354,7 +356,7 @@
             + '</details>';
           const placed = put(tabs.page(`${panel('accounts', accountsPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playbackPanel)}${panel('device', devicePanel)}${panel('node', nodePanel)}`));
           if (typedContact != null) $('#contact').value = typedContact;
-          const showTab = tabs.wire(main, onTab);
+          const showTab = tabs.wire(main, onTab); bindRecentSetting();
           markConsumed(false, !(viewArgObj && viewArgObj.tab === 'services'), false); placed();
           let userMoved = false;
           const onMove = () => { userMoved = true; jumpDone(); };

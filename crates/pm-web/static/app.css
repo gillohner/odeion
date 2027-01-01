@@ -4738,3 +4738,20 @@ html[data-shell="phone"] .ai-review-card .section-head { flex-wrap: wrap; gap: v
 @media (max-width: 720px), (hover: none) and (pointer: coarse) {
   .ideas-item-actions .btn, .ideas-album-row .btn, .ideas-missing-row .btn { min-height: 44px; }
 }
+/* Search's Recent (19-search-recent.js): rows as an item page's albums, in the empty Search page and in a
+   list under the empty search box on the other pages. Each row's × and Clear all are 44 px taps on a
+   phone and a touch screen */
+#srecent > .recent { margin: var(--sp-4) 0 var(--sp-6); }
+.recent .section-head { align-items: center; margin-bottom: 0; }
+.recent .list-row > .icon-btn { flex: none; color: var(--muted); }
+.recent .art.round { border-radius: 50%; }
+.recent-ic { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border-radius: var(--r-sm); background: var(--surface-3); color: var(--muted); }
+.recentpop { position: fixed; z-index: var(--z-popover); max-height: min(70vh, 640px); overflow: auto; overscroll-behavior: contain; padding: var(--sp-3); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--r-md); box-shadow: var(--shadow); }
+html[data-shell="phone"] .recentpop { left: 8px; right: 8px; max-height: 50vh; }
+html[data-shell="phone"] .recent .list-row > .icon-btn { width: 44px; height: 44px; }
+html[data-shell="phone"] .recent .section-head > .btn.sm,
+html[data-shell="phone"] .earlier .chip { min-height: 44px; }
+@media (pointer: coarse) {
+  .recent .list-row > .icon-btn { width: 44px; height: 44px; }
+  .recent .section-head > .btn.sm, .earlier .chip { min-height: 44px; }
+}

@@ -44,6 +44,15 @@ With no service or library music yet, Home says where to connect or add music.
 **Shuffle my music** (top of Home, beside Edit Home; on a phone the shuffle icon) plays your own
 songs and the songs you saved on TIDAL and Qobuz, shuffled.
 
+## Recent searches
+
+With the search box empty, **Recent** lists what you opened or played from a search and the searches you ran,
+newest first, at most ten: in the empty Search page, and under the box on every other page. Tap one to open or
+run it again; while you type, earlier searches that match come first. A search counts once you press Enter;
+links, Pubky keys, invites and codes are never kept. **×** and **Clear all** can be undone. The list stays in
+this browser or app, is not sent to the node or your homeserver, and goes when you log out. Switch it off under
+**Settings › Account › Remember searches**, which also clears it.
+
 ## Discover
 
 **Discover** (both `/discover` and **Search** before you type) is for finding music you don't

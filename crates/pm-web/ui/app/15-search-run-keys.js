@@ -142,10 +142,11 @@
     at: -1,
     q: null,
     // (a cover still loading, .sk-tile, is no result to move to)
-    items: () => $$('#sresults .srow, #sresults .tile:not(.sk-tile), #sresults [data-sother], #sresults .toprow'),
+    // (an empty box walks Recent, and the earlier searches over the results come first)
+    items: () => recentRows() || $$('#searlier .chip, #sresults .srow, #sresults .tile:not(.sk-tile), #sresults [data-sother], #sresults .toprow'),
     reset() {
       this.at = -1; this.key = null; search.removeAttribute('aria-activedescendant');
-      $$('#sresults .kfocus').forEach((el) => el.classList.remove('kfocus'));
+      $$('.kfocus').forEach((el) => el.classList.remove('kfocus'));
     },
     // A row by what it is (its group and its first lines), not its place: answers arriving later
     // move rows around
@@ -171,7 +172,7 @@
       this.at = this.at < 0 && d < 0 ? items.length - 1 : Math.max(0, Math.min(items.length - 1, this.at + d));
       this.key = this.keyOf(items[this.at]);
       this.show(true);
-      const said = $('#sresults-said'); if (said) said.textContent = `${(items[this.at].innerText || '').split('\n').filter(Boolean).slice(0, 2).join(', ')} (${this.at + 1} of ${items.length})`;
+      const said = $('#sresults-said') || $('[data-ssaid]'); if (said) said.textContent = `${(items[this.at].innerText || '').split('\n').filter(Boolean).slice(0, 2).join(', ')} (${this.at + 1} of ${items.length})`;
     },
     // Shift+Enter plays; a row with nothing to play (a person, a post) opens instead
     act(play) {
@@ -181,7 +182,11 @@
     },
   };
   search.addEventListener('keydown', (e) => {
-    if (state.view !== 'search' || e.isComposing || e.keyCode === 229) return;
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'ArrowDown' && recentPop.hidden) { recentWant = true; recentSync(); } // (closed with Escape: open again)
+    if (state.view !== 'search' && recentPop.hidden) return;
+    const at = e.key === 'Delete' && searchKeys.items()[searchKeys.at];
+    if (at && at.matches('[data-recent], [data-earlier]')) { e.preventDefault(); recentRemove(at.pmRecent || at.closest('#recentpop, #srecent').pmList[Number(at.dataset.recent)]); return; }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); searchKeys.move(e.key === 'ArrowDown' ? 1 : -1); }
     else if (e.key === 'Enter' && searchKeys.at >= 0) { e.preventDefault(); e.stopImmediatePropagation(); clearTimeout(searchTimer); searchKeys.act(e.shiftKey); }
   }, true);
@@ -235,7 +240,9 @@
     for (const [kind, parse] of PUBKY_LINKS) { const v = parse(q); if (v) return { kind, v }; }
     return null;
   };
-  const runSearch = async (how, savedScope) => {
+  // (meant: Enter, or an earlier search picked; only then is it kept in Recent. searchTyped: the words as typed so far)
+  let searchTyped = null;
+  const runSearch = async (how, savedScope, meant) => {
     // (a post's Back to the search under it not landed yet: the box's text then decides, there, overDecide)
     if (searchOver && state.view === 'shared') return;
     const q = search.value.trim();
@@ -267,11 +274,13 @@
         setView('search', undefined, how); return; // (a reload or Back: the link stays in the field, Enter opens it)
       } else { setView('item', { kind: linkKind(q), id: idOf(q) }, how === 'replace' ? 'replace' : 'push'); return; }
     }
+    if (meant) keepSearched(q, scope);
+    searchTyped = how === 'input' ? q : null;
     startSearch(q, scope);
     setView('search', { q, in: scope }, how === 'pop' || how === 'replace' ? how : 'push');
   };
   search.addEventListener('input', () => { searchKeys.reset(); clearTimeout(searchTimer); searchTimer = setTimeout(() => runSearch('input'), 250); });
-  search.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(); } if (e.key === 'Escape') { clearTimeout(searchTimer); searchKeys.reset(); search.value = ''; search.blur(); if (searchOver) searchOver.escaped = true; leaveSearch(); } });
+  search.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(undefined, undefined, true); } if (e.key === 'Escape') { clearTimeout(searchTimer); searchKeys.reset(); search.value = ''; search.blur(); if (searchOver) searchOver.escaped = true; leaveSearch(); } });
 
   // Whether the focused element got its focus from a click on it (not from the keyboard or the page)
   let pointerDown = { at: 0, target: null }, focusByPointer = false;

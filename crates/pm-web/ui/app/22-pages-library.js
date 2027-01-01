@@ -1688,7 +1688,7 @@
               ? 'Type in the box above: your music services at once. Paste a link to open it.'
               : 'Type in the box above: your library, your services and Pubky at once. Paste a link to open it.';
             if (phoneMode() && !offers('home')) {
-              main.innerHTML = emptyState('compass', 'Discover', hint);
+              main.innerHTML = `<div id="srecent"></div>${emptyState('compass', 'Discover', hint)}`; recentPage();
               state.drawnPage = 'search';
               break;
             }
@@ -1701,8 +1701,8 @@
             const lay = state.discoverLayout;
             const ordered = orderLayoutRows(discoverDefs(), lay.order || []);
             if (redrawing('search')) saveCityDraft(main);
-            main.innerHTML = pageHead('Discover', null, `<button class="btn ghost sm" id="dedit" aria-pressed="${!!state.discoverEdit}">${icon('settings')} Edit Discover</button>`) + `<p class="muted small">${hint}</p><div id="sexplore"><div class="skeleton" style="height:180px"></div></div>`;
-            state.drawnPage = 'search';
+            main.innerHTML = pageHead('Discover', null, `<button class="btn ghost sm" id="dedit" aria-pressed="${!!state.discoverEdit}">${icon('settings')} Edit Discover</button>`) + `<p class="muted small">${hint}</p><div id="srecent"></div><div id="sexplore"><div class="skeleton" style="height:180px"></div></div>`;
+            state.drawnPage = 'search'; recentPage();
             const dedit = $('#dedit', main);
             dedit.onclick = () => { setLayoutFocus('search', 'editBtn', null, document.activeElement === dedit); state.discoverEdit = !state.discoverEdit; render(); };
             applyLayoutFocus(main, 'search', 'd', 'dedit', true);
@@ -1712,8 +1712,8 @@
           const scope = a.in || 'everywhere'; state.searchScope = scope;
           if (search.value.trim() !== a.q) search.value = a.q;
           const run = startSearch(a.q, scope, true);
-          main.innerHTML = `<div class="page-head shead"><h2>Results for “${esc(a.q)}”</h2></div><div class="sbar" id="sbar"><div class="scopechips" id="scopechips"></div></div><div id="sresults"></div><div id="sresults-said" class="sr-only" aria-live="polite"></div>`;
-          search.setAttribute('aria-controls', 'sresults'); search.setAttribute('aria-expanded', 'true');
+          main.innerHTML = `${earlierHtml(a.q)}<div class="page-head shead"><h2>Results for “${esc(a.q)}”</h2></div><div class="sbar" id="sbar"><div class="scopechips" id="scopechips"></div></div><div id="sresults"></div><div id="sresults-said" class="sr-only" aria-live="polite"></div>`;
+          search.setAttribute('aria-controls', 'sresults'); search.setAttribute('aria-expanded', 'true'); bindEarlier();
           searchChanged(run);
           break;
         }
