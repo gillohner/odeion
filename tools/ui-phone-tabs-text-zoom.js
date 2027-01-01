@@ -5,7 +5,8 @@
 // - at the normal size the tabs are as wide as each other;
 // - under very large text (180 %, 200 %) the tabs go back to equal widths with "…", and nothing runs past
 //   the screen;
-// - every tab stays at least 44 px wide.
+// - every tab stays at least 44 px wide;
+// - a browser that doesn't know the lh unit (Chrome before 109) keeps the equal tabs at every size.
 // At 360 px (the Android app and a browser) and 412 px (the app), in 100 % to 200 %.
 //   node tools/ui-phone-tabs-text-zoom.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -59,12 +60,25 @@ async function run(browser, width, android) {
         const cut = b.tabs.filter((t) => t.cut).map((t) => t.word);
         check(!cut.length, `${at}: every tab's word shows whole${cut.length ? ` (cut: ${cut.join(', ')})` : ''}`);
       }
-      if (k === 1) {
+      if (k === 1 || k >= 1.8) {
         const ws = b.tabs.map((t) => t.w);
         check(Math.max(...ws) - Math.min(...ws) <= 1, `${at}: the tabs are as wide as each other (${ws.map((w) => w.toFixed(0)).join(' ')})`);
       }
       if (k === 1.3 || k === 2) await page.locator('.bottomnav').screenshot({ path: path.join(SHOTS, `tabs-${tag}-${Math.round(k * 100)}.png`) });
     }
+    // Such a browser drops the whole @container rule, so take it out of the page's styles
+    const dropped = await page.evaluate(() => {
+      let n = 0;
+      for (const sheet of document.styleSheets) for (let i = sheet.cssRules.length - 1; i >= 0; i--) {
+        if (sheet.cssRules[i].containerName === 'bnav') { sheet.deleteRule(i); n++; }
+      }
+      return n;
+    });
+    await page.waitForTimeout(250);
+    const old = await bar(page);
+    const ows = old.tabs.map((t) => t.w);
+    check(dropped > 0 && old.page <= 0 && old.nav <= 0 && Math.max(...old.tabs.map((t) => t.right)) <= old.iw + 0.5 && Math.max(...ows) - Math.min(...ows) <= 1,
+      `${tag} at 200 % without lh: equal tabs inside the screen (rules taken out ${dropped}, page +${old.page}, bar +${old.nav}, widths ${ows.map((w) => w.toFixed(0)).join(' ')})`);
     check(!state.errors.length, `${tag}: no page errors${state.errors.length ? ` (${state.errors.join(' | ')})` : ''}`);
   } finally { await context.close(); }
 }
