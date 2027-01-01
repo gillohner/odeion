@@ -69,6 +69,36 @@ const cases = [
         } catch (e) { failed++; console.log(`FAIL ${w} ${c.name}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
       }
     }
+    // Two songs, Select on, one taken out. Elsewhere, the page drawn again by a library change: the other's tick and
+    // the bar stay, as in a collection. By the bar's Remove: Select ends, and no empty head is left over the one song
+    for (const by of ['elsewhere', 'by the bar']) {
+      let left = [song(1), song(2)]; let socket = null;
+      const at = `1280 two songs, one removed ${by}`;
+      const { page, context, state } = await fx.create(browser, 1280, {});
+      try {
+        await context.route('**/v1/favourites*', (r) => {
+          if (r.request().method() === 'DELETE') left = [song(2)];
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(r.request().method() === 'DELETE' ? { ok: true } : fav({ tracks: left })) });
+        });
+        await context.routeWebSocket(/\/v1\/events/, (ws) => { socket = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] })); });
+        await fx.go(page, '/favourites');
+        await page.click('#favsongs [data-selstart]', { timeout: 5000 });
+        await page.click(`#favsongs .selbox input[data-k="${by === 'elsewhere' ? 1 : 0}"]`, { timeout: 5000 });
+        if (by === 'elsewhere') { left = [song(2)]; socket.send(JSON.stringify({ type: 'library_changed' })); }
+        else await page.click('.selbar [data-sel="remove"]', { timeout: 5000 });
+        await page.waitForFunction(() => document.querySelectorAll('#favsongs .track').length === 1, null, { timeout: 5000 });
+        await page.waitForTimeout(400);
+        const got = await page.evaluate(() => ({
+          bar: document.querySelector('.selbar .selcount')?.textContent.trim() || null,
+          ticked: document.querySelectorAll('#favsongs .selbox input:checked').length,
+          pressed: document.querySelector('#favsongs [data-selstart]')?.getAttribute('aria-pressed') || null,
+          head: !!document.querySelector('#favsongs > .section-head'),
+        }));
+        if (by === 'elsewhere') check(got.bar === '1 song selected' && got.ticked === 1 && got.pressed === 'true', `${at}: the other stays ticked, with the bar and Select (${JSON.stringify(got)})`);
+        else check(!got.bar && !got.ticked && !got.head, `${at}: Select ended, no empty head left (${JSON.stringify(got)})`);
+        check(!state.errors.length, `${at}: no page errors ${state.errors.join('; ')}`);
+      } catch (e) { failed++; console.log(`FAIL ${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
+    }
     // From other services: Add to collection… and Remove from Bookmarks in ⋯, keeping keyboard focus
     {
       let otherFavs = [...OTHER];

@@ -531,7 +531,8 @@
             ? { ...t, entry_uris: f.groups['track:' + t.id] }
             : t));
           // A page of one kind only (only songs, the usual case) has no heading over it, as a tag page: the count
-          // under the title already names it ("1 song"). The songs keep an empty head while Select goes in it
+          // under the title already names it ("1 song"). The songs keep an empty head while Select goes in it:
+          // two songs or more, or one left of those being selected from (its tick and the bar go on)
           const lone = [f.albums, f.artists, favTracks, f.other].filter((l) => l.length).length === 1;
           const favHead = (name, sel) => (!lone ? `<div class="section-head"><h3>${name}</h3></div>` : sel ? '<div class="section-head"></div>' : '');
           main.innerHTML = pageHead('Bookmarks', favCount, (favTotal > 12 ? filterBox('Filter bookmarks') : '') + (favTracks.length ? `<button class="btn primary" id="favplay">${icon('play')} Play songs</button>` : '') + (favTracks.length > 1 ? `<button class="btn" id="favshuffle">${icon('shuffle')} Shuffle</button>` : ''))
@@ -539,7 +540,7 @@
             + (none && !(hs && !hs.connected) ? emptyState('bookmark', 'No bookmarks yet', favHowTo(hs), favWayOn(), true) : '')
             + (f.albums.length ? `<section class="section" id="favalbums">${favHead('Albums')}${albumGrid(f.albums)}</section>` : '')
             + (f.artists.length ? `<section class="section" id="favartists">${favHead('Artists')}<div class="list">${f.artists.map(artistRow).join('')}</div></section>` : '')
-            + (favTracks.length ? `<section class="section" id="favsongs">${favHead('Songs', favTracks.length > 1)}${trackRows(favTracks, { key: 'fav', libGen })}</section>` : '')
+            + (favTracks.length ? `<section class="section" id="favsongs">${favHead('Songs', favTracks.length > 1 || (!selRemoving && !!selOn() && selOn().where === 'favsongs'))}${trackRows(favTracks, { key: 'fav', libGen })}</section>` : '')
             + (f.other.length ? `<section class="section" id="favothersec">${favHead('From other services')}<div id="favother"><div class="skeleton" style="height:56px"></div></div></section>` : '');
           lists.fav = favTracks; bindTrackRows(main, lists); // (its rows work while the rest is still coming)
           { const ar = $('#favartists', main); if (ar) bindArtistRows(ar); }
