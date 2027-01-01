@@ -73,7 +73,7 @@ const byId = (r, id) => r && r.boxes.find((b) => b.id === id);
         check(icons.length === 2 && icons.every((b) => b.w === b.h && want.includes(b.w) && b.w === icons[0].w && b.plain), `${at}: Duplicate and Copy link are plain ${want.join(' or ')} px icons of one size (${sh && fmt(sh)})`);
         const one = !(w === 320 && k === 2);
         check(sh && (one ? sh.lines === 1 : sh.lines <= 2), `${at}: the shared row takes ${one ? 'one line' : 'at most two lines, as an album does'} (${sh && sh.lines})`);
-        if (one) check(sh && byId(sh, 'shlink').right <= 1, `${at}: Copy link ends the row on the right (${sh && byId(sh, 'shlink').right} px from the end)`);
+        if (one) check(sh && Math.abs(byId(sh, 'shlink').right) <= 1, `${at}: Copy link ends the row on the right (${sh && byId(sh, 'shlink').right} px from the end)`);
         check(sh && sh.overflow <= 0, `${at}: nothing scrolls sideways on the shared collection (${sh && sh.overflow})`);
         if (k !== 2) await page.locator('#main .hero').screenshot({ path: path.join(SHOTS, `shared-${w}${android ? '-android' : ''}-${Math.round(k * 100)}.png`) });
         // Tapping Follow: it says Following, and neither it nor the icons move or change size
@@ -93,7 +93,7 @@ const byId = (r, id) => r && r.boxes.find((b) => b.id === id);
         check(smr && smr.boxes.map((b) => b.id).join(' ') === 'smplay smshuffle smedit', `${at}: the smart collection's row is Play, Shuffle, Edit (${smr && fmt(smr)})`);
         check(smr && smr.boxes.every((b) => b.h === 48), `${at}: smart Play, Shuffle and Edit are 48 px tall (${smr && fmt(smr)})`);
         check(smr && smr.lines === 1, `${at}: the smart row takes one line (${smr && smr.lines})`);
-        check(smr && byId(smr, 'smedit').right <= 1, `${at}: Edit ends the row on the right (${smr && byId(smr, 'smedit').right} px from the end)`);
+        check(smr && Math.abs(byId(smr, 'smedit').right) <= 1, `${at}: Edit ends the row on the right (${smr && byId(smr, 'smedit').right} px from the end)`);
         check(smr && smr.overflow <= 0, `${at}: nothing scrolls sideways on the smart collection (${smr && smr.overflow})`);
         if (k !== 2) await page.locator('#main .hero').screenshot({ path: path.join(SHOTS, `smart-${w}${android ? '-android' : ''}-${Math.round(k * 100)}.png`) });
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);

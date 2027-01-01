@@ -44,7 +44,7 @@ const actionsRow = (page) => page.locator('#main .hero .actions').evaluate((row)
   const box = row.getBoundingClientRect(); const cs = getComputedStyle(row);
   return {
     left: box.left + parseFloat(cs.paddingLeft), end: box.right - parseFloat(cs.paddingRight), height: box.height, gap: parseFloat(cs.columnGap) || 0, kids: row.children.length,
-    shown: [...row.children].filter((c) => c.getClientRects().length).map((c) => { const b = c.getBoundingClientRect(); return { id: c.id, text: c.textContent.trim(), left: b.left, right: b.right, top: b.top, width: b.width }; }),
+    shown: [...row.children].filter((c) => c.getClientRects().length).map((c) => { const b = c.getBoundingClientRect(); return { id: c.id, text: c.textContent.trim(), left: b.left, right: b.right, top: b.top, mid: (b.top + b.bottom) / 2, width: b.width }; }),
   };
 });
 // No hole where a button was: the first one starts where the row starts, and two on one line are
@@ -61,13 +61,16 @@ const noHoles = (row, where) => {
 };
 // A shared collection's row on a phone is laid out as an album's: Play, then Follow the album's Play-to-Shuffle
 // spacing (the row's gap and 4 px) after it, then the icons on the right, the row's gap apart, the last one at
-// the row's end. So no hole either: a missing button shows as an icon that isn't there
+// the row's end, all on one line (an icon that wraps goes to the right of the next line, so its place across alone
+// doesn't show it). So no hole either: a missing button shows as an icon that isn't there
 const noHolesPhoneShared = (row, where) => {
   assert.equal(row.shown.length, row.kids, `${where}: nothing in the row is hidden`);
   assert.ok(row.height > 0 && row.shown.every((b) => b.width > 0), `${where}: the row and its buttons have a size`);
   const [play, follow, ...icons] = row.shown;
+  for (const b of row.shown) assert.ok(Math.abs(b.mid - play.mid) < 1, `${where}: “${b.id}” is on Play's line (${b.mid} / ${play.mid})`);
   assert.ok(Math.abs(play.left - row.left) < 1, `${where}: Play starts where the row starts (${play.left} / ${row.left})`);
   assert.ok(Math.abs(follow.left - play.right - row.gap - 4) < 1, `${where}: Follow is the album's spacing after Play (${follow.left - play.right} / ${row.gap + 4})`);
+  assert.ok(icons[0].left - follow.right > row.gap - 1, `${where}: the first icon is at least the row's gap after Follow (${icons[0].left - follow.right} / ${row.gap})`);
   for (let k = 1; k < icons.length; k++) assert.ok(Math.abs(icons[k].left - icons[k - 1].right - row.gap) < 1, `${where}: “${icons[k - 1].id}” and “${icons[k].id}” are the row's gap apart (${icons[k].left - icons[k - 1].right} / ${row.gap})`);
   assert.ok(Math.abs(icons[icons.length - 1].right - row.end) < 1, `${where}: the last icon ends where the row ends (${icons[icons.length - 1].right} / ${row.end})`);
 };
