@@ -483,6 +483,10 @@ class MediaControl private constructor() {
 
         fun active(): Boolean = session != null
 
+        /// The player service ended with the app out of sight: Android may stop the app now, so a
+        /// node zone's controls go (the phone's own player stands still, and keeps its own).
+        fun asleep() = emit(JSONObject().put("k", "asleep"))
+
         /// The session's zone plays or buffers now.
         fun playing(): Boolean = session != null && shown?.optString("state").let { it == "playing" || it == "buffering" }
     }
