@@ -1,6 +1,7 @@
 // The Tag dialog's first-time note says tags are public, and says "Nothing is added until you tap one" only
 // while there are suggestions to tap. With none (a new account, no genre, suggestions that couldn't be read, or
 // a song that needs a match first), that sentence pointed at nothing.
+// On a node not signed in with Pubky, the note says tags are public once you are signed in (Now playing's too).
 //   node tools/ui-tag-notice-picks.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -72,6 +73,69 @@ const CASES = [
           await fx.cleanCopy(page).then(() => check(true, `${at}: clean copy, no overflow`), (e) => check(false, `${at}: ${e.message}`));
         } finally { await context.close(); }
       }
+    }
+
+    // On a node not signed in with Pubky, a tag goes public with the sync after the sign-in, and the note says so. It
+    // never says tags stay on the node: the page can have heard "nobody" before someone signed in on another device.
+    // A sign-in that couldn't be read, a listener and phone mode: the public line.
+    const KEY = 'o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo';
+    const PHONE_CAPS = ['search', 'items', 'sources', 'radio', 'podcasts', 'bookmarks', 'collections', 'tags', 'listens', 'songs', 'add-songs', 'homeserver-files', 'service-library', 'home', 'collection-undo'];
+    const phoneInfo = { id: null, name: 'This phone', api: 'v1', mode: 'phone', capabilities: PHONE_CAPS, offline: false, sync_pending: 0, sync_error: null, library: { tracks: 2, albums: 1, artists: 1, files: 2, missing_files: 0 } };
+    const ONCE = 'Tags are public on Pubky once you are signed in, so others can find your picks.';
+    const nobody = { body: { user: null } }; const noAnswer = { status: 503, body: { error: 'no answer' } };
+    const listener = { body: { role: 'listener', key: KEY, zones: [], can: ['session', 'library', 'tags', 'bookmarks'] } };
+    const SIGNIN = [
+      ['node signed in', { '/me': owner, '/pubky': { body: { user: KEY } } }, PUBLIC],
+      ['node not signed in', { '/me': owner, '/pubky': nobody }, ONCE],
+      ['node whose sign-in could not be read', { '/me': owner, '/pubky': noAnswer }, PUBLIC],
+      ['listener on a node not signed in', { '/me': listener, '/pubky': nobody }, PUBLIC],
+      ['phone mode', { '/info': { body: phoneInfo }, '/me': { body: { role: 'owner', zones: [], pubky: KEY } } }, PUBLIC],
+      ['phone mode whose account could not be read', { '/info': { body: phoneInfo }, '/me': noAnswer }, PUBLIC],
+    ];
+    for (const [w, mobile] of [[360, true], [1280, false]]) {
+      for (const [name, fixtures, want] of SIGNIN) {
+        const at = `${w}px ${name}`;
+        const { context, page, state } = await fx.create(browser, w, { mobile, tracks: [fx.track, fx.track2], collections: [fx.summary], fixtures: { ...fixtures, ...fx.twoSongs } });
+        if (mobile) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+        await page.route(/\/v1\/tags\/suggestions(\?|$)/, (r) => r.fulfill({ json: { ranked: [{ label: 'calm' }] } }));
+        await page.route(/\/v1\/tags(\?|$)/, (r) => r.fulfill({ json: { tags: [] } }));
+        try {
+          // (a collection song's ⋯ › Tag…: phone mode's Songs page lists the phone's own songs, not these)
+          await fx.go(page, '/playlist/c1');
+          await page.locator('#main [aria-label^="More for"]').first().click({ timeout: 10000 });
+          await page.locator('.popover.menu:not([hidden]) .pop-item').filter({ hasText: /^Tag…$/ }).click({ timeout: 10000 });
+          await page.waitForSelector('.tagdialog #tdsugg [data-tsugg]', { timeout: 10000 });
+          await settle(page);
+          const got = await note(page);
+          check(got === `${want} ${TAP}`, `${at}: the note says "${want}" (${got})`);
+          await page.screenshot({ path: path.join(SHOTS, `signin-${w}-${name.replace(/[^a-z]+/g, '-')}.png`) });
+          check(!state.errors.length, `${at}: no page errors (${JSON.stringify(state.errors)})`);
+          await fx.cleanCopy(page).then(() => check(true, `${at}: clean copy, no overflow`), (e) => check(false, `${at}: ${e.message}`));
+        } finally { await context.close(); }
+      }
+
+      // Now playing's tags: the same note
+      const at = `${w}px Now playing, node not signed in`;
+      const item = { id: 1, uri: `track:${fx.track.id}`, title: fx.track.title, artist: 'Sefa, Dr. Peacock', album: fx.track.album.title, album_id: fx.track.album.id, duration_ms: fx.track.duration_ms };
+      const zone = { id: 'kitchen', name: 'Kitchen', kind: 'speaker', output: 'upnp:kitchen', transport: 'paused', volume: 5, muted: false, repeat: 'off', radio: false, queue_version: 1, queue_index: 0, now_playing: { item, position_ms: 12000, duration_ms: fx.track.duration_ms }, queue: [item] };
+      const { context, page, state } = await fx.create(browser, w, { mobile, tracks: [fx.track], zone: 'kitchen', fixtures: { '/me': owner, '/pubky': nobody, '/zones': { body: [zone] }, '/zones/kitchen/queue': { body: zone.queue }, '/zones/kitchen/sleep': { body: {} }, '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', state: 'ok' }] }, '/library/tracks/1/lyrics': { body: null } } });
+      await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage(() => {}); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] })); });
+      await page.route(/\/v1\/tags\/suggestions(\?|$)/, (r) => r.fulfill({ json: { ranked: [{ label: 'calm' }] } }));
+      await page.route(/\/v1\/tags(\?|$)/, (r) => r.fulfill({ json: { tags: [] } }));
+      try {
+        const asked = page.waitForResponse((r) => new URL(r.url()).pathname === '/v1/pubky', { timeout: 15000 }).then(() => true, () => false);
+        await fx.go(page, '/');
+        check(await asked, `${at}: Home asks the node for its sign-in`);
+        await settle(page);
+        await page.click('.player #np .np-art', { timeout: 10000 });
+        await page.click(mobile ? '.np-dock [data-npsheet="more"]' : '.np-sheet-tabs [data-npsheet="tags"]', { timeout: 10000 });
+        await page.waitForSelector('#nptagsugg [data-tsugg]', { timeout: 10000 });
+        await settle(page);
+        const got = await page.evaluate(() => document.querySelector('#nppubky .tag-d1')?.textContent.trim() ?? null);
+        check(got === `${ONCE} ${TAP}`, `${at}: the note says "${ONCE}" (${got})`);
+        await page.screenshot({ path: path.join(SHOTS, `np-${w}-node-not-signed-in.png`) });
+        check(!state.errors.length, `${at}: no page errors (${JSON.stringify(state.errors)})`);
+      } finally { await context.close(); }
     }
   } finally {
     await browser.close();
