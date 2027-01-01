@@ -730,6 +730,8 @@ enum Dsd {
     Plays,
     /// It answers Play and stops: no codec of its recognises the file.
     Stops,
+    /// The same, but it takes the whole file before.
+    Chokes,
     /// It takes the file and never says whether it plays.
     Loads,
     /// It refuses the address (UPnP error 714, illegal MIME type).
@@ -915,7 +917,7 @@ impl FakeLinn {
                 (b"RIFF", _) | (b"DSD ", Dsd::Plays) if read => "PLAYING",
                 _ => "STOPPED",
             };
-            if at.transport == "STOPPED" {
+            if at.transport == "STOPPED" && self.dsd != Dsd::Chokes {
                 return;
             }
         }
@@ -1159,7 +1161,7 @@ async fn a_refused_dsd_file_plays_as_pcm_and_is_remembered() {
     // (a song that is all sent before the renderer shows what it makes of it is played, too)
     for (how, seconds) in [
         (Dsd::Stops, 9),
-        (Dsd::Stops, 1),
+        (Dsd::Chokes, 1),
         (Dsd::RefusesUri, 9),
         (Dsd::RefusesUri, 1),
     ] {
@@ -1219,29 +1221,32 @@ async fn a_linn_stopped_at_the_speaker_stays_stopped() {
     );
 }
 
-/// All of a short DSD song is sent and the Linn hasn't said yet what it makes of it: the zone still
-/// takes commands at once.
+/// All of a DSD song is sent, and the Linn hasn't said yet what it makes of it, or plays the end
+/// out: the zone still takes commands at once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_zone_waiting_for_the_linns_verdict_takes_commands() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("short.dsf");
-    write_dsd(&file, 64, 352_800);
-    let (_s, zone, linn) = linn_zone(dir.path(), Dsd::Loads).await;
-    queue(&zone, &[&file]);
-    until("all of it", || {
-        linn.heard()
-            .first()
-            .is_some_and(|h| h.body.len() as u64 == h.length)
-    })
-    .await;
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-    assert!(zone.state().now_playing.is_some(), "the song isn't over yet");
-    let pressed = std::time::Instant::now();
-    zone.stop();
-    until("stopped", || zone.state().now_playing.is_none()).await;
-    assert!(
-        pressed.elapsed() < std::time::Duration::from_secs(1),
-        "{:?}",
-        pressed.elapsed()
-    );
+async fn a_zone_waiting_for_the_end_of_a_dsd_song_takes_commands() {
+    for how in [Dsd::Loads, Dsd::Plays] {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("short.dsf");
+        write_dsd(&file, 64, 352_800 * 4);
+        let (_s, zone, linn) = linn_zone(dir.path(), how).await;
+        queue(&zone, &[&file]);
+        let all = || {
+            linn.heard()
+                .first()
+                .is_some_and(|h| h.body.len() as u64 == h.length)
+        };
+        until("all of it", all).await;
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(
+            zone.state().now_playing.is_some(),
+            "{how:?}: the song isn't over yet"
+        );
+        let pressed = std::time::Instant::now();
+        zone.stop();
+        let stops = || linn.log().iter().filter(|a| *a == "Stop").count();
+        until("the Linn is told", || stops() == 2).await;
+        let took = pressed.elapsed();
+        assert!(took < std::time::Duration::from_secs(1), "{how:?}: {took:?}");
+    }
 }

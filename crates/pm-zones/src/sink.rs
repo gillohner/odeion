@@ -420,9 +420,11 @@ pub trait AudioSink: Send {
     /// with it) is kept.
     fn gone_reported(&mut self) {}
 
-    /// Whether what was written plays at all is not known yet (a renderer may still refuse the
-    /// file it was given): the zone ends the track only once it is. Never for long.
-    fn undecided(&self) -> bool {
+    /// All of the track is written: whether the zone is to ask again in a moment before it ends the
+    /// track. For a sink that gets each track as a file of its own, played out before the next, and
+    /// that may still turn out to refuse it: the zone takes commands meanwhile, which it can't in
+    /// [`Self::drain`]. Never for long.
+    fn ending(&mut self) -> bool {
         false
     }
 

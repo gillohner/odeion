@@ -467,6 +467,9 @@ impl Output for UpnpOutput {
                 frames,
                 verdict,
                 opened: std::time::Instant::now(),
+                until: None,
+                looked: None,
+                stopped: 0,
                 sought: false,
             }),
         }))
@@ -885,6 +888,11 @@ struct FileSink {
     /// Whether the renderer takes it (from the Play thread).
     verdict: Arc<Verdict>,
     opened: std::time::Instant,
+    /// All of it is written: how long the renderer may take to play it out, when it was last asked,
+    /// and how often in a row it said that it stopped.
+    until: Option<std::time::Instant>,
+    looked: Option<std::time::Instant>,
+    stopped: u32,
     /// The zone sought: the file no longer fits what comes, a new one starts there.
     sought: bool,
 }
@@ -894,6 +902,8 @@ const VERDICT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// How long a renderer may take to play out a file it has whole: what the zone writes ahead of
 /// time and a margin. Most say STOPPED before that.
 const FILE_PLAYOUT: std::time::Duration = std::time::Duration::from_secs(7);
+/// How often it is asked meanwhile.
+const ENDING_STEP: std::time::Duration = std::time::Duration::from_millis(150);
 
 impl UpnpSink {
     /// `block` as the file still has room for it. (A pause takes the track up again at the
@@ -922,41 +932,50 @@ impl UpnpSink {
         }
     }
 
-    /// The end of the file: filled up where a cut file gave less than it said, and played out.
-    /// The renderer knows the length and stops by itself.
-    fn drain_file(&mut self) -> Result<(), SinkError> {
+    /// All of the track is written: fill the file up where a cut source gave less than it said, wait
+    /// for the renderer's word on whether it takes it, and until it has played it out. It knows the
+    /// length and stops by itself. False when nothing is left to wait for.
+    fn file_ending(&mut self) -> Result<bool, SinkError> {
+        let now = std::time::Instant::now();
+        let Some(f) = self.file.as_ref() else {
+            return Ok(false);
+        };
         // (sought to the end: what it still holds is from before)
-        if self.file.as_ref().is_some_and(|f| f.sought) {
-            return Ok(());
+        if f.sought || f.verdict.is(Verdict::REFUSED) {
+            return Ok(false);
         }
-        let fmt = self.inner.format();
-        let left = self
-            .file
-            .as_ref()
-            .filter(|f| !f.verdict.is(Verdict::REFUSED))
-            .map_or(0, |f| f.frames.saturating_sub(self.inner.frames_written()));
-        if (1..=u64::from(fmt.frames_per_second())).contains(&left) {
+        let (fmt, until) = (self.inner.format(), f.until);
+        let left = f.frames.saturating_sub(self.inner.frames_written());
+        if until.is_none() && (1..=u64::from(fmt.frames_per_second())).contains(&left) {
             let silence = vec![pm_zones::outputs::DSD_SILENCE; left as usize * usize::from(fmt.channels)];
             self.write_file(&AudioBlock::dsd(fmt, silence))?;
         }
-        let av = self.av_transport.lock().expect("target").clone();
-        let deadline = std::time::Instant::now() + FILE_PLAYOUT;
-        let mut stopped = 0;
-        while stopped < 2 && std::time::Instant::now() < deadline {
-            if self.refused() || self.play_refused().is_some() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(150));
-            let state = av.as_deref().filter(|_| self.pending == 0).and_then(|av| {
-                let info = soap::call(av, AV_TRANSPORT, "GetTransportInfo", &[("InstanceID", "0")]).ok()?;
-                soap::element_text(&info, "CurrentTransportState")
-            });
-            match state.as_deref() {
-                Some("STOPPED" | "NO_MEDIA_PRESENT") => stopped += 1,
-                _ => stopped = 0,
-            }
+        let asked = |f: &FileSink| f.verdict.is(Verdict::OPEN) && f.opened.elapsed() < VERDICT_WAIT;
+        if self.file.as_ref().is_some_and(asked) {
+            return Ok(true);
         }
-        Ok(())
+        let until = until.unwrap_or(now + FILE_PLAYOUT);
+        if now >= until || self.play_refused().is_some() {
+            return Ok(false);
+        }
+        if let Some(f) = self.file.as_mut() {
+            f.until = Some(until);
+            if f.looked.is_some_and(|at| now - at < ENDING_STEP) {
+                return Ok(true);
+            }
+            f.looked = Some(now);
+        }
+        let av = self.av_transport.lock().expect("target").clone();
+        let state = av.filter(|_| self.pending == 0).and_then(|av| {
+            let info = soap::call(&av, AV_TRANSPORT, "GetTransportInfo", &[("InstanceID", "0")]).ok()?;
+            soap::element_text(&info, "CurrentTransportState")
+        });
+        let stopped = matches!(state.as_deref(), Some("STOPPED" | "NO_MEDIA_PRESENT"));
+        let Some(f) = self.file.as_mut() else {
+            return Ok(false);
+        };
+        f.stopped = if stopped { f.stopped + 1 } else { 0 };
+        Ok(f.stopped < 2)
     }
 
     /// The renderer does not take this DSD file.
@@ -1017,9 +1036,8 @@ impl AudioSink for UpnpSink {
         }
         self.inner.flush()
     }
-    fn undecided(&self) -> bool {
-        let open = |f: &FileSink| f.verdict.is(Verdict::OPEN) && f.opened.elapsed() < VERDICT_WAIT;
-        self.file.as_ref().is_some_and(|f| !f.sought && open(f))
+    fn ending(&mut self) -> bool {
+        self.file_ending().unwrap_or(false)
     }
     fn reopen_now(&self) -> bool {
         // (emptied in a pause: it would get the rest of a file it expects from the start)
@@ -1030,7 +1048,10 @@ impl AudioSink for UpnpSink {
     }
     fn drain(&mut self) -> Result<(), SinkError> {
         if self.file.is_some() {
-            return self.drain_file();
+            while self.file_ending()? {
+                std::thread::sleep(ENDING_STEP);
+            }
+            return Ok(());
         }
         self.inner.drain()
     }
@@ -1042,6 +1063,10 @@ impl AudioSink for UpnpSink {
                 self.paused = true;
                 self.pauses_pending += 1;
                 self.pause_outcome = None;
+                // (paused while it plays the end out: that time begins again)
+                if let Some(f) = &mut self.file {
+                    f.until = None;
+                }
                 self.inner.pause()?;
                 return Ok(true);
             }
@@ -1179,6 +1204,7 @@ mod tests {
         assert_eq!(verdict("ssstppp"), None);
         assert_eq!(verdict("ssstpppp"), taken);
         assert_eq!(verdict("tpssssss"), taken, "stopped at the speaker");
+        assert_eq!(verdict("ssssspss"), taken, "the same after a slow start");
         // What came first stays (a renderer stopped for a pause has not refused), and a refusal is
         // known to the next song at once, for a short file not for long
         let file = |short| Verdict {
