@@ -937,10 +937,13 @@
       const tr = trackHeroFocus(b, ht.page); b.disabled = true;
       try {
         await api('PUT', '/tags', { ...to.ref, label });
-        // (kept under another address: both are one song for the node by now, and taking it off one takes it off both)
+        // (kept under another address: both are one song for the node by now, and the tag stays as it is. Else off this one
+        // address only: a plain × takes it off all the song's, the one just written too)
         const now = await api('GET', `/tags?${qsOf(to.ref)}`); const there = (now.tags || []).find((t) => t.label === label);
-        if (there && there.uri && to.ref.uri && there.uri !== to.ref.uri) toast(`The ${ht.linkName} link is this same ${ht.kind}: ${label} is on both`);
-        else { await del(g.ref, label); toast(`${label} is ${lower1(to.name)} now`); }
+        // (not there, or a listener's still on its way: their homeserver can refuse it yet, so the one here stays)
+        if (!there || (isListener() && !there.synced)) toast(`${label} isn’t saved ${lower1(to.name)} yet, so it stays here too. Try again in a moment.`, 'error');
+        else if (there.uri && to.ref.uri && there.uri !== to.ref.uri) toast(`The ${ht.linkName} link is this same ${ht.kind}: ${label} is on both`);
+        else { await del({ ...g.ref, exact: 1 }, label); toast(`${label} is ${lower1(to.name)} now`); }
         render().catch(() => {});
         await latestDraw(tr.gen);
         tr.done((nb) => { const rest = $$(`[data-htag-move="${g.scope}"]`, nb).filter(shown); return rest[Math.min(idx, rest.length - 1)] || firstShown(`[data-htag-del="${g.scope}"]`, nb) || firstShown(`[data-htag-plus="${g.scope}"]`, nb) || firstShown(`[data-htag-move="${to.scope}"][data-label="${CSS.escape(label)}"]`, nb) || firstShown(`[data-htag-del="${to.scope}"][data-label="${CSS.escape(label)}"]`, nb); });

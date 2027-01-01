@@ -2843,11 +2843,10 @@ pub(crate) fn addresses_of(p: &Phone, l: &data::Local, uri: &str) -> SongAddress
     isrcs.extend(p.isrc_cache.isrcs_for_recording(uri));
     // (a file's own ISRC, for a song of this phone)
     let here = p.songs.list();
-    let same = here.iter().filter(|s| {
-        s.canonical
-            .as_deref()
-            .is_some_and(|c| norm_uri(c) == norm_uri(uri))
-    });
+    let asked = norm_uri(uri);
+    let same = here
+        .iter()
+        .filter(|s| s.canonical.as_deref().is_some_and(|c| norm_uri(c) == asked));
     isrcs.extend(same.filter_map(|s| p.isrc_cache.cached_song_isrc(s)));
     let mut a = SongAddresses::of_song(uri, keys.recording.as_deref(), &isrcs, |i| {
         (!p.isrc_cache.is_ambiguous_isrc_in(snap, i)).then(|| {

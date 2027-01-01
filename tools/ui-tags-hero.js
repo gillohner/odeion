@@ -71,7 +71,7 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
         });
       }
       // ---- the mocked node ----
-      let pages = {}; let own = {}; let pub = {}; let uris = {}; let failPut = null; let pubHold = null; let pubFail = false; let me = null; let ownFail = null; let putHold = null;
+      let pages = {}; let own = {}; let pub = {}; let uris = {}; let failPut = null; let pubHold = null; let pubFail = false; let me = null; let ownFail = null; let putHold = null; let oneSong = null;
       const writes = []; const asked = [];
       // Every change asked for, counted as it arrives (refused ones and ones held back too)
       const tries = [];
@@ -90,7 +90,7 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
         if (m === 'PUT' && putHold) await putHold;
         if (m === 'PUT' && k === failPut) return r.fulfill({ status: 502, json: { error: 'homeserver: 502' } });
         if (m === 'PUT') { writes.push({ m, k, label: b.label }); own[k] = [...(own[k] || []).filter((t) => t.label !== b.label), { label: b.label, synced: false }]; }
-        if (m === 'DELETE') { writes.push({ m, k, label: b.label }); own[k] = (own[k] || []).filter((t) => t.label !== b.label); }
+        if (m === 'DELETE') { writes.push({ m, k, label: b.label }); for (const at of oneSong && !b.exact ? oneSong : [k]) own[at] = (own[at] || []).filter((t) => t.label !== b.label); }
         return r.fulfill({ json: { uri: k.includes('://') ? k : uris[k] || null, tags: own[k] || [] } });
       });
       await page.route(/\/v1\/discover\/uri(\?.*)?$/, async (r) => {
@@ -190,9 +190,11 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       failPut = CANON; const n = writes.length;
       await chip('link', 'rawstyle').locator('[data-htag-move]').click(); await sleep(500);
       assert.equal(writes.length, n, 'a refused move deletes nothing'); assert.ok(own[LINK].some((t) => t.label === 'rawstyle'));
-      failPut = null;
+      // (the node has learned meanwhile that both are one song: × on one takes a tag off both, a move must not)
+      failPut = null; oneSong = [CANON, LINK];
       await chip('link', 'rawstyle').locator('[data-htag-move]').click(); await sleep(600);
       assert.deepEqual(writes.slice(-2), [{ m: 'PUT', k: CANON, label: 'rawstyle' }, { m: 'DELETE', k: LINK, label: 'rawstyle' }]);
+      assert.ok(own[CANON].some((t) => t.label === 'rawstyle') && !own[LINK].some((t) => t.label === 'rawstyle'), 'moved, not lost'); oneSong = null;
       // A chip opens the tag (keyboard)
       await chip('song', 'frenchcore').locator('.ptag').focus(); await page.keyboard.press('Enter');
       await page.waitForURL(/\/tag\/frenchcore/);
@@ -399,6 +401,11 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       // On a library album: Pubky says which URI (matched: its tags, read-only; not matched: the note, no button)
       await go('/album/lib-7'); await chip('song', 'gabber').waitFor();
       assert.doesNotMatch(await page.locator('#htags').innerText(), /Not matched/);
+      // Their tag moved while their homeserver can't be reached: it can still refuse the new one, so the old one stays
+      own = { [CANON]: [], [LINK]: [{ label: 'waits', synced: true }] };
+      await go('/song/tidal-a'); await chip('link', 'waits').locator('[data-htag-move]').click();
+      await page.waitForFunction(() => /so it stays here too/.test(document.querySelector('#toast.show')?.textContent || ''), null, { timeout: 10000 });
+      assert.deepEqual(writes.at(-1), { m: 'PUT', k: CANON, label: 'waits' }); assert.ok(own[LINK].some((t) => t.label === 'waits'), 'not taken off the link');
       own = { 'album:137': 'needs_match' }; // (the node says so to a listener too)
       await go('/album/lib-137'); await page.locator('#htags .hnote').waitFor();
       assert.equal(await group('song').count(), 0);

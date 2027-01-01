@@ -6,6 +6,7 @@
 
 use crate::accounts::{Caller, Role};
 use crate::bookmarks::canonical_for;
+use crate::song_identity::SavedSongs;
 use crate::state::NodeState;
 use crate::types::*;
 use crate::{ApiError, ApiResult};
@@ -62,6 +63,11 @@ fn target(r: &TagRef) -> ItemRef {
         at: None,
         verbatim: false,
     }
+}
+
+#[derive(serde::Deserialize)]
+pub(crate) struct Exact {
+    exact: Option<u8>,
 }
 
 /// The owner's tags on `url`, wherever the song's tags are kept.
@@ -664,11 +670,14 @@ async fn tag_tracks(
 
 /// `DELETE /v1/tags?...&label=` (one item, or all items with `label` when no target is given).
 /// The owner's tombstones go to the homeserver with the next sync, the older folders included.
+/// `exact=1`: only at the address asked with, not at the song's others (a tag moved between two).
 pub(crate) async fn delete(
     State(s): State<Arc<NodeState>>,
     Extension(c): Extension<Caller>,
     Query(r): Query<TagRef>,
+    Query(x): Query<Exact>,
 ) -> Result<Response, ApiError> {
+    let exact = x.exact.is_some_and(|n| n != 0);
     let asked = r.label.clone().unwrap_or_default();
     if asked.trim().trim_start_matches('#').is_empty() {
         return Err(ApiError::bad_request("label is required"));
@@ -681,7 +690,7 @@ pub(crate) async fn delete(
         } else {
             None
         };
-        return crate::personal_tags::delete(&s, key, target_uri.as_deref(), &asked).await;
+        return crate::personal_tags::delete(&s, key, target_uri.as_deref(), &asked, exact).await;
     }
     let (uri, label, removed, kept) = {
         let lib = s.library.lock().expect("library poisoned");
@@ -725,7 +734,11 @@ pub(crate) async fn delete(
             (format!("track:{id}"), label, None, 0)
         } else {
             let url = target_url(&lib, &target(&r))?;
-            let have = rows_on(&lib, &url)?;
+            let have = if exact {
+                lib.list_tags(Some(&url))?
+            } else {
+                rows_on(&lib, &url)?
+            };
             let label = stored_label(have.iter().map(|t| t.label.as_str()), &asked)?;
             let mut from: HashSet<&str> = HashSet::from([url.as_str()]);
             from.extend(have.iter().filter(|t| t.label == label).map(|t| t.uri.as_str()));
@@ -827,10 +840,10 @@ pub(crate) async fn batch_apply(
         let existing_rows = crate::personal_tags::all_tags(s, key).await?;
         let mut have: HashSet<(String, String)> = {
             let lib = s.library.lock().expect("library poisoned");
+            let saved = SavedSongs::read(&lib, existing_rows.iter().map(|t| t.uri.as_str()));
             let mut have = HashSet::new();
             for url in resolved.iter().map(|(u, _)| u).collect::<HashSet<_>>() {
-                let on = existing_rows.iter().map(|t| t.uri.as_str());
-                let song = crate::song_identity::addresses_of(&lib, url, on);
+                let song = saved.addresses_of(&lib, url);
                 have.extend(existing_rows.iter().filter(|t| song.has(&t.uri)).map(|t| {
                     let l = pm_pubky::tags_util::normal_label(&t.label).unwrap_or_else(|_| t.label.clone());
                     (url.clone(), l)
@@ -886,6 +899,8 @@ pub(crate) async fn batch_apply(
         let resolved = {
             let lib = s.library.lock().expect("library poisoned");
             let waits = pending(&lib);
+            let tags = lib.list_tags(None)?;
+            let saved = SavedSongs::read(&lib, tags.iter().map(|t| t.uri.as_str()));
             let mut out = Vec::with_capacity(normalized.len());
             let mut seen: HashSet<(Option<i64>, Option<String>, String)> = HashSet::new();
             for (uri_opt, track_id_opt, label) in normalized {
@@ -904,7 +919,8 @@ pub(crate) async fn batch_apply(
                     (None, Some(id), exists)
                 } else {
                     let url = target_url(&lib, &target(&r))?;
-                    let exists = rows_on(&lib, &url)?.iter().any(|t| t.label == label);
+                    let song = saved.addresses_of(&lib, &url);
+                    let exists = tags.iter().any(|t| t.label == label && song.has(&t.uri));
                     (Some(url), None, exists)
                 };
                 let dedup_key = if canon_uri.is_some() {
@@ -1008,7 +1024,8 @@ pub(crate) async fn batch_undo(
             label: Some(label),
             include_pending: None,
         };
-        match delete(State(s.clone()), Extension(c.clone()), Query(query)).await {
+        let all = Query(Exact { exact: None });
+        match delete(State(s.clone()), Extension(c.clone()), Query(query), all).await {
             Ok(resp) if resp.status().is_success() => {
                 removed += 1;
             }
@@ -2125,9 +2142,14 @@ mod ranking_tests {
             key: None,
         };
         let q: TagRef = serde_json::from_value(json!({"label": "#chill"})).unwrap();
-        let resp = delete(State(s.clone()), Extension(owner), Query(q))
-            .await
-            .unwrap();
+        let resp = delete(
+            State(s.clone()),
+            Extension(owner),
+            Query(q),
+            Query(Exact { exact: None }),
+        )
+        .await
+        .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();

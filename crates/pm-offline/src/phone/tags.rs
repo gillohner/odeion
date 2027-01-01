@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use pm_pubky::discovery::MUSIC_TAG;
-use pm_pubky::song_identity::{address_rank, once_per_label};
+use pm_pubky::song_identity::{address_rank, once_per_label, SongAddresses};
 use pm_pubky::tags_util::{make_tag_url, normal_label, plan_rename_or_merge_with_fallback, summarize_tags};
 use pm_pubky::SearchQuery;
 use serde::Deserialize;
@@ -24,6 +24,8 @@ pub(crate) struct TagQuery {
     album_id: Option<String>,
     artist_id: Option<String>,
     label: Option<String>,
+    /// Removing: only at the address asked with, not at the song's others (a tag moved between two)
+    exact: Option<u8>,
 }
 
 fn unsupported_target(q: &TagQuery) -> Option<Response> {
@@ -313,7 +315,14 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery
     let mut bad_label = None;
     if let Err(e) = data::change(&p, |l| {
         // (all the song's addresses: the tag goes wherever it is kept)
-        let song = target_url.as_deref().map(|u| addresses_of(&p, l, u));
+        let exact = q.exact.is_some_and(|n| n != 0);
+        let song = target_url.as_deref().map(|u| {
+            if exact {
+                SongAddresses::only(u)
+            } else {
+                addresses_of(&p, l, u)
+            }
+        });
         let matched: Vec<_> = l
             .tags
             .iter()
@@ -512,6 +521,7 @@ async fn undo_pairs(p: &Arc<Phone>, pairs: &[pm_pubky::ai::TagBatchPair]) -> Res
                 album_id: None,
                 artist_id: None,
                 label: Some(label),
+                exact: None,
             }),
         )
         .await;
@@ -1433,6 +1443,7 @@ mod phone_ranking_tests {
                     album_id: None,
                     artist_id: None,
                     label: None,
+                    exact: None,
                 }),
             )
             .await,
@@ -1683,6 +1694,7 @@ mod phone_ranking_tests {
                     album_id: None,
                     artist_id: None,
                     label: Some("#chill".into()),
+                    exact: None,
                 }),
             )
             .await,

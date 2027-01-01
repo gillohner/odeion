@@ -1079,6 +1079,7 @@ pub(crate) async fn delete(
     key: &str,
     target_uri: Option<&str>,
     label: &str,
+    exact: bool,
 ) -> Result<Response, ApiError> {
     let started = request_started(s);
     let b = backend(s);
@@ -1101,7 +1102,13 @@ pub(crate) async fn delete(
         }
         c = now;
     }
-    let song = target_uri.map(|u| addresses_of(s, &c, u));
+    let song = target_uri.map(|u| {
+        if exact {
+            SongAddresses::only(u)
+        } else {
+            addresses_of(s, &c, u)
+        }
+    });
     let here = |t: &PersonalTag| match &song {
         Some(a) => a.has(&t.uri),
         None => is_bulk_editable_uri(s, key, &t.uri),
@@ -1877,6 +1884,20 @@ mod tests {
             know("https://tidal.com/track/103", None);
             know("https://tidal.com/track/202", Some("GBEXM0000067"));
             know("https://tidal.com/track/301", Some(several));
+            let two = Some("GBTWO0000004");
+            know("https://tidal.com/track/403", two);
+            for (u, m) in [
+                (
+                    "https://tidal.com/track/401",
+                    "11111111-1111-4111-8111-111111111103",
+                ),
+                (
+                    "https://open.qobuz.com/track/402",
+                    "11111111-1111-4111-8111-111111111104",
+                ),
+            ] {
+                save_link_identity_with(&lib, u, two, Some(m), Some(&meta), false, false);
+            }
             save_isrc_recordings(&lib, one, &[r1.into()]);
             save_isrc_recordings(&lib, remix, &[r2.into()]);
             save_isrc_recordings(&lib, several, &[r1.into(), r2.into()]);
@@ -1960,6 +1981,28 @@ mod tests {
             assert_eq!(on("https://tidal.com/track/301").await, ["mixed"], "{token}");
             assert!(on(&rec1).await.is_empty(), "{token}");
             assert_eq!(on(&rec2).await, ["club"], "{token}");
+            // An ISRC of two songs that only their links tell (MusicBrainz was never asked): the same
+            tag("https://tidal.com/track/403", "unsure").await;
+            assert_eq!(
+                kept("unsure").await,
+                ["https://musicbrainz.org/isrc/GBTWO0000004"],
+                "{token}"
+            );
+            for of_two in ["https://tidal.com/track/401", "https://open.qobuz.com/track/402"] {
+                assert!(on(of_two).await.is_empty(), "{token} {of_two}");
+            }
+            // Moved from the link to the recording: off the link only, and the recording keeps it
+            tag(&rec2, "moved").await;
+            if token == "owner-secret" {
+                let lib = s.library.lock().unwrap();
+                let (t, id) = make_tag_url("https://tidal.com/track/102", "moved").unwrap();
+                lib.add_tag(&id, &t.uri, &t.label, t.created_at).unwrap();
+            }
+            let at = enc("https://tidal.com/track/102");
+            let at = format!("/v1/tags?uri={at}&label=moved&exact=1");
+            let (st, v) = call_as(&app, "DELETE", &at, Some(token), None).await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+            assert_eq!(kept("moved").await, std::slice::from_ref(&rec2), "{token}");
         }
     }
 

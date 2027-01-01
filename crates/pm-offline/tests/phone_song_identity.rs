@@ -4007,6 +4007,9 @@ async fn phone_a_tag_just_added_is_on_the_link_it_was_added_from() {
     assert_eq!(fx.tags_on("https://tidal.com/track/102").await, ["club"]);
     assert_eq!(fx.tags_on(&rec2).await, ["club"]);
     assert_eq!(fx.tags_on(tidal).await, ["dusk"]);
+    // (asked for one address only, as a tag moved between two is: it is kept under the other)
+    assert_eq!(fx.untag("https://tidal.com/track/102", "club&exact=1").await, 0);
+    assert_eq!(fx.tags_on(&rec2).await, ["club"]);
 
     // An ISRC only: MusicBrainz names no recording for it
     let only_isrc = "https://tidal.com/track/202";
@@ -4031,7 +4034,7 @@ async fn phone_a_tag_just_added_is_on_the_link_it_was_added_from() {
     assert_eq!(fx.tags_on(bare).await, ["bare"]);
 
     // An ISRC MusicBrainz has for two recordings: on the link it was added from, on neither recording
-    // and not on another link with that ISRC
+    // (another link with that ISRC has it too: kept under the ISRC, as ADR 0001 says)
     let several = "https://tidal.com/track/301";
     fx.tag(several, "mixed").await;
     assert_eq!(fx.tags_on(several).await, ["mixed"]);
