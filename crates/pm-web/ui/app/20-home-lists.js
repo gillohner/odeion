@@ -19,16 +19,19 @@
       ? (it.sources.find((s) => s && s.service === pf.service && (!pf.url || s.url === pf.url))
          || it.sources.find((s) => s && s.service === pf.service))
       : null;
-    const libWins = !pf ? !!it.in_library : pf.service === 'library';
-    const libId = (it.in_library && it.in_library.id != null)
-      ? it.in_library.id
+    const lib = it.in_library || null;
+    const libAlbum = !it.album && !it.album_id && lib && lib.album && lib.album.title ? lib.album : null;
+    const anySrcDur = Array.isArray(it.sources) ? (it.sources.find((s) => s && s.duration_ms) || {}).duration_ms : null;
+    const libWins = !pf ? !!lib : pf.service === 'library';
+    const libId = (lib && lib.id != null)
+      ? lib.id
       : (winSrc && winSrc.track_id != null ? winSrc.track_id : null);
     const winUri = (winSrc && winSrc.stream_uri) || it.playable || it.stream_uri || null;
     return {
       title: itemName(it),
-      artist: it.artist,
-      album: it.album || (it.versions ? `${it.versions + 1} versions` : null),
-      album_id: it.album_id || null,
+      artist: it.artist || (lib && Array.isArray(lib.artists) && lib.artists.length ? lib.artists.map((a) => a.name).filter(Boolean).join(', ') : null),
+      album: it.album || (libAlbum && libAlbum.title) || (it.versions ? `${it.versions + 1} versions` : null),
+      album_id: it.album_id || (libAlbum && libAlbum.id != null ? `lib-${libAlbum.id}` : null),
       // (a library song with no address on the web, `track:<id>`, is that library song: its page, and
       // its ⋯ asks which song it is instead of offering Wrong match?…)
       id: itemPageId(it.page || it.uri),
@@ -38,7 +41,7 @@
       ep_id: it.ep_id || null,
       resume_ms: it.position_ms || it.resume_ms || 0,
       image: it.image,
-      duration_ms: it.duration_ms || (winSrc && winSrc.duration_ms) || null,
+      duration_ms: it.duration_ms || (winSrc && winSrc.duration_ms) || (lib && lib.duration_ms) || anySrcDur || null,
       plays: it.plays_from || null,
       sources: Array.isArray(it.sources) && it.sources.length ? it.sources : null,
       entry_uris: Array.isArray(it.entry_uris) ? it.entry_uris : [],

@@ -665,8 +665,8 @@ html[data-shell="phone"] .actions > :is(.hero-zone, .hero-act, #imore, #plmore, 
 html[data-shell="phone"] #tagmkcol > .mk-long { display: none; }
 html[data-shell="phone"] #tagmkcol > .mk-short { display: inline; }
 /* It is a button of the same size as Play songs on a computer; on a phone it keeps a small button's sides and text
-   so the row still fits at 360 px (44 px tall, level with them, from the phone's .actions rule) */
-html[data-shell="phone"] .page-head > .actions > #tagmkcol { padding-left: var(--sp-2h); padding-right: var(--sp-2h); font-size: var(--fs-sm); }
+   so the row still fits at 360 px (stretching to match Play songs' height at larger font sizes too) */
+html[data-shell="phone"] .page-head > .actions > #tagmkcol { padding-left: var(--sp-2h); padding-right: var(--sp-2h); font-size: var(--fs-sm); align-self: stretch; }
 /* (and where the row is short for its words, on a 320 px phone or with a larger font size: Shuffle drops its icon, then
    it is its icon only (as Songs' Shuffle on a phone, its name stays Shuffle), then Play songs drops its icon, then the
    sides and gaps tighten, so + Collection stays on Play songs' row. Measured: the words are 22.5ch (Shuffle's 5.7ch),

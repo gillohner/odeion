@@ -20,8 +20,13 @@ const row = {
   uri: 'track:2', title: unmatched.title, artist: 'Sefa, Dr. Peacock', image: null, in_library: unmatched, kind: 'track', site: 'Your library',
   plays_from: { service: 'library', kind: 'track', id: '2', label: 'Your library', url: null, mode: 'full' }, suggested: '#chill',
 };
+const svcRow = {
+  uri: 'https://open.qobuz.com/track/201', page: 'https://open.qobuz.com/track/201', title: 'Stream Song', artist: 'Sefa, Dr. Peacock',
+  album: 'Complete Album', image: null, duration_ms: 200000, in_library: unmatched, kind: 'track', site: 'Qobuz',
+  plays_from: { service: 'qobuz', kind: 'track', id: '201', label: 'Qobuz', url: 'https://open.qobuz.com/track/201', mode: 'full' },
+};
 const fixtures = {
-  '/home/tag': { body: { items: [row], tags: [] } },
+  '/home/tag': { body: { items: [row, svcRow], tags: [] } },
   '/library/tracks': { body: { tracks: [fx.track, unmatched], next: null } },
   '/library/tracks/2': { body: unmatched },
 };
@@ -37,6 +42,21 @@ const labels = (page) => page.evaluate(() => [...document.querySelectorAll('.pop
         await page.waitForSelector('#tagbody [data-smore="0"]', { timeout: 15000 });
         const shell = await page.evaluate(() => document.documentElement.dataset.shell || '');
         check(w >= 600 || shell === 'phone', `${w}: phone shell below 600 px (${shell})`);
+        const rowInfo = await page.evaluate(() => {
+          const r = document.querySelector('#tagbody .srow');
+          const spans = [...r.querySelectorAll(':scope > span.muted.small')];
+          const dur = spans.length ? spans[spans.length - 1].textContent.trim() : '';
+          const sub = r.querySelector('.sub')?.textContent.trim() || '';
+          const alb = r.querySelector('[data-salbum]')?.getAttribute('href') || '';
+          return { dur, sub, alb };
+        });
+        check(rowInfo.dur === '4:00', `${w}: the library row shows its song length from in_library (${JSON.stringify(rowInfo.dur)})`);
+        check(rowInfo.sub.includes('Journey') && rowInfo.alb === '/album/lib-7', `${w}: the library row shows its album and album link from in_library (${JSON.stringify(rowInfo)})`);
+        const svcInfo = await page.evaluate(() => {
+          const r = document.querySelectorAll('#tagbody .srow')[1];
+          return { sub: r?.querySelector('.sub')?.textContent.trim() || '', alb: r?.querySelector('[data-salbum]')?.getAttribute('href') || '' };
+        });
+        check(svcInfo.sub.includes('Complete Album') && !svcInfo.alb, `${w}: a row with its own album name never links to in_library's album (${JSON.stringify(svcInfo)})`);
         const tagWide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
         check(tagWide <= 0, `${w}: the tag page is no wider than the screen (${tagWide})`);
         await page.locator('#tagbody .srow').first().hover().catch(() => {}); // (the ⋯ shows on hover with a mouse)

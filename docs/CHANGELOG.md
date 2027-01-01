@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2027-01-02
 
+- **A tag page and Discover rows now show the length and album of a library song right away, and on a phone the tag page's *+ Collection* button stays the same height as *Play songs* even with larger text.** Before, a library song without external source links had no length or album on its row, and with larger text on Android *+ Collection* sat 2 px shorter than *Play songs* beside it. Tests: `tools/ui-tag-page-unmatched-row.js`, `tools/ui-tag-head-text-zoom.js`.
 - **Nothing changes on screen (groundwork for Listen together):** `/v1/events` `pong` answers now include `at`, the node's steady monotonic clock in milliseconds, and `pm-zones` gains a wall-clock-paced silent output (`ClockOutput`), `SilentSource`, `Zones::create_with`, and atomic `(position_ms, at_ms)` clock snapshots captured together inside `publish()`. Idle nodes and existing speakers and queues behave as before. Tests: `crates/pm-zones/src/outputs/clock.rs`, `crates/pm-zones/tests/zone.rs`, `crates/pm-api/tests/node_setup.rs`, `crates/pm-client/tests/resync.rs`.
 
 ### 2027-01-01
