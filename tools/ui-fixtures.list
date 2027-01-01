@@ -140,6 +140,7 @@ ui-forced-focus-chosen.js forced-focus-chosen-shots
 ui-list-filter-ends.js list-filter-ends-shots
 ui-srow-click.js srow-click-shots 1
 ui-browser-start-title.js browser-start-title-shots 1
+ui-browser-queue-names.js browser-queue-names-shots
 ui-latest-press.js latest-press-shots
 ui-browser-source-toast.js browser-source-toast-shots
 ui-sticky-focus.js sticky-focus-shots 3
@@ -480,4 +481,5 @@ ui-collection-song-covers.js collection-song-covers-shots
 ui-tag-notice-picks.js tag-notice-picks-shots
 ui-phone-tabs-text-zoom.js phone-tabs-text-zoom-shots
 ui-shared-smart-hero-size.js shared-smart-hero-size-shots
+ui-tag-at-once.js tag-at-once-shots
 ui-tag-head-text-zoom.js tag-head-text-zoom-shots

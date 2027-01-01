@@ -4,7 +4,7 @@
 use crate::state::NodeState;
 use pm_library::Library;
 use pm_model::{MusicUri, ServiceLinkKind};
-use pm_pubky::song_identity::{is_multi_recording, norm_mbid, validated_isrc, SongKeys};
+use pm_pubky::song_identity::{is_multi_recording, norm_mbid, validated_isrc, SongAddresses, SongKeys};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -58,6 +58,56 @@ fn norm_key(uri: &str) -> String {
         return mu.to_url();
     }
     pm_pubky::smart_rules::norm_url(trimmed)
+}
+
+/// One key for a song's link however it is written (`qobuz:track:1`, its page with or without
+/// `open.`).
+pub(crate) fn link_key(uri: &str) -> String {
+    norm_key(&pm_sources::pages::page_of_queue_uri(uri.trim()).unwrap_or_else(|| uri.into()))
+}
+
+/// What is known by name about a link, without what only names its service ("Open Qobuz") and with
+/// its album as a page id.
+fn clean_meta(uri: &str, mut m: CachedLinkMeta) -> CachedLinkMeta {
+    m.title = m
+        .title
+        .filter(|t| !t.trim().is_empty() && !crate::discover::only_the_site(uri, Some(t)));
+    m.album_id = m.album_id.map(|a| {
+        if a.contains("://") {
+            pm_sources::pages::page_id(&a)
+        } else {
+            a
+        }
+    });
+    m
+}
+
+/// Queue items that came without a name (queued from a page that didn't know it, or kept from
+/// before) get the one known here; asks nobody. Every look at a queue comes through here, so an item
+/// with its name costs nothing and a link without one a single read.
+pub(crate) fn name_queue_items(lib: &Library, items: &mut [pm_zones::QueueItem]) {
+    let mut known: HashMap<String, CachedLinkMeta> = HashMap::new();
+    for it in items.iter_mut() {
+        let title = it.title.as_deref().filter(|t| !t.trim().is_empty());
+        if title.is_some_and(|t| !crate::discover::site_title(t)) {
+            continue;
+        }
+        let link = link_key(&it.uri);
+        let named = title.is_some_and(|t| !crate::discover::only_the_site(&link, Some(t)));
+        if named || parse_service_track(&link).is_none() {
+            continue;
+        }
+        let m = known
+            .entry(link)
+            .or_insert_with_key(|l| cached_link_meta(lib, l).unwrap_or_default())
+            .clone();
+        it.title = m.title;
+        it.artist = it.artist.take().or(m.artist);
+        it.album = it.album.take().or(m.album);
+        it.album_id = it.album_id.take().or(m.album_id);
+        it.image = it.image.take().or(m.image);
+        it.duration_ms = it.duration_ms.or(m.duration_ms);
+    }
 }
 
 /// Parse a track link for a streaming service (`("tidal", "42")`, `("qobuz", "99")`, ...).
@@ -189,6 +239,123 @@ pub(crate) fn cached_service_urls_for(lib: &Library, uri: &str) -> Vec<String> {
     out
 }
 
+/// What is known by name about a link, in one read.
+pub(crate) fn cached_link_meta(lib: &Library, uri: &str) -> Option<CachedLinkMeta> {
+    let n = norm_key(uri);
+    let v = lib
+        .get_setting(&format!("{LINK_META_PREFIX}{n}"))
+        .ok()
+        .flatten()?;
+    let m = serde_json::from_str::<CachedLinkMeta>(&v).ok()?;
+    Some(clean_meta(&n, m))
+}
+
+/// What this node has saved that tells songs with one ISRC apart, and which songs the tagged links
+/// of services are. Read once for a request that asks about many songs: it goes through all of it.
+#[derive(Default)]
+pub(crate) struct SavedSongs {
+    /// The recordings each ISRC can name: by the recordings' own lists, and by the links that have it
+    recordings: HashMap<String, Vec<String>>,
+    /// ISRCs of a link that stands for several recordings
+    several: HashSet<String>,
+    tagged: Vec<(String, CachedLinkIdentity)>,
+}
+
+impl SavedSongs {
+    /// `tagged`: the addresses that have tags.
+    pub(crate) fn read<'a>(lib: &Library, tagged: impl IntoIterator<Item = &'a str>) -> Self {
+        let under = |prefix: &str| -> Vec<(String, String)> {
+            let rows = lib.settings_with_prefix(prefix).unwrap_or_default();
+            rows.into_iter()
+                .filter_map(|(k, v)| Some((k.strip_prefix(prefix)?.to_string(), v)))
+                .collect()
+        };
+        let mut a = Self::default();
+        for (mbid, list) in under(MB_REC_ISRCS_PREFIX) {
+            for isrc in serde_json::from_str::<Vec<String>>(&list).unwrap_or_default() {
+                a.recordings.entry(isrc).or_default().push(mbid.clone());
+            }
+        }
+        let of_link: HashMap<String, String> = under(LINK_MBID_PREFIX).into_iter().collect();
+        let several = under(LINK_AMBIG_PREFIX).into_iter().filter(|(_, v)| v == "1");
+        let several: HashSet<String> = several.map(|(link, _)| link).collect();
+        for (link, isrc) in under(LINK_ISRC_PREFIX) {
+            let Some(isrc) = validated_isrc(&isrc) else {
+                continue;
+            };
+            if several.contains(&link) {
+                a.several.insert(isrc);
+            } else if let Some(mbid) = of_link.get(&link) {
+                a.recordings.entry(isrc).or_default().push(mbid.clone());
+            }
+        }
+        let links: HashSet<&str> = tagged
+            .into_iter()
+            .filter(|t| parse_service_track(t).is_some())
+            .collect();
+        a.tagged = links
+            .into_iter()
+            .map(|t| (t.to_string(), cached_link_identity(lib, t)))
+            .collect();
+        a
+    }
+
+    /// Every address a person's own tags on the song behind `uri` can be kept under (no request).
+    pub(crate) fn addresses_of(&self, lib: &Library, uri: &str) -> SongAddresses {
+        let parsed = MusicUri::parse(uri.trim()).ok();
+        if !is_song(parsed.as_ref()) {
+            return SongAddresses::only(uri);
+        }
+        let keys = keys_for_entry(lib, uri, None, None, None);
+        let recording = keys.recording.or_else(|| cached_link_identity(lib, uri).mbid);
+        let mut isrcs = keys.isrcs;
+        if let Some(MusicUri::Recording { mbid }) = &parsed {
+            isrcs.extend(cached_recording_isrcs(lib, &mbid.to_string()));
+            // (the ISRC in the files of a library song)
+            let songs = lib.tracks_by_mbid(*mbid).unwrap_or_default();
+            isrcs.extend(
+                songs
+                    .iter()
+                    .filter_map(|t| t.isrc.as_ref().map(|i| i.to_string())),
+            );
+        }
+        let mut a = SongAddresses::of_song(uri, recording.as_deref(), &isrcs, |i| {
+            if self.several.contains(i) {
+                return None;
+            }
+            let mut recs = cached_isrc_recordings(lib, i);
+            recs.extend(self.recordings.get(i).into_iter().flatten().cloned());
+            Some(recs)
+        });
+        for (link, known) in self.tagged.iter().filter(|(_, k)| !k.ambiguous) {
+            a.add_link(link, known.mbid.as_deref(), known.isrc.as_deref());
+        }
+        a
+    }
+}
+
+fn is_song(uri: Option<&MusicUri>) -> bool {
+    match uri {
+        Some(MusicUri::Recording { .. } | MusicUri::Isrc { .. }) => true,
+        Some(MusicUri::Service(l)) => l.kind == ServiceLinkKind::Track,
+        _ => false,
+    }
+}
+
+/// [`SavedSongs::addresses_of`] for one song. `tagged`: the addresses that have tags, so that
+/// nothing is looked up when there are no others.
+pub(crate) fn addresses_of<'a>(
+    lib: &Library,
+    uri: &str,
+    tagged: impl IntoIterator<Item = &'a str>,
+) -> SongAddresses {
+    let tagged: HashSet<&str> = tagged.into_iter().filter(|t| *t != uri).collect();
+    if tagged.is_empty() || !is_song(MusicUri::parse(uri.trim()).ok().as_ref()) {
+        return SongAddresses::only(uri);
+    }
+    SavedSongs::read(lib, tagged).addresses_of(lib, uri)
+}
+
 /// Read all cached identity + presentation facts for `uri` synchronously from SQLite.
 pub(crate) fn cached_link_identity(lib: &Library, uri: &str) -> CachedLinkIdentity {
     let n = norm_key(uri);
@@ -239,11 +406,7 @@ pub(crate) fn cached_link_identity(lib: &Library, uri: &str) -> CachedLinkIdenti
             .flatten()
             .and_then(|v| v.parse::<i64>().ok())
             .is_some_and(|at| pm_library::db::now_unix().saturating_sub(at) < EMPTY_RESULT_TTL_SECS);
-    let meta = lib
-        .get_setting(&format!("{LINK_META_PREFIX}{n}"))
-        .ok()
-        .flatten()
-        .and_then(|v| serde_json::from_str::<CachedLinkMeta>(&v).ok());
+    let meta = cached_link_meta(lib, uri);
     CachedLinkIdentity {
         isrc,
         mbid,
@@ -733,12 +896,13 @@ pub(crate) fn save_link_identity_with(
             .flatten()
             .and_then(|v| serde_json::from_str::<CachedLinkMeta>(&v).ok())
             .unwrap_or_default();
+        let new_meta = clean_meta(&n, new_meta.clone());
         let merged = CachedLinkMeta {
-            title: new_meta.title.clone().or(existing.title),
-            artist: new_meta.artist.clone().or(existing.artist),
-            album: new_meta.album.clone().or(existing.album),
-            album_id: new_meta.album_id.clone().or(existing.album_id),
-            image: new_meta.image.clone().or(existing.image),
+            title: new_meta.title.or(existing.title),
+            artist: new_meta.artist.or(existing.artist),
+            album: new_meta.album.or(existing.album),
+            album_id: new_meta.album_id.or(existing.album_id),
+            image: new_meta.image.or(existing.image),
             duration_ms: new_meta.duration_ms.or(existing.duration_ms),
         };
         if let Ok(json) = serde_json::to_string(&merged) {

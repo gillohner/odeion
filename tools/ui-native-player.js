@@ -358,12 +358,41 @@ const fileUrl = (id) => `${fx.ORIGIN}/v1/library/tracks/${id}/file?token=fixture
       await p.evaluate((q) => window.pmPlayer.play(q), queue(2).map((t, i) => ({ ...t, duration_ms: 240000 - i * 60000 })));
       const both = await waitFor(async () => { const l = lengthsOf(await mirrored()); return l[fileUrl(1)] === 60 && l[fileUrl(2)] === 180; }, 5000);
       check(both, `${at}: the lock screen gets this song's length and the next one's (${JSON.stringify(await mirrored())})`);
+      // … and the names and covers, so that it never shows the song before while the next one plays
+      const named = ((await mirrored()) || {}).songs || {}; const first = named[fileUrl(1)] || {}; const next = named[fileUrl(2)] || {};
+      check(first.title === 'Song 1' && next.title === 'Song 2' && next.artist === 'Sefa' && next.album === 'Journey' && Object.keys(named).length === 2, `${at}: … and both songs' names (${JSON.stringify(named)})`);
       const radio = 'http://odeion-fixture.test/v1/sources/x/stream/radio';
-      await p.evaluate((uri) => window.pmPlayer.play([{ uri, title: 'A station' }]), radio);
+      await p.evaluate((uri) => window.pmPlayer.play([{ uri, title: 'A station', image: 'https://covers.test/a.jpg' }]), radio);
       await waitFor(async () => { const m = await mirrored(); return !!m && !!m.meta && m.meta.title === 'A station' && m.dur === 0; }, 5000);
+      const station = (((await mirrored()) || {}).songs || {})[radio] || {};
+      check(station.title === 'A station' && station.art === 'https://covers.test/a.jpg', `${at}: … and a station's name and cover (${JSON.stringify(station)})`);
       const said = await p.evaluate(() => window.__media.filter((m) => m.t === 'session' && m.meta && m.meta.title === 'A station').map((m) => m.lengths));
       check(said.length > 0 && said.every((l) => l && Object.keys(l).length === 0) && (await mirrored()).dur === 0, `${at}: a station after a song that says its length has none (${JSON.stringify(said)})`);
+      // Next on the lock screen goes on from the song it shows: the app went on to Song 2 by itself and
+      // the button comes before the page has done anything about it
+      await p.evaluate((q) => window.pmPlayer.play(q), queue(3));
+      await waitFor(async () => { const m = await mirrored(); return !!m && !!m.songs && !!m.songs[fileUrl(2)]; }, 5000);
+      await p.evaluate(() => {
+        const s = window.__app; Object.assign(s, { ended: s.ended + 1, advanced: s.advanced + 1, url: s.ahead, ahead: null, position_ms: 0 }); window.__send();
+        window.dispatchEvent(new CustomEvent('pmdesktop:media', { detail: { action: 'nexttrack' } }));
+      });
+      const third = await waitFor(async () => (await calls(p, 'native_load')).at(-1)[1].url === fileUrl(3), 5000);
+      check(third, `${at}: Next right after the app went on by itself plays the song after that one (${JSON.stringify((await calls(p, 'native_load')).at(-1)[1].url)})`);
       check(!r.state.errors.length, `${at}: lengths: no page errors (${r.state.errors.join(' | ')})`);
+      // The bridge alone, as a page uses it. The names go out without a timer (a page out of sight
+      // may get none), and an older page's, without `songs`, say how far the app was when it gave them
+      const b = await r.context.newPage(); await b.goto('about:blank');
+      const sent = await b.evaluate(async () => {
+        const last = () => window.__media.filter((m) => m.t === 'session').at(-1) || {}; const wait = () => new Promise((f) => setTimeout(f, 200));
+        const app = (url, advanced) => window.dispatchEvent(new CustomEvent('pmdesktop:native', { detail: { url, advanced, transport: 'playing', position_ms: 0, duration_ms: null } }));
+        const say = (title) => { navigator.mediaSession.metadata = new MediaMetadata({ title }); navigator.mediaSession.setPositionState({ duration: 100, lengths: { '/a': 100, '/b': 90 } }); };
+        say('A'); app('/a', 3); await wait(); const at = last();
+        app('/b', 4); await wait(); const asleep = last();
+        say('B'); await wait(); const awake = last();
+        navigator.mediaSession.setPositionState({ duration: 100, lengths: {}, songs: { '/c': { title: 'C' } } }); const now = last();
+        return { old: [at, asleep, awake].map((m) => [m.meta && m.meta.title, m.advanced, m.songs]), now: now.songs };
+      });
+      check(JSON.stringify(sent) === JSON.stringify({ old: [['A', 3, null], ['A', 3, null], ['B', 4, null]], now: { '/c': { title: 'C' } } }), `${at}: the bridge says at once what songs are called, and how far the app was for an older page (${JSON.stringify(sent)})`);
       await r.context.close();
     }
     // The app with its player; each song lasts 1.5 s here

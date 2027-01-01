@@ -46,9 +46,13 @@ pub const PACE_AHEAD: Duration = Duration::from_secs(5);
 /// What a renderer still plays after the last byte reached it, at most (its own buffer).
 const PLAYOUT_MARGIN: Duration = Duration::from_secs(2);
 
+/// What a sink's error says when its listener left for good.
+pub const LISTENER_LEFT: &str = "listener went away";
+
 /// A stream no listener holds: opened by a sink, or given back by a listener that left.
 struct Parked {
     format: AudioFormat,
+    frames_left: Option<u64>,
     rx: mpsc::Receiver<Vec<u8>>,
     replay: VecDeque<Vec<u8>>,
     generation: u64,
@@ -75,6 +79,9 @@ struct Shared {
 /// next listener.
 pub struct LiveStream {
     pub format: AudioFormat,
+    /// The frames still to come, for a stream of known length ([`PullOutput::open_dsd`]): what a
+    /// file's header says to a listener that takes it now.
+    pub frames_left: Option<u64>,
     rx: Option<mpsc::Receiver<Vec<u8>>>,
     /// What an earlier, probing listener had: sent before anything new.
     replay: VecDeque<Vec<u8>>,
@@ -103,6 +110,9 @@ impl LiveStream {
                 }
             },
         };
+        if let Some(left) = &mut self.frames_left {
+            *left = left.saturating_sub(chunk.len() as u64 / bytes_per_frame(self.format));
+        }
         let first = *self.first.get_or_insert_with(Instant::now);
         if self.keeping {
             if first.elapsed() < PROBE_TIME && self.kept_bytes + chunk.len() <= PROBE_KEEP_BYTES {
@@ -130,6 +140,10 @@ impl Drop for LiveStream {
         };
         let mut replay = VecDeque::new();
         if self.keeping && self.first.is_none_or(|t| t.elapsed() < PROBE_TIME) {
+            let again = self.kept.iter().map(|c| c.len() as u64).sum::<u64>();
+            if let Some(left) = &mut self.frames_left {
+                *left += again / bytes_per_frame(self.format);
+            }
             replay.extend(std::mem::take(&mut self.kept));
         }
         replay.extend(std::mem::take(&mut self.replay));
@@ -142,6 +156,7 @@ impl Drop for LiveStream {
         }
         slot.pending = Some(Parked {
             format: self.format,
+            frames_left: self.frames_left,
             rx,
             replay,
             generation: self.generation,
@@ -305,6 +320,7 @@ impl PullOutput {
                     }
                     return Ok(LiveStream {
                         format: p.format,
+                        frames_left: p.frames_left,
                         rx: Some(p.rx),
                         replay: p.replay,
                         kept: Vec::new(),
@@ -352,6 +368,19 @@ impl PullOutput {
         if fmt.kind != SampleKind::Pcm || !self.caps.accepts(&fmt) {
             return Err(SinkError::UnsupportedFormat(self.id(), fmt));
         }
+        Ok(self.open_stream(fmt, None))
+    }
+
+    /// Open a stream of exactly `frames` frames of DSD, for a renderer that gets it as a file
+    /// ([`super::DsdFile`]). The caller writes no more than that.
+    pub fn open_dsd(&self, fmt: AudioFormat, frames: u64) -> Result<Box<dyn AudioSink>, SinkError> {
+        if fmt.kind != SampleKind::Dsd {
+            return Err(SinkError::UnsupportedFormat(self.id(), fmt));
+        }
+        Ok(self.open_stream(fmt, Some(frames)))
+    }
+
+    fn open_stream(&self, fmt: AudioFormat, frames_left: Option<u64>) -> Box<dyn AudioSink> {
         let (tx, rx) = mpsc::channel(CHANNEL_CHUNKS);
         let generation = {
             let mut slot = self.shared.slot.lock().expect("pull lock");
@@ -359,6 +388,7 @@ impl PullOutput {
             // Replace any stream no listener took; its sink will fail on write.
             slot.pending = Some(Parked {
                 format: fmt,
+                frames_left,
                 rx,
                 replay: VecDeque::new(),
                 generation: slot.generation,
@@ -368,7 +398,7 @@ impl PullOutput {
             slot.generation
         };
         self.shared.notify.notify_waiters();
-        Ok(Box::new(PullSink {
+        Box::new(PullSink {
             id: self.id(),
             fmt,
             tx,
@@ -379,7 +409,7 @@ impl PullOutput {
             paced: self.paced,
             held: None,
             controlled: self.controlled,
-        }))
+        })
     }
 }
 
@@ -425,7 +455,8 @@ pub fn wav_header_of(fmt: AudioFormat, data: u64) -> Vec<u8> {
 /// 2026-11-01: 0.6, 1.9, 2.2 and 4.0 GB).
 pub const SIZED_STREAM_BYTES: u64 = 4_000_000_000;
 
-/// Bytes per frame in the stream: little-endian samples at the format's byte width.
+/// Bytes per frame in the stream: little-endian samples at the format's byte width (DSD: a byte
+/// of each channel).
 fn bytes_per_frame(fmt: AudioFormat) -> u64 {
     u64::from((fmt.bits as u32).div_ceil(8)) * u64::from(fmt.channels.max(1))
 }
@@ -457,8 +488,9 @@ pub fn fits_in(room: Option<u64>, fmt: AudioFormat, duration_ms: Option<u64>) ->
     let Some(d) = duration_ms else {
         return false;
     };
-    let frames = d.saturating_mul(u64::from(fmt.rate_hz)) / 1000;
-    frames + frames / 50 + u64::from(fmt.rate_hz) * 10 <= room
+    let fps = u64::from(fmt.frames_per_second());
+    let frames = d.saturating_mul(fps) / 1000;
+    frames + frames / 50 + fps * 10 <= room
 }
 
 fn wav_header_sized(fmt: AudioFormat, riff: u32, data: u32) -> Vec<u8> {
@@ -482,7 +514,7 @@ fn wav_header_sized(fmt: AudioFormat, riff: u32, data: u32) -> Vec<u8> {
     h
 }
 
-/// Pack a block as little-endian PCM at the format's byte width.
+/// Pack a block as little-endian PCM at the format's byte width (DSD bytes as they are).
 pub fn pack_pcm(block: &AudioBlock) -> Vec<u8> {
     let bits = block.format.bits as u32;
     let width = bits.div_ceil(8) as usize;
@@ -494,7 +526,8 @@ pub fn pack_pcm(block: &AudioBlock) -> Vec<u8> {
             }
             v
         }
-        _ => Vec::new(),
+        Samples::Dsd(v) => v.clone(),
+        Samples::PcmF64(_) => Vec::new(),
     }
 }
 
@@ -515,12 +548,16 @@ impl PullSink {
             .map(|(_, why)| SinkError::Device(why.clone()))
     }
 
+    fn fps(&self) -> f64 {
+        f64::from(self.fmt.frames_per_second().max(1))
+    }
+
     /// How far the audio sent is ahead of real time since the run started.
     fn ahead(&self) -> Duration {
         let Some((at, from)) = self.clock else {
             return Duration::ZERO;
         };
-        let sent = Duration::from_secs_f64((self.written - from) as f64 / f64::from(self.fmt.rate_hz.max(1)));
+        let sent = Duration::from_secs_f64((self.written - from) as f64 / self.fps());
         sent.saturating_sub(at.elapsed())
     }
 
@@ -542,7 +579,7 @@ impl PullSink {
                         return Err(e);
                     }
                     if self.listener_gone() {
-                        return Err(SinkError::Device(format!("{}: listener went away", self.id)));
+                        return Err(SinkError::Device(format!("{}: {LISTENER_LEFT}", self.id)));
                     }
                     if std::time::Instant::now() > deadline {
                         return Err(SinkError::Device(format!("{}: listener stalled", self.id)));
@@ -550,7 +587,7 @@ impl PullSink {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 Err(mpsc::error::TrySendError::Closed(_)) => {
-                    return Err(SinkError::Device(format!("{}: listener went away", self.id)));
+                    return Err(SinkError::Device(format!("{}: {LISTENER_LEFT}", self.id)));
                 }
             }
         }
@@ -583,7 +620,7 @@ impl AudioSink for PullSink {
     fn buffer_level(&self) -> BufferLevel {
         let held = self
             .held
-            .map(|h| (h.as_secs_f64() * f64::from(self.fmt.rate_hz.max(1))) as u64)
+            .map(|h| (h.as_secs_f64() * self.fps()) as u64)
             .unwrap_or(0);
         BufferLevel {
             queued_frames: held,
@@ -630,7 +667,7 @@ impl AudioSink for PullSink {
             }
         }
         if let Some(held) = self.held.take() {
-            let frames = (held.as_secs_f64() * f64::from(self.fmt.rate_hz.max(1))) as u64;
+            let frames = (held.as_secs_f64() * self.fps()) as u64;
             self.clock = Some((Instant::now(), self.written.saturating_sub(frames)));
         }
         Ok(())

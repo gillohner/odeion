@@ -11,6 +11,8 @@
 //   6. Odeion's own words in the page's copy: Bookmarks, never Favourites; Collections, never
 //      Playlists (tools/refactor/wording.js has the table, what another product's own word is, and
 //      --write to put it right).
+//   7. every id a stylesheet names (#id in a selector) is in a page or the script: no rule for a control
+//      that has left the page.
 //   node tools/design-lint.js [static dir]
 const fs = require('fs');
 const path = require('path');
@@ -85,6 +87,26 @@ const hasRule = (c) => new RegExp(`\\.${c.replace(/[-]/g, '\\-')}(?![\\w-])`).te
 for (const [c, at] of [...used.entries()].sort()) {
   if (IGNORE_CLASSES.has(c) || hasRule(c)) continue;
   problems.push(`${at}  class "${c}" has no rule in app.css`);
+}
+
+// 7. every id a stylesheet's selectors name is one the page can draw: a rule for a control that has left
+// the page is dead weight that the next change copies (the collection hero named #plcopylink and
+// #plunshare long after both moved into the Share menu). An id the script builds at run time counts
+// when its name is in the script. Only the part before a rule's `{` is read, so a hex colour isn't an id.
+{
+  const pageText = files.map(([, src]) => src).join('\n');
+  for (const f of fs.readdirSync(DIR).filter((x) => x.endsWith('.css'))) {
+    const src = fs.readFileSync(path.join(DIR, f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ' '));
+    const seen = new Set();
+    for (const m of src.matchAll(/([^{};]+)\{/g)) {
+      if (/^\s*@/.test(m[1])) continue;
+      for (const id of m[1].matchAll(/#([a-zA-Z][\w-]*)/g)) {
+        if (seen.has(id[1])) continue;
+        seen.add(id[1]);
+        if (!new RegExp(`(^|[^\\w-])${id[1].replace(/-/g, '\\-')}(?![\\w-])`).test(pageText)) problems.push(`${f}:${src.slice(0, m.index + id.index).split('\n').length}  #${id[1]} is in no page or script: take the dead rule out (or its id)`);
+      }
+    }
+  }
 }
 
 // 5. type and radius on their scales

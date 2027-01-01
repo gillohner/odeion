@@ -963,8 +963,14 @@ async fn fetch_qobuz(p: &Arc<Phone>, jobs: Vec<Job>, active: ActiveSources) -> S
             match tokio::time::timeout(LOOKUP_TIMEOUT, fut).await {
                 Ok(Ok(meta)) => Ok(meta),
                 Ok(Err(call_err)) => {
-                    let ended = matches!(&call_err, pm_sources::qobuz::CallError::Ended(_));
-                    let e = qobuz::failed(p, call_err);
+                    // (a name is never worth a sign-in, as on the node: the page asks for names by
+                    // itself, and a search or a play still notices an ended session)
+                    let e = match call_err {
+                        pm_sources::qobuz::CallError::Ended(e) => {
+                            pm_sources::SourceError::new(StatusCode::BAD_GATEWAY, e.to_string())
+                        }
+                        pm_sources::qobuz::CallError::Other(e) => e,
+                    };
                     if e.status == StatusCode::NOT_FOUND {
                         Err(FetchErr::Gone("No longer on Qobuz".into()))
                     } else if e.status == StatusCode::TOO_MANY_REQUESTS {
@@ -972,8 +978,7 @@ async fn fetch_qobuz(p: &Arc<Phone>, jobs: Vec<Job>, active: ActiveSources) -> S
                             "Qobuz is busy; try again in a moment".into(),
                             true,
                         ))
-                    } else if ended
-                        || e.status == StatusCode::PRECONDITION_FAILED
+                    } else if e.status == StatusCode::PRECONDITION_FAILED
                         || e.status == StatusCode::BAD_GATEWAY
                     {
                         Err(FetchErr::Stop(e.message, false))

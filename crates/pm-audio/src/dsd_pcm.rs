@@ -21,7 +21,7 @@ use pm_model::AudioFormat;
 use std::f64::consts::PI;
 
 /// The DSD idle pattern: as many ones as zeros, nothing audible.
-pub const DSD_SILENCE: u8 = 0x69;
+pub use pm_zones::outputs::DSD_SILENCE;
 /// The rates it converts to, best first: the 44.1 kHz family, where decimation is by whole numbers.
 pub const PCM_RATES: [u32; 3] = [176_400, 88_200, 44_100];
 /// What the first filter decimates to.

@@ -1078,9 +1078,13 @@ impl NodeState {
         let Some(json) = json else {
             return;
         };
-        let Ok(saved) = serde_json::from_str::<SavedQueue>(&json) else {
+        let Ok(mut saved) = serde_json::from_str::<SavedQueue>(&json) else {
             return;
         };
+        crate::song_identity::name_queue_items(
+            &self.library.lock().expect("library poisoned"),
+            &mut saved.items,
+        );
         if saved.items.is_empty() || !zone.queue().is_empty() {
             return;
         }
@@ -1773,6 +1777,7 @@ impl NodeState {
         let out = Arc::new(
             pm_out_upnp::UpnpOutput::new(r.clone(), pull.clone(), self.pull_url(&name))
                 .with_stream_kind(kind.clone())
+                .with_dsd(&sinks)
                 .with_describe(self.describe_for_renderers()),
         );
         if !self.add_found_output(out.clone()) {
