@@ -618,7 +618,7 @@ fn library_recordings_to_learn(lib: &Library) -> pm_library::Result<Vec<String>>
     Ok(todo)
 }
 
-/// Keeps [`learn_library`] going in the background.
+/// Keeps `learn_library` going in the background.
 pub fn spawn(s: &Arc<NodeState>) {
     let s = s.clone();
     tokio::spawn(async move {
