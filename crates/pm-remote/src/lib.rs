@@ -1505,24 +1505,40 @@ mod tests {
         assert_eq!(again.local_addr().port(), port);
     }
 
-    /// A tunnel let go of without closing it (the node answered at its address first) leaves nothing:
-    /// its address is free and the node hears that the connection ended.
+    /// A tunnel let go of without closing it (the node answered at its address first) leaves nothing,
+    /// also with a request still open through it: its address is free, and the node hears that the
+    /// connection ended instead of waiting for it to time out.
     #[tokio::test]
     async fn a_dropped_tunnel_leaves_no_listener_and_no_connection() {
-        let (target, _) = echo_target().await;
-        let node = NodeTunnel::start(SecretKey::generate(), &Relays::Off, target)
+        let node = bind(Some(SecretKey::generate()), &Relays::Off, vec![ALPN.to_vec()])
             .await
             .unwrap();
         let client = ClientTunnel::start(node.addr(), &Relays::Off).await.unwrap();
-        client.connect().await.unwrap();
-        let (at, conn) = (
-            client.local_addr(),
-            client.way.conn.lock().await.clone().expect("connected"),
-        );
+        let at = client.local_addr();
+        let (gone, mut ended) = tokio::sync::oneshot::channel();
+        let (asked, got) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let conn = node.accept().await.unwrap().await.unwrap();
+            let (_send, mut recv) = conn.accept_bi().await.unwrap();
+            let mut first = [0u8; 3];
+            recv.read_exact(&mut first).await.unwrap();
+            let _ = asked.send(());
+            let _ = gone.send(conn.closed().await);
+            node.close().await;
+        });
+        let mut open = TcpStream::connect(at).await.unwrap();
+        open.write_all(b"GET").await.unwrap();
+        got.await.unwrap();
+
         drop(client);
-        tokio::time::timeout(Duration::from_secs(5), conn.closed())
+        let why = tokio::time::timeout(Duration::from_secs(5), &mut ended)
             .await
-            .expect("the connection is closed, not left to time out");
+            .expect("the node hears it within 5 s")
+            .unwrap();
+        assert!(
+            matches!(why, iroh::endpoint::ConnectionError::ApplicationClosed(_)),
+            "closed, not lost: {why:?}"
+        );
         tokio::time::timeout(Duration::from_secs(5), async {
             while TcpStream::connect(at).await.is_ok() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1530,6 +1546,5 @@ mod tests {
         })
         .await
         .expect("nothing listens there any more");
-        node.close().await;
     }
 }

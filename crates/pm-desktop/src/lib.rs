@@ -122,10 +122,11 @@ struct AppState {
 struct Remote {
     /// The iroh tunnel, while the node is reached through it.
     tunnel: Option<pm_remote::ClientTunnel>,
-    /// The local address the node's page is shown at, and for whom. The app holds it for the whole
-    /// run, with or without a tunnel behind it, and only ever shows a page there while it does:
-    /// nobody else on this device can answer at an address the page kept a sign-in for.
-    door: Option<(Shown, pm_remote::LocalDoor)>,
+    /// The local addresses the node's page was shown at in this run, and for whom; the tunnel is behind
+    /// one of them at most. The app holds each for the whole run, also once another person or node has
+    /// one, and only ever shows a page there while it does: nobody else on this device can answer at an
+    /// address the page kept a sign-in for.
+    doors: Vec<(Shown, pm_remote::LocalDoor)>,
 }
 
 /// Whose pages a local address shows: the node's iroh key and the person signed in there. With a
@@ -154,28 +155,26 @@ impl Remote {
     /// At the app's start: the port the remembered node was last shown at, taken before anything else
     /// can have it. Without one, or with that port taken, a door is opened when it is needed.
     async fn at_start(s: Option<&Settings>) -> Self {
-        let mut door = None;
+        let mut doors = Vec::new();
         if let Some((s, port)) = s.and_then(|s| Some((s, s.tunnel_port()?))) {
             match pm_remote::LocalDoor::open_at(port).await {
-                Ok(d) => door = Some((Shown::of(s), d)),
+                Ok(d) => doors.push((Shown::of(s), d)),
                 Err(e) => tracing::info!(port, "the node's kept local port is taken: {e}"),
             }
         }
-        Remote { tunnel: None, door }
+        Remote { tunnel: None, doors }
     }
 
-    /// `http://127.0.0.1:{port}`, when the app holds one.
-    fn origin(&self) -> Option<String> {
-        self.door
-            .as_ref()
-            .map(|(_, d)| format!("http://{}", d.local_addr()))
+    /// `http://127.0.0.1:{port}` for the node and person in `s`, when the app holds one.
+    fn origin_for(&self, s: &Settings) -> Option<String> {
+        let shown = Shown::of(s);
+        let (_, door) = self.doors.iter().find(|(whose, _)| *whose == shown)?;
+        Some(format!("http://{}", door.local_addr()))
     }
 
     /// The node answers at its address: no tunnel any more.
     fn leave(&mut self) {
-        if let Some((_, door)) = &self.door {
-            door.shut();
-        }
+        self.doors.iter().for_each(|(_, door)| door.shut());
         self.tunnel.take();
     }
 
@@ -188,7 +187,7 @@ impl Remote {
         before: Option<&Settings>,
     ) -> Result<(), String> {
         let shown = Shown::of(s);
-        if self.door.as_ref().is_none_or(|(whose, _)| *whose != shown) {
+        if !self.doors.iter().any(|(whose, _)| *whose == shown) {
             let port = s.tunnel_port().or_else(|| {
                 before
                     .filter(|b| Shown::of(b) == shown)
@@ -197,9 +196,13 @@ impl Remote {
             let door = pm_remote::LocalDoor::open(port)
                 .await
                 .map_err(|e| format!("No local address for remote access: {e}"))?;
-            self.door = Some((shown, door));
+            self.doors.push((shown.clone(), door));
         }
-        if let Some((_, door)) = &self.door {
+        for (whose, door) in &self.doors {
+            if *whose != shown {
+                door.shut();
+                continue;
+            }
             door.lead_to(&tunnel);
             s.via = format!("http://{}", door.local_addr());
             s.keep_tunnel_port(door.local_addr().port());
@@ -296,13 +299,16 @@ const EXTERNAL_LINKS_JS: &str = "document.addEventListener('click',function(e){v
 struct TokenSync {
     boot_id: String,
     /// The origins the window's [`init_script`] hands the startup token to ([`start_origins`]), and
-    /// that token: the node shown at another of them is no change.
+    /// that token: the node shown at one of them for the first time in this run is no change.
     start: (Vec<String>, String),
+    /// The origins shown so far. Back at one, the page may hold the token of someone who logged in
+    /// there meanwhile, so that is a change like any other.
+    shown: Mutex<Vec<String>>,
     last: Mutex<(Option<(String, String)>, u64)>,
 }
 
 /// Where the remembered node's page may open at the start with its token already there: at its
-/// address, and at the local address the app holds for it (`door`, [`Remote::origin`]).
+/// address, and at the local address the app holds for it (`door`, [`Remote::origin_for`]).
 fn start_origins(s: Option<&Settings>, door: Option<String>) -> Vec<String> {
     let Some(at) = s.and_then(Settings::origin) else {
         return Vec::new();
@@ -328,6 +334,7 @@ impl TokenSync {
         Self {
             boot_id: boot_id.into(),
             start: (origins, initial.map(|s| s.token.clone()).unwrap_or_default()),
+            shown: Mutex::new(pair.iter().map(|(origin, _)| origin.clone()).collect()),
             last: Mutex::new((pair, 0)),
         }
     }
@@ -336,12 +343,16 @@ impl TokenSync {
         let now = s.and_then(|s| Some((s.origin()?, s.token.clone())));
         let mut guard = self.last.lock().unwrap_or_else(PoisonError::into_inner);
         if guard.0 != now {
-            // Still as at the start, only reached the other way: the page has its token
+            // Still as at the start, only reached the other way: the page gets its token as it loads
             let (origins, token) = &self.start;
-            let known = guard.1 == 0
-                && now
-                    .as_ref()
-                    .is_some_and(|(o, t)| origins.contains(o) && t == token);
+            let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+            let known = now.as_ref().is_some_and(|(origin, t)| {
+                let first = !shown.contains(origin);
+                if first {
+                    shown.push(origin.clone());
+                }
+                first && guard.1 == 0 && origins.contains(origin) && t == token
+            });
             guard.0 = now;
             if !known {
                 guard.1 += 1;
@@ -411,7 +422,7 @@ fn init_script(s: Option<&Settings>, origins: &[String], version: &str, boot_id:
     #[cfg(not(any(desktop, target_os = "android")))]
     let (channel, button) = ("", false);
     format!(
-        "(function(){{var o={o},t={t},b={b},pk={pk},pp={pp};try{{var ho=location.hostname,pr=location.protocol,ap=pr==='tauri:'||ho==='tauri.localhost'||pr==='about:',wn=window.name||'',kp='pm.token.gen:'+b+':',sk='pm.token.gen:'+b,sg=sessionStorage.getItem(sk);if(!ap){{if(wn.indexOf(kp)===0){{var gv=wn.slice(kp.length);if(sg!==gv){{localStorage.removeItem('pm.token');}}}}else if(o.indexOf(location.origin)>=0&&sg!=='0'){{var was=localStorage.getItem('pm.token');if(was&&was!==t){{Object.keys(localStorage).forEach(function(k){{if(pk.indexOf(k)>=0||pp.some(function(x){{return k.indexOf(x)===0;}}))localStorage.removeItem(k);}});}}localStorage.setItem('pm.token',t);sessionStorage.setItem(sk,'0');}}}}}}catch(e){{}}window.pmDesktop={{version:{v},channel:{c},platform:{p}{updates}{extra}}};{EXTERNAL_LINKS_JS}}})();{bridge}",
+        "(function(){{var o={o},t={t},b={b},pk={pk},pp={pp};try{{var ho=location.hostname,pr=location.protocol,ap=pr==='tauri:'||ho==='tauri.localhost'||pr==='about:',mine=o.indexOf(location.origin)>=0,wn=window.name||'',kp='pm.token.gen:'+b+':',sk='pm.token.gen:'+b,sg=sessionStorage.getItem(sk),other=function(){{var was=localStorage.getItem('pm.token');if(mine&&was&&was!==t)Object.keys(localStorage).forEach(function(k){{if(pk.indexOf(k)>=0||pp.some(function(x){{return k.indexOf(x)===0;}}))localStorage.removeItem(k);}});}};if(!ap){{if(wn.indexOf(kp)===0){{var gv=wn.slice(kp.length);if(sg!==gv){{other();localStorage.removeItem('pm.token');}}}}else if(mine&&sg!=='0'){{other();localStorage.setItem('pm.token',t);sessionStorage.setItem(sk,'0');}}}}}}catch(e){{}}window.pmDesktop={{version:{v},channel:{c},platform:{p}{updates}{extra}}};{EXTERNAL_LINKS_JS}}})();{bridge}",
         o = serde_json::to_string(origins).unwrap_or_default(),
         pk = serde_json::to_string(&PERSONS_KEYS).unwrap_or_default(),
         pp = serde_json::to_string(&PERSONS_PREFIXES).unwrap_or_default(),
@@ -1077,6 +1088,8 @@ async fn through_tunnel(
     s.via = format!("http://{}", tunnel.local_addr());
     match Box::pin(node::probe(&s)).await {
         Err(node::ProbeError::Unreachable(_)) => Err("the node did not answer remotely either".into()),
+        // (not a word about the sign-in: what the LAN search found still counts)
+        Err(node::ProbeError::Other(why)) => Err(format!("through remote access: {why}")),
         answer => Ok((tunnel, answer)),
     }
 }
@@ -2057,7 +2070,8 @@ pub fn run() {
             let shared = Arc::new(Mutex::new(initial.clone()));
             // Before anything else of the app takes a local port
             let remote = tauri::async_runtime::block_on(Remote::at_start(initial.as_ref()));
-            let origins = start_origins(initial.as_ref(), remote.origin());
+            let door = initial.as_ref().and_then(|s| remote.origin_for(s));
+            let origins = start_origins(initial.as_ref(), door);
             let token_sync = Arc::new(TokenSync::new(initial.as_ref(), origins.clone()));
             let offline_origin: Arc<Mutex<Option<String>>> = Arc::default();
             let offline = app
@@ -2622,7 +2636,7 @@ mod tests {
             "the address's 4 s (8 s for an answer) are not waited for: {took:?}"
         );
         assert_eq!(
-            remote.lock().await.origin(),
+            remote.lock().await.origin_for(&s),
             s.origin(),
             "shown where the app listens"
         );
@@ -2635,7 +2649,7 @@ mod tests {
         drop(remote);
         let_go_of(s.via.trim_start_matches("http://").parse().unwrap()).await;
         let remote = Remote::at_start(Some(&s)).await;
-        assert_eq!(remote.origin(), s.origin(), "held from the start");
+        assert_eq!(remote.origin_for(&s), s.origin(), "held from the start");
     }
 
     /// At home, with Wi-Fi that takes its time: the address answers after the tunnel is up, and the
@@ -2706,6 +2720,37 @@ mod tests {
         );
     }
 
+    /// The tunnel's end answers, but with an error of its own: what the LAN search found still counts.
+    #[tokio::test]
+    async fn an_error_through_the_tunnel_does_not_hide_the_lan_search() {
+        let node = AwayNode::start("503 Service Unavailable").await;
+        let found = pm_discovery::FoundNode {
+            id: "node-1".into(),
+            name: "Living room".into(),
+            url: "http://192.168.1.9:7788".into(),
+            version: String::new(),
+            token_required: true,
+            via: vec!["mdns".into()],
+        };
+        let remote = tokio::sync::Mutex::new(Remote::default());
+        let search = async { vec![found] };
+        match in_time(reach_either(
+            &remote,
+            node.saved(&nobody()),
+            None,
+            node.dial(),
+            search,
+        ))
+        .await
+        {
+            Err(NotReached::Away(why, found)) => {
+                assert!(why.contains("through remote access"), "{why}");
+                assert_eq!(found.len(), 1);
+            }
+            r => panic!("{}", said(r)),
+        }
+    }
+
     /// A node that no longer takes this device's sign-in says so once: at its address the tunnel isn't
     /// tried instead, and through the tunnel the LAN search isn't.
     #[tokio::test]
@@ -2722,7 +2767,7 @@ mod tests {
         let asked = reach_either(&remote, node.saved(&nobody()), None, node.dial(), no_search());
         let r = in_time(asked).await;
         assert_eq!(said(r), node::REFUSED);
-        assert!(remote.lock().await.tunnel.is_none() && remote.lock().await.door.is_none());
+        assert!(remote.lock().await.tunnel.is_none() && remote.lock().await.doors.is_empty());
     }
 
     /// Something else on this device has the port the node was shown at: the page opens at another one,
@@ -2736,14 +2781,14 @@ mod tests {
         saved.keep_tunnel_port(taken_port);
         let start = Remote::at_start(Some(&saved)).await;
         assert_eq!(
-            start_origins(Some(&saved), start.origin()),
+            start_origins(Some(&saved), start.origin_for(&saved)),
             [saved.node_url.clone()],
             "the token isn't for the page at an address the app doesn't hold"
         );
         let remote = tokio::sync::Mutex::new(start);
         let (s, _) = reached(&remote, saved.clone(), Some(&saved), node.dial(), no_search()).await;
         assert_ne!(s.via, taken);
-        assert_eq!(remote.lock().await.origin(), s.origin());
+        assert_eq!(remote.lock().await.origin_for(&s), s.origin());
         assert!(node::probe(&s).await.is_ok());
         assert_ne!(s.tunnel_port(), Some(taken_port));
         assert!(s.tunnel_port().is_some());
@@ -2772,6 +2817,19 @@ mod tests {
         let all = [&anna, &otto, &other, &one, &two].map(|s| s.via.as_str());
         let shown: std::collections::HashSet<_> = all.into_iter().collect();
         assert_eq!(shown.len(), 5, "{all:?}");
+        // All stay the app's, and only the last one leads to the node
+        for s in [&anna, &otto, &other, &one] {
+            let at: std::net::SocketAddr = s.via.trim_start_matches("http://").parse().unwrap();
+            assert!(
+                std::net::TcpListener::bind(at).is_err(),
+                "nobody else can have {at}"
+            );
+            assert!(node::probe(s).await.is_err(), "{at} still leads to a node");
+        }
+        assert!(node::probe(&two).await.is_ok());
+        // The first one again: the same address as before
+        let (again, _) = reached(&remote, a.saved(&nobody()), Some(&two), a.dial(), no_search()).await;
+        assert_eq!(again.via, anna.via);
     }
 
     /// Given up halfway, with the tunnel already up: nothing of it is left, and the one in use before
@@ -2845,7 +2903,8 @@ mod tests {
             js.contains(r#"var o=["http://nas.local:7788"],t="se\"cret",b="boot-1""#),
             "{js}"
         );
-        assert!(js.contains("o.indexOf(location.origin)>=0"));
+        assert!(js.contains("mine=o.indexOf(location.origin)>=0"));
+        assert!(js.contains("else if(mine&&"));
         // And to the local address the app holds for that node
         let held = start_origins(Some(&s), Some("http://127.0.0.1:40123".into()));
         let js = init_script(Some(&s), &held, "0.2.4-729", "boot-1");
@@ -2888,13 +2947,16 @@ mod tests {
         assert_eq!(sync.note(Some(&initial)), 0);
         assert!(sync.mark_script().is_none());
 
-        // The same node and token at the local address the app held from the start, and back: the
-        // page has its token there already, and is not loaded twice
+        // The same node and token at the local address the app held from the start: the page gets its
+        // token as it loads, and is not loaded twice
         let mut away = initial.clone();
         away.via = "http://127.0.0.1:40123".into();
         assert_eq!(sync.note(Some(&away)), 0);
         assert!(sync.mark_and_navigate_script("http://127.0.0.1:40123/").is_none());
-        assert_eq!(sync.note(Some(&initial)), 0);
+        // Back at an address shown before: someone may have logged in there on the page
+        assert_eq!(sync.note(Some(&initial)), 1);
+        assert_eq!(sync.note(Some(&away)), 2);
+        let sync = TokenSync::with_id(Some(&initial), origins.clone(), "boot-1");
         // At any other local address, or with another token there, it is a change as before
         for (via, token) in [
             ("http://127.0.0.1:40124", "old-token"),
@@ -2945,6 +3007,78 @@ mod tests {
         assert_eq!(sync.note(None), 2);
         assert_eq!(sync.note(Some(&initial)), 3);
         assert!(sync.mark_script().unwrap().contains(r#"("boot-1",3);"#));
+    }
+
+    /// The scripts themselves, run by node with a browser's storage for each origin: `steps` is
+    /// JavaScript that goes through the pages and throws when something is not as it should be.
+    fn run_page_scripts(steps: &str) {
+        const BROWSER: &str = r#"
+            const window = { name: '', open() {} }, document = { addEventListener() {} }, disk = {}, tab = {};
+            class Storage { getItem(k) { return Object.hasOwn(this, k) ? this[k] : null; } setItem(k, v) { this[k] = String(v); } removeItem(k) { delete this[k]; } }
+            const at = (o) => { disk[o] ??= new Storage(); tab[o] ??= new Storage(); return disk[o]; };
+            let loads = 0;
+            // Runs `js` in the page of origin `o`; where it went to, if anywhere
+            const run = (o, js) => {
+              at(o); let to = null;
+              const location = { origin: o, href: o + '/', protocol: 'http:', hostname: new URL(o).hostname, assign(u) { to = u; }, replace(u) { to = u; }, reload() { to = o; } };
+              new Function('window', 'document', 'location', 'localStorage', 'sessionStorage', js)(window, document, location, disk[o], tab[o]);
+              return to;
+            };
+            // Loads the page at `o` and what the app does once it is there
+            const load = (o, init, sync) => { loads++; run(o, init); if (run(o, sync)) { loads++; run(o, init); run(o, sync); } };
+            const is = (what, got, want) => { if (got !== want) throw new Error(`${what}: ${got}, not ${want}`); };
+        "#;
+        let out = std::process::Command::new("node")
+            .args(["-e", &format!("{BROWSER}{steps}")])
+            .output();
+        match out {
+            Ok(out) => assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr)),
+            Err(e) if std::env::var_os("CI").is_none() => eprintln!("not run, no node here: {e}"),
+            Err(e) => panic!("node: {e}"),
+        }
+    }
+
+    /// Away from home and back in one run, while someone else logs in on the page in between: each
+    /// address opens for the person the app is connected for, with nothing of the other one.
+    #[test]
+    fn going_away_and_back_never_shows_who_logged_in_meanwhile() {
+        let js = |s: &str| serde_json::to_string(s).unwrap();
+        let (home, door) = ("http://nas.local:7788", "http://127.0.0.1:40123");
+        let at_home = Settings::new(home, "anna");
+        let mut away = at_home.clone();
+        away.via = door.into();
+        let origins = start_origins(Some(&at_home), Some(door.into()));
+        let sync = TokenSync::with_id(Some(&at_home), origins.clone(), "boot-1");
+        let init = js(&init_script(Some(&at_home), &origins, "0.2.4-729", "boot-1"));
+        let mut steps = format!(
+            "const init = {init};
+             load('{home}', init, {});
+             is('at home', at('{home}').getItem('pm.token'), 'anna'); is('loads', loads, 1);
+             at('{home}').setItem('pm.zone', 'kitchen');",
+            js(&sync.sync_script("anna"))
+        );
+        // Otto logs in on the page, then the app finds its node the other way; three times
+        for (from, to, s) in [(home, door, &away), (door, home, &at_home), (home, door, &away)] {
+            sync.note(Some(s));
+            let go = sync
+                .mark_and_navigate_script(to)
+                .unwrap_or_else(|| format!("location.replace({})", js(to)));
+            steps += &format!(
+                "at('{from}').setItem('pm.token', 'otto'); at('{from}').setItem('pm.browserQueue', 'his');
+                 at('{from}').setItem('pm.up.1', 'his'); at('{from}').setItem('pm.theme', 'dark');
+                 is('goes', run('{from}', {go}), '{to}');
+                 load('{to}', init, {sync});
+                 is('the token at {to}', at('{to}').getItem('pm.token'), 'anna');
+                 is('the queue at {to}', at('{to}').getItem('pm.browserQueue'), null);
+                 is('his upload at {to}', at('{to}').getItem('pm.up.1'), null);",
+                go = js(&go),
+                sync = js(&sync.sync_script(&s.token)),
+            );
+        }
+        steps += &format!(
+            "is('the device keeps its theme', at('{home}').getItem('pm.theme'), 'dark'); is('loads', loads, 6);"
+        );
+        run_page_scripts(&steps);
     }
 
     /// Settings › This device names the build (0.2.4-729), not this crate's version, and offers the
