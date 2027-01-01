@@ -1259,10 +1259,12 @@ impl Engine {
             }
         }
         // Now it is settled how this song plays: on from the one before, or after the end of it
-        let same_stream = self
-            .sink
-            .as_ref()
-            .is_some_and(|s| !stale && s.format() == proc.output_format());
+        // (the sink may go on with it: also not one of fixed size that is full, see below)
+        let duration = source.duration_ms().or(item.duration_ms);
+        let same_stream = self.sink.as_ref().is_some_and(|s| {
+            let fmt = proc.output_format();
+            !stale && s.format() == fmt && crate::outputs::fits_in(s.room_frames(), fmt, duration)
+        });
         if !self.end_chain(same_stream.then_some(&mut *proc)) {
             return false;
         }
@@ -1286,7 +1288,6 @@ impl Engine {
         // A sink of fixed size (a renderer's stream offered as a file) that can't take the whole
         // track is played out first: the track starts on a fresh stream instead of running past
         // the end of this one
-        let duration = source.duration_ms().or(item.duration_ms);
         if self
             .sink
             .as_ref()

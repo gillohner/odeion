@@ -161,6 +161,13 @@ impl Convolver {
         &self.description
     }
 
+    /// Whether `other` has the same impulse response and gain.
+    pub fn same_filter(&self, other: &Self) -> bool {
+        let filters = other.states.iter().map(|s| &s.partitions);
+        (self.taps, self.gain) == (other.taps, other.gain)
+            && self.states.iter().map(|s| &s.partitions).eq(filters)
+    }
+
     /// Forget the stream so far (a seek): the next frames are the first of a new one.
     pub fn reset(&mut self) {
         for st in &mut self.states {

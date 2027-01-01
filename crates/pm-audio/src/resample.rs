@@ -63,6 +63,11 @@ impl Resampler {
         self.out_rate
     }
 
+    /// The rates it converts from and to.
+    pub fn rates(&self) -> (u32, u32) {
+        (self.in_rate, self.out_rate)
+    }
+
     /// Forget the stream so far (a seek): the next frames are the first of a new one.
     pub fn reset(&mut self) {
         self.inner.reset();

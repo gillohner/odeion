@@ -1324,24 +1324,28 @@ async fn the_next_track_takes_over_what_the_chain_holds() {
     assert_eq!(*rec.samples.lock().unwrap(), want);
 }
 
-/// The output's settings change at the join of two such tracks: the next one opens afresh and has
-/// nothing to do with the end of the one before, which is then played where it belongs.
+/// The output's settings change at the join of two such tracks, or its stream is too full for the
+/// next: that one opens afresh and has nothing to do with the end of the one before, which is then
+/// played where it belongs.
 #[tokio::test]
 async fn a_chain_ends_by_itself_when_the_next_track_opens_afresh() {
-    let (zone, gate, rec) = behind(&[("a", RATE, 200), ("b", RATE, 200)]);
-    zone.enqueue(vec![QueueItem::new("a"), QueueItem::new("b")], Insert::End);
-    zone.play();
-    gate.allow(1);
-    gate.blocked().await;
-    rec.reopen.store(true, Ordering::SeqCst);
-    gate.allow(1000);
-    assert_eq!(zone.wait_stopped().await.error, None);
-    let mut want = frames(0, 100);
-    want.extend([-1; 100]);
-    want.extend(frames(0, 100));
-    want.extend([-1; 100]);
-    assert_eq!(*rec.samples.lock().unwrap(), want);
-    assert_eq!(*rec.opens.lock().unwrap(), 2);
+    for full in [false, true] {
+        let (zone, gate, rec) = behind(&[("a", RATE, 200), ("b", RATE, 200)]);
+        *rec.room.lock().unwrap() = full.then_some(200);
+        zone.enqueue(vec![QueueItem::new("a"), QueueItem::new("b")], Insert::End);
+        zone.play();
+        gate.allow(1);
+        gate.blocked().await;
+        rec.reopen.store(!full, Ordering::SeqCst);
+        gate.allow(1000);
+        assert_eq!(zone.wait_stopped().await.error, None);
+        let mut want = frames(0, 100);
+        want.extend([-1; 100]);
+        want.extend(frames(0, 100));
+        want.extend([-1; 100]);
+        assert_eq!(*rec.samples.lock().unwrap(), want, "full: {full}");
+        assert_eq!(*rec.opens.lock().unwrap(), 2);
+    }
 }
 
 /// A seek the stream turns out not to follow: it goes on from where it was, and so does its chain,

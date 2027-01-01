@@ -201,6 +201,21 @@ enum Stage {
     },
 }
 
+impl Stage {
+    /// Whether `other` does the same to its audio, in two chains planned with the same settings.
+    /// (What those don't say: a track's loudness gain, the rates between the stages, and the room
+    /// correction file, which may be another one by now.)
+    fn same_as(&self, other: &Stage) -> bool {
+        match (self, other) {
+            (Stage::DsdToPcm(a), Stage::DsdToPcm(b)) => a.out_rate() == b.out_rate(),
+            (Stage::Resample(a), Stage::Resample(b)) => a.rates() == b.rates(),
+            (Stage::Convolve(a), Stage::Convolve(b)) => a.same_filter(b),
+            (Stage::Gain { gain: a }, Stage::Gain { gain: b }) => a == b,
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
+}
+
 /// The negotiated chain for one source → output pair.
 pub struct Plan {
     source: AudioFormat,
@@ -610,28 +625,20 @@ impl Plan {
 
     /// Go on with the stream of `before`, a DSD track that has ended (without [`Self::finish`]),
     /// as if this one's were the same: no gap, no fade, no frame more or less. All that hold part
-    /// of it come along, from the conversion to the room correction; the gains stay this track's.
-    /// False (and nothing changed) when the two chains are not the same.
+    /// of it come along, from the conversion to the room correction.
+    /// False (and nothing changed) when the two chains are not the same: they'd put the end of one
+    /// track through the other's loudness gain, say.
     pub fn take_over(&mut self, before: &mut Plan) -> bool {
-        let kind = std::mem::discriminant::<Stage>;
         let same = self.converts_dsd()
             && self.chain.is_some()
             && self.chain == before.chain
             && (self.source, self.output) == (before.source, before.output)
             && self.stages.len() == before.stages.len()
-            && self
-                .stages
-                .iter()
-                .zip(&before.stages)
-                .all(|(a, b)| kind(a) == kind(b));
+            && self.stages.iter().zip(&before.stages).all(|(a, b)| a.same_as(b));
         if !same {
             return false;
         }
-        for (ours, theirs) in self.stages.iter_mut().zip(&mut before.stages) {
-            if !matches!(ours, Stage::Gain { .. }) {
-                std::mem::swap(ours, theirs);
-            }
-        }
+        std::mem::swap(&mut self.stages, &mut before.stages);
         true
     }
 
@@ -1622,11 +1629,36 @@ mod tests {
         feed(&mut one, src, a);
         let d64 = AudioFormat::dsd(AudioFormat::DSD64_RATE, 2);
         assert!(!Plan::negotiate(d64, caps, cfg).unwrap().take_over(&mut one));
-        let quieter = PipelineConfig {
-            headroom_db: Some(-3.0),
+        assert!(!end(&mut one).is_empty());
+        // (the same stages, set otherwise)
+        let (caps, cfg) = &chains[4];
+        let mut one = Plan::negotiate(src, caps, cfg).unwrap();
+        feed(&mut one, src, a);
+        let other = PipelineConfig {
+            eq: vec![crate::dsp::EqBand::peaking(300.0, -4.0, 1.0)],
             ..cfg.clone()
         };
-        assert!(!Plan::negotiate(src, caps, &quieter).unwrap().take_over(&mut one));
+        assert!(!Plan::negotiate(src, caps, &other).unwrap().take_over(&mut one));
+        // (the room correction file replaced meanwhile)
+        let room = dir.path().join("room.wav");
+        let mut file = std::fs::read(&room).unwrap();
+        *file.last_mut().unwrap() ^= 0x10;
+        std::fs::write(&room, file).unwrap();
+        assert!(!Plan::negotiate(src, caps, cfg).unwrap().take_over(&mut one));
+        // (another loudness gain: the end of a quiet song isn't played as loud as the next)
+        let loud = PipelineConfig {
+            loudness: Loudness::Track,
+            ..cfg.clone()
+        };
+        let plan = |db| {
+            let gain = pm_zones::ReplayGain {
+                track_db: Some(db),
+                ..Default::default()
+            };
+            Plan::negotiate_for(src, caps, &loud, Some(gain)).unwrap()
+        };
+        assert!(!plan(12.0).take_over(&mut plan(-20.0)));
+        assert!(plan(-3.0).take_over(&mut plan(-3.0)));
         assert!(!end(&mut one).is_empty());
     }
 
@@ -1640,8 +1672,8 @@ mod tests {
             let mut fresh = feed(&mut plan, src, &dsd);
             fresh.extend(end(&mut plan));
             let mut plan = Plan::negotiate(src, caps, cfg).unwrap();
-            // (full scale, and no whole block of any stage)
-            feed(&mut plan, src, &vec![0xFF; 77_778]);
+            // (full scale, long enough to come out at the end, and no whole block of any stage)
+            assert!(!feed(&mut plan, src, &vec![0xFF; 277_778]).is_empty());
             plan.reset();
             let mut out = feed(&mut plan, src, &dsd);
             out.extend(end(&mut plan));
