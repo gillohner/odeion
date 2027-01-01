@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2027-01-01
 
+- **The *Tag* dialog's first-time note now says "Nothing is added until you tap one" only when there are suggested tags to tap; with none (no suggestions yet, or they couldn't be read), it just says tags are public on Pubky.** Before, the sentence pointed at nothing. Test: `tools/ui-tag-notice-picks.js`.
 - **Your public collection's *⋯* no longer lists *Copy Pubky link* next to *Copy link*, two items with the same icon: the Pubky link is copied from the *Public* button's menu, and *⋯* keeps *Copy link* for this node's page.** Both are still two clicks. Covered by `tools/ui-phone-mode-copy-link.js` (768, 1024, 1280 px on a node, and phone mode).
 
 ### 2026-12-31
