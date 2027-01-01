@@ -474,9 +474,11 @@
     await applyPlaylistSummary(plId, seq, d && d.summary);
     return d;
   };
+  // (a song already in the collection is added again, a second copy: the toast says so, "Added to “…”
+  // again", where "(already in it)" read as if nothing had been added)
   const alreadyNote = (d, n) => {
     const a = d && Number(d.already_in);
-    return a > 0 ? ` (${a === 1 && n === 1 ? 'already in it' : `${a} already in it`})` : '';
+    return !(a > 0) ? '' : a >= n ? ' again' : `, ${a} of them again`;
   };
   // The toast after an add has a way to that collection (before, it took Collections › the collection),
   // not when its page is the one open

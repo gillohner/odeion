@@ -1949,6 +1949,7 @@ fn service_version(u: &str) -> Option<pm_sources::types::Version> {
         url: u.to_string(),
         uri: crate::discover::playable_uri(u),
         page: None,
+        ..Default::default()
     })
 }
 
@@ -2251,6 +2252,7 @@ fn add_non_library_annotations(
             url: url.clone(),
             uri: hit.uri.clone(),
             page: None,
+            ..Default::default()
         });
         let mut entry = PoolEntry {
             track: None,
@@ -2632,6 +2634,7 @@ fn tracks_from_source_item(svc: &str, it: pm_sources::types::SourceItem) -> Vec<
                 url: uri.clone(),
                 uri: Some(t.url.clone()),
                 page: page.clone(),
+                ..Default::default()
             });
             Some(GroupServiceTrack {
                 uri,
@@ -2672,6 +2675,7 @@ fn tracks_from_source_hits(svc: &str, hits: Vec<pm_sources::types::SourceHit>) -
                 url: uri.clone(),
                 uri: h.uri.clone(),
                 page: page.clone(),
+                ..Default::default()
             });
             Some(GroupServiceTrack {
                 uri,

@@ -1071,14 +1071,16 @@ impl NodeState {
 
     /// Put the saved queue back into a freshly created zone (no playback).
     pub(crate) fn restore_queue(&self, zone: &Arc<Zone>) {
-        let json = {
+        let saved = {
             let lib = self.library.lock().expect("library poisoned");
-            lib.get_setting(&queue_key(zone.id())).ok().flatten()
+            let json = lib.get_setting(&queue_key(zone.id())).ok().flatten();
+            json.and_then(|j| serde_json::from_str::<SavedQueue>(&j).ok())
+                .map(|mut saved| {
+                    crate::song_identity::name_queue_items(&lib, &mut saved.items);
+                    saved
+                })
         };
-        let Some(json) = json else {
-            return;
-        };
-        let Ok(saved) = serde_json::from_str::<SavedQueue>(&json) else {
+        let Some(saved) = saved else {
             return;
         };
         if saved.items.is_empty() || !zone.queue().is_empty() {
@@ -1322,6 +1324,7 @@ impl NodeState {
                 let _ = lib.delete_setting(crate::suggested_tags::HOUR_BUDGET_KEY);
                 let _ = lib.delete_setting(crate::suggested_tags::SOURCE_SIG_KEY);
                 let _ = lib.clear_pinakes_cache();
+                crate::song_identity::forget_pinakes_links(&lib);
                 self.pinakes_reader.clear(new_epoch);
                 crate::home::forget_tag_cache();
             } else {
@@ -1773,6 +1776,7 @@ impl NodeState {
         let out = Arc::new(
             pm_out_upnp::UpnpOutput::new(r.clone(), pull.clone(), self.pull_url(&name))
                 .with_stream_kind(kind.clone())
+                .with_dsd(&sinks)
                 .with_describe(self.describe_for_renderers()),
         );
         if !self.add_found_output(out.clone()) {

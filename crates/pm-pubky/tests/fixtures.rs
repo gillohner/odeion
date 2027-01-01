@@ -114,10 +114,10 @@ fn flat_read_has_its_identities_at_the_top_level() {
     }
     // One list on a flat read, the card's: one link per service, never the card's own
     let sites: Vec<&str> = r.also_on().iter().filter_map(|a| a.site.as_deref()).collect();
-    assert_eq!(
-        sites,
-        ["Spotify", "YouTube", "Deezer", "MusicBrainz", "Apple Music"]
-    );
+    assert_eq!(sites, ["Spotify", "YouTube", "Deezer", "MusicBrainz"]);
+    // (the one it only calls probable is kept apart)
+    let probable: Vec<Option<String>> = r.card.probable().into_iter().map(|a| a.site).collect();
+    assert_eq!(probable, [Some("Apple Music".to_string())]);
     assert_eq!(r.also_on(), r.card.also_on.as_slice());
     assert_eq!(r.card.collections, Some(0));
     // An album's UPC

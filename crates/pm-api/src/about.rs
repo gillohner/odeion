@@ -202,6 +202,7 @@ pub(crate) fn relations(v: &Value) -> Relations {
             uri: crate::discover::playable_uri(&url),
             url,
             page: None,
+            ..Default::default()
         });
     }
     r

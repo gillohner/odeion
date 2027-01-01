@@ -3231,3 +3231,186 @@ async fn a_song_saved_from_tidal_plays_from_qobuz_when_it_stands_higher() {
     let seen: Vec<String> = asked.lock().unwrap().drain(..).map(|(_, q)| q).collect();
     assert_eq!(seen, ["GBDUW3000001"]);
 }
+
+/// A Qobuz song whose Pinakes card says nothing (Qobuz's public pages hold no song): its page has the
+/// name, artist, album, cover and MusicBrainz song from Qobuz, for the owner and for a listener with
+/// their own sign-in, in one request each; a person without Qobuz sees the name learned before. A
+/// refusal signs nobody out.
+#[tokio::test]
+async fn a_qobuz_song_with_an_empty_card_has_its_name_and_its_musicbrainz_song() {
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    const REC: &str = "11111111-1111-4111-8111-111111111111";
+    let asked = Arc::new(std::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let asked2 = asked.clone();
+    let mock = Router::new()
+        .route(
+            "/track/get",
+            get(
+                move |headers: HeaderMap, Query(q): Query<std::collections::HashMap<String, String>>| {
+                    let id = q["track_id"].clone();
+                    let token = headers["x-user-auth-token"].to_str().unwrap().to_string();
+                    asked2.lock().unwrap().push((token, id.clone()));
+                    async move {
+                        let (title, isrc) = match id.as_str() {
+                            "159861566" => ("Illusion of Time", "NLS161600475"),
+                            "260776758" => ("La dune aux épaves", "FR2X41900001"),
+                            "77" => ("Two Songs", "GBAMB0000003"),
+                            _ => return (StatusCode::UNAUTHORIZED, Json(serde_json::json!({}))),
+                        };
+                        let album = serde_json::json!({"id": "a1", "title": "The Album", "image": {"large": "https://img/600.jpg"}});
+                        (StatusCode::OK, Json(serde_json::json!({"id": id.parse::<u64>().unwrap(), "title": title, "isrc": isrc, "duration": 200, "performer": {"name": "Dr. Peacock"}, "album": album})))
+                    }
+                },
+            ),
+        )
+        // Pinakes: a card that is there and empty
+        .route(
+            "/v1/resources/by-uri",
+            get(|Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                if !q["uri"].contains("qobuz.com/track/") {
+                    return (StatusCode::NOT_FOUND, Json(serde_json::json!({})));
+                }
+                (StatusCode::OK, Json(serde_json::json!({"id": "c1", "uri": q["uri"], "type": "MusicRecording", "site": "Qobuz", "status": "ok"})))
+            }),
+        )
+        .route(
+            "/mb/isrc/{isrc}",
+            get(|Path(isrc): Path<String>| async move {
+                let recs = match isrc.as_str() {
+                    "NLS161600475" => vec![REC],
+                    "GBAMB0000003" => vec![REC, "22222222-2222-4222-8222-222222222222"],
+                    _ => vec![],
+                };
+                let recs: Vec<_> = recs.iter().map(|id| serde_json::json!({"id": id, "title": "x"})).collect();
+                Json(serde_json::json!({ "recordings": recs }))
+            }),
+        )
+        .fallback(|| async { (StatusCode::NOT_FOUND, Json(serde_json::json!({}))) });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, ben) = two_people_node(dir.path(), "http://127.0.0.1:9").await;
+    s.set_contact("test@example.org").unwrap();
+    s.set_pinakes_base(&base).unwrap();
+    *s.mb_base.write().unwrap() = format!("{base}/mb");
+    let mode = |token: &str| {
+        serde_json::json!({"enabled": true, "quality": "max", "session": {"token": token, "user_id": token, "hires": true}})
+            .to_string()
+    };
+    let old = "https://open.qobuz.com/track/260776758";
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            qobuz::APP_KEY,
+            r#"{"id": "100000000", "secret": "s3cret", "from": "settings"}"#,
+        )
+        .unwrap();
+        lib.set_setting(qobuz::STATE_KEY, &mode("t-owner")).unwrap();
+        lib.set_setting(&format!("person.{anna}.{}", qobuz::STATE_KEY), &mode("t-anna"))
+            .unwrap();
+        lib.set_setting(accounts::SOURCE_POLICY_KEY, "own").unwrap();
+        // Played before its name was known: once without one, once with what Qobuz calls its pages
+        let plays = serde_json::json!([
+            {"id": 2, "uri": old, "played_at": 200},
+            {"id": 1, "uri": "https://open.qobuz.com/track/159861566", "title": "Open Qobuz", "played_at": 100},
+        ]);
+        lib.set_setting(&format!("person.{anna}.play_history"), &plays.to_string())
+            .unwrap();
+    }
+    let app = router(s.clone());
+    let (anna_tok, ben_tok) = (
+        accounts::mint(&s, anna).unwrap(),
+        accounts::mint(&s, ben).unwrap(),
+    );
+    let page = |id: &str, tok: &str| {
+        let (app, tok) = (app.clone(), tok.to_string());
+        let url = format!("https://open.qobuz.com/track/{id}");
+        let at = format!("/v1/item/song/{}", pm_sources::pages::page_id(&url));
+        async move {
+            let (st, pg, _) = send_as(&app, "GET", &at, Some(&tok), &[], None).await;
+            assert_eq!(st, StatusCode::OK, "{pg}");
+            pg
+        }
+    };
+    let recording = format!("https://musicbrainz.org/recording/{REC}");
+
+    // Her Recently played names both, with her own sign-in
+    let (st, home, _) = send_as(&app, "GET", "/v1/library/home", Some(&anna_tok), &[], None).await;
+    assert_eq!(st, StatusCode::OK, "{home}");
+    let titles: Vec<&str> = home["recently_played_items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["La dune aux épaves", "Illusion of Time"], "{home}");
+    assert!(
+        asked.lock().unwrap().iter().all(|(t, _)| t == "t-anna"),
+        "{:?}",
+        asked.lock().unwrap()
+    );
+
+    // Her page, and the one of someone without Qobuz: what is known by now, asking nobody again
+    asked.lock().unwrap().clear();
+    for tok in [&anna_tok, &ben_tok] {
+        let pg = page("159861566", tok).await;
+        assert_eq!(pg["title"], "Illusion of Time", "{pg}");
+        assert_eq!(pg["artist"]["name"], "Dr. Peacock", "{pg}");
+        assert_eq!(pg["album"]["name"], "The Album", "{pg}");
+        assert_eq!(pg["image"], "https://img/600.jpg", "{pg}");
+        assert_eq!(pg["song_uri"], recording.as_str(), "{pg}");
+        assert_eq!(pg["songs"][0]["title"], "Illusion of Time", "{pg}");
+    }
+    assert!(asked.lock().unwrap().is_empty(), "{:?}", asked.lock().unwrap());
+
+    // The owner opens one nobody knows yet: one request, and an ISRC of several recordings is none
+    let pg = page("77", "s3cret").await;
+    assert_eq!(pg["title"], "Two Songs", "{pg}");
+    assert_eq!(
+        pg["song_uri"], "https://musicbrainz.org/isrc/GBAMB0000003",
+        "{pg}"
+    );
+    assert_eq!(
+        *asked.lock().unwrap(),
+        [("t-owner".to_string(), "77".to_string())]
+    );
+
+    // A refusal: no name, and she is still signed in
+    let pg = page("401", &anna_tok).await;
+    assert!(pg["title"].is_null(), "{pg}");
+    let who = accounts::Who::Listener(anna.into());
+    assert!(qobuz::ready(&s, &who).is_ok(), "a name never signs anyone out");
+
+    // A queue that kept the song without a name shows it
+    let zone = s.zones.list()[0].id.0.clone();
+    let add = serde_json::json!({"items": [{"uri": "qobuz:track:159861566"}]});
+    let at = format!("/v1/zones/{zone}/queue");
+    let (st, r, _) = send_as(&app, "POST", &at, Some("s3cret"), &[], Some(add)).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let (_, q, _) = send_as(&app, "GET", &at, Some("s3cret"), &[], None).await;
+    assert_eq!(
+        (&q[0]["title"], &q[0]["artist"]),
+        (
+            &serde_json::json!("Illusion of Time"),
+            &serde_json::json!("Dr. Peacock")
+        ),
+        "{q}"
+    );
+
+    // A name only a queue has: for the owner, and for no listener who may not see that zone
+    let add = serde_json::json!({"items": [{"uri": "qobuz:track:402", "title": "Only in the queue"}]});
+    let (st, r, _) = send_as(&app, "POST", &at, Some("s3cret"), &[], Some(add)).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let zones = |open: &str| {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting("accounts.listener_zones", &serde_json::json!([open]).to_string())
+            .unwrap();
+    };
+    zones("another-zone");
+    assert!(page("402", &ben_tok).await["title"].is_null());
+    assert_eq!(page("402", "s3cret").await["title"], "Only in the queue");
+    zones(&zone);
+    assert_eq!(page("402", &ben_tok).await["title"], "Only in the queue");
+}

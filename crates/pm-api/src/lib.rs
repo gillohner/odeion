@@ -116,6 +116,7 @@ pub mod smart;
 pub mod smart_network;
 pub mod soloist;
 pub mod song_identity;
+mod song_sources;
 pub mod soundcloud;
 pub mod sources;
 pub mod spotify;
@@ -1509,6 +1510,19 @@ async fn pull_stream(
             mime: "audio/wav".into(),
         },
         "stream.l16" => pm_out_upnp::dlna::StreamKind::L16,
+        // Renderers that list DSD files: one of the track's length (see `DsdFile`), by the type
+        // they listed.
+        "stream.dsf" | "song.dsf" | "stream.dff" | "song.dff" => pm_out_upnp::dlna::StreamKind::Dsd {
+            container: if file.ends_with(".dsf") {
+                pm_zones::outputs::DsdContainer::Dsf
+            } else {
+                pm_zones::outputs::DsdContainer::Dff
+            },
+            mime: match file.split_once('.') {
+                Some(("song", ext)) => format!("audio/{ext}"),
+                _ => format!("audio/x-{}", &file["stream.".len()..]),
+            },
+        },
         // Slimproto players: the PCM without a header (squeezelite would play the header).
         "stream.pcm" => pm_out_upnp::dlna::StreamKind::Wav {
             mime: "application/octet-stream".into(),
@@ -1589,6 +1603,18 @@ async fn pull_stream(
             format!("LPCM is 16-bit; the zone plays {fmt}"),
         ));
     }
+    let dsd = match (&kind, fmt.kind) {
+        (pm_out_upnp::dlna::StreamKind::Dsd { container, .. }, pm_model::SampleKind::Dsd) => Some(
+            pm_zones::outputs::DsdFile::new(*container, fmt, live.frames_left.unwrap_or(0)),
+        ),
+        (pm_out_upnp::dlna::StreamKind::Dsd { .. }, _) | (_, pm_model::SampleKind::Dsd) => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                format!("{file} can't carry what the zone plays: {fmt}"),
+            ))
+        }
+        _ => None,
+    };
     let mime = kind.mime(fmt.rate_hz, fmt.channels);
     // Each listener gets its own header: one that leaves and comes back (OpenHome renderers do,
     // after reading the start) decodes the stream from the top again.
@@ -1599,12 +1625,18 @@ async fn pull_stream(
             let (h, len) = pm_zones::outputs::wav_header_sized_stream(fmt);
             (Some(h), Some(len))
         }
-        _ => (None, None),
+        _ => (dsd.as_ref().map(|f| f.header()), dsd.as_ref().map(|f| f.len())),
     };
     let to_l16 = kind == pm_out_upnp::dlna::StreamKind::L16;
     // The live stream moves into the body; when the listener goes, it is given back
-    let chunks = futures_util::stream::unfold(live, |mut live| async move {
-        live.next_chunk().await.map(|c| (c, live))
+    let chunks = futures_util::stream::unfold((live, dsd), |(mut live, mut dsd)| async move {
+        let chunk = live.next_chunk().await?;
+        // (a DSF file is written in blocks: an empty piece while one fills)
+        let piece = match &mut dsd {
+            Some(f) => f.push(chunk),
+            None => chunk,
+        };
+        Some((piece, (live, dsd)))
     });
     let mut l16 = L16::default();
     // A sized stream never goes past its length (the zone starts a fresh one before; this only
@@ -2025,7 +2057,9 @@ async fn delete_zone(
 }
 
 async fn queue(State(s): State<Arc<NodeState>>, Path(id): Path<String>) -> ApiResult<Vec<QueueItem>> {
-    Ok(Json(zone_of(&s, &id)?.queue()))
+    let mut items = zone_of(&s, &id)?.queue();
+    song_identity::name_queue_items(&s.library.lock().expect("library poisoned"), &mut items);
+    Ok(Json(items))
 }
 
 /// The node's addresses for a request's links: its own, and the one the request came to (the
@@ -2113,6 +2147,7 @@ async fn enqueue(
     for it in &mut items {
         it.by = by.clone();
     }
+    song_identity::name_queue_items(&s.library.lock().expect("library poisoned"), &mut items);
     if body.replace {
         zone.stop();
         zone.clear();
@@ -3116,7 +3151,7 @@ async fn history(
 ) -> ApiResult<History> {
     let limit = p.limit.unwrap_or(100).min(1000);
     if let accounts::Who::Listener(key) = accounts::Who::of(&c) {
-        let plays = personal_listens::history_entries(&s, &key, limit as usize)?;
+        let plays = personal_listens::history_entries(&s, &key, limit as usize).await?;
         return Ok(Json(History { plays }));
     }
     let plays = s.library.lock().expect("library poisoned").history(limit)?;
@@ -3200,10 +3235,10 @@ async fn home(
     }))
 }
 
-async fn listener_home(s: &NodeState, key: &str, limit: u32) -> ApiResult<HomePage> {
+async fn listener_home(s: &Arc<NodeState>, key: &str, limit: u32) -> ApiResult<HomePage> {
     let limit_usize = limit as usize;
     let (bm_uris, _bm_state) = personal::bookmark_uris(s, key).await?;
-    let (plays, by_track, by_uri) = personal_listens::last_played_maps(s, key)?;
+    let (plays, by_track, by_uri) = personal_listens::last_played_maps(s, key).await?;
 
     let lib = s.library.lock().expect("library poisoned");
     let mut favs = Bookmarks::default();
@@ -6004,6 +6039,7 @@ mod tests {
     mod scrobblers;
     mod sign_in_ways;
     mod song_identity_save;
+    mod song_sources;
     mod streaming_services;
     mod suggested_tags;
     mod tidal_flows;

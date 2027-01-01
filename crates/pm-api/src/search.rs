@@ -340,7 +340,9 @@ async fn one_source(
                 None
             };
             let hits = tokio::task::spawn_blocking(move || {
-                library(&st, &q, limit, owner, include_suggested, personal_tags)
+                let mut hits = library(&st, &q, limit, owner, include_suggested, personal_tags)?;
+                crate::song_identity::add_song_keys(&st.library.lock().expect("library poisoned"), &mut hits);
+                Ok::<_, pm_library::LibraryError>(hits)
             })
             .await
             .map_err(|e| e.to_string())?
@@ -1599,12 +1601,16 @@ async fn service(
     limit: u32,
 ) -> Result<Found, String> {
     let hits = svc.search(s, q, limit).await.map_err(|e| e.message)?;
-    let lib = s.library.lock().expect("library poisoned");
     let mut out = Vec::new();
-    for mut h in hits {
-        crate::streaming::mark_library(&lib, &mut h);
-        out.extend(pm_sources::search::hit_of(&h, crate::discover::page_id));
+    {
+        let lib = s.library.lock().expect("library poisoned");
+        for mut h in hits {
+            crate::streaming::mark_library(&lib, &mut h);
+            out.extend(pm_sources::search::hit_of(&h, crate::discover::page_id));
+        }
+        crate::song_identity::add_song_keys(&lib, &mut out);
     }
+    crate::song_identity::learn_isrcs_of(s, &out);
     Ok((out, Vec::new()))
 }
 

@@ -16,6 +16,8 @@ mod diag;
 // The system's media controls on Android (the decisions; tested on every host)
 #[cfg(any(test, target_os = "android"))]
 mod media;
+#[cfg(any(test, target_os = "android"))]
+mod media_feed;
 #[cfg(target_os = "android")]
 mod media_live;
 mod node;

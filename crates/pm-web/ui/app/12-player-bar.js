@@ -737,7 +737,7 @@
     const wait = npTagWait && npTagWait.song === song && Date.now() - npTagWait.at <= 3000 ? npTagWait : null;
     if (npTagWait) { if (wait) npTagWait = null; else clearNpTagWait(); }
     // (the suggestions on screen stay until the new ones come, filtered against tags already on the song)
-    const sugWas = !tagsErr && npTagSug && npTagSug.song === song ? tagSuggestionsHtml(newTagsOnly(npTagSug.sug, tags.map((x) => x.label))) : '';
+    const sugWas = !tagsErr && npTagSug && npTagSug.song === song ? tagSuggestionsHtml(newTagsOnly(npTagSug.sug, tags.filter((x) => !tagAdding(x)).map((x) => x.label))) : '';
     const curTa = $('#nptagadd', box);
     const act = document.activeElement;
     const waitFocus = wait && !(wait.acted && wait.acted()) ? wait.focus : null;
@@ -773,7 +773,7 @@
       : target && needsMatch
         ? `<p class="muted small">This song needs a MusicBrainz match before you can tag it.</p>${npExtraChips ? `<div class="np-tags">${npExtraChips}</div>` : ''}`
         : target
-          ? `${hsNote}<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, del: `data-nptagrm="${esc(x.label)}"`, attrs: `data-np-tag="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}${npExtraChips}<form class="np-tagform" id="nptagform"><input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" enterkeyhint="done" autocomplete="off" aria-label="Add a tag to this song"${savingHere ? ' readonly aria-busy="true"' : ''}><button class="btn sm${savingHere ? ' is-busy is-spinning' : ''}" type="submit" id="nptagbtn"${savingHere ? ' aria-disabled="true" aria-busy="true"' : ''}>Add</button><button class="btn sm ghost" type="button" id="nptagai"${aiReady() ? '' : ' hidden'}>${icon('ai')} Tag these</button></form></div>${tagsErr ? `<p class="muted small warn-text">Couldn’t read your tags: ${esc(tagsErr.message)} <button type="button" class="btn sm ghost again" id="nptagretry">Try again</button></p>` : ''}${tagNoticeHtml()}<div class="np-tagsugg" id="nptagsugg">${sugWas}</div>`
+          ? `${hsNote}<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, del: tagAdding(x) ? null : `data-nptagrm="${esc(x.label)}"`, attrs: `data-np-${tagAdding(x) ? 'adding' : 'tag'}="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}${npExtraChips}<form class="np-tagform" id="nptagform"><input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" enterkeyhint="done" autocomplete="off" aria-label="Add a tag to this song"${savingHere ? ' readonly aria-busy="true"' : ''}><button class="btn sm${savingHere ? ' is-busy is-spinning' : ''}" type="submit" id="nptagbtn"${savingHere ? ' aria-disabled="true" aria-busy="true"' : ''}>Add</button><button class="btn sm ghost" type="button" id="nptagai"${aiReady() ? '' : ' hidden'}>${icon('ai')} Tag these</button></form></div>${tagsErr ? `<p class="muted small warn-text">Couldn’t read your tags: ${esc(tagsErr.message)} <button type="button" class="btn sm ghost again" id="nptagretry">Try again</button></p>` : ''}${tagNoticeHtml()}<div class="np-tagsugg" id="nptagsugg">${sugWas}</div>`
           : t ? '<p class="muted small">Pick which song this is (⋯ › Which song is this?…) to tag it and keep it in collections.</p>'
             : `<p class="muted">Nothing to tag here: ${it.stream || np2Stream(it) ? 'this is a live stream' : 'this song has no page yet'}.</p>`);
     const npsm = $('[data-npsugg-more]', box);
@@ -820,7 +820,7 @@
     }
     const npSelf = (sel) => (ev) => (npTagSong === song && ev.target?.closest ? ev.target.closest(`#nppubky ${sel}`) : null);
     const pb = $('#nppage', box); if (pb) pb.onclick = () => setView('item', { kind: 'song', id: songPage });
-    $$('[data-np-tag]', box).forEach((x) => x.onclick = () => setView('tag', x.dataset.npTag));
+    $$('[data-np-tag], [data-np-adding]', box).forEach((x) => x.onclick = () => setView('tag', x.dataset.npTag || x.dataset.npAdding));
     $$('[data-nptagrm]', box).forEach((b, idx) => {
       b.onkeydown = noRepeat;
       b.onclick = (e) => {
@@ -856,10 +856,22 @@
       };
     });
     reapplyBusyJobs(box, npTagJobs, (j) => j.song === song);
+    // The chip of a tag at the tap, before the node has it; gives back how to take it out when it is refused
+    const showNpAdd = (label) => {
+      const wrap = $('#nppubky .np-tags', overlay); const was = wrap && $(`[data-np-tag="${CSS.escape(label)}"]`, wrap);
+      const takeOut = () => { const c = $(`[data-np-adding="${CSS.escape(label)}"]`, overlay); if (c) c.remove(); if (was) was.hidden = false; };
+      if (!wrap || (was && was.closest('.own'))) return takeOut;
+      const made = document.createElement('div'); made.innerHTML = tagChip(label, { own: true, attrs: `data-np-adding="${esc(label)}"`, title: `Your tag · open ${label}` });
+      if (was) was.hidden = true;
+      const chip = made.firstChild; chip.onclick = () => setView('tag', label);
+      ($$('.ptag.own, .tag-wait', wrap).pop() || $('.eyebrow', wrap)).after(chip);
+      return takeOut;
+    };
     const saveNpTag = async (label, nextOpts) => {
       const clean = cleanTag(label);
       if (!clean || !target) return;
-      await api('PUT', '/tags', { ...target, label: clean });
+      const saved = api('PUT', '/tags', { ...target, label: clean }); const takeOut = showNpAdd(clean);
+      try { await saved; } catch (e) { takeOut(); throw e; }
       markTagNoticeSeen();
       invalidateTagCaches();
       const job = npTagJobs.get(`${song}|${clean}`);
@@ -909,7 +921,7 @@
         const onEl = sugBox.contains(document.activeElement) ? document.activeElement : null;
         const on = onEl ? onEl.dataset.tsugg : null;
         const onIdx = on != null ? Math.max(0, $$('[data-tsugg]', sugBox).indexOf(onEl)) : -1;
-        sugBox.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, tags.map((x) => x.label))); bindNpSugg();
+        sugBox.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, tags.filter((x) => !tagAdding(x)).map((x) => x.label))); bindNpSugg();
         if (on != null) {
           const rest = $$('[data-tsugg]', sugBox);
           const to = tagSuggsOf(sugBox, on)[0] || (onIdx >= 0 && rest.length ? rest[Math.min(onIdx, rest.length - 1)] : rest[0]) || besideField();

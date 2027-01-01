@@ -187,7 +187,7 @@ pub struct Catalogue {
 }
 
 /// Where else a library album or track can be streamed from (Roon's "Versions").
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Version {
     pub source: String,
     /// Source item id (`album:<id>` / `track:<id>`), for `/v1/sources/{source}/items/{id}`.
@@ -200,6 +200,13 @@ pub struct Version {
     /// This instance's own item page id (`lib-1`, `tidal-1`, `u-…`), when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+    /// Probably the same song, not surely (Pinakes calls such links `maybe`): shown as that, and
+    /// never used to join songs, tags or counts, or to play.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maybe: bool,
+    /// Who said it is the same song (`pinakes`, `tidal`, `qobuz`…), to trace a wrong link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 /// An album tile on an artist's item page.

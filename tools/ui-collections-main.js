@@ -666,10 +666,10 @@ const ZONES = [{
       await page.locator('#plmore').click();
       await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Delete collection' }).click();
       await page.locator('dialog.dialog button', { hasText: 'Delete' }).click();
-      await page.locator('#toast', { hasText: /Collection deleted; its public copy goes/ }).waitFor();
+      await page.locator('#toast', { hasText: /^Deleted “Midnight Ambient”; its public copy goes on the next sync/ }).waitFor();
       const delKeptOk = await page.evaluate(() => {
         const t = document.getElementById('toast');
-        return !!t && /Collection deleted; its public copy goes/.test(t.textContent || '') && !t.classList.contains('error');
+        return !!t && /^Deleted “Midnight Ambient”; its public copy goes on the next sync/.test(t.textContent || '') && !t.classList.contains('error');
       });
       check(delKeptOk, `${at}: Delete with x-public-kept says so, not as an error`);
       await context.unroute('**/v1/playlists/c1');

@@ -22,6 +22,13 @@ impl FrameSource for Source {
         Source::duration_ms(self)
     }
 
+    fn total_frames(&self) -> Option<u64> {
+        match self {
+            Source::Dsd(d) => Some(d.total_frames()),
+            Source::Pcm(_) => None,
+        }
+    }
+
     fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
         Source::next_block(self).map_err(|e| SourceError::Decode(e.to_string()))
     }
@@ -67,6 +74,9 @@ impl FrameSource for FileSource {
     }
     fn duration_ms(&self) -> Option<u64> {
         self.src.duration_ms()
+    }
+    fn total_frames(&self) -> Option<u64> {
+        FrameSource::total_frames(&self.src)
     }
     fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
         FrameSource::next_block(&mut self.src)

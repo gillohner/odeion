@@ -118,7 +118,7 @@
             const list = items.slice(0, 12);
             homeCount(k, list.length);
             if (!list.length) { el.parentElement.hidden = true; return; }
-            const tiles = list.map((x) => ({ id: x.id || '', title: x.title || x.name || '', image: x.image || (x.album_id != null ? `/v1/library/albums/${x.album_id}/cover` : null), year: [x.artist || x.creator || x.album_artist, x._svc ? srcName(x._svc) : x.year].filter(Boolean).join(' · ') }));
+            const tiles = list.map((x) => ({ id: x.id || '', title: (x.title !== x.uri && x.title) || x.name || (x.uri ? itemName({ uri: x.uri }) : ''), image: x.image || (x.album_id != null ? `/v1/library/albums/${x.album_id}/cover` : null), year: [x.artist || x.creator || x.album_artist, x._svc ? srcName(x._svc) : x.year].filter(Boolean).join(' · ') }));
             el.innerHTML = itemTileGrid(tiles, 'album');
             el.parentElement.hidden = false; el.parentElement.classList.add('fadein');
             bindMixedHomeTiles(el, list, 'album');
