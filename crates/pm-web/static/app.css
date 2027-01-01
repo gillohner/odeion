@@ -4508,6 +4508,10 @@ html[data-shell="phone"] .smrule > input.input:not([type="number"]) { max-width:
   .suggest-list .srow > .muted.small { display: none; }
   .suggest-list .srow { gap: var(--sp-1h); }
 }
+/* Suggested songs show a cover column exactly when the collection's songs above do (a suggestion
+   without a picture has its monogram), so their titles start at the same x. An album's or a link's card
+   doesn't count: its picture stands in Play's place when the songs have no covers */
+#main:not(:has(:is(#plsongs, #smsongs) .srow:not(.card-row) > .thumbwrap)) .suggest-list .srow > .thumbwrap { display: none; }
 @media (max-width: 720px), (hover: none) and (pointer: coarse) {
   .sg-actions .sg-add, .sg-actions .sg-no, #sgsothers { min-height: 44px; min-width: 44px; }
 }
