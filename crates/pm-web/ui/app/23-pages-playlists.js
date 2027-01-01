@@ -1762,7 +1762,10 @@
               let kept = false;
               await api('DELETE', `/playlists/${d.summary.id}`, undefined, { onHeaders: (hdr) => { kept = hdr.get('x-public-kept') === '1'; } });
               editPlaylists((l) => l.filter((p) => p.id !== d.summary.id)); // (Add to collection… lists these)
-              toast(kept ? (mine ? 'Collection deleted; its public copy goes once your homeserver answers' : 'Collection deleted; its public copy goes on the next sync') : 'Collection deleted');
+              // (names the collection, as Created “…” and Renamed to “…” do: Delete can finish after you
+              // have moved on to another page)
+              const gone = d.summary.name ? `Deleted “${d.summary.name}”` : 'Collection deleted';
+              toast(kept ? `${gone}; its public copy goes ${mine ? 'once your homeserver answers' : 'on the next sync'}` : gone);
               return true;
             } catch (er) {
               if (!keepDlg) toast(er.message, 'error');

@@ -202,7 +202,7 @@ async function run(browser, width, android) {
     if (await page.locator('dialog[open]').count()) await page.keyboard.press('Escape');
     await goTo('tracks'); await page.waitForSelector('#main .track [data-act="more"]');
     releaseDel(); delHold = null;
-    check(await toastSays('Collection deleted'), `${tag}: deleted while Songs is open`);
+    check(await toastSays(`Deleted “${NAMES.h4}”`), `${tag}: deleted while Songs is open, and the toast names it`);
     check(await page.evaluate(() => location.pathname) === '/tracks', `${tag}: Songs stays open (${await page.evaluate(() => location.pathname)})`);
     await page.locator('#main .track [data-act="more"]').first().click();
     await page.locator('.popover.menu .pop-item', { hasText: 'Add to collection' }).click();
