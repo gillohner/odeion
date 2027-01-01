@@ -751,6 +751,54 @@ async fn the_offline_page_keeps_its_install_script() {
     }
 }
 
+/// The web UI kept for offline use is sent again only when it changed on the node, or when the kept
+/// copy is gone.
+#[tokio::test]
+async fn the_kept_web_ui_is_fetched_again_only_when_it_changed() {
+    type Ui = Arc<Mutex<(&'static str, Vec<u16>)>>;
+    let ui: Ui = Arc::new(Mutex::new(("one", Vec::new())));
+    let app_js = get(|State(ui): State<Ui>, h: HeaderMap| async move {
+        let mut ui = ui.lock().unwrap();
+        let tag = format!("W/\"{}\"", ui.0);
+        let same = h.get(header::IF_NONE_MATCH).is_some_and(|v| *v == tag);
+        let status = if same {
+            StatusCode::NOT_MODIFIED
+        } else {
+            StatusCode::OK
+        };
+        ui.1.push(status.as_u16());
+        let body = if same { "" } else { ui.0 };
+        (status, [(header::ETAG, tag)], body).into_response()
+    });
+    let node = Router::new()
+        .route("/app.js", app_js)
+        .with_state(ui.clone())
+        .fallback_service(fake_node(Arc::default()).reset_fallback());
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, node).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let node = Node::new(&base, "tok").unwrap();
+    let kept = dir.path().join("ui/app.js");
+    for (what, now, status) in [
+        ("first", "one", 200),
+        ("the same", "one", 304),
+        ("changed", "two", 200),
+        ("the same again", "two", 304),
+        ("the kept file gone", "two", 200),
+    ] {
+        ui.lock().unwrap().0 = now;
+        if what == "the kept file gone" {
+            std::fs::remove_file(&kept).unwrap();
+        }
+        pm_offline::sync(&store, &node, &opts()).await.unwrap();
+        assert_eq!(ui.lock().unwrap().1.pop(), Some(status), "{what}");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), now, "{what}");
+    }
+}
+
 /// The page also loads the usage and help scripts and the help's styles (index.html): they are
 /// kept and served as what they are. One of the page's files that is not kept yet (the last
 /// sync was with an older app) is not found, never answered with the page itself.

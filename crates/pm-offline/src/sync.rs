@@ -696,19 +696,52 @@ async fn fetch_cover(store: &Store, node: &Node, album: i64) -> Result<()> {
     Ok(())
 }
 
-/// The web UI the node serves, kept for offline use (failures keep the previous copy).
+/// The web UI the node serves, kept for offline use (failures keep the previous copy). Each file's
+/// `ETag` is kept beside it, so a file the node still has the same is not sent again: this runs at
+/// every start of the app, next to the page loading the same files.
 async fn cache_ui(store: &Store, node: &Node) {
     for (path, file) in UI_FILES {
+        let (at, tag_at) = (
+            store.ui_dir().join(file),
+            store.ui_dir().join(format!("{file}.etag")),
+        );
+        let tag = match at.is_file() {
+            true => tokio::fs::read_to_string(&tag_at).await.ok(),
+            false => None,
+        };
         let got = async {
-            let r = Node::checked(node.req(Method::GET, path).timeout(JSON_TIMEOUT)).await?;
-            Ok::<_, SyncError>(r.bytes().await?)
+            let mut rb = node.req(Method::GET, path).timeout(JSON_TIMEOUT);
+            if let Some(tag) = tag.and_then(|t| header::HeaderValue::from_str(&t).ok()) {
+                rb = rb.header(header::IF_NONE_MATCH, tag);
+            }
+            let r = rb.send().await?;
+            if r.status() == StatusCode::NOT_MODIFIED {
+                return Ok(None);
+            }
+            if !r.status().is_success() {
+                return Err(SyncError::Status(r.status().as_u16(), String::new()));
+            }
+            let tag = r.headers().get(header::ETAG).cloned();
+            Ok::<_, SyncError>(Some((r.bytes().await?, tag)))
         }
         .await;
         match got {
-            Ok(b) => {
+            Ok(None) => {}
+            Ok(Some((b, tag))) => {
                 let tmp = store.ui_dir().join(format!("{file}.tmp"));
-                if tokio::fs::write(&tmp, &b).await.is_ok() {
-                    let _ = tokio::fs::rename(&tmp, store.ui_dir().join(file)).await;
+                if tokio::fs::write(&tmp, &b).await.is_err() {
+                    continue;
+                }
+                // The old tag goes before its file and the new one comes after: stopped in between,
+                // the file is only fetched once more
+                match tokio::fs::remove_file(&tag_at).await {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => continue,
+                    _ => {}
+                }
+                if tokio::fs::rename(&tmp, &at).await.is_ok() {
+                    if let Some(tag) = tag.as_ref().and_then(|t| t.to_str().ok()) {
+                        let _ = tokio::fs::write(&tag_at, tag).await;
+                    }
                 }
             }
             Err(e) => tracing::info!("offline: kept the old {file}: {e}"),

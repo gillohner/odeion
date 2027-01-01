@@ -582,7 +582,8 @@ const ZONES = [{
       const mixText = await page.locator('dialog.dialog p').innerText();
       check(/^Deletes the public tag #mixedtag from 1 item[;.]/.test(mixText) && /; 1 item on posts not in your collections stay\.$/.test(mixText), `${at}: Remove dialog counts removable (1) vs stays (1) (${mixText})`);
       await page.locator('dialog.dialog button', { hasText: 'Remove' }).click();
-      await page.locator('#toast').waitFor();
+      // (#toast is always on the page, empty and see-through: wait for its words, not for the box)
+      await page.waitForFunction(() => /item\)/.test(document.querySelector('#toast.show')?.textContent || ''), null, { timeout: 10000 }).catch(() => {});
       const delToast = await page.locator('#toast').innerText();
       check(/\(1 item\).*1 item left/.test(delToast), `${at}: Remove toast numbers match dialog (${delToast})`);
       await page.locator('[data-ytrow="postonly"] [data-ytdel="postonly"]').click();
@@ -1082,6 +1083,7 @@ const ZONES = [{
       await page.locator('.popover.menu:not([hidden]) button', { hasText: 'From the queue' }).click();
       const what = await page.waitForFunction(() => (document.querySelector('dialog[open]') ? 'dialog' : document.querySelector('#zonepop:not([hidden]) [data-zone="kitchen"]') ? 'speakers' : null)).then((h) => h.jsonValue());
       check(what === 'speakers' && saves.length === 0, `From the queue… with the speaker gone opens the speakers, no name dialog (${what})`);
+      await page.waitForFunction(() => /isn’t available right now/.test(document.querySelector('#toast.show')?.textContent || ''), null, { timeout: 10000 }).catch(() => {});
       check(/isn’t available right now/.test(await page.locator('#toast').innerText()), 'From the queue… with the speaker gone says so');
       check(qState.errors.length === 0, `From the queue…, speaker gone: no page errors (${JSON.stringify(qState.errors)})`);
       await context.close();
@@ -1544,6 +1546,7 @@ const ZONES = [{
       await page.locator('.popover.menu:not([hidden]) button', { hasText: 'From the queue' }).click();
       await page.locator('dialog.dialog button', { hasText: 'Create' }).click();
       await page.waitForFunction(() => location.pathname === '/playlist/qskip');
+      await page.waitForFunction(() => /Saved “Queue skip”/.test(document.querySelector('#toast.show')?.textContent || ''), null, { timeout: 10000 }).catch(() => {});
       const skipToast = await page.locator('#toast').innerText();
       check(/Saved “Queue skip”; 2 songs left out: not matched to a song yet$/.test(skipToast.trim()), `From the queue… uses unified left-out unmatched wording (${skipToast})`);
 
