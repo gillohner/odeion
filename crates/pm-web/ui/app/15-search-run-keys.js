@@ -146,6 +146,7 @@
     items: () => recentRows() || $$('#searlier .chip, #sresults .srow, #sresults .tile:not(.sk-tile), #sresults [data-sother], #sresults .toprow'),
     reset() {
       this.at = -1; this.key = null; search.removeAttribute('aria-activedescendant');
+      if (search.getAttribute('aria-controls') === 'srecent') { search.removeAttribute('aria-controls'); search.setAttribute('aria-expanded', 'false'); }
       $$('.kfocus').forEach((el) => el.classList.remove('kfocus'));
     },
     // A row by what it is (its group and its first lines), not its place: answers arriving later
@@ -164,6 +165,7 @@
       items.forEach((x) => x.classList.remove('kfocus'));
       el.classList.add('kfocus');
       if (!el.id) el.id = `sres-${this.at}`;
+      if (el.closest('#srecent')) { search.setAttribute('aria-controls', 'srecent'); search.setAttribute('aria-expanded', 'true'); } // (until reset)
       search.setAttribute('aria-activedescendant', el.id);
       if (scroll) el.scrollIntoView({ block: 'nearest' });
     },

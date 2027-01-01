@@ -79,8 +79,8 @@ Settings is in four groups, the same in the app, the API and this page (`GET /v1
   localStorage `pm.theme`, `pm.layout`, `pm.dense`, `pm.sidebar`, `pm.zone`, `pm.repeat`, `pm.browserQueue`,
   `pm.browserAt`, `pm.setupHidden`, `pm.svclib.<service>.<person>` and `pm.svchome.<row>.<person>` (the last
   answer of Library's "Your TIDAL/Qobuz" and of Home's rows from your services, drawn first; removed at logout),
-  `pm.searches` (Search's Recent: the last 10 searches and results opened, and whose they are; removed at logout
-  and when another person logs in, never sent anywhere), `pm.searchesOff` (Remember searches switched off),
+  `pm.searches.<person>` (Search's Recent: the last 10 searches and results opened; removed at logout and when
+  another person logs in, never sent anywhere), `pm.searchesOff` (Remember searches switched off),
   and `pm.token` (the device's API token: a credential, never in a backup);
   in the apps, the offline store (`pm-offline`), the desktop app's `node.json`, and Android's USB DAC choice.
   Phone mode keeps `phone.json` (whose phone mode it is) in the app's config folder, and one folder per

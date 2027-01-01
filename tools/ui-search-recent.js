@@ -25,9 +25,10 @@ const HITS = [
   { kind: 'artist', id: 'lib-11', title: 'Sefa', subtitle: '', keys: ['artist:11'] },
   { kind: 'album', id: 'lib-7', title: 'Journey', subtitle: 'Sefa', keys: ['album:7'] },
   { kind: 'song', id: 'lib-1', title: 'Journey Through Time', subtitle: 'Sefa, Dr. Peacock', keys: ['track:1'], track_id: 1, image: '/v1/library/albums/7/cover?token=fixture-owner' },
-  { kind: 'song', id: 'tidal-5', title: 'Journey Home', subtitle: 'Sefa', keys: ['tidal:5'], page: 'https://tidal.com/track/5' },
+  { kind: 'song', id: 'tidal-5', title: 'Journey Home', subtitle: 'Sefa', keys: ['tidal:5'], page: 'https://tidal.com/track/5', image: 'https://covers.example/5.jpg?%74oken=s3cr3t' },
 ];
 const node = (key, more = {}) => ({ '/me': { body: { role: 'owner', key, zones: null } }, '/me/token': { body: {} }, '/auth/pubky/renewal': { body: {} }, '/search/tags': { body: { mine: [], others: [] } }, ...more });
+const listener = () => node(BEN, { '/me': { body: { role: 'listener', key: BEN, zones: null } } });
 const phone = (caps) => ({
   '/info': { body: { name: 'This phone', mode: 'phone', capabilities: caps, offline: false, library: { tracks: 1, albums: 0, artists: 0, files: 1, missing_files: 0 } } },
   '/me': { body: { role: 'owner', zones: [], pubky: ANNA } }, '/search/tags': { body: { mine: [], others: [] } },
@@ -37,7 +38,9 @@ const phone = (caps) => ({
 const PAGE = '#srecent'; const POP = '#recentpop';
 const rows = (page, at = PAGE) => page.evaluate((at) => [...document.querySelectorAll(`${at} [data-recent]`)].filter((e) => e.getClientRects().length).map((e) => [e.querySelector('.name'), e.querySelector('.sub')].filter(Boolean).map((x) => x.textContent.trim()).join('|')), at);
 const reads = async (page, want, msg, at = PAGE) => { let got = []; await until(async () => { got = await rows(page, at); return JSON.stringify(got) === JSON.stringify(want); }); return check(JSON.stringify(got) === JSON.stringify(want), `${msg} (${got.join(' / ') || 'nothing'})`); };
-const kept = (page) => page.evaluate(() => { try { return localStorage.getItem('pm.searches') || ''; } catch { return 'no storage'; } });
+// (every list in the browser, whoever's: nothing of it may stay behind)
+const kept = (page) => page.evaluate(() => { try { return Object.keys(localStorage).filter((k) => k.startsWith('pm.searches.')).map((k) => localStorage.getItem(k)).join('\n'); } catch { return 'no storage'; } });
+const list = (page, who) => page.evaluate((who) => JSON.parse(localStorage.getItem(`pm.searches.${who}`) || '[]').map((e) => e.t).join(), who);
 // (a press that finds nothing to press says so and goes on: the page without Recent fails every check by itself)
 const press = async (page, sel, msg) => { const el = page.locator(sel).first(); const there = await until(async () => (await el.count()) > 0 && (await el.isVisible()), 2500); if (!there) { check(false, `${msg}: nothing to press (${sel})`); return false; } await el.click({ timeout: 5000 }); return true; };
 // (a page that never draws fails the next check, not this wait)
@@ -102,6 +105,11 @@ async function keeps(browser, width) {
     check(await until(async () => !(await page.locator('.recent').count()) && !(await kept(page))) && ten.length === 10, `${at}: Clear all takes all of them out, of the browser too`);
     await undo(page, `${at}: after Clear all`); await reads(page, ten, `${at}: Undo brings them all back`);
 
+    await press(page, `${PAGE} [data-recentx="1"]`, `${at}: mix 8's ×`); await run(page, 'mix 5'); await undo(page, `${at}: after a search in between`); await empty(page);
+    check((await rows(page)).slice(0, 4).join() === 'mix 5,mix 9,mix 8,mix 7', `${at}: Undo after another search: both in their places (${(await rows(page)).slice(0, 4)})`);
+    await run(page, 'mix 6'); await run(page, 'mix 7'); await run(page, 'mix 8'); await run(page, 'mix 9'); await empty(page);
+    ten.splice(0, 5, 'mix 9', 'mix 8', 'mix 7', 'mix 6', 'mix 5');
+
     // The keyboard, from the box: arrows, Delete, Enter; every row and × has its name
     await page.locator('#search').focus(); await page.keyboard.press('ArrowDown'); await page.keyboard.press('ArrowDown');
     let on = await lit(page); check(on && on.name === 'mix 8' && on.said, `${at}: ↓ ↓ stands on the second, named for a screen reader (${JSON.stringify(on)})`);
@@ -161,6 +169,11 @@ async function under(browser, width) {
     const on = await lit(page); check(on && on.name === 'Sefa' && on.said, `${at}: ↓ stands on the first (${JSON.stringify(on)})`);
     await page.keyboard.press('Enter');
     check((await until(async () => (await where(page)) === '/artist/lib-11')) && !(await rows(page, POP)).length, `${at}: Enter opens it and the list is gone (${await where(page)})`);
+    await page.evaluate(() => document.querySelector('#search').focus()); await until(async () => (await rows(page, POP)).length > 0); await page.keyboard.press('ArrowDown');
+    const open = (await rows(page, POP)).length; await page.evaluate(() => history.back()); await until(async () => (await where(page)) === '/playlists');
+    check(open === 2 && (await until(async () => !(await rows(page, POP)).length)), `${at}: Back to another page closes it (${open} rows before)`);
+    await page.keyboard.press('Enter'); await sleep(200); check(open === 2 && (await where(page)) === '/playlists', `${at}: and Enter then opens nothing unseen`);
+    await page.evaluate(() => history.forward()); await until(async () => (await where(page)) === '/artist/lib-11'); await page.evaluate(() => document.activeElement.blur());
     // Typed words close it; the box emptied on Search goes back to the page with Recent under the box
     await page.locator('#search').click(); await reads(page, ['Sefa|Artist', 'dub'], `${at}: there again on the artist's page`, POP);
     await page.keyboard.type('jo'); await until(async () => (await where(page)).startsWith('/search'));
@@ -180,8 +193,10 @@ async function secrets(browser) {
     await empty(page); await reads(page, ['deadmau5', 'will.i.am 1999-2000', 'AC/DC'], 'names with marks and numbers in them are kept');
     for (const q of [BEN, `pk:${BEN}`, `pubky${BEN}`, `https://pubky.app/profile/${BEN}`, 'https://tidal.com/track/5', 'tidal.com/track/5', `look pubky://${BEN}/pub/x`, 'pubkyauth:///?caps=x&secret=abc', 'J4KX-9QWE-ZZ2P', 'ABCD-EFGH-JKLM', 'my code: 4821', 'token=abc', '482913', 'pmo_8fj3k20dk3lqpz0x', 'Zk3pQ9xW2v']) {
       await empty(page); await page.locator('#search').fill(q); await page.locator('#search').press('Enter'); await sleep(350);
-      const s = await kept(page); check(s && !s.includes(q.replace(/^.*(pubky:|pk:)/, '')) && JSON.parse(s).list.length === 3, `not kept: ${q.slice(0, 34)}${q.length > 34 ? '…' : ''}`);
+      const s = await kept(page); check(s && !s.includes(q.replace(/^.*(pubky:|pk:)/, '')) && JSON.parse(s).length === 3, `not kept: ${q.slice(0, 34)}${q.length > 34 ? '…' : ''}`);
     }
+    await empty(page); await type(page, 'home'); await press(page, '#sresults [data-ssong="1"]', 'the second song'); await until(async () => (await where(page)).startsWith('/song/')); await empty(page);
+    check((await rows(page))[0] === 'Journey Home|Song · Sefa' && !/s3cr3t/.test(await kept(page)), `a cover's address with a token in it is left out (${(await rows(page))[0]})`);
     check(!state.errors.length, `links and keys: no page errors (${state.errors.join('; ')})`);
   } finally { await context.close(); }
 }
@@ -192,6 +207,8 @@ async function person(browser, width) {
   const { context, page, state } = await fx.create(browser, width, { mobile: width < 600, searchHits: HITS, fixtures: node(ANNA) });
   try {
     await empty(page); await run(page, 'dub'); await empty(page); await reads(page, ['dub'], `${at}: Anna's search is kept`);
+    state.fixtures = node(null); await empty(page); await reads(page, ['dub'], `${at}: still hers when the node can't say her key for now`);
+    state.fixtures = node(ANNA); await empty(page); await reads(page, ['dub'], `${at}: and when it can again`);
     await fx.go(page, '/settings/accounts'); const sw = page.locator('#setsearches');
     if (check(await until(async () => (await sw.count()) > 0 && (await sw.isVisible())), `${at}: Settings has Remember searches`)) {
       check(await sw.isChecked(), `${at}: on by default`);
@@ -203,18 +220,46 @@ async function person(browser, width) {
       await sw.click(); await empty(page); await run(page, 'dub'); await empty(page); await reads(page, ['dub'], `${at}: on again, searches are kept again`);
     }
     // Another person logged in here (the list left behind, as after a browser that was closed)
-    state.fixtures = node(BEN); await fx.go(page, '/'); await page.locator('#main h2, #main h3').first().waitFor();
+    state.fixtures = listener(); await fx.go(page, '/'); await page.locator('#main h2, #main h3').first().waitFor();
     check((await until(async () => !(await kept(page)))), `${at}: Ben logged in: Anna's list is gone from the browser`);
     await empty(page); check(!(await rows(page)).length, `${at}: and Ben sees none of it`);
     await run(page, 'acid'); await empty(page); await reads(page, ['acid'], `${at}: Ben's own are kept`);
     // Anna's list still in the browser when Ben opens Search: never shown
-    await page.evaluate((a) => localStorage.setItem('pm.searches', JSON.stringify({ who: a, list: [{ k: 'q', t: 'anna only', in: 'everywhere' }] })), ANNA);
-    await empty(page); check(!(await rows(page)).length && !/anna only/.test(await kept(page)), `${at}: another person's list is never shown, only removed`);
+    await page.evaluate((a) => ['owner', a].forEach((who) => localStorage.setItem(`pm.searches.${who}`, JSON.stringify([{ k: 'q', t: 'anna only', in: 'everywhere', at: 1 }]))), ANNA);
+    await empty(page); check((await rows(page)).join() === 'acid' && !/anna only/.test(await kept(page)), `${at}: another person's list is never shown, only removed (${await rows(page)})`);
     await run(page, 'acid'); await empty(page); await reads(page, ['acid'], `${at}: Ben's search before log out`);
     await press(page, '#me', `${at}: the account menu`); await page.getByText('Log out', { exact: true }).first().click();
     check(await until(async () => state.hits.some((h) => h.v === '/me/token' && h.m === 'DELETE') && !(await kept(page).catch(() => 'moving'))), `${at}: gone at log out`);
     check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
   } finally { await context.close(); }
+}
+
+// Two people in two tabs of one browser, and a session the node ended
+async function tabs(browser) {
+  const { context, page, state } = await fx.create(browser, 1280, { searchHits: HITS, fixtures: node(ANNA) });
+  try {
+    await empty(page); await run(page, 'dub'); await empty(page); await reads(page, ['dub'], 'two tabs: Anna (the owner) in the first');
+    const ben = await context.newPage(); ben.setDefaultTimeout(15000);
+    await ben.addInitScript(() => localStorage.setItem('pm.token', 'ben-token'));
+    await ben.route('**/v1/me', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify(listener()['/me'].body) }));
+    await empty(ben); check(!(await rows(ben)).length, 'two tabs: Ben logs in in the second and sees none of hers');
+    await run(ben, 'acid'); await sleep(300); await empty(ben);
+    await reads(ben, ['acid'], "two tabs: Ben's list stands though Anna's tab is open on Search");
+    check(!(await rows(page)).some((r) => r === 'acid'), `two tabs: and Anna's tab shows nothing of Ben's (${await rows(page)})`);
+    await run(page, 'anna two'); await sleep(200);
+    check((await list(page, BEN)) === 'acid' && (await list(page, 'owner')).startsWith('anna two'), "two tabs: a search in Anna's tab goes to her own list");
+    await page.locator('#me').click(); await page.getByText('Log out', { exact: true }).first().click();
+    check(await until(async () => state.hits.some((h) => h.v === '/me/token' && h.m === 'DELETE') && !/anna two/.test(await kept(ben))), 'two tabs: Anna logs out: her list is gone though the browser is now Ben’s');
+    check((await list(ben, BEN)) === 'acid', "two tabs: and Ben's stays");
+    check(!state.errors.length, `two tabs: no page errors (${state.errors.join('; ')})`);
+  } finally { await context.close(); }
+  const s = await fx.create(browser, 1280, { searchHits: HITS, fixtures: node(ANNA) });
+  try {
+    await empty(s.page); await run(s.page, 'dub'); await empty(s.page); const had = await rows(s.page);
+    s.state.fixtures = { ...node(ANNA), '/playlists': { status: 401, body: { error: 'missing or wrong bearer token' } } };
+    await s.page.evaluate(() => document.querySelector('[data-view="playlists"]').click());
+    check(had.length === 1 && (await until(async () => !(await kept(s.page).catch(() => 'moving')))), 'a session the node ended: the list is gone');
+  } finally { await s.context.close(); }
 }
 
 // The app without a node, with a Home and without one; and a browser that keeps nothing for the page
@@ -233,7 +278,7 @@ async function others(browser) {
     } finally { await context.close(); }
   }
   { // Someone listening on another person's node
-    const { context, page, state } = await fx.create(browser, 1280, { searchHits: HITS, role: 'listener', fixtures: node(BEN, { '/me': { body: { role: 'listener', key: BEN, zones: null } } }) });
+    const { context, page, state } = await fx.create(browser, 1280, { searchHits: HITS, role: 'listener', fixtures: listener() });
     try {
       await empty(page); await run(page, 'dub'); await empty(page); await reads(page, ['dub'], 'listener: their own search is kept');
       await fx.go(page, '/settings/accounts'); check(await until(async () => (await page.locator('#setsearches').count()) > 0), 'listener: Settings has Remember searches');
@@ -256,7 +301,7 @@ async function others(browser) {
   const browser = await chromium.launch();
   try {
     for (const w of [412, 1280]) { await keeps(browser, w); await under(browser, w); await person(browser, w); }
-    await secrets(browser); await others(browser);
+    await secrets(browser); await tabs(browser); await others(browser);
   } finally { await browser.close(); }
   console.log(`${ok} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
