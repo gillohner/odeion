@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2027-01-01
 
+- **On a speaker, pressing *Play* on a collection and then *Play* on something else before the node answered no longer shows the collection's "Queued 3 songs" (or its error) over what you played next.** Before, the first press's message came up while the second one was starting, as if the collection were playing. With nothing pressed since, the message shows as before. Covered by `tools/ui-late-start.js` (a collection's Play on Kitchen, then Bookmarks' Play).
 - **On a phone, a new or empty collection's *Open Songs* (or *Search music* in the app's phone mode) now shows whole above the player at the bottom, with no scrolling, also on a 360 × 740 screen.** Before, the empty box had as much space above and below as on a computer, and the player covered the button's bottom edge. Empty lists under a page's header are a bit shorter on a phone; computers and tablets are unchanged. Test: `tools/ui-empty-collection-way-on.js`.
 - **Your public collection's *⋯* no longer lists *Copy Pubky link* next to *Copy link*, two items with the same icon: the Pubky link is copied from the *Public* button's menu, and *⋯* keeps *Copy link* for this node's page.** Both are still two clicks. Covered by `tools/ui-phone-mode-copy-link.js` (768, 1024, 1280 px on a node, and phone mode).
 

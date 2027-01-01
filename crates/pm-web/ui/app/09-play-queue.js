@@ -931,7 +931,9 @@
       // the zone in use when pressed
       const zid = state.zone;
       if (!needZone(zid, { play: true })) return;
-      askQueue(zid);
+      // (a later Play on this zone, pressed while this one is sent, is the last word: this one's
+      // "Queued …" or failure is not said over it, as a shared collection's Play does)
+      const ask = askQueue(zid);
       const wait = startWait('play', zid, title, true, true);
       // (its shuffle off is the zone's pending mode, as a page's Play would be)
       const mine = askMode(shufflePending, zid, false);
@@ -940,8 +942,8 @@
         // earlier changes left may not be in yet; the node does nothing when it is off already)
         const r = await zoneOp(zid, async (t) => { startSending(wait, zid); if ('shuffle' in (state.zones[zid] || {})) await setZoneShuffle(false, zid, t.signal); return api('POST', `/playlists/${encodeURIComponent(id)}/play`, { zone: zid }, { signal: t.signal }); });
         startSent(wait);
-        toast(`Queued ${r.queued} song${r.queued === 1 ? '' : 's'}${r.missing.length ? `; ${r.missing.length} not playable here` : ''}`);
-      } catch (e) { startFail(e.message, true, wait); toast(e.message, 'error'); } finally { doneMode(shufflePending, zid, mine); }
+        if (!overtaken(ask)) toast(`Queued ${r.queued} song${r.queued === 1 ? '' : 's'}${r.missing.length ? `; ${r.missing.length} not playable here` : ''}`);
+      } catch (e) { startFail(e.message, true, wait); if (!overtaken(ask)) toast(e.message, 'error'); } finally { doneMode(shufflePending, zid, mine); }
     } catch (e) { startFail(e.message, true); toast(e.message, 'error'); }
   };
   // The queue of the zone in use, fetched: only the last one asked counts, and only while its zone
