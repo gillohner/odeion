@@ -17,7 +17,7 @@ use crate::personal::{
     backend, is_lost, mark_lost, needs_connect, person_lock, request_started, require_access, save_setting,
     PersonalError, PersonalHomeserver,
 };
-use crate::song_identity::{cached_link_identity, link_key, parse_service_track, CachedLinkMeta};
+use crate::song_identity::{cached_link_meta, link_key, parse_service_track, CachedLinkMeta};
 use crate::state::NodeState;
 use crate::types::*;
 use crate::{ApiError, ApiResult};
@@ -235,10 +235,7 @@ fn fill_names(lib: &Library, plays: &mut [LocalPlay]) -> Vec<String> {
         }
         p.title = None;
         let link = link_key(&p.uri);
-        match cached_link_identity(lib, &link)
-            .meta
-            .filter(|m| m.title.is_some())
-        {
+        match cached_link_meta(lib, &link).filter(|m| m.title.is_some()) {
             Some(m) => {
                 p.title = m.title;
                 p.artist = p.artist.take().or(m.artist);

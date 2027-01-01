@@ -44,11 +44,15 @@ pub(crate) fn kind_of_card(card: &pm_pubky::pinakes::Card) -> String {
     kind_of(card)
 }
 
+/// What Qobuz calls every public page of its own.
+pub(crate) fn site_title(title: &str) -> bool {
+    matches!(title.trim(), "Open Qobuz" | "Qobuz Player Widget")
+}
+
 /// Whether a Qobuz link's title is only what Qobuz calls every public page ("Open Qobuz"): a card
 /// read from the page has that and nothing of the song.
 pub(crate) fn only_the_site(uri: &str, title: Option<&str>) -> bool {
-    title.is_some_and(|t| matches!(t.trim(), "Open Qobuz" | "Qobuz Player Widget"))
-        && service_link(uri, false).is_some_and(|l| l.service == "qobuz")
+    title.is_some_and(site_title) && service_link(uri, false).is_some_and(|l| l.service == "qobuz")
 }
 
 /// A card's title, `None` when it names only the service ([`only_the_site`]).
@@ -81,7 +85,7 @@ fn name_from_here(s: &NodeState, it: &mut DiscoverItem) {
     let url = it.page.clone().unwrap_or_else(|| it.uri.clone());
     let kept = {
         let lib = s.library.lock().expect("library poisoned");
-        crate::song_identity::cached_link_identity(&lib, &url).meta
+        crate::song_identity::cached_link_meta(&lib, &url)
     };
     fill_name(it, kept);
 }

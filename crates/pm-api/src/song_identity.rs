@@ -83,18 +83,24 @@ fn clean_meta(uri: &str, mut m: CachedLinkMeta) -> CachedLinkMeta {
 }
 
 /// Queue items that came without a name (queued from a page that didn't know it, or kept from
-/// before) get the one known here; asks nobody.
+/// before) get the one known here; asks nobody. Every look at a queue comes through here, so an item
+/// with its name costs nothing and a link without one a single read.
 pub(crate) fn name_queue_items(lib: &Library, items: &mut [pm_zones::QueueItem]) {
+    let mut known: HashMap<String, CachedLinkMeta> = HashMap::new();
     for it in items.iter_mut() {
-        let link = link_key(&it.uri);
-        let nameless = it
-            .title
-            .as_deref()
-            .is_none_or(|t| t.trim().is_empty() || crate::discover::only_the_site(&link, Some(t)));
-        if !nameless || parse_service_track(&link).is_none() {
+        let title = it.title.as_deref().filter(|t| !t.trim().is_empty());
+        if title.is_some_and(|t| !crate::discover::site_title(t)) {
             continue;
         }
-        let m = cached_link_identity(lib, &link).meta.unwrap_or_default();
+        let link = link_key(&it.uri);
+        let named = title.is_some_and(|t| !crate::discover::only_the_site(&link, Some(t)));
+        if named || parse_service_track(&link).is_none() {
+            continue;
+        }
+        let m = known
+            .entry(link)
+            .or_insert_with_key(|l| cached_link_meta(lib, l).unwrap_or_default())
+            .clone();
         it.title = m.title;
         it.artist = it.artist.take().or(m.artist);
         it.album = it.album.take().or(m.album);
@@ -233,6 +239,17 @@ pub(crate) fn cached_service_urls_for(lib: &Library, uri: &str) -> Vec<String> {
     out
 }
 
+/// What is known by name about a link, in one read.
+pub(crate) fn cached_link_meta(lib: &Library, uri: &str) -> Option<CachedLinkMeta> {
+    let n = norm_key(uri);
+    let v = lib
+        .get_setting(&format!("{LINK_META_PREFIX}{n}"))
+        .ok()
+        .flatten()?;
+    let m = serde_json::from_str::<CachedLinkMeta>(&v).ok()?;
+    Some(clean_meta(&n, m))
+}
+
 /// Read all cached identity + presentation facts for `uri` synchronously from SQLite.
 pub(crate) fn cached_link_identity(lib: &Library, uri: &str) -> CachedLinkIdentity {
     let n = norm_key(uri);
@@ -283,12 +300,7 @@ pub(crate) fn cached_link_identity(lib: &Library, uri: &str) -> CachedLinkIdenti
             .flatten()
             .and_then(|v| v.parse::<i64>().ok())
             .is_some_and(|at| pm_library::db::now_unix().saturating_sub(at) < EMPTY_RESULT_TTL_SECS);
-    let meta = lib
-        .get_setting(&format!("{LINK_META_PREFIX}{n}"))
-        .ok()
-        .flatten()
-        .and_then(|v| serde_json::from_str::<CachedLinkMeta>(&v).ok())
-        .map(|m| clean_meta(&n, m));
+    let meta = cached_link_meta(lib, uri);
     CachedLinkIdentity {
         isrc,
         mbid,
