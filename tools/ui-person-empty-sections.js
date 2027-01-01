@@ -3,7 +3,8 @@
 // its own "none". A section with something in it, an error or a Try again stays; a key with no
 // profile says so in the hero only; tags that come in later (Try again on "Could not check whether
 // you follow them") bring their sections back and take the one line away. On your own page the headings
-// speak to you: "Collections you share", "Tags you use", not "they share", "they use".
+// speak to you: "Collections you share", "Tags you use", not "they share", "they use". For a listener that is
+// the page of their own key, not the node owner's (`you` in the node's answer means its owner).
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-person-empty-sections.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -35,6 +36,17 @@ const CASES = [
   ['their homeserver did not answer', base, { status: 502, body: { error: 'Their homeserver did not answer.' } }, { line: false, shared: true, tags: false, tagged: false, retry: '#pshretry' }],
   ['Pubky did not answer for tags', { ...base, tagged_error: 'Pinakes did not answer' }, { body: [] }, { line: false, shared: false, tags: true, tagged: true, retry: '#ptagretry', heads: ['Tags they use', 'Recently tagged'], tagsLine: 'Could not load their tags from Pubky.' }],
 ];
+// A listener's pages: the node's answer calls its owner `you`, also to them
+const OWNER = 'pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy';
+const listener = (key) => ({ '/me': { body: { role: 'listener', key, zones: [], can: ['session', 'library', 'tags', 'bookmarks'] } } });
+const YOU = ['Collections you share', 'Tags you use', 'Recently tagged']; const THEY = ['Collections they share', 'Tags they use', 'Recently tagged'];
+const ALL = { line: false, shared: true, tags: true, tagged: true };
+CASES.push(
+  ['your own page, as the owner', { ...base, ...withTags, you: true }, { body: oneShared }, { ...ALL, heads: YOU, eyebrow: 'Person on Pubky · you' }],
+  ['someone else, as the owner', { ...base, ...withTags, followed_by: true }, { body: oneShared }, { ...ALL, heads: THEY, eyebrow: 'Person on Pubky · follows you' }],
+  ['your own page, as a listener', { ...base, ...withTags, followed_by: true }, { body: oneShared }, { ...ALL, heads: YOU, eyebrow: 'Person on Pubky · you' }, listener(PK)],
+  ['the node owner\'s page, as a listener', { ...base, ...withTags, you: true }, { body: oneShared }, { ...ALL, heads: THEY, eyebrow: 'Person on Pubky' }, listener(OWNER)],
+);
 const SIZES = [[1280, {}, '1280'], [768, {}, '768'], [412, { mobile: true }, '412 phone']];
 
 const seen = (page) => page.evaluate(() => {
@@ -44,16 +56,17 @@ const seen = (page) => page.evaluate(() => {
   const nones = [...document.querySelectorAll('#main p.muted.small')].filter((p) => p.getClientRects().length > 0).map((p) => p.textContent.trim())
     .filter((t) => /^(No shared collections\.|No music tags from (?:them|you) on Pubky yet\.|Nothing tagged on Pubky yet\.)$/.test(t));
   const tagsLine = document.querySelector('#ptags p.muted.small');
-  return { line: line && line.getClientRects().length > 0 ? line.textContent.trim() : null, shared: vis('#pshared'), tags: vis('#ptags'), tagged: vis('#ptaggedSec'), heads, nones, tagsLine: tagsLine ? tagsLine.textContent.trim() : null, ov: document.documentElement.scrollWidth - innerWidth };
+  const eyebrow = document.querySelector('#main .hero.person .eyebrow')?.textContent.trim() ?? null;
+  return { eyebrow, line: line && line.getClientRects().length > 0 ? line.textContent.trim() : null, shared: vis('#pshared'), tags: vis('#ptags'), tagged: vis('#ptaggedSec'), heads, nones, tagsLine: tagsLine ? tagsLine.textContent.trim() : null, ov: document.documentElement.scrollWidth - innerWidth };
 });
 
 (async () => {
   const browser = await chromium.launch();
   try {
     for (const [w, opts, name] of SIZES) {
-      for (const [what, answer, shared, want] of CASES) {
+      for (const [what, answer, shared, want, who = {}] of CASES) {
         const at = `${name} ${what}`;
-        const { page, context, state } = await fx.create(browser, w, { ...opts, fixtures: { [`/profiles/${PK}`]: { body: answer }, [`/shared/${PK}/playlists`]: shared } });
+        const { page, context, state } = await fx.create(browser, w, { ...opts, fixtures: { ...who, [`/profiles/${PK}`]: { body: answer }, [`/shared/${PK}/playlists`]: shared } });
         try {
           await fx.go(page, `/person/${PK}`);
           const drawn = await until(() => page.evaluate(() => !!document.querySelector('#main .hero.person') && !!document.querySelector('#pshared')));
@@ -65,6 +78,7 @@ const seen = (page) => page.evaluate(() => {
           check(!s.nones.length, `${at}: no heading stands over a "none" line (${JSON.stringify(s.nones)})`);
           if (want.heads) check(JSON.stringify(s.heads) === JSON.stringify(want.heads), `${at}: the headings are ${JSON.stringify(want.heads)} (${JSON.stringify(s.heads)})`);
           if (want.tagsLine) check(s.tagsLine === want.tagsLine, `${at}: the tags section says "${want.tagsLine}" (${JSON.stringify(s.tagsLine)})`);
+          if (want.eyebrow) check(s.eyebrow === want.eyebrow, `${at}: the line over the name is "${want.eyebrow}" (${JSON.stringify(s.eyebrow)})`);
           if (want.retry) check(await page.locator(want.retry).isVisible(), `${at}: its Try again is there (${want.retry})`);
           if (want.line && !want.tags) check(!s.heads.length, `${at}: no section headings at all (${JSON.stringify(s.heads)})`);
           check(s.ov <= 0, `${at}: no sideways scroll (${s.ov})`);
