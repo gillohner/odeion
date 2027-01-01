@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2027-01-01
+
+- **Your public collection's *⋯* no longer lists *Copy Pubky link* next to *Copy link*, two items with the same icon: the Pubky link is copied from the *Public* button's menu, and *⋯* keeps *Copy link* for this node's page.** Both are still two clicks. Covered by `tools/ui-phone-mode-copy-link.js` (768, 1024, 1280 px on a node, and phone mode).
+
 ### 2026-12-31
 
 - **When a *Play* or *Add to queue* ends up with nothing to play, because the songs from your library are gone from it and the others play only on Spotify or can't join this queue, the message now gives every reason, for example "Nothing to play: 1 song only on Spotify, 1 song no longer in the library".** Before, it said only "None of these songs is in the library any more", which hid why the other songs did not play. Test: `tools/ui-item-radio-zone.js`.

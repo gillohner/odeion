@@ -3,7 +3,9 @@
 // album's and collection's ⋯, a Bookmarks song row's ⋯ and a Bookmarks service song's ⋯ offered it all the same.
 // Now phone mode has no Copy link for its own pages (a public collection keeps Copy Pubky link, a card
 // row its web page's Copy link); a node's page keeps them all, and they copy the node's address.
-// At 360 px (browser and the Android app) and 412 px in phone mode, and 360 and 1280 px on a node.
+// A public collection's Pubky link has one place, the Share button's menu: its ⋯ listed Copy Pubky link too,
+// beside the node page's Copy link with the same icon (the same job twice to a person).
+// At 360 px (browser and the Android app) and 412 px in phone mode, and 360, 768, 1024 and 1280 px on a node.
 //   node tools/ui-phone-mode-copy-link.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs'); const path = require('node:path');
@@ -54,11 +56,17 @@ async function run(browser, width, { phoneMode, android }) {
     const song = await openMenu(page, '#imore');
     if (phoneMode) await page.screenshot({ path: path.join(SHOTS, `song-menu-${tag}.png`) });
     await close(page);
-    // 3. A public collection's ⋯ (signed in, so it has Copy Pubky link too)
+    // 3. A public collection's ⋯ (signed in: its Pubky link is under Share, not in ⋯)
     await fx.go(page, '/playlist/c1');
     await page.waitForFunction(() => window.state ? !!state.pubkyUser : true, null, { timeout: 10000 }).catch(() => {});
     const col = await openMenu(page, '#plmore');
-    if (phoneMode) await page.screenshot({ path: path.join(SHOTS, `collection-menu-${tag}.png`) });
+    await page.screenshot({ path: path.join(SHOTS, `collection-menu-${tag}.png`) });
+    await close(page);
+    const share = await openMenu(page, '#plshare');
+    await page.screenshot({ path: path.join(SHOTS, `collection-share-${tag}.png`) });
+    await page.evaluate(() => { window.__copied = ''; });
+    await page.locator(`${OPEN} .pop-item`, { hasText: 'Copy Pubky link' }).click({ timeout: 5000 }).catch(() => {});
+    const pubCopied = await page.waitForFunction(() => window.__copied, null, { timeout: 5000 }).then((h) => h.jsonValue(), () => '');
     await close(page);
     // 4. Bookmarks › a song row's ⋯ (trackMenu) and a service song's ⋯
     await fx.go(page, '/favourites');
@@ -76,7 +84,6 @@ async function run(browser, width, { phoneMode, android }) {
     if (phoneMode) {
       for (const [k, l] of Object.entries(all)) check(!l.includes('Copy link'), `${tag}: ${k} ⋯ has no Copy link to this phone's page (${l.join(' · ')})`);
       check(song.includes('Add to collection…') && row.includes('Play next') && col.includes('Rename…') && fav.includes('Add to collection…'), `${tag}: the menus keep their other items (${JSON.stringify(sizes)})`);
-      check(col.includes('Copy Pubky link'), `${tag}: a public collection keeps Copy Pubky link (${col.join(' · ')})`);
     } else {
       for (const [k, l] of Object.entries(all)) check(l.includes('Copy link'), `${tag}: ${k} ⋯ keeps Copy link on a node (${l.join(' · ')})`);
       // The song page's Copy link copies the node's address for it
@@ -87,6 +94,9 @@ async function run(browser, width, { phoneMode, android }) {
       check(copied === 'http://odeion-fixture.test/song/lib-1', `${tag}: Copy link copies the node's page (${copied})`);
     }
     check(card.includes('Copy link'), `${tag}: a web page row's ⋯ keeps its page's Copy link (${card.join(' · ')})`);
+    check(!col.includes('Copy Pubky link') && col.filter((l) => /^Copy .*link$/.test(l)).length <= 1, `${tag}: a public collection's ⋯ has no Copy Pubky link, at most one copy item (${col.join(' · ')})`);
+    check(share.includes('Copy Pubky link') && share.includes('Make private'), `${tag}: Share's menu has Copy Pubky link (${share.join(' · ')})`);
+    check(pubCopied === `pubky://${KEY}/pub/social/v1/posts/c1`, `${tag}: Share › Copy Pubky link copies the collection's pubky:// link (${pubCopied})`);
     check(!state.errors.length, `${tag}: no page errors${state.errors.length ? ': ' + state.errors.join(' | ') : ''}`);
   } finally {
     await context.close();
@@ -100,6 +110,8 @@ async function run(browser, width, { phoneMode, android }) {
     await run(browser, 360, { phoneMode: true, android: true });
     await run(browser, 412, { phoneMode: true, android: true });
     await run(browser, 360, { phoneMode: false, android: false });
+    await run(browser, 768, { phoneMode: false, android: false });
+    await run(browser, 1024, { phoneMode: false, android: false });
     await run(browser, 1280, { phoneMode: false, android: false });
   } finally {
     await browser.close();
