@@ -85,6 +85,15 @@ const DESCR = {
   },
 };
 
+// TIDAL's sign-in as phone mode answers it (pm-offline phone/tidal.rs): its page reads the ways and the details
+const TIDAL_SIGNIN = {
+  source: 'tidal',
+  ways: [{ id: 'browser', label: 'Sign in with TIDAL', note: 'Full tracks, lossless and hi-res.', action: 'browser', recommended: true, available: true }],
+  in_use: null,
+  line: 'Not signed in',
+  details: { unofficial: { enabled: true, signed_in: false } },
+};
+
 (async () => {
   const browser = await chromium.launch();
   try {
@@ -106,7 +115,7 @@ const DESCR = {
         '/sources': {
           body: [{ id: 'tidal', name: 'TIDAL', enabled: true, status: 'needs sign-in' }],
         },
-        '/sources/tidal/signin': { body: {} },
+        '/sources/tidal/signin': { body: TIDAL_SIGNIN },
         '/sources/tidal/library/tracks': { body: { items: [], total: 0 } },
         '/sources/tidal/library/albums': { body: { items: [], total: 0 } },
         '/sources/tidal/library/artists': { body: { items: [], total: 0 } },
@@ -359,6 +368,9 @@ const DESCR = {
     await until(() => page.evaluate(() => location.pathname.includes('/sources') || location.pathname.includes('/settings/services')), 'navigate to Sources TIDAL');
     const srcPath = await page.evaluate(() => location.pathname + location.search);
     check(srcPath.includes('tidal'), `Connect TIDAL opens TIDAL setup (${srcPath})`);
+    // (waited for: an error in drawing it would otherwise show only when the answer comes before the next step)
+    const signIn = await page.waitForSelector('#tidalsignin [data-sg="action"] button', { timeout: 12000 }).then((b) => b.innerText()).catch(() => '');
+    check(signIn.trim() === 'Sign in with TIDAL', `TIDAL's page offers its sign-in ("${signIn.trim()}")`);
 
     // My songs (/downloads): ⋯ › Remove from Bookmarks (at 360px) and row heart (at 1280px)
     // use cached service aliases and Undo restores those exact service URIs (never track_id).
