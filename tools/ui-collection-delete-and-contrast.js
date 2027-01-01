@@ -99,7 +99,7 @@ const readTokens = (page) => page.evaluate(() => {
         await page.waitForSelector('dialog.dialog[open] .choice.danger');
         await page.locator('dialog.dialog[open] .choice.danger').click();
         await page.waitForFunction(() => location.pathname === '/playlists', { timeout: 10000 });
-        await page.locator('#toast', { hasText: 'Collection deleted' }).waitFor({ timeout: 10000 });
+        await page.locator('#toast', { hasText: 'Deleted “Music and notes”' }).waitFor({ timeout: 10000 });
         const hist = await page.evaluate(() => ({ depth: history.state?.depth, v: history.state?.v }));
         check(delCount === 1 && hist.depth === 0 && hist.v === 'playlists', `${w}px: Delete in ⋯ deletes the collection once and replaces history (${delCount}, ${JSON.stringify(hist)})`);
       }
@@ -156,7 +156,7 @@ const readTokens = (page) => page.evaluate(() => {
       }
       await page.waitForFunction(() => location.pathname === '/playlists', { timeout: 10000 });
       await page.waitForSelector('#main .page-head h2', { timeout: 10000 });
-      await page.locator('#toast', { hasText: 'Collection deleted' }).waitFor({ timeout: 10000 });
+      await page.locator('#toast', { hasText: 'Deleted “Music and notes”' }).waitFor({ timeout: 10000 });
       if (keyboard) {
         const focusOn = await page.evaluate(() => {
           const a = document.activeElement;
