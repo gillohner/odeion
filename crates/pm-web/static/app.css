@@ -2691,7 +2691,13 @@ html[data-shell="phone"] .topbar-right { position: relative; flex: none; }
 html[data-shell="phone"] .topbar-right .scan-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 html[data-shell="phone"] .topbar .upstreams { width: auto; margin: 0; flex: 0 1 auto; min-width: 28px; max-width: 48%; }
 html[data-shell="phone"] .topbar .upstreams .up-text { min-width: 0; }
-html[data-shell="phone"] .bottomnav { grid-area: bnav; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; background: var(--surface); border-top: 1px solid var(--line); padding: var(--sp-0h) var(--sp-1) calc(2px + env(safe-area-inset-bottom)); }
+html[data-shell="phone"] .bottomnav { grid-area: bnav; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; background: var(--surface); border-top: 1px solid var(--line); padding: var(--sp-0h) var(--sp-1) calc(2px + env(safe-area-inset-bottom)); container: bnav / inline-size; }
+/* With Android's larger font sizes, "Collections" was cut to "Collect…" at 115 % on a 360 px phone. The
+   tabs stay equal, but a tab whose word needs more room takes it from the others. When the five words may
+   not fit (a bar narrower than 13 lines of text; lh follows Android's font size, em doesn't), the tabs go
+   back to equal widths with "…", so the bar never runs past the screen */
+html[data-shell="phone"] .bottomnav > .bnav { min-width: min-content; }
+@container bnav (width < 13lh) { html[data-shell="phone"] .bottomnav > .bnav { min-width: 44px; } }
 /* The mini player: a card above the tabs with the cover and title, the zone, and play/pause */
 html[data-shell="phone"] .player { grid-template-columns: minmax(150px, 1fr) fit-content(48%) auto; grid-template-rows: auto; align-items: center; height: auto; min-height: 60px; margin: 0 var(--sp-2) var(--sp-1h); padding: var(--sp-1h) var(--sp-2); gap: var(--sp-2); border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface-2); box-shadow: 0 4px 18px rgba(0, 0, 0, 0.14); }
 html[data-shell="phone"] .player-right { order: 1; gap: var(--sp-1h); }
