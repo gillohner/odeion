@@ -14,6 +14,7 @@ Newest first. Dates are when the change landed on `main`.
 - **The *Tag* dialog's first-time note now says "Nothing is added until you tap one" only when there are suggested tags to tap; with none (no suggestions yet, or they couldn't be read), it just says tags are public on Pubky.** Before, the sentence pointed at nothing. Test: `tools/ui-tag-notice-picks.js`.
 - **On a phone, a new or empty collection's *Open Songs* (or *Search music* in the app's phone mode) now shows whole above the player at the bottom, with no scrolling, also on a 360 × 740 screen.** Before, the empty box had as much space above and below as on a computer, and the player covered the button's bottom edge. Empty lists under a page's header are a bit shorter on a phone; computers and tablets are unchanged. Test: `tools/ui-empty-collection-way-on.js`.
 - **Your public collection's *⋯* no longer lists *Copy Pubky link* next to *Copy link*, two items with the same icon: the Pubky link is copied from the *Public* button's menu, and *⋯* keeps *Copy link* for this node's page.** Both are still two clicks. Covered by `tools/ui-phone-mode-copy-link.js` (768, 1024, 1280 px on a node, and phone mode).
+- **On a phone, a collection's Play, Shuffle, Play on…, Share and ⋯ are now the same size as an album's.** They were 44 px on a collection and 48 px on a song, album or artist page. On a narrow phone or with a larger font size the icons go to 44 px, as an album's do, so the row still fits on one line. Test: `tools/ui-collection-hero-size.js`.
 
 ### 2026-12-31
 
