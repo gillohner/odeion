@@ -1486,6 +1486,13 @@ impl Engine {
                     self.publish();
                 }
             }
+            // (all written, and the renderer may yet refuse it: a moment, then a look for a command)
+            Ok(None) if self.sink.as_ref().is_some_and(|s| s.undecided()) => {
+                std::thread::sleep(PREFETCH_POLL);
+                if self.last_position_publish.elapsed() >= POSITION_INTERVAL {
+                    self.publish();
+                }
+            }
             Ok(None) => self.end_of_track(),
             Err(e) => self.read_failed(&e),
         }

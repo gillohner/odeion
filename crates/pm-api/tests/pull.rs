@@ -730,6 +730,8 @@ enum Dsd {
     Plays,
     /// It answers Play and stops: no codec of its recognises the file.
     Stops,
+    /// It takes the file and never says whether it plays.
+    Loads,
     /// It refuses the address (UPnP error 714, illegal MIME type).
     RefusesUri,
 }
@@ -908,8 +910,11 @@ impl FakeLinn {
                 length,
                 body: start.to_vec(),
             });
-            let known = &start == b"RIFF" || &start == b"DSD " && self.dsd == Dsd::Plays;
-            at.transport = if read && known { "PLAYING" } else { "STOPPED" };
+            at.transport = match (&start, self.dsd) {
+                (b"DSD ", Dsd::Loads) => "TRANSITIONING",
+                (b"RIFF", _) | (b"DSD ", Dsd::Plays) if read => "PLAYING",
+                _ => "STOPPED",
+            };
             if at.transport == "STOPPED" {
                 return;
             }
@@ -1154,7 +1159,7 @@ async fn a_refused_dsd_file_plays_as_pcm_and_is_remembered() {
     // (a song that is all sent before the renderer shows what it makes of it is played, too)
     for (how, seconds) in [
         (Dsd::Stops, 9),
-        (Dsd::Stops, 3),
+        (Dsd::Stops, 1),
         (Dsd::RefusesUri, 9),
         (Dsd::RefusesUri, 1),
     ] {
@@ -1197,7 +1202,7 @@ async fn a_linn_stopped_at_the_speaker_stays_stopped() {
     write_dsd(&file, 64, 352_800 * 60);
     let (_s, zone, linn) = linn_zone(dir.path(), Dsd::Plays).await;
     queue(&zone, &[&file]);
-    until("it says it plays", || linn.at.lock().unwrap().said_playing == 1).await;
+    until("it says it plays", || linn.at.lock().unwrap().said_playing > 0).await;
     linn.stop_by_hand();
     let state = tokio::time::timeout(std::time::Duration::from_secs(30), zone.wait_stopped())
         .await
@@ -1211,5 +1216,32 @@ async fn a_linn_stopped_at_the_speaker_stays_stopped() {
     assert_eq!(
         linn.log().iter().rfind(|a| a.starts_with("SetAV")).unwrap(),
         "SetAVTransportURI song.dsf"
+    );
+}
+
+/// All of a short DSD song is sent and the Linn hasn't said yet what it makes of it: the zone still
+/// takes commands at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_zone_waiting_for_the_linns_verdict_takes_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("short.dsf");
+    write_dsd(&file, 64, 352_800);
+    let (_s, zone, linn) = linn_zone(dir.path(), Dsd::Loads).await;
+    queue(&zone, &[&file]);
+    until("all of it", || {
+        linn.heard()
+            .first()
+            .is_some_and(|h| h.body.len() as u64 == h.length)
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(zone.state().now_playing.is_some(), "the song isn't over yet");
+    let pressed = std::time::Instant::now();
+    zone.stop();
+    until("stopped", || zone.state().now_playing.is_none()).await;
+    assert!(
+        pressed.elapsed() < std::time::Duration::from_secs(1),
+        "{:?}",
+        pressed.elapsed()
     );
 }
