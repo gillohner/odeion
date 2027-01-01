@@ -74,6 +74,8 @@ pub(crate) type ProfileCache = Mutex<HashMap<(Option<String>, String), (Instant,
 pub(crate) type HsProfileCache = Mutex<HashMap<String, (Instant, Option<UserView>)>>;
 
 const HS_PROFILE_TTL: Duration = Duration::from_secs(300);
+/// How long a listener's view of people is kept: they follow elsewhere, and the node isn't told.
+const OTHERS_TTL: Duration = Duration::from_secs(300);
 const NEXUS_FAIL_TTL: Duration = Duration::from_secs(30);
 
 pub(crate) const OWNER_MUST_SET_CONTACT: &str =
@@ -109,6 +111,15 @@ fn me(s: &NodeState) -> Option<String> {
     s.sync_handle()
         .map(|h| h.z32().to_string())
         .or_else(|| s.test_owner_z32())
+}
+
+/// Whose relationship a request is answered with, and whether that is the owner's own: a listener
+/// gets theirs, a caller without an account none.
+fn viewer(s: &NodeState) -> (Option<String>, bool) {
+    match crate::accounts::asking() {
+        crate::accounts::Who::Owner => (me(s), true),
+        who => (who.by().map(|k| crate::sync::raw_key(&k).to_string()), false),
+    }
 }
 
 /// Follows made on this node win over Nexus for a while (Nexus indexes them a little later).
@@ -152,7 +163,7 @@ pub(crate) fn has_fresh_local_follow(s: &NodeState, viewer: &str) -> bool {
 
 /// Profiles for these people, batched and cached (one Nexus call for the ones not cached).
 async fn views(s: &NodeState, ids: &[String]) -> HashMap<String, Option<UserView>> {
-    views_from(s, ids, true).await.0
+    views_from(s, ids, true, me(s)).await.0
 }
 
 #[cfg(test)]
@@ -165,17 +176,19 @@ pub(crate) fn cache_view(s: &NodeState, id: &str, v: Option<UserView>) {
 
 /// [`views`], asking the homeservers of people Nexus doesn't know only when `direct`; without it a
 /// miss isn't cached (a later full lookup still reads their profile). Returns `(views, from_cache, nexus_ok)`
-/// and never writes failed Nexus lookups into `s.profile_cache`.
+/// and never writes failed Nexus lookups into `s.profile_cache`. The relationship in them is
+/// `viewer`'s. Only the owner follows through this node, so anyone else's is asked again sooner.
 async fn views_from(
     s: &NodeState,
     ids: &[String],
     direct: bool,
+    viewer: Option<String>,
 ) -> (
     HashMap<String, Option<UserView>>,
     std::collections::HashSet<String>,
     bool,
 ) {
-    let viewer = me(s);
+    let ttl = if viewer == me(s) { PROFILE_TTL } else { OTHERS_TTL };
     let mut out = HashMap::new();
     let mut from_cache = std::collections::HashSet::new();
     let mut missing = Vec::new();
@@ -183,7 +196,7 @@ async fn views_from(
         let cache = s.profile_cache.lock().expect("profiles");
         for id in ids {
             match cache.get(&(viewer.clone(), id.clone())) {
-                Some((at, v)) if at.elapsed() < PROFILE_TTL => {
+                Some((at, v)) if at.elapsed() < ttl => {
                     out.insert(id.clone(), v.clone());
                     from_cache.insert(id.clone());
                 }
@@ -467,8 +480,8 @@ pub(crate) async fn list(
         }
     }
     ids.truncate(50);
-    let (found, from_cache, nexus_ok) = views_from(&s, &ids, true).await;
-    let me = me(&s);
+    let (viewer, is_owner) = viewer(&s);
+    let (found, from_cache, nexus_ok) = views_from(&s, &ids, true, viewer.clone()).await;
     Ok(Json(
         ids.iter()
             .map(|id| {
@@ -476,8 +489,8 @@ pub(crate) async fn list(
                     &s,
                     id,
                     found.get(id).and_then(|v| v.as_ref()),
-                    me.as_deref(),
-                    true,
+                    viewer.as_deref(),
+                    is_owner,
                     nexus_ok || from_cache.contains(id),
                 )
             })
@@ -490,14 +503,14 @@ pub(crate) async fn page(State(s): State<Arc<NodeState>>, Path(id): Path<String>
     if !valid_id(&id) {
         return Err(ApiError::bad_request("that isn't a Pubky key"));
     }
-    let me = me(&s);
+    let (viewer, is_owner) = viewer(&s);
     let d = s.discovery();
     // One profile with the viewer's relationship (fresh: the follow button needs it); distinguish
     // NotFound from failed/timed-out Nexus so failures never cache or report `follow_known: true`.
     // The Person page always asks Nexus even inside the 30 s list cooldown (`f M3`).
     let (nexus_view, nexus_ok) = match &d {
         Some(d) => {
-            match tokio::time::timeout(Duration::from_secs(5), d.nexus().user(&id, me.as_deref())).await {
+            match tokio::time::timeout(Duration::from_secs(5), d.nexus().user(&id, viewer.as_deref())).await {
                 Ok(Ok(v)) => {
                     clear_nexus_failed(&s);
                     (Some(v), true)
@@ -524,11 +537,11 @@ pub(crate) async fn page(State(s): State<Arc<NodeState>>, Path(id): Path<String>
             s.profile_cache
                 .lock()
                 .expect("profiles")
-                .insert((me.clone(), id.clone()), (Instant::now(), Some(v.clone())));
+                .insert((viewer.clone(), id.clone()), (Instant::now(), Some(v.clone())));
         }
     }
     let mut pg = PersonPage {
-        card: card_for_user(&s, &id, view.as_ref(), me.as_deref(), true, nexus_ok),
+        card: card_for_user(&s, &id, view.as_ref(), viewer.as_deref(), is_owner, nexus_ok),
         profile_url: format!("https://pubky.app/profile/{id}"),
         ..Default::default()
     };
@@ -538,9 +551,9 @@ pub(crate) async fn page(State(s): State<Arc<NodeState>>, Path(id): Path<String>
     );
     // When Nexus didn't answer, returned NotFound, or no contact is set, check the owner's own
     // homeserver for a follow file (v1 or legacy path) only when the owner is asking (`f N3`, `f L1`).
-    if !is_listener
+    if is_owner
         && (!pg.card.follow_known || nexus_view.is_none())
-        && pg.card.id != me.as_deref().unwrap_or("")
+        && pg.card.id != viewer.as_deref().unwrap_or("")
     {
         #[cfg(test)]
         let mock_hs: Option<Option<bool>> = MOCK_FOLLOW_FILES
@@ -566,7 +579,7 @@ pub(crate) async fn page(State(s): State<Arc<NodeState>>, Path(id): Path<String>
             }
             None if has_session => {
                 pg.card.follow_known =
-                    card_for_user(&s, &id, view.as_ref(), me.as_deref(), true, false).follow_known;
+                    card_for_user(&s, &id, view.as_ref(), viewer.as_deref(), is_owner, false).follow_known;
             }
             None => {}
         }
@@ -787,7 +800,7 @@ pub(crate) async fn login_face(s: &NodeState, key: &str, from: FaceFrom) -> Logi
         };
     }
     let found = tokio::time::timeout(Duration::from_secs(6), async {
-        let v = views_from(s, std::slice::from_ref(&id), from == FaceFrom::Owner)
+        let v = views_from(s, std::slice::from_ref(&id), from == FaceFrom::Owner, me(s))
             .await
             .0
             .remove(&id)
@@ -943,6 +956,144 @@ tokio::task_local! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accounts::{as_owner, Who, ASKING};
+
+    /// The handlers as the owner asks them; `super::list` and `super::page` under [`ASKING`] for
+    /// anyone else.
+    async fn list(s: State<Arc<NodeState>>, q: Query<PeopleQuery>) -> ApiResult<Vec<PersonCard>> {
+        as_owner(super::list(s, q)).await
+    }
+
+    async fn page(s: State<Arc<NodeState>>, id: Path<String>) -> ApiResult<PersonPage> {
+        as_owner(super::page(s, id)).await
+    }
+
+    /// People and a person's page answer with the relationship of whoever asks: the owner's, each
+    /// listener's own, or none without an account, and never one another person's answer left behind.
+    #[tokio::test]
+    async fn people_answer_with_the_relationship_of_whoever_asks() {
+        use axum::extract::RawQuery;
+        use axum::routing::{get, post};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        const ADA: &str = "dgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const NEW: &str = "egjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const OWNER: &str = "ugjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const ANNA: &str = "tbepfp8fisyiqpskbmxsmpub47gxb7xdsh5x9ut9qrb97gcq9phy";
+        const BEN: &str = "o4dksfbqk85ogzdb5osziw6befigbuxmuxkuxq8434q89uj56uyy";
+
+        // Nexus: the owner and Ada follow each other, Ben follows her, Anna does once `anna` is set.
+        // It doesn't know NEW, whose follow file the owner has on their homeserver
+        let anna = Arc::new(AtomicBool::new(false));
+        let person = {
+            let anna = anna.clone();
+            move |id: &str, viewer: Option<&str>| {
+                let mut v = serde_json::json!({"details": {"id": id, "name": "Ada", "links": []}});
+                let following = match viewer {
+                    Some(OWNER | BEN) => true,
+                    Some(ANNA) => anna.load(Ordering::SeqCst),
+                    _ => return v,
+                };
+                v["relationship"] =
+                    serde_json::json!({"following": following, "followed_by": viewer == Some(OWNER)});
+                v
+            }
+        };
+        let one = person.clone();
+        let mock = axum::Router::new()
+            .route(
+                "/nexus/v0/stream/users/by_ids",
+                post(move |Json(b): Json<serde_json::Value>| {
+                    let ids: Vec<String> = serde_json::from_value(b["user_ids"].clone()).unwrap();
+                    let all: Vec<_> = ids
+                        .iter()
+                        .filter(|id| *id != NEW)
+                        .map(|id| person(id, b["viewer_id"].as_str()))
+                        .collect();
+                    async move { Json(all) }
+                }),
+            )
+            .route(
+                "/nexus/v0/user/{id}",
+                get(move |Path(id): Path<String>, RawQuery(q): RawQuery| {
+                    let answer = (id != NEW)
+                        .then(|| one(&id, q.as_deref().and_then(|q| q.strip_prefix("viewer_id="))))
+                        .map(Json)
+                        .ok_or(StatusCode::NOT_FOUND);
+                    async move { answer }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let dir = tempfile::tempdir().unwrap();
+        let pubky = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), Some("owner-tok"), pubky).await;
+        s.set_contact("test@example.org").unwrap();
+        s.set_test_owner(Some(OWNER));
+
+        // (Ada's `following`, whose cards say `you`) in the people menu
+        let menu = |who: Who| {
+            let ids = [ADA, OWNER, ANNA, BEN].join(",");
+            let asked = super::list(State(s.clone()), Query(PeopleQuery { ids }));
+            async move {
+                let Json(cards) = ASKING.scope(who, asked).await.unwrap();
+                assert!(cards.iter().all(|c| c.follow_known), "{cards:?}");
+                let you: Vec<String> = cards.iter().filter(|c| c.you).map(|c| c.id.clone()).collect();
+                (cards[0].following, you.join(","))
+            }
+        };
+        // (`following`, `followed_by`, `you`) on a person's page
+        let person_page = |who: Who, id: &str| {
+            let asked = super::page(State(s.clone()), Path(id.to_string()));
+            async move {
+                let Json(pg) = ASKING.scope(who, asked).await.unwrap();
+                (pg.card.following, pg.followed_by, pg.card.you)
+            }
+        };
+        let (ann, ben) = (Who::Listener(ANNA.into()), Who::ListenerOnNode(BEN.into()));
+
+        // The owner first, so that their answer is the one kept
+        assert_eq!(menu(Who::Owner).await, (true, OWNER.to_string()));
+        assert_eq!(menu(ann.clone()).await, (false, ANNA.to_string()), "Anna's own");
+        assert_eq!(menu(ben.clone()).await, (true, BEN.to_string()), "Ben's own");
+        assert_eq!(menu(Who::Nobody).await, (false, String::new()), "no account");
+        assert_eq!(person_page(Who::Owner, ADA).await, (true, true, false));
+        assert_eq!(person_page(ann.clone(), ADA).await, (false, false, false));
+        assert_eq!(person_page(ben.clone(), ADA).await, (true, false, false));
+        assert_eq!(person_page(Who::Nobody, ADA).await, (false, false, false));
+        assert!(person_page(ann.clone(), ANNA).await.2, "Anna's own page");
+        assert!(
+            !person_page(ann.clone(), OWNER).await.2,
+            "the owner's page is not hers"
+        );
+
+        // The owner's follow file answers only the owner
+        let files = Arc::new(Mutex::new(Some([NEW.to_string()].into())));
+        MOCK_FOLLOW_FILES
+            .scope(files, async {
+                assert!(person_page(Who::Owner, NEW).await.0);
+                assert!(!person_page(ann.clone(), NEW).await.0);
+                assert!(!person_page(Who::Nobody, NEW).await.0);
+            })
+            .await;
+
+        // Anna follows Ada in another app: the page says so at once, and the people menu after it
+        anna.store(true, Ordering::SeqCst);
+        assert!(person_page(ann.clone(), ADA).await.0);
+        assert!(menu(ann.clone()).await.0);
+        // and unfollows her: the menu alone notices within minutes, not after the owner's hour
+        anna.store(false, Ordering::SeqCst);
+        for (at, _) in s.profile_cache.lock().unwrap().values_mut() {
+            *at = at.checked_sub(OTHERS_TTL).unwrap();
+        }
+        assert!(!menu(ann).await.0);
+    }
 
     #[test]
     fn keys_are_checked_and_shortened() {
@@ -1023,7 +1174,7 @@ mod tests {
         let Json(pg2_l) = crate::accounts::ASKING
             .scope(
                 crate::accounts::Who::Listener("rgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo".into()),
-                async { page(State(s2.clone()), Path(K.into())).await },
+                async { super::page(State(s2.clone()), Path(K.into())).await },
             )
             .await
             .unwrap();
