@@ -530,13 +530,17 @@
           const favTracks = (f.tracks || []).map((t) => (f.groups && t && t.id != null && Array.isArray(f.groups['track:' + t.id])
             ? { ...t, entry_uris: f.groups['track:' + t.id] }
             : t));
+          // A page of one kind only (only songs, the usual case) has no heading over it, as a tag page: the count
+          // under the title already names it ("1 song"). The songs keep an empty head while Select goes in it
+          const lone = [f.albums, f.artists, favTracks, f.other].filter((l) => l.length).length === 1;
+          const favHead = (name, sel) => (!lone ? `<div class="section-head"><h3>${name}</h3></div>` : sel ? '<div class="section-head"></div>' : '');
           main.innerHTML = pageHead('Bookmarks', favCount, (favTotal > 12 ? filterBox('Filter bookmarks') : '') + (favTracks.length ? `<button class="btn primary" id="favplay">${icon('play')} Play songs</button>` : '') + (favTracks.length > 1 ? `<button class="btn" id="favshuffle">${icon('shuffle')} Shuffle</button>` : ''))
             + hsNote
             + (none && !(hs && !hs.connected) ? emptyState('bookmark', 'No bookmarks yet', favHowTo(hs), favWayOn(), true) : '')
-            + (f.albums.length ? `<section class="section" id="favalbums"><div class="section-head"><h3>Albums</h3></div>${albumGrid(f.albums)}</section>` : '')
-            + (f.artists.length ? `<section class="section" id="favartists"><div class="section-head"><h3>Artists</h3></div><div class="list">${f.artists.map(artistRow).join('')}</div></section>` : '')
-            + (favTracks.length ? `<section class="section" id="favsongs"><div class="section-head"><h3>Songs</h3></div>${trackRows(favTracks, { key: 'fav', libGen })}</section>` : '')
-            + (f.other.length ? `<section class="section" id="favothersec"><div class="section-head"><h3>From other services</h3></div><div id="favother"><div class="skeleton" style="height:56px"></div></div></section>` : '');
+            + (f.albums.length ? `<section class="section" id="favalbums">${favHead('Albums')}${albumGrid(f.albums)}</section>` : '')
+            + (f.artists.length ? `<section class="section" id="favartists">${favHead('Artists')}<div class="list">${f.artists.map(artistRow).join('')}</div></section>` : '')
+            + (favTracks.length ? `<section class="section" id="favsongs">${favHead('Songs', favTracks.length > 1)}${trackRows(favTracks, { key: 'fav', libGen })}</section>` : '')
+            + (f.other.length ? `<section class="section" id="favothersec">${favHead('From other services')}<div id="favother"><div class="skeleton" style="height:56px"></div></div></section>` : '');
           lists.fav = favTracks; bindTrackRows(main, lists); // (its rows work while the rest is still coming)
           { const ar = $('#favartists', main); if (ar) bindArtistRows(ar); }
           if (oldOther) {

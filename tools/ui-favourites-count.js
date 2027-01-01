@@ -4,6 +4,8 @@
 // "From other services" items were not counted at all, so a page holding only those read
 // "0 albums · 0 songs · 0 artists" above them. Now: "1 song"; "1 album · 2 artists · 3 songs";
 // "2 from other services"; and an empty page shows no count (its empty state says it).
+// A page of one kind only has no section heading under that count (as a tag page): before, one bookmarked
+// song read "Bookmarks · 1 song" and then "Songs" over it. Two or more songs keep Select, at the head's end.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-favourites-count.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -21,10 +23,12 @@ const song = (id) => ({ ...fx.track, id, title: `Song ${id}` });
 const OTHER = ['https://audius.co/sefa/one', 'https://archive.org/details/two'];
 const fav = (o) => ({ uris: [], albums: [], artists: [], tracks: [], other: [], ...o });
 const cases = [
-  { name: 'one-song', f: fav({ tracks: [song(1)] }), want: '1 song', heads: ['Songs'] },
+  { name: 'one-song', f: fav({ tracks: [song(1)] }), want: '1 song', heads: [] },
+  { name: 'two-songs', f: fav({ tracks: [song(1), song(2)] }), want: '2 songs', heads: [] },
+  { name: 'albums-only', f: fav({ albums: [album] }), want: '1 album', heads: [] },
   { name: 'all-kinds', f: fav({ albums: [album], artists: [{ id: 11, name: 'Sefa' }, { id: 22, name: 'Dr. Peacock' }], tracks: [song(1), song(2), song(3)] }), want: '1 album · 2 artists · 3 songs', heads: ['Albums', 'Artists', 'Songs'] },
   { name: 'albums-and-songs', f: fav({ albums: [album], tracks: [song(1)] }), want: '1 album · 1 song', heads: ['Albums', 'Songs'] },
-  { name: 'other-only', f: fav({ other: OTHER }), want: '2 from other services', heads: ['From other services'] },
+  { name: 'other-only', f: fav({ other: OTHER }), want: '2 from other services', heads: [] },
   { name: 'songs-and-other', f: fav({ tracks: [song(1)], other: OTHER.slice(0, 1) }), want: '1 song · 1 from other services', heads: ['Songs', 'From other services'] },
   { name: 'empty', f: fav({}), want: null, heads: [] },
 ];
@@ -48,6 +52,17 @@ const cases = [
           check(JSON.stringify(got.heads) === JSON.stringify(c.heads), `${w} ${c.name}: sections ${got.heads.join(', ') || 'none'} in the count's order`);
           check(!/\b0 (albums|songs|artists)\b/.test(got.count || ''), `${w} ${c.name}: no "0 …" in the count`);
           if (c.name === 'empty') check(got.empty, `${w} empty: the empty state says there is nothing yet`);
+          if (c.name === 'one-song') check(await page.evaluate(() => !document.querySelector('#favsongs > .section-head')), `${w} one-song: no empty head over the one song (Select has nothing to pick)`);
+          if (c.name === 'two-songs' || c.name === 'all-kinds') {
+            const sel = await page.evaluate(() => {
+              const b = document.querySelector('#favsongs > .section-head > [data-selstart]');
+              const sec = document.querySelector('#favsongs');
+              if (!b || !sec) return null;
+              const r = b.getBoundingClientRect(); const s = sec.getBoundingClientRect();
+              return { shown: getComputedStyle(b).visibility === 'visible' && r.width > 0, gap: Math.round(s.right - r.right) };
+            });
+            check(!!sel && sel.shown && Math.abs(sel.gap) <= 2, `${w} ${c.name}: Select is there, at the end of the songs' head (${JSON.stringify(sel)})`);
+          }
           await fx.cleanCopy(page);
           check(!state.errors.length, `${w} ${c.name}: no page errors ${state.errors.join('; ')}`);
           await page.screenshot({ path: path.join(shots, `favourites-${c.name}-${w}.png`) });
