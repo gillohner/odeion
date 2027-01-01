@@ -746,6 +746,8 @@ struct Heard {
     mime: String,
     length: u64,
     body: Vec<u8>,
+    /// Played to its end, not stopped before.
+    to_the_end: bool,
 }
 
 #[derive(Default)]
@@ -911,6 +913,7 @@ impl FakeLinn {
                     .to_string(),
                 length,
                 body: start.to_vec(),
+                to_the_end: false,
             });
             at.transport = match (&start, self.dsd) {
                 (b"DSD ", Dsd::Loads) => "TRANSITIONING",
@@ -955,6 +958,7 @@ impl FakeLinn {
         let mut at = self.at.lock().unwrap();
         if at.run == run {
             at.transport = "STOPPED";
+            at.heard.last_mut().unwrap().to_the_end = true;
         }
     }
 }
@@ -1091,6 +1095,7 @@ async fn a_linn_gets_dsd_as_files_of_the_songs_length() {
         assert_eq!((frames, r), (dsd.len() as u64 / 2, rate));
         assert_eq!(h.length, at as u64 + audio, "Content-Length is the file's");
         assert_eq!(h.mime, "audio/dsf", "as it listed it");
+        assert!(h.to_the_end, "stopped before its end");
         assert_eq!(h.body.len() as u64, h.length, "all of it came");
         std::fs::write(path("heard.dsf"), &h.body).unwrap();
         let bits = pm_audio::DsdReader::open(path("heard.dsf"))

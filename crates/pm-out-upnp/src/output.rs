@@ -694,13 +694,14 @@ impl Watch {
 
     fn saw(&mut self, state: &str, error: bool) -> Option<u8> {
         match state {
-            "PLAYING" => self.playing += 1,
+            "PLAYING" => (self.playing, self.stopped) = (self.playing + 1, 0),
             "STOPPED" | "NO_MEDIA_PRESENT" => self.stopped += 1,
             _ => self.stopped = 0,
         }
-        if error || self.stopped >= Self::STOPPED && self.playing == 0 {
+        if error || self.stopped >= Self::STOPPED {
             return Some(Verdict::REFUSED);
         }
+        // (so it never gets to the count above once it was seen playing)
         let over = self.stopped > 0 && self.playing > 0;
         (over || self.playing >= Self::PLAYING).then_some(Verdict::TAKEN)
     }
@@ -936,7 +937,6 @@ impl UpnpSink {
     /// for the renderer's word on whether it takes it, and until it has played it out. It knows the
     /// length and stops by itself. False when nothing is left to wait for.
     fn file_ending(&mut self) -> Result<bool, SinkError> {
-        let now = std::time::Instant::now();
         let Some(f) = self.file.as_ref() else {
             return Ok(false);
         };
@@ -954,12 +954,15 @@ impl UpnpSink {
         if self.file.as_ref().is_some_and(asked) {
             return Ok(true);
         }
+        let now = std::time::Instant::now();
         let until = until.unwrap_or(now + FILE_PLAYOUT);
-        if now >= until || self.play_refused().is_some() {
-            return Ok(false);
-        }
+        // (over for good, also when it is asked again)
+        let failed = self.play_refused().is_some();
         if let Some(f) = self.file.as_mut() {
-            f.until = Some(until);
+            f.until = Some(if failed { now } else { until });
+            if failed || now >= until {
+                return Ok(false);
+            }
             if f.looked.is_some_and(|at| now - at < ENDING_STEP) {
                 return Ok(true);
             }
@@ -1204,6 +1207,8 @@ mod tests {
         assert_eq!(verdict("ssstppp"), None);
         assert_eq!(verdict("ssstpppp"), taken);
         assert_eq!(verdict("tpssssss"), taken, "stopped at the speaker");
+        assert_eq!(verdict("sssssp"), None);
+        assert_eq!(verdict("ssssspe"), refused);
         assert_eq!(verdict("ssssspss"), taken, "the same after a slow start");
         // What came first stays (a renderer stopped for a pause has not refused), and a refusal is
         // known to the next song at once, for a short file not for long
