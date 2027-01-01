@@ -751,7 +751,7 @@ html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > .art { 
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) { display: contents; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) > :is(.eyebrow, h1, .sub) { grid-column: 2; margin-top: 0; min-width: 0; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) > :is(.eyebrow:not(:has(#shauthor)), h1, .sub) { margin-bottom: 0; }
-html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) > .actions { grid-column: 1 / -1; margin-top: var(--sp-3) !important; gap: var(--sp-2); flex-wrap: wrap; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) > .actions { grid-column: 1 / -1; margin-top: var(--sp-3) !important; gap: var(--sp-1); flex-wrap: wrap; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) > div:not(.art) > .pl-tags { grid-column: 1 / -1; margin-top: var(--sp-1); }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) h1 { font-size: var(--fs-xl); line-height: 1.2; overflow-wrap: anywhere; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .sub { font-size: var(--fs-md); }
@@ -759,6 +759,30 @@ html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .eyebrow 
 /* (the author's name or short key goes on in a second line with large text; cut off, it can't be told from another) */
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .eyebrow :is(code, #shauthor > span) { white-space: normal; overflow-wrap: anywhere; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) { container: shhero / inline-size; }
+/* (its row looks like an album's: Play and Follow 48 px tall, Duplicate and Copy link plain 48 px icons on the right,
+   not an outlined box beside a plain one; Follow keeps the width of Following, so tapping it doesn't move the icons) */
+html[data-shell="phone"] #main > .hero .actions > :is(#shplay, #shfollow.btn) { min-height: 48px; }
+html[data-shell="phone"] #main > .hero .actions > #shplay { padding: 0 18px 0 var(--sp-3h); }
+html[data-shell="phone"] #main > .hero .actions > #shfollow.btn { padding: 0 var(--sp-3h); margin-left: var(--sp-1); min-width: calc(56px + 7.9ch); justify-content: center; }
+html[data-shell="phone"] #main > .hero .actions > :is(#shcopy, #shlink) { width: 48px; min-width: 48px; height: 48px; padding: 0; justify-content: center; border: 0; background: none; color: var(--fg-2); border-radius: 50%; }
+html[data-shell="phone"] #main > .hero .actions > :is(#shcopy, #shlink) .ic { width: 24px; height: 24px; }
+html[data-shell="phone"] #main > .hero .actions:has(> #shplay) > .hero-act:not(.hero-act ~ .hero-act) { margin-left: auto; }
+/* (where the row is short for its words, on a narrow phone or with a larger font size, the album's steps: Follow
+   drops its icon, then the sides tighten and the icons go 48 → 44 px, then Play drops its icon, then the gaps tighten
+   once more, so Copy link stays on the row. Play, Follow at its widest (Following) and two icons: 228 px + 11.6ch;
+   each button is about 56 px plus its word, and ch follows Android's font size, as on the album) */
+@container shhero (width < calc(228px + 11.6ch)) { html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > #shfollow > .ic { display: none; } html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > #shfollow { min-width: calc(28px + 7.9ch); } }
+@container shhero (width < calc(200px + 11.6ch)) {
+  html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > :is(#shplay, #shfollow) { padding-left: var(--sp-2h); padding-right: var(--sp-2h); }
+  html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > #shfollow { margin-left: 0; min-width: calc(20px + 7.9ch); }
+  html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > :is(#shcopy, #shlink) { width: 44px; min-width: 44px; height: 44px; }
+}
+@container shhero (width < calc(168px + 11.6ch)) { html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > #shplay > .ic { display: none; } html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > #shplay:is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > #shplay:is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
+@container shhero (width < calc(140px + 11.6ch)) {
+  html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) { gap: var(--sp-0h); }
+  html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > :is(#shplay, #shfollow) { padding-left: var(--sp-1h); padding-right: var(--sp-1h); }
+  html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > #shfollow { min-width: calc(12px + 7.9ch); }
+}
 /* Smart collections and Person pages (phones): match the compact 112 px hero used on collections
    and item pages so primary actions and the first rows appear on the first screen. */
 html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) { grid-template-columns: 112px minmax(0, 1fr); grid-template-rows: auto auto auto 1fr; gap: var(--sp-1) var(--sp-4); align-items: start; }
@@ -767,13 +791,27 @@ html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .per
 html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) > div:not(.art) { display: contents; }
 html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) > div:not(.art) > :is(.eyebrow, h1, .sub) { grid-column: 2; margin: 0; min-width: 0; }
 html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) > div:not(.art) > :is(.actions, .smmeta-tags, .blurb, #pfollowArea, .chips, p.muted) { grid-column: 1 / -1; }
-html[data-shell="phone"] #main > .hero:has(> div > .actions > #smplay) > div:not(.art) > .actions { margin-top: var(--sp-2) !important; gap: var(--sp-2); flex-wrap: wrap; }
+html[data-shell="phone"] #main > .hero:has(> div > .actions > #smplay) > div:not(.art) > .actions { margin-top: var(--sp-2) !important; gap: var(--sp-1); flex-wrap: wrap; }
 html[data-shell="phone"] #main > .hero.person > div:not(.art) > :is(.blurb, p.muted:not(#pfollowArea + p.muted)) { margin-top: var(--sp-1); }
 html[data-shell="phone"] #main > .hero.person > div:not(.art) > #pfollowArea .actions { margin-top: var(--sp-2) !important; gap: var(--sp-2); flex-wrap: wrap; }
 html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) h1 { font-size: var(--fs-xl); line-height: 1.2; overflow-wrap: anywhere; }
 html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) .sub { font-size: var(--fs-md); }
 html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > #smplay), .person) .eyebrow { font-size: var(--fs-2xs); }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #smplay) { container: smhero / inline-size; }
+/* (and a smart collection's row too: Play and Shuffle 48 px tall with the album's spacing, Edit on the right) */
+html[data-shell="phone"] #main > .hero .actions > :is(#smplay, #smshuffle, #smtagai, #smedit) { min-height: 48px; }
+html[data-shell="phone"] #main > .hero .actions > #smplay { padding: 0 18px 0 var(--sp-3h); }
+html[data-shell="phone"] #main > .hero .actions > #smshuffle { padding: 0 var(--sp-3h); margin-left: var(--sp-1); }
+html[data-shell="phone"] #main > .hero .actions > #smedit { margin-left: auto; padding: 0 var(--sp-3h); color: var(--fg-2); }
+/* (short for its words: Shuffle drops its icon, then the sides tighten, then Edit drops its icon, then Play, so Edit stays
+   on the row; Play, Shuffle and Edit: 184 px + 12.4ch) */
+@container smhero (width < calc(184px + 12.4ch)) { html[data-shell="phone"] #main > .hero .actions:has(> #smshuffle) > #smshuffle > .ic { display: none; } html[data-shell="phone"] #main > .hero .actions:has(> #smshuffle) > #smshuffle:is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] #main > .hero .actions:has(> #smshuffle) > #smshuffle:is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
+@container smhero (width < calc(156px + 12.4ch)) {
+  html[data-shell="phone"] #main > .hero .actions:has(> #smshuffle) > :is(#smplay, #smshuffle, #smedit) { padding-left: var(--sp-2h); padding-right: var(--sp-2h); }
+  html[data-shell="phone"] #main > .hero .actions:has(> #smshuffle) > #smshuffle { margin-left: 0; }
+}
+@container smhero (width < calc(124px + 12.4ch)) { html[data-shell="phone"] #main > .hero .actions:has(> #smshuffle) > #smedit > .ic { display: none; } }
+@container smhero (width < calc(100px + 12.4ch)) { html[data-shell="phone"] #main > .hero .actions:has(> #smshuffle) > #smplay > .ic { display: none; } html[data-shell="phone"] #main > .hero .actions:has(> #smshuffle) > #smplay:is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] #main > .hero .actions:has(> #smshuffle) > #smplay:is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
 html[data-shell="phone"] #main > .hero.person { container: phero / inline-size; }
 /* At 200 % text size on phones, stack the cover/avatar above the title so long names use the full width */
 @container (width < 26ch) {
