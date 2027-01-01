@@ -28,7 +28,12 @@
   const tagTargetQs = (target) => new URLSearchParams(Object.entries(target).map(([k, v]) => [k, String(v)])).toString();
 
   // (`picks`: suggestions are on screen. Without any, "until you tap one" would point at nothing)
-  const tagNoticeHtml = (picks = true) => (hasSeenTagNotice() ? '' : `<p class="muted small tag-d1" role="note">Tags are public on Pubky so others can find your picks.${picks ? ' Nothing is added until you tap one.' : ''}</p>`);
+  // (not signed in with Pubky: a tag waits on this node or phone and goes public with the sync after the
+  // sign-in, so "Tags are public" wasn't true yet. A listener tags only through their own homeserver. The
+  // node's answer is the one that counts (a GET /v1/pubky that failed says nothing): menus and pages ask it
+  // before they open the Tag dialog, and until it is known the note says the public line)
+  const tagsWaitHere = () => !isListener() && (phoneMode() ? !(state.me && state.me.pubky) : state.pubkyUser === null && !!state.pubkyStatus && !state.pubkyStatus.user);
+  const tagNoticeHtml = (picks = true) => (hasSeenTagNotice() ? '' : `<p class="muted small tag-d1" role="note">${tagsWaitHere() ? `Your tags stay on this ${phoneMode() ? 'phone' : 'node'} until you sign in with Pubky. Then they are public, so others can find your picks.` : 'Tags are public on Pubky so others can find your picks.'}${picks ? ' Nothing is added until you tap one.' : ''}</p>`);
 
   // Keeps a pressed control's busy() mark across redraws while its async change is in flight.
   const trackBusyJob = (jobs, key, sel, ev, fn, extra = null) => {

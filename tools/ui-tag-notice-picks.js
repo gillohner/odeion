@@ -1,6 +1,7 @@
 // The Tag dialog's first-time note says tags are public, and says "Nothing is added until you tap one" only
 // while there are suggestions to tap. With none (a new account, no genre, suggestions that couldn't be read, or
 // a song that needs a match first), that sentence pointed at nothing.
+// Not signed in with Pubky, tags wait on the node or the phone until the sign-in, and the note says so.
 //   node tools/ui-tag-notice-picks.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -68,6 +69,45 @@ const CASES = [
           check(askedMany && n2 === want, `${at}: Tag 2 songs' suggestions' answer came and ${want} are on screen (${askedMany}, ${n2})`);
           check(many !== null && many.startsWith(PUBLIC) && many.includes(TAP) === tap, `${at}: Tag 2 songs' note ${tap ? 'says' : 'leaves out'} "${TAP}" (${many})`);
           await page.screenshot({ path: path.join(SHOTS, `songs-${w}-${name}.png`) });
+          check(!state.errors.length, `${at}: no page errors (${JSON.stringify(state.errors)})`);
+          await fx.cleanCopy(page).then(() => check(true, `${at}: clean copy, no overflow`), (e) => check(false, `${at}: ${e.message}`));
+        } finally { await context.close(); }
+      }
+    }
+
+    // Not signed in with Pubky, a tag waits on the node (or the phone) and goes public with the sync after the
+    // sign-in: the note says so instead of "Tags are public on Pubky". A sign-in that couldn't be read says
+    // nothing, so the note keeps the public line.
+    const KEY = 'o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo';
+    const PHONE_CAPS = ['search', 'items', 'sources', 'radio', 'podcasts', 'bookmarks', 'collections', 'tags', 'listens', 'songs', 'add-songs', 'homeserver-files', 'service-library', 'home', 'collection-undo'];
+    const phoneInfo = { id: null, name: 'This phone', api: 'v1', mode: 'phone', capabilities: PHONE_CAPS, offline: false, sync_pending: 0, sync_error: null, library: { tracks: 2, albums: 1, artists: 1, files: 2, missing_files: 0 } };
+    const WAIT_NODE = 'Your tags stay on this node until you sign in with Pubky. Then they are public, so others can find your picks.';
+    const WAIT_PHONE = 'Your tags stay on this phone until you sign in with Pubky. Then they are public, so others can find your picks.';
+    const SIGNIN = [
+      ['node signed in', { '/me': owner, '/pubky': pubky }, PUBLIC],
+      ['node not signed in', { '/me': owner, '/pubky': { body: { user: null } } }, WAIT_NODE],
+      ['node whose sign-in could not be read', { '/me': owner, '/pubky': { status: 503, body: { error: 'the node did not answer' } } }, PUBLIC],
+      ['phone mode with an account', { '/info': { body: phoneInfo }, '/me': { body: { role: 'owner', zones: [], pubky: KEY } } }, PUBLIC],
+      ['phone mode without an account', { '/info': { body: phoneInfo }, '/me': { body: { role: 'owner', zones: [], pubky: null } } }, WAIT_PHONE],
+    ];
+    for (const [w, mobile] of [[360, true], [412, true], [1280, false]]) {
+      for (const [name, fixtures, want] of SIGNIN) {
+        const at = `${w}px ${name}`;
+        const { context, page, state } = await fx.create(browser, w, { mobile, tracks: [fx.track, fx.track2], collections: [fx.summary], fixtures: { ...fixtures, ...fx.twoSongs } });
+        if (w === 360) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+        await page.route(/\/v1\/tags\/suggestions(\?|$)/, (r) => r.fulfill({ json: { ranked: [{ label: 'calm' }] } }));
+        await page.route(/\/v1\/tags(\?|$)/, (r) => r.fulfill({ json: { tags: [] } }));
+        try {
+          // (a collection song's ⋯ › Tag…: phone mode's Songs page lists the phone's own songs, not these)
+          await fx.go(page, '/playlist/c1');
+          await page.locator('#main [aria-label^="More for"]').first().click({ timeout: 10000 });
+          await page.locator('.popover.menu:not([hidden]) .pop-item').filter({ hasText: /^Tag…$/ }).click({ timeout: 10000 });
+          await page.waitForSelector('.tagdialog #tdinput', { timeout: 10000 });
+          await page.waitForFunction(() => !document.querySelector('.tagdialog #tdbody .spin'), null, { timeout: 10000 }).catch(() => {});
+          await settle(page);
+          const got = await note(page);
+          check(got === `${want} ${TAP}`, `${at}: the note says "${want}" (${got})`);
+          await page.screenshot({ path: path.join(SHOTS, `signin-${w}-${name.replace(/[^a-z]+/g, '-')}.png`) });
           check(!state.errors.length, `${at}: no page errors (${JSON.stringify(state.errors)})`);
           await fx.cleanCopy(page).then(() => check(true, `${at}: clean copy, no overflow`), (e) => check(false, `${at}: ${e.message}`));
         } finally { await context.close(); }

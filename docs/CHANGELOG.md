@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2027-01-01
 
+- **Not signed in with Pubky yet, the *Tag* dialog's first-time note now says your tags stay on this node (or, in the app's phone mode, on this phone) until you sign in, and are public after that.** Before, it said "Tags are public on Pubky" though nothing had gone there yet. Signed in, it says tags are public, as before. Test: `tools/ui-tag-notice-picks.js`.
 - **The *Tag* dialog's first-time note now says "Nothing is added until you tap one" only when there are suggested tags to tap; with none (no suggestions yet, or they couldn't be read), it just says tags are public on Pubky.** Before, the sentence pointed at nothing. Test: `tools/ui-tag-notice-picks.js`.
 - **On a phone, a new or empty collection's *Open Songs* (or *Search music* in the app's phone mode) now shows whole above the player at the bottom, with no scrolling, also on a 360 × 740 screen.** Before, the empty box had as much space above and below as on a computer, and the player covered the button's bottom edge. Empty lists under a page's header are a bit shorter on a phone; computers and tablets are unchanged. Test: `tools/ui-empty-collection-way-on.js`.
 - **Your public collection's *⋯* no longer lists *Copy Pubky link* next to *Copy link*, two items with the same icon: the Pubky link is copied from the *Public* button's menu, and *⋯* keeps *Copy link* for this node's page.** Both are still two clicks. Covered by `tools/ui-phone-mode-copy-link.js` (768, 1024, 1280 px on a node, and phone mode).
