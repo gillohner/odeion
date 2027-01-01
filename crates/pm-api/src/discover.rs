@@ -2933,7 +2933,9 @@ pub(crate) async fn also_on_versions(s: &NodeState, key: &str, cache_key: &str) 
     let Some(d) = s.discovery() else {
         return Vec::new();
     };
-    if let Some(v) = crate::tidal::cache_get_ttl(s, cache_key, 24 * 3600) {
+    // (without `from`: kept by a version that took probable links for sure ones)
+    let kept = crate::tidal::cache_get_ttl(s, cache_key, 24 * 3600);
+    if let Some(v) = kept.filter(|v| v.iter().all(|v| v.from.is_some())) {
         return v;
     }
     let page = match d
@@ -2965,6 +2967,7 @@ pub(crate) async fn also_on_versions(s: &NodeState, key: &str, cache_key: &str) 
             label: site.clone(),
             url: card.uri.clone(),
             uri: playable_uri(&card.uri),
+            from: Some("pinakes".into()),
             ..Default::default()
         });
     }
@@ -2981,6 +2984,7 @@ pub(crate) async fn also_on_versions(s: &NodeState, key: &str, cache_key: &str) 
                 label: site.clone(),
                 url: a.uri.clone(),
                 uri: playable_uri(&a.uri),
+                from: Some("pinakes".into()),
                 ..Default::default()
             });
         }
@@ -2992,15 +2996,12 @@ pub(crate) async fn also_on_versions(s: &NodeState, key: &str, cache_key: &str) 
         _ => return out,
     };
     // (the probable links of the song's cards too, marked as that)
-    let links = crate::song_identity::links_of_cards(&page.items);
-    if !links.is_empty() {
-        crate::song_identity::keep_song_links(
-            &s.library.lock().expect("library poisoned"),
-            &song,
-            "pinakes-key",
-            links,
-        );
-    }
+    crate::song_identity::keep_song_links(
+        &s.library.lock().expect("library poisoned"),
+        &song,
+        "pinakes-key",
+        crate::song_identity::links_of_cards(&page.items),
+    );
     out
 }
 

@@ -207,7 +207,11 @@ pub(crate) fn keep_card_links(
         MusicUri::parse(uri.trim()),
         Ok(MusicUri::Recording { .. } | MusicUri::Isrc { .. })
     ) || parse_service_track(uri).is_some();
-    if !track || pm_pubky::song_identity::card_is_multi_recording(card) {
+    if !track || !card.is_ok() {
+        return;
+    }
+    if pm_pubky::song_identity::card_is_multi_recording(card) {
+        keep_song_links(lib, uri, "pinakes", Vec::new());
         return;
     }
     let link = |a: &pm_pubky::pinakes::AlsoOn, maybe: bool| SongLink {
@@ -226,6 +230,7 @@ pub(crate) fn keep_card_links(
 }
 
 /// The links of every card that carries one ISRC or recording: the cards' own, and the ones they name.
+/// None when the cards are of several recordings: then the ISRC they share is no song's own.
 pub(crate) fn links_of_cards(cards: &[pm_pubky::pinakes::Card]) -> Vec<SongLink> {
     let link = |url: &str, site: &Option<String>, maybe: bool| SongLink {
         url: url.into(),
@@ -238,6 +243,18 @@ pub(crate) fn links_of_cards(cards: &[pm_pubky::pinakes::Card]) -> Vec<SongLink>
             && c.type_.as_deref() == Some("MusicRecording")
             && !pm_pubky::song_identity::card_is_multi_recording(c)
     };
+    let recordings: Vec<String> = cards
+        .iter()
+        .flat_map(|c| {
+            let of_card = c.mbid.as_deref().and_then(norm_mbid);
+            pm_pubky::song_identity::card_recordings(c)
+                .into_iter()
+                .chain(of_card)
+        })
+        .collect();
+    if is_multi_recording(&recordings) {
+        return Vec::new();
+    }
     let mut out: Vec<SongLink> = Vec::new();
     for c in cards.iter().filter(sure) {
         out.push(link(&c.uri, &c.site, false));
@@ -293,7 +310,16 @@ pub(crate) fn song_addresses(lib: &Library, uri: &str) -> Vec<String> {
 /// Every link kept for a song, sure ones first, each address once.
 pub(crate) fn known_song_links(lib: &Library, uri: &str) -> Vec<SongLink> {
     let addresses = song_addresses(lib, uri);
-    let mut all: Vec<SongLink> = addresses.iter().flat_map(|a| kept_song_links(lib, a)).collect();
+    // (what was kept for an ISRC of several recordings is of any of them)
+    let several = |a: &String| {
+        let isrc = a.strip_prefix("https://musicbrainz.org/isrc/");
+        isrc.is_some_and(|i| is_multi_recording_isrc(lib, i))
+    };
+    let mut all: Vec<SongLink> = addresses
+        .iter()
+        .filter(|a| !several(a))
+        .flat_map(|a| kept_song_links(lib, a))
+        .collect();
     all.sort_by_key(|l| l.maybe);
     let mut seen: HashSet<String> = addresses.into_iter().collect();
     all.retain(|l| seen.insert(link_key(&l.url)));
@@ -780,7 +806,9 @@ pub(crate) fn cached_link_identity(lib: &Library, uri: &str) -> CachedLinkIdenti
         .ok()
         .flatten()
         .is_some_and(|v| v == "1");
-    let mbid = if ambiguous {
+    // (an ISRC that turned out to name several recordings takes back what was kept before that)
+    let several = isrc.as_deref().is_some_and(|i| is_multi_recording_isrc(lib, i));
+    let mbid = if ambiguous || several {
         None
     } else {
         lib.get_setting(&format!("{LINK_MBID_PREFIX}{n}"))

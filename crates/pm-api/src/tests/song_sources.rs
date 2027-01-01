@@ -298,3 +298,75 @@ fn a_probable_link_is_never_among_a_cards_sure_ones() {
         assert_eq!(sites(&c.probable()), ["Apple Music"]);
     }
 }
+
+/// What was learned later takes back what was kept before: an ISRC that turns out to name two
+/// recordings, a card that turns out to be about two, and a list kept before links had a `maybe`.
+#[tokio::test]
+async fn a_join_that_turns_out_wrong_is_taken_back() {
+    use pm_pubky::pinakes::Card;
+    let base = stand_ins(Default::default()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _, _) = two_people_node(dir.path(), &base).await;
+    s.set_contact("test@example.org").unwrap();
+    s.set_pinakes_base(&base).unwrap();
+    let card = |uri: &str, rest: serde_json::Value| -> Card {
+        let mut v = serde_json::json!({"id": uri, "uri": uri, "status": "ok", "type": "MusicRecording"});
+        v.as_object_mut()
+            .unwrap()
+            .extend(rest.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    };
+    let (tidal, qobuz) = ("https://tidal.com/track/11", "https://open.qobuz.com/track/551");
+    let recording = format!("https://musicbrainz.org/recording/{REC}");
+    let isrc = format!("https://musicbrainz.org/isrc/{BOTH}");
+    {
+        let lib = s.library.lock().unwrap();
+        let keys = || {
+            let mut hit = [search::SearchHit {
+                kind: "song".into(),
+                page: Some(tidal.into()),
+                keys: vec![format!("isrc:{BOTH}")],
+                ..Default::default()
+            }];
+            song_identity::add_song_keys(&lib, &mut hit);
+            hit[0].keys.clone()
+        };
+        let sure = card(tidal, serde_json::json!({"isrc": BOTH, "mbid": REC}));
+        song_identity::save_card_identity(&lib, tidal, &sure, None);
+        let links = song_identity::links_of_cards(std::slice::from_ref(&sure));
+        assert_eq!(links.len(), 1, "{links:?}");
+        song_identity::keep_song_links(&lib, &isrc, "pinakes-key", links);
+        assert!(keys().contains(&format!("mb:{REC}")), "{:?}", keys());
+        song_identity::save_isrc_recordings(&lib, BOTH, &[REC.into(), OTHER.into()]);
+        assert_eq!(keys(), [format!("isrc:{BOTH}"), format!("link:{tidal}")]);
+        assert!(song_identity::known_song_links(&lib, &isrc).is_empty());
+
+        // Two cards with the ISRC, each of another recording
+        let other = card(qobuz, serde_json::json!({"isrc": BOTH, "mbid": OTHER}));
+        assert!(song_identity::links_of_cards(&[sure, other]).is_empty());
+
+        // A card that named a link, then two recordings
+        let on = serde_json::json!([{"uri": tidal, "site": "TIDAL"}]);
+        let one = card(&recording, serde_json::json!({"mbid": REC, "also_on": on}));
+        song_identity::keep_card_links(&lib, &recording, &one, &one.also_on);
+        assert_eq!(song_identity::known_song_links(&lib, &recording).len(), 1);
+        let recs = [REC, OTHER].map(|r| format!("https://musicbrainz.org/recording/{r}"));
+        let two = card(&recording, serde_json::json!({"recordings": recs, "also_on": on}));
+        song_identity::keep_card_links(&lib, &recording, &two, &two.also_on);
+        assert!(song_identity::known_song_links(&lib, &recording).is_empty());
+    }
+    let before = Version {
+        source: "apple-music".into(),
+        url: "https://music.apple.com/song/42".into(),
+        ..Default::default()
+    };
+    crate::tidal::cache_put(&s, "pinakes.version.t", std::slice::from_ref(&before));
+    let now = || crate::discover::also_on_versions(&s, "isrc:GBAAA0000009", "pinakes.version.t");
+    assert!(
+        now().await.is_empty(),
+        "kept before the update: not taken for sure"
+    );
+    let from = Some("pinakes".to_string());
+    crate::tidal::cache_put(&s, "pinakes.version.t", &[Version { from, ..before }]);
+    assert_eq!(now().await.len(), 1, "kept since: used");
+}
