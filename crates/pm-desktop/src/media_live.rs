@@ -72,7 +72,7 @@ struct State {
     controlled: Option<String>,
     zones: HashMap<String, Value>,
     /// Each output's volume scale (`GET /v1/outputs`, the owner's).
-    scales: HashMap<String, media::Scale>,
+    scales: media::Scales,
     page: media::PagePlayer,
     native_player: Option<media::NativePlayback>,
     phone_volume: Value,
@@ -249,6 +249,7 @@ impl Media {
             st.settings = Some(s);
             st.feed += 1;
             st.zones.clear();
+            st.scales.clear();
             st.paused_for_now.clear();
             st.lost = false;
             st.feed
@@ -266,6 +267,7 @@ impl Media {
             st.settings = None;
             st.feed += 1;
             st.zones.clear();
+            st.scales.clear();
             st.controlled = None;
             st.paused_for_now.clear();
         }
@@ -1013,7 +1015,7 @@ impl Media {
         let mut wait = Duration::from_secs(1);
         while let Some(s) = self.another_try(gen) {
             // (the zones matter more than the steps of their volume: not long)
-            let _ = tokio::time::timeout(Duration::from_secs(4), self.load_scales(&s)).await;
+            let _ = tokio::time::timeout(Duration::from_secs(4), self.load_scales(&s, gen)).await;
             let r = if s.base().starts_with("http://") {
                 self.events(&s, gen).await
             } else {
@@ -1051,12 +1053,20 @@ impl Media {
         st.lost = false;
     }
 
-    async fn load_scales(&self, s: &Settings) {
-        // Only the owner sees the outputs: for anyone else the scales come from the levels themselves
-        if s.listener() {
-            self.state().scales.clear();
-            return;
-        }
+    async fn load_scales(&self, s: &Settings, gen: u64) {
+        let asked = {
+            let mut st = self.state();
+            // (for a node that is not followed any more)
+            if st.feed != gen {
+                return;
+            }
+            // Only the owner sees the outputs: for anyone else the scales come from the levels themselves
+            if s.listener() {
+                st.scales.clear();
+                return;
+            }
+            st.scales.ask()
+        };
         let url = format!("{}/v1/outputs", s.base().trim_end_matches('/'));
         let Some(c) = crate::node::client().ok() else {
             return;
@@ -1078,7 +1088,7 @@ impl Media {
                 Some((id, media::Scale::from_caps(caps.get("hw_volume")?)?))
             })
             .collect();
-        self.state().scales = scales;
+        self.state().scales.put(asked, scales);
     }
 
     /// One event-stream connection, until it ends, falls silent or another connection begins.
@@ -1097,7 +1107,7 @@ impl Media {
                 Heard::Outputs => {
                     let (me, s) = (self.clone(), s.clone());
                     tauri::async_runtime::spawn(async move {
-                        me.load_scales(&s).await;
+                        me.load_scales(&s, gen).await;
                         me.push();
                     });
                     return;

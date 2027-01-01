@@ -85,14 +85,18 @@ pub async fn follow(
         .map_err(|e| e.to_string())?;
     tracing::info!("media controls: following the node's zones");
     let mut ping = tokio::time::interval(limits.ping);
-    // By when the node must have said something (the first snapshot too: the first ping is now)
+    // By when the node must have said something: its zones first (the first ping is now), since
+    // until then those of the connection before are still shown
     let mut due: Option<Instant> = None;
+    let mut zones_said = false;
     loop {
         let silent = tokio::time::sleep_until(due.unwrap_or_else(Instant::now));
         let (say, within) = tokio::select! {
             m = ws.next() => {
                 let Some(msg) = m else { return Ok(()) };
-                due = None;
+                if zones_said {
+                    due = None;
+                }
                 let text = match msg.map_err(|e| e.to_string())? {
                     Message::Text(t) => t.to_string(),
                     Message::Close(_) => return Ok(()),
@@ -102,6 +106,10 @@ pub async fn follow(
                     return Ok(());
                 }
                 if let Some(h) = serde_json::from_str(&text).ok().and_then(parse) {
+                    if matches!(h, Heard::Snapshot(_)) {
+                        zones_said = true;
+                        due = None;
+                    }
                     heard(h);
                 }
                 continue;
@@ -199,6 +207,25 @@ mod tests {
         let end = timeout(STUCK, feed).await.expect("the feed never noticed");
         assert_eq!(end, Err("the node stopped answering".to_string()));
         assert_eq!(titles(&heard), ["Old"]);
+        held.abort();
+    }
+
+    /// A node, or something between, that answers each ping and never says the zones: those of the
+    /// connection before would be shown, and keep the app awake, for ever.
+    #[tokio::test]
+    async fn a_node_that_answers_and_never_says_its_zones_is_given_up() {
+        let (l, base) = node().await;
+        let held = tokio::spawn(async move {
+            let mut ws = accept(&l).await;
+            while let Some(Ok(_)) = ws.next().await {
+                let pong = Message::Text(r#"{"type":"pong","id":1}"#.into());
+                let _ = ws.send(pong).await;
+            }
+        });
+        let check = Notify::new();
+        let feed = follow(&base, None, "", FAST, &check, || true, |_| {});
+        let end = timeout(STUCK, feed).await.expect("kept without its zones");
+        assert_eq!(end, Err("the node stopped answering".to_string()));
         held.abort();
     }
 

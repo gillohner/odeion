@@ -111,6 +111,41 @@ pub enum Scale {
     Db { min: f32, max: f32, step: f32 },
 }
 
+/// Each output's volume scale. The node may be asked again before it has answered, and an answer
+/// that comes late never takes the place of a newer one.
+#[derive(Debug, Default)]
+pub struct Scales {
+    by_output: std::collections::HashMap<String, Scale>,
+    asked: u64,
+    /// The question these are the answer to.
+    of: u64,
+}
+
+impl Scales {
+    pub fn get(&self, output: &str) -> Option<&Scale> {
+        self.by_output.get(output)
+    }
+
+    /// The node is asked now: what its answer is [`put`](Self::put) with.
+    pub fn ask(&mut self) -> u64 {
+        self.asked += 1;
+        self.asked
+    }
+
+    pub fn put(&mut self, asked: u64, by_output: std::collections::HashMap<String, Scale>) {
+        if asked > self.of {
+            self.of = asked;
+            self.by_output = by_output;
+        }
+    }
+
+    /// Another node, or another person there: nothing asked until now counts any more.
+    pub fn clear(&mut self) {
+        self.by_output.clear();
+        self.of = self.asked;
+    }
+}
+
 /// At most this many steps in the system's volume panel.
 const MAX_STEPS: u32 = 100;
 
@@ -1175,6 +1210,35 @@ mod tests {
             Some(PageMsg::SetPhoneVolume(pm_model::Volume::Mute(true)))
         );
         assert_eq!(parse_page(r#"{"t":"volume","native":true,"db":1e99}"#), None);
+    }
+
+    /// Two questions under way at once, answered the wrong way round.
+    #[test]
+    fn a_late_answer_never_replaces_newer_volume_scales() {
+        let answer = |max| {
+            let scale = Scale::Db {
+                min: -80.0,
+                max,
+                step: 0.5,
+            };
+            std::collections::HashMap::from([("dac".to_string(), scale)])
+        };
+        let max = |s: &Scales| match s.get("dac") {
+            Some(Scale::Db { max, .. }) => Some(*max),
+            _ => None,
+        };
+        let mut s = Scales::default();
+        let (first, second) = (s.ask(), s.ask());
+        s.put(second, answer(-20.0));
+        s.put(first, answer(0.0));
+        assert_eq!(max(&s), Some(-20.0));
+        let before = s.ask();
+        s.clear();
+        s.put(before, answer(0.0));
+        assert_eq!(max(&s), None, "the node before this one");
+        let now = s.ask();
+        s.put(now, answer(-10.0));
+        assert_eq!(max(&s), Some(-10.0));
     }
 
     fn said(page: &str) -> PagePlayer {
