@@ -317,11 +317,15 @@
       navigator.mediaSession.setPositionState({ duration: dur, playbackRate: audioEl.playbackRate || 1, position: Math.min(pos, dur) });
     } catch { /* unsupported position state */ }
   };
+  // What a song is called on the lock screen, and its cover there
+  const mediaWords = (it) => {
+    const albumId = albumIdOf(it);
+    return { title: itemName(it), artist: it.artist || '', album: it.album || '', artwork: it.image ? [{ src: imgSrc(it.image), sizes: '640x640' }] : albumId ? [{ src: `${location.origin}/v1/library/albums/${albumId}/cover${tokenQ()}`, sizes: '512x512' }] : [] };
+  };
   const mediaSessionUpdate = (it) => {
     if (!hasMediaSession) return;
     try {
-      const albumId = albumIdOf(it);
-      navigator.mediaSession.metadata = new MediaMetadata({ title: itemName(it), artist: it.artist || '', album: it.album || '', artwork: it.image ? [{ src: imgSrc(it.image), sizes: '640x640' }] : albumId ? [{ src: `${location.origin}/v1/library/albums/${albumId}/cover${tokenQ()}`, sizes: '512x512' }] : [] });
+      navigator.mediaSession.metadata = new MediaMetadata(mediaWords(it));
     } catch { /* metadata is a nicety */ }
     mediaSessionPosition(true);
   };

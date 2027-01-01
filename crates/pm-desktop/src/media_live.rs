@@ -2,7 +2,10 @@
 //!
 //! * The zone the page controls (`OdeionAndroid.controlling`) is followed on the node's
 //!   `/v1/events` WebSocket (a 3 s zone poll for an https node), and its state goes to the app's
-//!   side (`MediaControl.kt`) whenever it changes: metadata, state, position, volume; the cover is
+//!   side (`MediaControl.kt`) whenever it changes: metadata, state, position, volume. A node that
+//!   falls silent is noticed within a minute ([`crate::media_feed`]) and its zones are read again;
+//!   while it can't be reached, or once Android may stop the app (`Asleep`), a node zone has no
+//!   controls: no song rather than an old one. The cover is
 //!   fetched here ([`media::fetch_art`]: the node's own with the app's token; another site's over
 //!   https only, never from a local address, each redirect checked the same way, size-capped).
 //! * The session's buttons (notification, lock screen, headset, Bluetooth) and the volume keys
@@ -20,12 +23,12 @@
 //!   timing and actual output-volume readback reach the same session without WebView timers.
 
 use crate::media::{self, Command, Event, FocusAction, PageMsg, Session};
+use crate::media_feed::{self, Heard};
 use crate::settings::Settings;
-use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 /// What the app's side does (`MediaControl.kt`, over JNI).
@@ -51,6 +54,8 @@ pub struct Media {
     /// request for something else).
     queue: tokio::sync::mpsc::UnboundedSender<Event>,
     focus_queue: tokio::sync::mpsc::UnboundedSender<Event>,
+    /// Read the zones again now (the app is back, a button was pressed).
+    check: tokio::sync::Notify,
 }
 
 #[derive(Default)]
@@ -58,6 +63,12 @@ struct State {
     settings: Option<Settings>,
     /// Counts connections: a feed for an older one ends.
     feed: u64,
+    /// The node said its zones on the connection tried last.
+    answered: bool,
+    /// The zones may be old: the node can't be reached, or the app was asleep.
+    lost: bool,
+    /// The player service ended out of sight ([`Event::Asleep`]), until the app is back.
+    asleep: bool,
     controlled: Option<String>,
     zones: HashMap<String, Value>,
     /// Each output's volume scale (`GET /v1/outputs`, the owner's).
@@ -68,7 +79,8 @@ struct State {
     /// Changing the output mode/consent or DAC during a call revokes automatic resume.
     native_focus_route: Option<u64>,
     native_request: u64,
-    pushed: String,
+    /// The session as the app's side has it, and since when.
+    pushed: Option<(Session, Instant)>,
     session_diag: Option<(bool, &'static str, &'static str, u64)>,
     art: Option<String>,
     /// The audio focus as last asked: held, and whether Android may duck it.
@@ -108,6 +120,7 @@ pub fn init(
                 st: Mutex::new(State::default()),
                 queue,
                 focus_queue,
+                check: tokio::sync::Notify::new(),
             });
             let me = m.clone();
             tauri::async_runtime::spawn(async move {
@@ -169,6 +182,12 @@ impl Media {
             }
         }
         let _ = match ev {
+            // At once: Android may stop the app before a slow request ahead of it is through
+            Event::Asleep => {
+                self.state().asleep = true;
+                self.push();
+                return;
+            }
             Event::Focus(_) | Event::Noisy => self.focus_queue.send(ev),
             _ => self.queue.send(ev),
         };
@@ -205,14 +224,17 @@ impl Media {
                 if n.url.is_none() && !n.opening && !n.retrying && n.refused.is_none() {
                     st.native_player = None;
                 } else {
-                    st.native_player = Some(media::NativePlayback {
+                    let now = media::NativePlayback {
                         url: n.url.clone().unwrap_or_default(),
                         playing: n.transport == pm_app_player::Transport::Playing,
                         opening: n.opening,
                         retrying: n.retrying,
                         position_ms: n.position_ms,
                         duration_ms: n.duration_ms.unwrap_or(0),
-                    });
+                        advanced: n.advanced,
+                        went_on: None,
+                    };
+                    st.native_player = Some(now.after(st.native_player.as_ref()));
                 }
             }
         }
@@ -228,8 +250,11 @@ impl Media {
             st.feed += 1;
             st.zones.clear();
             st.paused_for_now.clear();
+            st.lost = false;
             st.feed
         };
+        // (a feed of the connection before ends at once instead of at its next ping)
+        self.check.notify_waiters();
         let me = self.clone();
         tauri::async_runtime::spawn(async move { me.feed(gen).await });
     }
@@ -287,7 +312,7 @@ impl Media {
             }
             return media::session_for_page(&st.page, "This phone");
         }
-        let Some(z) = st.zones.get(zone) else {
+        let Some(z) = st.zones.get(zone).filter(|_| !st.lost && !st.asleep) else {
             return Session::none();
         };
         let output = z.get("output").and_then(Value::as_str).unwrap_or("");
@@ -352,10 +377,12 @@ impl Media {
                 .retain(|(z, ours)| media::keep_paused_for_now(zones.get(z.as_str()), *ours));
             st.zones = zones;
             let s = Self::session(&st);
-            let json = serde_json::to_string(&s).unwrap_or_default();
-            let changed = json != st.pushed;
+            let changed = !st
+                .pushed
+                .as_ref()
+                .is_some_and(|(shown, at)| shown.plays_on(&s, at.elapsed()));
             if changed {
-                st.pushed = json.clone();
+                st.pushed = Some((s.clone(), Instant::now()));
             }
             let art = (s.art != st.art).then(|| s.art.clone());
             if let Some(a) = &art {
@@ -394,7 +421,7 @@ impl Media {
                 );
             }
             if changed {
-                self.native.update(&json);
+                self.native.update(&serde_json::to_string(&s).unwrap_or_default());
             }
             if let Some((want, ducks)) = focus {
                 crate::diag::record("focus", &format!("request want={want} ducks={ducks}"));
@@ -446,10 +473,18 @@ impl Media {
             Event::MediaVolume => self.volume_soon(),
             Event::Resumed => {
                 let _ = tauri::async_runtime::spawn_blocking(pm_out_local::exclusive::auto_ask).await;
-                self.state().pushed.clear();
+                {
+                    let mut st = self.state();
+                    st.pushed = None;
+                    // (what the zones were before the app slept says nothing of now)
+                    st.lost |= std::mem::take(&mut st.asleep);
+                }
+                self.check.notify_one();
                 self.push();
                 self.volume_soon();
             }
+            // (never queued: [`Self::send`])
+            Event::Asleep => {}
         }
     }
 
@@ -529,6 +564,9 @@ impl Media {
             // The listener chose: a call's end doesn't play it again
             self.state().paused_for_now.retain(|(z, _)| *z != zone);
             let _ = self.transport(&zone, body).await;
+            // The command got through on a connection of its own (or didn't): the one the zones
+            // come on may be dead, so what it did is read now
+            self.check.notify_one();
             return;
         }
         if let Command::Mute(m) = c {
@@ -774,8 +812,11 @@ impl Media {
                 }
             }
             Some(PageMsg::Haptic(kind)) => self.native.haptic(kind),
-            Some(PageMsg::Player(p)) => {
+            Some(PageMsg::Player(mut p)) => {
                 let mut st = self.state();
+                if let Some(n) = &st.native_player {
+                    p.keep_song(&st.page, &n.url);
+                }
                 // An actual WebView fallback clears the native snapshot only once its page
                 // state arrives; a stopped native engine cannot expose stale PLAYING meanwhile.
                 if !p.native
@@ -786,7 +827,7 @@ impl Media {
                 {
                     st.native_player = None;
                 }
-                st.page = p;
+                st.page = *p;
                 drop(st);
                 self.push();
             }
@@ -957,25 +998,57 @@ impl Media {
         (st.feed == gen).then(|| st.settings.clone()).flatten()
     }
 
+    /// The connection to follow, as another try begins; `None` once it is another's turn.
+    fn another_try(&self, gen: u64) -> Option<Settings> {
+        let mut st = self.state();
+        if st.feed != gen {
+            return None;
+        }
+        st.answered = false;
+        st.settings.clone()
+    }
+
     /// Follow the node's zones while connected to it (until the next connection).
     async fn feed(self: Arc<Self>, gen: u64) {
         let mut wait = Duration::from_secs(1);
-        while let Some(s) = self.current(gen) {
-            self.load_scales(&s).await;
+        while let Some(s) = self.another_try(gen) {
+            // (the zones matter more than the steps of their volume: not long)
+            let _ = tokio::time::timeout(Duration::from_secs(4), self.load_scales(&s)).await;
             let r = if s.base().starts_with("http://") {
                 self.events(&s, gen).await
             } else {
                 self.poll(&s, gen).await
             };
-            match r {
-                Ok(()) => wait = Duration::from_secs(1),
-                Err(e) => {
-                    tracing::debug!("media controls: the node's events: {e}");
-                    wait = (wait * 2).min(Duration::from_secs(30));
-                }
+            if let Err(e) = r {
+                tracing::info!("media controls: the node's events: {e}");
             }
-            tokio::time::sleep(wait).await;
+            if self.current(gen).is_none() {
+                return;
+            }
+            if self.state().answered {
+                wait = Duration::from_secs(1);
+            } else {
+                // A whole try without the zones: what plays there isn't known any more
+                self.state().lost = true;
+                self.push();
+                wait = (wait * 2).min(Duration::from_secs(30));
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = self.check.notified() => {}
+            }
         }
+    }
+
+    /// Every zone as the node says it now.
+    fn zones_now(&self, zones: Vec<Value>) {
+        let mut st = self.state();
+        st.zones = zones
+            .into_iter()
+            .filter_map(|z| Some((z.get("id")?.as_str()?.to_string(), z)))
+            .collect();
+        st.answered = true;
+        st.lost = false;
     }
 
     async fn load_scales(&self, s: &Settings) {
@@ -1008,100 +1081,33 @@ impl Media {
         self.state().scales = scales;
     }
 
-    /// One event-stream connection, until it ends or another connection begins.
-    async fn events(&self, s: &Settings, gen: u64) -> Result<(), String> {
-        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-        use tokio_tungstenite::tungstenite::Message;
-        let u = url::Url::parse(s.base()).map_err(|e| e.to_string())?;
-        let host = u.host_str().ok_or("no host")?.to_string();
-        let port = u.port_or_known_default().unwrap_or(80);
-        let tcp = tokio::time::timeout(
-            Duration::from_secs(5),
-            tokio::net::TcpStream::connect(format!("{host}:{port}")),
-        )
-        .await
-        .map_err(|_| "connect timed out".to_string())?
-        .map_err(|e| e.to_string())?;
-        let mut req = format!("ws://{host}:{port}/v1/events")
-            .into_client_request()
-            .map_err(|e| e.to_string())?;
-        if !s.token.is_empty() {
-            req.headers_mut().insert(
-                "authorization",
-                format!("Bearer {}", s.token)
-                    .parse()
-                    .map_err(|_| "token".to_string())?,
-            );
-        }
-        if let Some(o) = s.origin() {
-            if let Ok(v) = o.parse() {
-                req.headers_mut().insert("origin", v);
-            }
-        }
-        let (mut ws, _) =
-            tokio::time::timeout(Duration::from_secs(8), tokio_tungstenite::client_async(req, tcp))
-                .await
-                .map_err(|_| "handshake timed out".to_string())?
-                .map_err(|e| e.to_string())?;
-        tracing::info!("media controls: following the node's zones");
-        let mut ping = tokio::time::interval(Duration::from_secs(20));
-        loop {
-            let msg = tokio::select! {
-                m = ws.next() => m,
-                _ = ping.tick() => {
-                    if self.current(gen).is_none() {
-                        let _ = ws.close(None).await;
-                        return Ok(());
-                    }
-                    let _ = ws.send(Message::Text(r#"{"type":"ping","id":1}"#.into())).await;
-                    continue;
-                }
-            };
-            let Some(msg) = msg else { return Ok(()) };
-            let text = match msg.map_err(|e| e.to_string())? {
-                Message::Text(t) => t.to_string(),
-                Message::Close(_) => return Ok(()),
-                _ => continue,
-            };
-            if self.current(gen).is_none() {
-                return Ok(());
-            }
-            let Ok(v) = serde_json::from_str::<Value>(&text) else {
-                continue;
-            };
-            match v.get("type").and_then(Value::as_str) {
-                Some("snapshot") => {
-                    let zones = v
-                        .get("zones")
-                        .and_then(Value::as_array)
-                        .cloned()
-                        .unwrap_or_default();
-                    let mut st = self.state();
-                    st.zones = zones
-                        .into_iter()
-                        .filter_map(|z| Some((z.get("id")?.as_str()?.to_string(), z)))
-                        .collect();
-                }
-                Some("zone") => {
-                    if let Some(z) = v.get("state") {
-                        if let Some(id) = z.get("id").and_then(Value::as_str) {
-                            self.state().zones.insert(id.to_string(), z.clone());
-                        }
+    /// One event-stream connection, until it ends, falls silent or another connection begins.
+    async fn events(self: &Arc<Self>, s: &Settings, gen: u64) -> Result<(), String> {
+        let heard = |h: Heard| {
+            match h {
+                Heard::Snapshot(zones) => self.zones_now(zones),
+                Heard::Zone(z) => {
+                    if let Some(id) = z.get("id").and_then(Value::as_str).map(str::to_string) {
+                        self.state().zones.insert(id, z);
                     }
                 }
-                Some("zone_removed") => {
-                    if let Some(id) = v.get("zone").and_then(Value::as_str) {
-                        self.state().zones.remove(id);
-                    }
+                Heard::Removed(id) => {
+                    self.state().zones.remove(&id);
                 }
-                Some("outputs_changed") => {
-                    self.load_scales(s).await;
+                Heard::Outputs => {
+                    let (me, s) = (self.clone(), s.clone());
+                    tauri::async_runtime::spawn(async move {
+                        me.load_scales(&s).await;
+                        me.push();
+                    });
+                    return;
                 }
-                // A gap in the numbers: a fresh snapshot
-                _ => continue,
             }
             self.push();
-        }
+        };
+        let wanted = || self.current(gen).is_some();
+        let limits = media_feed::LIMITS;
+        media_feed::follow(s.base(), s.origin(), &s.token, limits, &self.check, wanted, heard).await
     }
 
     /// An https node: its zones every 3 s instead (the app speaks plain ws:// only).
@@ -1121,12 +1127,12 @@ impl Media {
                 return Err(format!("The node answered {}", r.status().as_u16()));
             }
             let zones: Vec<Value> = crate::node::read_json(r, crate::node::ZONES_MAX).await?;
-            self.state().zones = zones
-                .into_iter()
-                .filter_map(|z| Some((z.get("id")?.as_str()?.to_string(), z)))
-                .collect();
+            self.zones_now(zones);
             self.push();
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                _ = self.check.notified() => {}
+            }
         }
         Ok(())
     }
