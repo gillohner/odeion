@@ -399,13 +399,18 @@ const PERSONS_KEYS: [&str; 13] = [
 ];
 const PERSONS_PREFIXES: [&str; 4] = ["pm.up.", "pm.srcmine.", "pm.svclib.", "pm.svchome."];
 
+/// Scripts for `pm.app.gave`: which token the app handed to the page at this address last, as a short
+/// hash (the page's log out leaves it). Another token there is from someone who logged in on the page
+/// itself; the app's own renewed token is not, wherever it was renewed.
+const GAVE_JS: &str = "gk='pm.app.gave',gh=function(s){var a=5381,c=52711;for(var i=0;i<s.length;i++){var x=s.charCodeAt(i);a=(a*33)^x;c=(c*33)^x;}return(a>>>0).toString(36)+'.'+(c>>>0).toString(36);}";
+
 /// Run before every page: the node's page gets the token in the
 /// localStorage key the web UI reads (only on the node's `origins`, [`start_origins`], once per
-/// startup session while settings have not changed; what someone else who logged in on that page
-/// since keeps there goes), and every page can see it runs inside the app, which build this is
-/// (`version`, the one an update is compared with) and its update channel. Apps from before
-/// `channel` gave the crate's own version there, never the build's: a page shows `version` only
-/// with a `channel` beside it.
+/// startup session while settings have not changed), and every page can see it runs inside the app,
+/// which build this is (`version`, the one an update is compared with) and its update channel. What
+/// someone else who logged in on that page since keeps there goes first ([`GAVE_JS`]). Apps from
+/// before `channel` gave the crate's own version there, never the build's: a page shows `version`
+/// only with a `channel` beside it.
 fn init_script(s: Option<&Settings>, origins: &[String], version: &str, boot_id: &str) -> String {
     let token = s.map(|s| s.token.clone()).unwrap_or_default();
     // Android: the page's calls to the app (`window.OdeionAndroid`), its Media Session
@@ -422,7 +427,7 @@ fn init_script(s: Option<&Settings>, origins: &[String], version: &str, boot_id:
     #[cfg(not(any(desktop, target_os = "android")))]
     let (channel, button) = ("", false);
     format!(
-        "(function(){{var o={o},t={t},b={b},pk={pk},pp={pp};try{{var ho=location.hostname,pr=location.protocol,ap=pr==='tauri:'||ho==='tauri.localhost'||pr==='about:',mine=o.indexOf(location.origin)>=0,wn=window.name||'',kp='pm.token.gen:'+b+':',sk='pm.token.gen:'+b,sg=sessionStorage.getItem(sk),other=function(){{var was=localStorage.getItem('pm.token');if(mine&&was&&was!==t)Object.keys(localStorage).forEach(function(k){{if(pk.indexOf(k)>=0||pp.some(function(x){{return k.indexOf(x)===0;}}))localStorage.removeItem(k);}});}};if(!ap){{if(wn.indexOf(kp)===0){{var gv=wn.slice(kp.length);if(sg!==gv){{other();localStorage.removeItem('pm.token');}}}}else if(mine&&sg!=='0'){{other();localStorage.setItem('pm.token',t);sessionStorage.setItem(sk,'0');}}}}}}catch(e){{}}window.pmDesktop={{version:{v},channel:{c},platform:{p}{updates}{extra}}};{EXTERNAL_LINKS_JS}}})();{bridge}",
+        "(function(){{var o={o},t={t},b={b},pk={pk},pp={pp};try{{var ho=location.hostname,pr=location.protocol,ap=pr==='tauri:'||ho==='tauri.localhost'||pr==='about:',wn=window.name||'',kp='pm.token.gen:'+b+':',sk='pm.token.gen:'+b,sg=sessionStorage.getItem(sk),{GAVE_JS},other=function(){{var was=localStorage.getItem('pm.token'),gave=localStorage.getItem(gk);if(was&&gave&&gh(was)!==gave)Object.keys(localStorage).forEach(function(k){{if(pk.indexOf(k)>=0||pp.some(function(x){{return k.indexOf(x)===0;}}))localStorage.removeItem(k);}});}};if(!ap){{if(wn.indexOf(kp)===0){{var gv=wn.slice(kp.length);if(sg!==gv){{other();localStorage.removeItem('pm.token');}}}}else if(o.indexOf(location.origin)>=0&&sg!=='0'){{other();localStorage.setItem('pm.token',t);localStorage.setItem(gk,gh(t));sessionStorage.setItem(sk,'0');}}}}}}catch(e){{}}window.pmDesktop={{version:{v},channel:{c},platform:{p}{updates}{extra}}};{EXTERNAL_LINKS_JS}}})();{bridge}",
         o = serde_json::to_string(origins).unwrap_or_default(),
         pk = serde_json::to_string(&PERSONS_KEYS).unwrap_or_default(),
         pp = serde_json::to_string(&PERSONS_PREFIXES).unwrap_or_default(),
@@ -468,7 +473,7 @@ fn mark_and_navigate_script(boot_id: &str, gen: u64, url: &str) -> String {
 /// resets, and password rotations on the page are never overwritten back to the app's token.
 fn token_sync_script(token: &str, boot_id: &str, gen: u64) -> String {
     format!(
-        "(function(t,b,g){{try{{var sk='pm.token.gen:'+b,gs=String(g);if(g>0){{window.name='pm.token.gen:'+b+':'+gs;}}if(sessionStorage.getItem(sk)!==gs){{sessionStorage.setItem(sk,gs);if(localStorage.getItem('pm.token')!==t){{localStorage.setItem('pm.token',t);location.reload();}}}}}}catch(e){{}}}})({},{},{gen});",
+        "(function(t,b,g){{try{{var sk='pm.token.gen:'+b,gs=String(g);if(g>0){{window.name='pm.token.gen:'+b+':'+gs;}}if(sessionStorage.getItem(sk)!==gs){{var {GAVE_JS};sessionStorage.setItem(sk,gs);localStorage.setItem(gk,gh(t));if(localStorage.getItem('pm.token')!==t){{localStorage.setItem('pm.token',t);location.reload();}}}}}}catch(e){{}}}})({},{},{gen});",
         serde_json::to_string(token).unwrap_or_default(),
         serde_json::to_string(boot_id).unwrap_or_default(),
     )
@@ -2903,8 +2908,7 @@ mod tests {
             js.contains(r#"var o=["http://nas.local:7788"],t="se\"cret",b="boot-1""#),
             "{js}"
         );
-        assert!(js.contains("mine=o.indexOf(location.origin)>=0"));
-        assert!(js.contains("else if(mine&&"));
+        assert!(js.contains("else if(o.indexOf(location.origin)>=0&&"));
         // And to the local address the app holds for that node
         let held = start_origins(Some(&s), Some("http://127.0.0.1:40123".into()));
         let js = init_script(Some(&s), &held, "0.2.4-729", "boot-1");
@@ -3078,6 +3082,76 @@ mod tests {
         steps += &format!(
             "is('the device keeps its theme', at('{home}').getItem('pm.theme'), 'dark'); is('loads', loads, 6);"
         );
+        run_page_scripts(&steps);
+    }
+
+    /// A person's own renewed token is not another person's: what they keep on the page stays, in the
+    /// same run (away and back) and at the next start, also at the address that still has the old one.
+    /// The same for phone mode's page, whose key is new at every start.
+    #[test]
+    fn signing_in_again_keeps_ones_own_things_on_the_page() {
+        let js = |s: &str| serde_json::to_string(s).unwrap();
+        let (home, door) = ("http://nas.local:7788", "http://127.0.0.1:40123");
+        let by = |token: &str, via: &str| Settings {
+            via: via.into(),
+            ..Settings::new(home, token)
+        };
+        let first = by("old", "");
+        let origins = start_origins(Some(&first), Some(door.into()));
+        let sync = TokenSync::with_id(Some(&first), origins.clone(), "boot-1");
+        let init = js(&init_script(Some(&first), &origins, "0.2.4-729", "boot-1"));
+        let mut steps = format!("load('{home}', {init}, {});", js(&sync.sync_script("old")));
+        for o in [home, door] {
+            steps += &format!(
+                "at('{o}').setItem('pm.browserQueue', 'mine'); at('{o}').setItem('pm.zone', 'kitchen');"
+            );
+        }
+        // Away with the old token, signed in again there, back home with the new one
+        for (from, to, s) in [
+            (home, door, by("old", door)),
+            (door, door, by("new", door)),
+            (door, home, by("new", "")),
+        ] {
+            sync.note(Some(&s));
+            let go = sync
+                .mark_and_navigate_script(to)
+                .unwrap_or_else(|| format!("location.replace({})", js(to)));
+            steps += &format!(
+                "run('{from}', {}); load('{to}', {init}, {});
+                 is('the token', at('{to}').getItem('pm.token'), '{}');
+                 is('the queue', at('{to}').getItem('pm.browserQueue'), 'mine');
+                 is('the zone', at('{to}').getItem('pm.zone'), 'kitchen');",
+                js(&go),
+                js(&sync.sync_script(&s.token)),
+                s.token
+            );
+        }
+        // Signed in once more at home, then a new start of the app away from home: that address still
+        // has the token before
+        let saved = by("newest", "");
+        let sync = TokenSync::with_id(Some(&saved), origins.clone(), "boot-2");
+        let init = js(&init_script(Some(&saved), &origins, "0.2.4-729", "boot-2"));
+        steps += &format!(
+            "window.name = ''; tab['{door}'] = undefined; loads = 0; load('{door}', {init}, {});
+             is('one load', loads, 1); is('the token', at('{door}').getItem('pm.token'), 'newest');
+             is('the queue', at('{door}').getItem('pm.browserQueue'), 'mine');",
+            js(&sync.sync_script("newest"))
+        );
+        // Phone mode at its own address, over two starts
+        let phone = "http://127.0.0.1:40999";
+        for (boot, key) in [("boot-3", "key-1"), ("boot-4", "key-2")] {
+            let sync = TokenSync::with_id(None, Vec::new(), boot);
+            sync.note(Some(&first));
+            sync.note(None);
+            steps += &format!(
+                "window.name = ''; tab['{phone}'] = undefined; load('{phone}', {}, {});
+                 is('the key', at('{phone}').getItem('pm.token'), '{key}');
+                 at('{phone}').getItem('pm.browserQueue') ?? at('{phone}').setItem('pm.browserQueue', '{boot}');
+                 is('the queue', at('{phone}').getItem('pm.browserQueue'), 'boot-3');",
+                js(&init_script(None, &[], "0.2.4-729", boot)),
+                js(&sync.sync_script(key))
+            );
+        }
         run_page_scripts(&steps);
     }
 
