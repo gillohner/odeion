@@ -40,6 +40,15 @@ SITE_ONLY = re.compile(r"^(untitled\b.*|open qobuz|qobuz player widget|https?://
 VERSION = re.compile(r"\b(remix|live|acoustic|instrumental|karaoke|unplugged|extended|edit|demo|cover)\b", re.I)
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is an error: following it would send the token wherever it points."""
+    def redirect_request(self, *a):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
 class Node:
     def __init__(self, base, token):
         self.base, self.token = base.rstrip("/"), token
@@ -49,7 +58,7 @@ class Node:
                                      headers={"content-type": "application/json"})
         if self.token:
             req.add_header("authorization", "Bearer " + self.token)
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with OPENER.open(req, timeout=60) as r:
             return r.read().decode()
 
     def json(self, path, body=None):
@@ -105,12 +114,14 @@ def wrong(a, b):
 
 def pick(node):
     songs, seen = [], set()
-    last = node.json("/library/stats")["tracks"]
-    for k in range(LIBRARY_SONGS):
-        for t in node.json(f"/library/tracks?limit=1&after={last * k // LIBRARY_SONGS}")["tracks"]:
+    ids, page = [], [0]
+    while page:  # (every id first: after songs were removed, the count says nothing about the last one)
+        page = [t["id"] for t in node.json(f"/library/tracks?limit=500&after={page[-1]}")["tracks"]]
+        ids += page
+    for k in range(min(LIBRARY_SONGS, len(ids))):
+        before = ids[k * len(ids) // min(LIBRARY_SONGS, len(ids))] - 1
+        for t in node.json(f"/library/tracks?limit=1&after={before}")["tracks"]:
             artist = ((t.get("artists") or [{}])[0]).get("name") or ""
-            if f"lib-{t['id']}" in seen:
-                continue
             seen.add(f"lib-{t['id']}")
             songs.append({"q": f"{artist} {t['title']}".strip(), "src": "library", "id": f"lib-{t['id']}",
                           "page": f"track:{t['id']}", "track_id": t["id"]})
@@ -199,8 +210,8 @@ def table(rows):
         for src in SOURCES:
             of = [r for r in rows if r["src"] == src and only(r)]
             cells.append(f"{sum(bool(test(r)) for r in of)}/{len(of)}" if of else "-")
-        lines.append(f"{name:34}" + "".join(f"{c:>10}" for c in cells))
-    lines.append(f"{'songs from':34}" + "".join(f"{s:>10}" for s in SOURCES))
+        lines.append(f"{name:40}" + "".join(f"{c:>10}" for c in cells))
+    lines.append(f"{'songs from':40}" + "".join(f"{s:>10}" for s in SOURCES))
     line("song page: named", lambda r: r.get("page_named"))
     line("song page: name, artist, cover", lambda r: r.get("page_full"))
     line("song page: MusicBrainz song", lambda r: r.get("page_mb"))
@@ -208,12 +219,14 @@ def table(rows):
         line(f"song page: on {svc}", lambda r: svc in r.get("page", ()), lambda r: r["src"] != svc)
         if svc not in SOURCES:
             line(f"song page: on {svc}, maybe", lambda r: svc in r.get("page_maybe", ()))
-    line("row: named", lambda r: r.get("row_named"), lambda r: "row_named" in r)
+    line("row: asked (has an address)", lambda r: "row_named" in r)
+    line("row: named, of those", lambda r: r.get("row_named"), lambda r: "row_named" in r)
     for svc in SERVICES:
-        line(f"row: on {svc}", lambda r: svc in r.get("row", ()), lambda r: "row" in r and r["src"] != svc)
-    line("search: named", lambda r: r.get("search_named"), lambda r: r.get("search_found"))
+        line(f"row: on {svc}, of those", lambda r: svc in r.get("row", ()), lambda r: "row" in r and r["src"] != svc)
+    line("search: found", lambda r: r.get("search_found"))
+    line("search: named, of those", lambda r: r.get("search_named"), lambda r: r.get("search_found"))
     for svc in SOURCES:
-        line(f"search: joined with {svc}", lambda r: svc in r.get("search", ()), lambda r: r.get("search_found") and r["src"] != svc)
+        line(f"search: joined with {svc}, of those", lambda r: svc in r.get("search", ()), lambda r: r.get("search_found") and r["src"] != svc)
     return lines
 
 
