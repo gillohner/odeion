@@ -360,7 +360,9 @@
             const web = /^https?:/i.test(h.uri || '');
             return { ...h, artist: h.subtitle || h.artist, id: t.arg.id, page: h.page || (web ? h.uri : null), uri: web ? null : h.uri };
           };
-          const sharedHtml = ({ list, err, partial }) => `<div class="section-head"><h3>Collections they share</h3><span class="muted small">${list.length || ''}</span></div>${list.length ? sharedColTiles(list, pid, 'data-pshared') : err ? `<div class="notice warn small retry" role="status">${esc(err)} <button type="button" class="btn sm again" id="pshretry">Try again</button></div>` : '<p class="muted small">No shared collections.</p>'}${partial ? `<p class="muted small" role="status">${esc(SHARED_PARTIAL)}</p>` : ''}`;
+          // (on your own page the headings speak to you: "Collections you share", not "they share")
+          const mine = (page) => !!(page && page.you);
+          const sharedHtml = ({ list, err, partial }) => `<div class="section-head"><h3>Collections ${mine(curPg) ? 'you share' : 'they share'}</h3><span class="muted small">${list.length || ''}</span></div>${list.length ? sharedColTiles(list, pid, 'data-pshared') : err ? `<div class="notice warn small retry" role="status">${esc(err)} <button type="button" class="btn sm again" id="pshretry">Try again</button></div>` : '<p class="muted small">No shared collections.</p>'}${partial ? `<p class="muted small" role="status">${esc(SHARED_PARTIAL)}</p>` : ''}`;
           const place = again ? keepPlace() : null;
           // known: false: the node found no profile for this key (not on Nexus, none read from their
           // homeserver, or neither answered); its counts are the node's zeros, so it says so instead
@@ -401,9 +403,10 @@
             return tags.length
               ? `<div class="chips">${tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-ptag="${esc(l)}"`, title: `#${l} · ${c}` })).join('')}</div>`
               : page.tagged_error
-                ? '<p class="muted small">Could not load their tags from Pubky.</p>'
-                : '<p class="muted small">No music tags from them on Pubky yet.</p>';
+                ? `<p class="muted small">Could not load ${mine(page) ? 'your' : 'their'} tags from Pubky.</p>`
+                : `<p class="muted small">No music tags from ${mine(page) ? 'you' : 'them'} on Pubky yet.</p>`;
           };
+          const tagsSecHtml = (page) => `<div class="section-head"><h3>Tags ${mine(page) ? 'you use' : 'they use'}</h3><span class="muted small">public on Pubky</span></div>${personTagsHtml(page)}`;
           const noTags = (page) => !dedupeTagCounts(page.tags).length && !page.tagged_error;
           const noTagged = (page) => !(page.tagged || []).length && !page.tagged_error;
           // (a key with no profile already says so in the hero: no second line under it)
@@ -476,7 +479,7 @@
               ${links ? `<div class="chips" style="margin-top:10px">${links}</div>` : ''}${pg.known === false ? '<p class="muted small">No Pubky profile found.</p>' : `<p class="muted small">${countOf(pg.followers || 0, 'followers')} · ${pg.following_count || 0} following</p>`}</div></div>`
             + (nothingHere(sh, pg) ? `<p class="muted" id="pnothing">${esc(NOTHING_HERE)}</p>` : '')
             + `<section class="section" id="pshared"${noShared(sh) ? ' hidden' : ''}>${sharedHtml(sh)}</section>`
-            + `<section class="section" id="ptags"${noTags(pg) ? ' hidden' : ''}><div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${personTagsHtml(pg)}</section>`
+            + `<section class="section" id="ptags"${noTags(pg) ? ' hidden' : ''}>${tagsSecHtml(pg)}</section>`
             + `<section class="section" id="ptaggedSec"${noTagged(pg) ? ' hidden' : ''}>${taggedHtml(pg)}</section>`;
           $('[data-back]', main).onclick = () => goBack(backView);
           const bindTagsAndTagged = (page) => {
@@ -527,7 +530,7 @@
             const showIf = (el, empty) => { if (el && el.hidden && !empty) el.hidden = false; };
             showIf(tagsSec, noTags(page)); showIf($('#ptaggedSec', main), noTagged(page));
             const none = $('#pnothing', main); if (none && !(noTags(page) && noTagged(page))) none.remove();
-            if (tagsSec) tagsSec.innerHTML = `<div class="section-head"><h3>Tags they use</h3><span class="muted small">public on Pubky</span></div>${personTagsHtml(page)}`;
+            if (tagsSec) tagsSec.innerHTML = tagsSecHtml(page);
             const sec = $('#ptaggedSec', main);
             if (sec) {
               sec.innerHTML = taggedHtml(page);

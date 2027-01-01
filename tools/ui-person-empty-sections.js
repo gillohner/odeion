@@ -2,7 +2,8 @@
 // on Pubky yet gets one line, "Nothing shared or tagged on Pubky yet.", not three headings each over
 // its own "none". A section with something in it, an error or a Try again stays; a key with no
 // profile says so in the hero only; tags that come in later (Try again on "Could not check whether
-// you follow them") bring their sections back and take the one line away.
+// you follow them") bring their sections back and take the one line away. On your own page the headings
+// speak to you: "Collections you share", "Tags you use", not "they share", "they use".
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-person-empty-sections.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -27,10 +28,12 @@ const oneShared = [{ id: SH, name: 'Night Tapes', items: 2, tracks_only: true, l
 const CASES = [
   ['nothing at all', base, { body: [] }, { line: true, shared: false, tags: false, tagged: false }],
   ['no profile', { ...base, name: 'o1gg…j7dy', known: false, followers: 0, following_count: 0 }, { body: [] }, { line: false, shared: false, tags: false, tagged: false }],
-  ['collections, no tags', base, { body: oneShared }, { line: false, shared: true, tags: false, tagged: false }],
-  ['tags, no collections', { ...base, ...withTags }, { body: [] }, { line: false, shared: false, tags: true, tagged: true }],
+  ['collections, no tags', base, { body: oneShared }, { line: false, shared: true, tags: false, tagged: false, heads: ['Collections they share'] }],
+  ['tags, no collections', { ...base, ...withTags }, { body: [] }, { line: false, shared: false, tags: true, tagged: true, heads: ['Tags they use', 'Recently tagged'] }],
+  ['your own page', { ...base, ...withTags, you: true }, { body: oneShared }, { line: false, shared: true, tags: true, tagged: true, heads: ['Collections you share', 'Tags you use', 'Recently tagged'] }],
+  ['your own page, Pubky did not answer for tags', { ...base, you: true, tagged_error: 'Pinakes did not answer' }, { body: [] }, { line: false, shared: false, tags: true, tagged: true, retry: '#ptagretry', heads: ['Tags you use', 'Recently tagged'], tagsLine: 'Could not load your tags from Pubky.' }],
   ['their homeserver did not answer', base, { status: 502, body: { error: 'Their homeserver did not answer.' } }, { line: false, shared: true, tags: false, tagged: false, retry: '#pshretry' }],
-  ['Pubky did not answer for tags', { ...base, tagged_error: 'Pinakes did not answer' }, { body: [] }, { line: false, shared: false, tags: true, tagged: true, retry: '#ptagretry' }],
+  ['Pubky did not answer for tags', { ...base, tagged_error: 'Pinakes did not answer' }, { body: [] }, { line: false, shared: false, tags: true, tagged: true, retry: '#ptagretry', heads: ['Tags they use', 'Recently tagged'], tagsLine: 'Could not load their tags from Pubky.' }],
 ];
 const SIZES = [[1280, {}, '1280'], [768, {}, '768'], [412, { mobile: true }, '412 phone']];
 
@@ -39,8 +42,9 @@ const seen = (page) => page.evaluate(() => {
   const line = document.querySelector('#pnothing');
   const heads = [...document.querySelectorAll('#main .section-head h3')].filter((h) => h.getClientRects().length > 0).map((h) => h.textContent.trim());
   const nones = [...document.querySelectorAll('#main p.muted.small')].filter((p) => p.getClientRects().length > 0).map((p) => p.textContent.trim())
-    .filter((t) => /^(No shared collections\.|No music tags from them on Pubky yet\.|Nothing tagged on Pubky yet\.)$/.test(t));
-  return { line: line && line.getClientRects().length > 0 ? line.textContent.trim() : null, shared: vis('#pshared'), tags: vis('#ptags'), tagged: vis('#ptaggedSec'), heads, nones, ov: document.documentElement.scrollWidth - innerWidth };
+    .filter((t) => /^(No shared collections\.|No music tags from (?:them|you) on Pubky yet\.|Nothing tagged on Pubky yet\.)$/.test(t));
+  const tagsLine = document.querySelector('#ptags p.muted.small');
+  return { line: line && line.getClientRects().length > 0 ? line.textContent.trim() : null, shared: vis('#pshared'), tags: vis('#ptags'), tagged: vis('#ptaggedSec'), heads, nones, tagsLine: tagsLine ? tagsLine.textContent.trim() : null, ov: document.documentElement.scrollWidth - innerWidth };
 });
 
 (async () => {
@@ -59,10 +63,12 @@ const seen = (page) => page.evaluate(() => {
           check(want.line ? s.line === NOTHING : s.line === null, `${at}: ${want.line ? `one line "${NOTHING}"` : 'no "nothing" line'} (${JSON.stringify(s.line)})`);
           check(s.shared === want.shared && s.tags === want.tags && s.tagged === want.tagged, `${at}: sections shown: collections ${want.shared}, tags ${want.tags}, tagged ${want.tagged} (${s.shared}, ${s.tags}, ${s.tagged}; headings ${JSON.stringify(s.heads)})`);
           check(!s.nones.length, `${at}: no heading stands over a "none" line (${JSON.stringify(s.nones)})`);
+          if (want.heads) check(JSON.stringify(s.heads) === JSON.stringify(want.heads), `${at}: the headings are ${JSON.stringify(want.heads)} (${JSON.stringify(s.heads)})`);
+          if (want.tagsLine) check(s.tagsLine === want.tagsLine, `${at}: the tags section says "${want.tagsLine}" (${JSON.stringify(s.tagsLine)})`);
           if (want.retry) check(await page.locator(want.retry).isVisible(), `${at}: its Try again is there (${want.retry})`);
           if (want.line && !want.tags) check(!s.heads.length, `${at}: no section headings at all (${JSON.stringify(s.heads)})`);
           check(s.ov <= 0, `${at}: no sideways scroll (${s.ov})`);
-          if (what === 'nothing at all' || what === 'collections, no tags') await page.screenshot({ path: path.join(shots, `${name.replace(/ /g, '-')}-${what.replace(/[^a-z]+/gi, '-')}.png`) });
+          if (what === 'nothing at all' || what === 'collections, no tags' || what === 'your own page') await page.screenshot({ path: path.join(shots, `${name.replace(/ /g, '-')}-${what.replace(/[^a-z]+/gi, '-')}.png`) });
           check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
       }
