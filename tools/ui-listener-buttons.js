@@ -43,8 +43,8 @@ const profile = () => ({ id: KEY, name: 'Ada Lovelace', avatar: null, you: false
 const actionsRow = (page) => page.locator('#main .hero .actions').evaluate((row) => {
   const box = row.getBoundingClientRect(); const cs = getComputedStyle(row);
   return {
-    left: box.left + parseFloat(cs.paddingLeft), height: box.height, gap: parseFloat(cs.columnGap) || 0, kids: row.children.length,
-    shown: [...row.children].filter((c) => c.getClientRects().length).map((c) => { const b = c.getBoundingClientRect(); return { id: c.id, text: c.textContent.trim(), left: b.left, right: b.right, top: b.top, width: b.width }; }),
+    left: box.left + parseFloat(cs.paddingLeft), end: box.right - parseFloat(cs.paddingRight), height: box.height, gap: parseFloat(cs.columnGap) || 0, kids: row.children.length,
+    shown: [...row.children].filter((c) => c.getClientRects().length).map((c) => { const b = c.getBoundingClientRect(); return { id: c.id, text: c.textContent.trim(), left: b.left, right: b.right, top: b.top, mid: (b.top + b.bottom) / 2, width: b.width }; }),
   };
 });
 // No hole where a button was: the first one starts where the row starts, and two on one line are
@@ -58,6 +58,21 @@ const noHoles = (row, where) => {
     if (Math.abs(a.top - b.top) < 1) assert.ok(Math.abs(b.left - a.right - row.gap) < 1, `${where}: “${a.text}” and “${b.text}” are the row's gap apart (${b.left - a.right} / ${row.gap})`);
     else assert.ok(Math.abs(b.left - row.left) < 1, `${where}: “${b.text}” starts its line`);
   }
+};
+// A shared collection's row on a phone is laid out as an album's: Play, then Follow the album's Play-to-Shuffle
+// spacing (the row's gap and 4 px) after it, then the icons on the right, the row's gap apart, the last one at
+// the row's end, all on one line (an icon that wraps goes to the right of the next line, so its place across alone
+// doesn't show it). So no hole either: a missing button shows as an icon that isn't there
+const noHolesPhoneShared = (row, where) => {
+  assert.equal(row.shown.length, row.kids, `${where}: nothing in the row is hidden`);
+  assert.ok(row.height > 0 && row.shown.every((b) => b.width > 0), `${where}: the row and its buttons have a size`);
+  const [play, follow, ...icons] = row.shown;
+  for (const b of row.shown) assert.ok(Math.abs(b.mid - play.mid) < 1, `${where}: “${b.id}” is on Play's line (${b.mid} / ${play.mid})`);
+  assert.ok(Math.abs(play.left - row.left) < 1, `${where}: Play starts where the row starts (${play.left} / ${row.left})`);
+  assert.ok(Math.abs(follow.left - play.right - row.gap - 4) < 1, `${where}: Follow is the album's spacing after Play (${follow.left - play.right} / ${row.gap + 4})`);
+  assert.ok(icons[0].left - follow.right > row.gap - 1, `${where}: the first icon is at least the row's gap after Follow (${icons[0].left - follow.right} / ${row.gap})`);
+  for (let k = 1; k < icons.length; k++) assert.ok(Math.abs(icons[k].left - icons[k - 1].right - row.gap) < 1, `${where}: “${icons[k - 1].id}” and “${icons[k].id}” are the row's gap apart (${icons[k].left - icons[k - 1].right} / ${row.gap})`);
+  assert.ok(Math.abs(icons[icons.length - 1].right - row.end) < 1, `${where}: the last icon ends where the row ends (${icons[icons.length - 1].right} / ${row.end})`);
 };
 // Every button, link and menu row in the page, by what it says
 const controls = (page) => page.evaluate(() => [...document.querySelectorAll('button, a, [role="button"], [role="menuitem"]')].flatMap((c) => [c.textContent, c.getAttribute('aria-label') || '', c.getAttribute('title') || '']).map((t) => t.trim()).filter(Boolean));
@@ -153,7 +168,7 @@ const clean = async (page, state, where) => {
           assert.deepEqual(row.shown.map((b) => b.id), ['shplay', 'shfollow', 'shcopy', 'shlink'], `${at}: the shared collection's buttons`);
           // (its name: on a phone it is the copy icon, its word hidden)
           assert.equal(await page.locator('#shcopy').getAttribute('aria-label'), 'Duplicate', `${at}: Duplicate`);
-          noHoles(row, `${at}: the shared collection's buttons`);
+          (width < 600 ? noHolesPhoneShared : noHoles)(row, `${at}: the shared collection's buttons`);
           await page.screenshot({ path: path.join(OUT, `${width}-${c.tag}-shared.png`) });
           await clean(page, state, `${at}: the shared collection's page`);
           await page.locator('#shcopy').click();
@@ -165,7 +180,7 @@ const clean = async (page, state, where) => {
         } else {
           assert.equal(await page.locator('#shcopy').count(), 0, `${at}: no Duplicate button`);
           assert.deepEqual(row.shown.map((b) => b.id), ['shplay', 'shfollow', 'shlink'], `${at}: the shared collection's buttons`);
-          noHoles(row, `${at}: the shared collection's buttons`);
+          (width < 600 ? noHolesPhoneShared : noHoles)(row, `${at}: the shared collection's buttons`);
           assert.deepEqual((await controls(page)).filter((t) => /save a copy|duplicate/i.test(t)), [], `${at}: nothing offers a copy`);
           await page.screenshot({ path: path.join(OUT, `${width}-${c.tag}-shared.png`) });
           // What stays still answers: Copy link (`Link copied`, and error toast without leaking link when clipboard refuses)
