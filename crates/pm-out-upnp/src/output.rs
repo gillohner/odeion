@@ -10,8 +10,8 @@
 //!
 //! A renderer that lists DSF or DFF files gets DSD as it is ([`UpnpOutput::with_dsd`]): one file
 //! per track, of that track's length, still paced by the zone. A seek starts a new file from
-//! there. One that refuses it (an error to SetAVTransportURI or Play, or it stops on it or hangs
-//! up at once) gets this track and the ones after it as PCM.
+//! there. One that refuses it (an error to SetAVTransportURI or Play, or it never starts it) gets
+//! this track and the ones after it as PCM.
 
 use crate::dlna::{choose_dsd, StreamKind};
 use crate::soap::{self, didl};
@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use pm_model::{
     AudioBlock, AudioFormat, DsdSupport, OutputCaps, QualityCeiling, SampleKind, Samples, Volume,
 };
-use pm_zones::outputs::{PullOutput, LISTENER_LEFT};
+use pm_zones::outputs::PullOutput;
 use pm_zones::{AudioSink, BufferLevel, Describe, Output, OutputId, QueueItem, SinkError, TrackMeta};
 use std::sync::{Arc, Mutex};
 
@@ -338,54 +338,33 @@ impl Output for UpnpOutput {
         } else {
             self.stops_for_pause.clone()
         };
-        let said_no = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let no = said_no.clone();
-        let fps = u64::from(fmt.frames_per_second().max(1));
-        let mut watch = file.and_then(|(_, frames)| Watch::new(frames / fps));
-        let seen_playing = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let plays = seen_playing.clone();
+        let verdict = Arc::new(Verdict::default());
+        let judged = verdict.clone();
+        let seconds = file.map(|(_, frames)| frames / u64::from(fmt.frames_per_second().max(1)));
         std::thread::Builder::new()
             .name("upnp-play".into())
             .spawn(move || {
-                let result = start(&renderer, &url, &meta, &target_set, &stop_retrying, &no);
+                let result = start(&renderer, &url, &meta, &target_set, &stop_retrying, &judged);
                 if let Err(e) = &result {
                     // Nobody will fetch the stream: the zone hears why now, not after 15 s
                     pull.abort(generation, e.clone());
                 }
                 let started = result.is_ok();
                 let _ = played_tx.send(result);
-                watch = watch.filter(|_| started);
+                if started && seconds.is_some_and(|s| s >= Watch::SHORTEST_S) {
+                    let av = target_set.lock().expect("target").clone().unwrap_or_default();
+                    let (judged, closed, pull) = (judged.clone(), stop_retrying.clone(), pull.clone());
+                    // (on a thread of its own: a renderer slow to say how it does holds no Pause up)
+                    let watch = move || watch(&av, &judged, &closed, &pull, generation);
+                    let _ = std::thread::Builder::new().name("upnp-watch".into()).spawn(watch);
+                } else {
+                    // (too short to tell, or a failure that says nothing about the file)
+                    judged.say(Verdict::TAKEN);
+                }
                 // Then the zone's pauses and resumes, in the order it gave them
-                loop {
-                    use std::sync::mpsc::RecvTimeoutError;
-                    let c = match &mut watch {
-                        None => controls.recv().ok(),
-                        // (the first of them ends the watch: a paused renderer stopped for that)
-                        Some(w) => match controls.recv_timeout(WATCH_STEP) {
-                            Ok(c) => {
-                                watch = None;
-                                Some(c)
-                            }
-                            Err(RecvTimeoutError::Disconnected) => None,
-                            Err(RecvTimeoutError::Timeout) => {
-                                let av = target_set.lock().expect("target").clone();
-                                match w.look(av.as_deref().unwrap_or_default()) {
-                                    Seen::Undecided => {}
-                                    Seen::Plays => {
-                                        watch = None;
-                                        plays.store(true, std::sync::atomic::Ordering::SeqCst);
-                                    }
-                                    Seen::Refused => {
-                                        watch = None;
-                                        no.store(true, std::sync::atomic::Ordering::SeqCst);
-                                        pull.abort(generation, "the renderer stopped on the file".into());
-                                    }
-                                }
-                                continue;
-                            }
-                        },
-                    };
-                    let Some(c) = c else { break };
+                for c in controls {
+                    // (from here on it may be stopped because the zone said so)
+                    judged.say(Verdict::TAKEN);
                     if stop_retrying.load(std::sync::atomic::Ordering::SeqCst) {
                         break;
                     }
@@ -412,7 +391,7 @@ impl Output for UpnpOutput {
                                         &meta,
                                         &target_set,
                                         &stop_retrying,
-                                        &no,
+                                        &judged,
                                     )
                                     .map(|restarted| {
                                         // Set again, it starts with an empty buffer
@@ -453,8 +432,7 @@ impl Output for UpnpOutput {
             },
             file: file.map(|(_, frames)| FileSink {
                 frames,
-                said_no,
-                seen_playing,
+                verdict,
                 refusal: self.refusal.clone(),
                 refused: false,
                 sought: false,
@@ -523,12 +501,12 @@ fn start(
     meta: &str,
     target: &Mutex<Option<String>>,
     cancelled: &std::sync::atomic::AtomicBool,
-    said_no: &std::sync::atomic::AtomicBool,
+    verdict: &Verdict,
 ) -> Result<(), String> {
     // (an answer that refuses, not a renderer that can't be reached)
     let note = |e: &UpnpError| {
         if matches!(e, UpnpError::Soap { .. }) {
-            said_no.store(true, std::sync::atomic::Ordering::SeqCst);
+            verdict.say(Verdict::REFUSED);
         }
     };
     // A Sonos player in a Sonos group plays through its coordinator.
@@ -582,19 +560,58 @@ fn start(
     }
 }
 
+/// Whether a renderer takes the DSD file it was given: what is said first stays.
+#[derive(Default)]
+struct Verdict(std::sync::atomic::AtomicU8);
+
+impl Verdict {
+    const OPEN: u8 = 0;
+    const TAKEN: u8 = 1;
+    const REFUSED: u8 = 2;
+
+    /// True when this settled it.
+    fn say(&self, what: u8) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.0.compare_exchange(Self::OPEN, what, SeqCst, SeqCst).is_ok()
+    }
+
+    fn is(&self, what: u8) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst) == what
+    }
+}
+
 /// How often a renderer that was just given a DSD file is asked whether it plays it.
 const WATCH_STEP: std::time::Duration = std::time::Duration::from_millis(500);
 
-/// What a look at the renderer said.
-#[derive(Debug, PartialEq, Eq)]
-enum Seen {
-    Undecided,
-    Plays,
-    Refused,
+/// Ask the renderer how it does with the DSD file until it is clear whether it takes it.
+fn watch(
+    av: &str,
+    verdict: &Verdict,
+    closed: &std::sync::atomic::AtomicBool,
+    pull: &PullOutput,
+    generation: u64,
+) {
+    let mut w = Watch::default();
+    while verdict.is(Verdict::OPEN) && !closed.load(std::sync::atomic::Ordering::SeqCst) {
+        std::thread::sleep(WATCH_STEP);
+        match w.look(av) {
+            Some(Verdict::REFUSED) => {
+                if verdict.say(Verdict::REFUSED) {
+                    pull.abort(generation, "the renderer stopped on the file".into());
+                }
+            }
+            Some(v) => {
+                verdict.say(v);
+            }
+            None => {}
+        }
+    }
 }
 
-/// Whether a renderer plays the DSD file it took: one that can't read it answers Play all the
-/// same and stops (Linn's pipeline does with a stream no codec of its own recognises).
+/// What a renderer does with the DSD file it took. One that can't read it answers Play all the
+/// same and never starts (Linn's pipeline, with a stream no codec of its own recognises). One seen
+/// playing has taken it, and when it stops then, somebody stopped it at the speaker.
+#[derive(Default)]
 struct Watch {
     looks: u32,
     playing: u32,
@@ -602,43 +619,33 @@ struct Watch {
 }
 
 impl Watch {
-    /// Looks that settle it: 4 s stopped in a row, or 2 s playing (who stops it after that is
-    /// somebody at the speaker). 20 s undecided ends it too.
-    const STOPPED: u32 = 8;
+    /// Looks that settle it: 3 s stopped in a row without ever playing, or 2 s playing. 20 s
+    /// undecided ends it too.
+    const STOPPED: u32 = 6;
     const PLAYING: u32 = 4;
     const MOST: u32 = 40;
     /// A shorter file may be over before it was seen playing.
-    const SHORTEST_S: u64 = 8;
+    const SHORTEST_S: u64 = 2;
 
-    fn new(seconds: u64) -> Option<Self> {
-        (seconds >= Self::SHORTEST_S).then_some(Self {
-            looks: 0,
-            playing: 0,
-            stopped: 0,
-        })
-    }
-
-    fn look(&mut self, av: &str) -> Seen {
+    fn look(&mut self, av: &str) -> Option<u8> {
         let info = soap::call(av, AV_TRANSPORT, "GetTransportInfo", &[("InstanceID", "0")]).ok();
         let said = |name| info.as_deref().and_then(|x| soap::element_text(x, name));
         let error = said("CurrentTransportStatus").is_some_and(|s| s == "ERROR_OCCURRED");
         self.saw(said("CurrentTransportState").as_deref().unwrap_or(""), error)
     }
 
-    fn saw(&mut self, state: &str, error: bool) -> Seen {
+    fn saw(&mut self, state: &str, error: bool) -> Option<u8> {
         self.looks += 1;
         match state {
-            "PLAYING" => (self.playing, self.stopped) = (self.playing + 1, 0),
+            "PLAYING" => self.playing += 1,
             "STOPPED" | "NO_MEDIA_PRESENT" => self.stopped += 1,
             _ => self.stopped = 0,
         }
-        if error || self.stopped >= Self::STOPPED {
-            return Seen::Refused;
+        if error || self.stopped >= Self::STOPPED && self.playing == 0 {
+            return Some(Verdict::REFUSED);
         }
-        if self.playing >= Self::PLAYING || self.looks >= Self::MOST {
-            return Seen::Plays;
-        }
-        Seen::Undecided
+        let over = self.stopped > 0 && self.playing > 0;
+        (over || self.playing >= Self::PLAYING || self.looks >= Self::MOST).then_some(Verdict::TAKEN)
     }
 }
 
@@ -730,13 +737,13 @@ fn play_after_pause(
     meta: &str,
     target: &Mutex<Option<String>>,
     cancelled: &std::sync::atomic::AtomicBool,
-    said_no: &std::sync::atomic::AtomicBool,
+    verdict: &Verdict,
 ) -> Result<bool, String> {
     match soap::call(av, AV_TRANSPORT, "Play", &[("InstanceID", "0"), ("Speed", "1")]) {
         Ok(_) => Ok(false),
         Err(e) => {
             tracing::info!("renderer refused Play after the pause ({e}); setting the stream again");
-            start(renderer, url, meta, target, cancelled, said_no).map(|()| true)
+            start(renderer, url, meta, target, cancelled, verdict).map(|()| true)
         }
     }
 }
@@ -821,10 +828,8 @@ struct UpnpSink {
 struct FileSink {
     /// The frames its header promises.
     frames: u64,
-    /// The renderer refused it (from the Play thread).
-    said_no: Arc<std::sync::atomic::AtomicBool>,
-    /// It plays it: should it hang up now, somebody stopped it at the speaker.
-    seen_playing: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the renderer takes it (from the Play thread).
+    verdict: Arc<Verdict>,
     refusal: Arc<Refusal>,
     /// The zone is to plan the track again: nothing more is written here.
     refused: bool,
@@ -832,8 +837,8 @@ struct FileSink {
     sought: bool,
 }
 
-/// A renderer that hangs up on a DSD file before this much of it was sent did not take it.
-const REFUSED_WITHIN_S: u64 = 10;
+/// How long the end of a short DSD file waits for the renderer's word on whether it takes it.
+const VERDICT_WAIT: std::time::Duration = std::time::Duration::from_secs(6);
 /// How long a renderer may take to play out a file it has whole: what the zone writes ahead of
 /// time and a margin. Most say STOPPED before that.
 const FILE_PLAYOUT: std::time::Duration = std::time::Duration::from_secs(7);
@@ -845,8 +850,10 @@ impl UpnpSink {
         let Some(f) = &self.file else {
             return Ok(());
         };
-        if f.refused || f.said_no.load(std::sync::atomic::Ordering::SeqCst) {
-            return self.refuse();
+        let verdict = f.verdict.clone();
+        if f.refused || verdict.is(Verdict::REFUSED) {
+            self.refuse();
+            return Ok(());
         }
         let left = f.frames.saturating_sub(self.inner.frames_written());
         let result = if block.frames() as u64 <= left {
@@ -857,24 +864,25 @@ impl UpnpSink {
         } else {
             Ok(())
         };
-        let Err(e) = result else {
-            return Ok(());
-        };
-        let Some(f) = &self.file else {
-            return Err(e);
-        };
-        let early = !f.seen_playing.load(std::sync::atomic::Ordering::SeqCst)
-            && self.inner.frames_written() < REFUSED_WITHIN_S * u64::from(block.format.frames_per_second());
-        let hung_up = early && e.to_string().contains(LISTENER_LEFT);
-        if hung_up || f.said_no.load(std::sync::atomic::Ordering::SeqCst) {
-            return self.refuse();
+        // The last of it: what the renderer makes of a short file is clear only now, and a refused
+        // one comes again as PCM only while the track hasn't ended
+        let over = left.saturating_sub(block.frames() as u64);
+        if result.is_ok() && over < u64::from(block.format.frames_per_second()) / 100 {
+            let deadline = std::time::Instant::now() + VERDICT_WAIT;
+            while verdict.is(Verdict::OPEN) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
         }
-        Err(self.play_refused().unwrap_or(e))
+        if verdict.is(Verdict::REFUSED) {
+            self.refuse();
+            return Ok(());
+        }
+        result.map_err(|e| self.play_refused().unwrap_or(e))
     }
 
     /// The renderer does not take this DSD: remembered, and the zone plans the track again
     /// ([`AudioSink::reopen_now`]).
-    fn refuse(&mut self) -> Result<(), SinkError> {
+    fn refuse(&mut self) {
         let rate = self.inner.format().rate_hz;
         if let Some(f) = &mut self.file {
             if !f.refused {
@@ -883,7 +891,6 @@ impl UpnpSink {
                 tracing::info!(renderer = %self.renderer, rate, "the renderer listed DSD files but refused one; PCM from now on");
             }
         }
-        Ok(())
     }
 
     /// The end of the file: filled up where a cut file gave less than it said, and played out.
@@ -985,7 +992,12 @@ impl AudioSink for UpnpSink {
     }
     fn drain(&mut self) -> Result<(), SinkError> {
         if self.file.is_some() {
-            return self.drain_file();
+            let played = self.drain_file();
+            // (said only now: at least the next song knows)
+            if self.file.as_ref().is_some_and(|f| f.verdict.is(Verdict::REFUSED)) {
+                self.refuse();
+            }
+            return played;
         }
         self.inner.drain()
     }
@@ -1117,29 +1129,29 @@ mod tests {
     #[test]
     fn what_a_renderer_does_with_a_dsd_file_says_whether_it_takes_it() {
         let verdict = |states: &str| {
-            let mut w = Watch::new(200).unwrap();
-            let mut seen = states.chars().map(|c| match c {
+            let mut w = Watch::default();
+            states.chars().find_map(|c| match c {
                 'p' => w.saw("PLAYING", false),
                 's' => w.saw("STOPPED", false),
                 't' => w.saw("TRANSITIONING", false),
                 '-' => w.saw("", false),
                 _ => w.saw("STOPPED", true),
-            });
-            seen.find(|s| *s != Seen::Undecided)
+            })
         };
-        assert_eq!(verdict("sssssss"), None);
-        assert_eq!(verdict("ssssssss"), Some(Seen::Refused));
-        assert_eq!(verdict("ttpssssssss"), Some(Seen::Refused));
-        assert_eq!(verdict("te"), Some(Seen::Refused));
-        assert_eq!(verdict("ssstpppsp"), Some(Seen::Plays));
-        assert_eq!(
-            verdict("tppppssssssss"),
-            Some(Seen::Plays),
-            "stopped at the speaker"
-        );
+        let (taken, refused) = (Some(Verdict::TAKEN), Some(Verdict::REFUSED));
+        assert_eq!(verdict("sssss"), None);
+        assert_eq!(verdict("ssssss"), refused);
+        assert_eq!(verdict("ttssssss"), refused);
+        assert_eq!(verdict("te"), refused);
+        assert_eq!(verdict("ppe"), refused);
+        assert_eq!(verdict("ssstppp"), None);
+        assert_eq!(verdict("ssstpppp"), taken);
+        assert_eq!(verdict("tpssssss"), taken, "stopped at the speaker");
         assert_eq!(verdict(&"-".repeat(39)), None);
-        assert_eq!(verdict(&"-".repeat(40)), Some(Seen::Plays), "it never said");
-        assert!(Watch::new(3).is_none(), "over before it was seen playing");
+        assert_eq!(verdict(&"-".repeat(40)), taken, "it never said");
+        // What came first stays: a renderer stopped for a pause has not refused
+        let v = Verdict::default();
+        assert!(v.say(Verdict::TAKEN) && !v.say(Verdict::REFUSED) && v.is(Verdict::TAKEN));
     }
 
     /// What can't go to the renderer as DSD is planned as PCM with the reason: more channels than

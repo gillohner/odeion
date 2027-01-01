@@ -737,8 +737,9 @@ enum Dsd {
 /// A file the fake Linn played (or began to).
 #[derive(Clone, Default)]
 struct Heard {
-    /// `stream.dsf`, `sized.wav`.
+    /// `song.dsf`, `sized.wav`.
     file: String,
+    mime: String,
     length: u64,
     body: Vec<u8>,
 }
@@ -750,6 +751,8 @@ struct LinnState {
     /// Changes with every Stop and every new address: the player before it ends.
     run: u64,
     log: Vec<String>,
+    /// How often it told the node that it plays.
+    said_playing: u32,
     heard: Vec<Heard>,
 }
 
@@ -789,6 +792,12 @@ impl FakeLinn {
         self.at.lock().unwrap().heard.clone()
     }
 
+    /// Somebody presses Stop on it.
+    fn stop_by_hand(&self) {
+        let mut at = self.at.lock().unwrap();
+        (at.run, at.transport) = (at.run + 1, "STOPPED");
+    }
+
     fn control(self: std::sync::Arc<Self>, s: std::net::TcpStream) {
         use std::io::{BufRead, BufReader, Read, Write};
         let mut r = BufReader::new(s);
@@ -825,7 +834,9 @@ impl FakeLinn {
 
     fn act(self: &std::sync::Arc<Self>, action: &str, body: &str) -> Result<String, u32> {
         if action == "GetTransportInfo" {
-            let t = self.at.lock().unwrap().transport;
+            let mut at = self.at.lock().unwrap();
+            let t = at.transport;
+            at.said_playing += u32::from(t == "PLAYING");
             return Ok(format!(
                 "<CurrentTransportState>{t}</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus>"
             ));
@@ -889,6 +900,11 @@ impl FakeLinn {
             }
             at.heard.push(Heard {
                 file: uri.split('?').next().unwrap().rsplit('/').next().unwrap().into(),
+                mime: headers
+                    .iter()
+                    .find_map(|h| h.strip_prefix("content-type: "))
+                    .unwrap_or_default()
+                    .to_string(),
                 length,
                 body: start.to_vec(),
             });
@@ -1062,11 +1078,12 @@ async fn a_linn_gets_dsd_as_files_of_the_songs_length() {
     assert_eq!(state.error, None);
     let heard = linn.heard();
     let files: Vec<&str> = heard.iter().map(|h| h.file.as_str()).collect();
-    assert_eq!(files, ["stream.dsf", "sized.wav", "stream.dsf"]);
+    assert_eq!(files, ["song.dsf", "sized.wav", "song.dsf"]);
     for (h, dsd, rate) in [(&heard[0], &first, 5_644_800), (&heard[2], &third, 2_822_400)] {
         let (at, audio, frames, r) = openhome_dsf(&h.body).unwrap();
         assert_eq!((frames, r), (dsd.len() as u64 / 2, rate));
         assert_eq!(h.length, at as u64 + audio, "Content-Length is the file's");
+        assert_eq!(h.mime, "audio/dsf", "as it listed it");
         assert_eq!(h.body.len() as u64, h.length, "all of it came");
         std::fs::write(path("heard.dsf"), &h.body).unwrap();
         let bits = pm_audio::DsdReader::open(path("heard.dsf"))
@@ -1134,10 +1151,16 @@ async fn a_linn_playing_dsd_pauses_and_seeks() {
 /// itself, and the next one at once; the signal path says why.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refused_dsd_file_plays_as_pcm_and_is_remembered() {
-    for how in [Dsd::Stops, Dsd::RefusesUri] {
+    // (a song that is all sent before the renderer shows what it makes of it is played, too)
+    for (how, seconds) in [
+        (Dsd::Stops, 9),
+        (Dsd::Stops, 3),
+        (Dsd::RefusesUri, 9),
+        (Dsd::RefusesUri, 1),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let path = |n: &str| dir.path().join(n);
-        write_dsd(&path("1.dsf"), 128, 705_600 * 9);
+        write_dsd(&path("1.dsf"), 128, 705_600 * seconds);
         write_dsd(&path("2.dff"), 128, 705_600);
         let (_s, zone, linn) = linn_zone(dir.path(), how).await;
         queue(&zone, &[&path("1.dsf"), &path("2.dff")]);
@@ -1157,10 +1180,36 @@ async fn a_refused_dsd_file_plays_as_pcm_and_is_remembered() {
             .into_iter()
             .filter_map(|a| a.strip_prefix("SetAVTransportURI ").map(str::to_string))
             .collect();
-        assert_eq!(sets, ["stream.dsf", "sized.wav"], "{how:?}: asked once");
-        // Both songs whole, on one stream: ten seconds of 24/176.4
+        assert_eq!(sets, ["song.dsf", "sized.wav"], "{how:?}: asked once");
+        // Both songs whole, on one stream: 24/176.4
         let wav = linn.heard().pop().unwrap();
         assert_eq!(wav.file, "sized.wav");
-        assert_eq!(wav.body.len() - 44, 10 * 176_400 * 6, "{how:?}");
+        assert_eq!(wav.body.len() - 44, (seconds + 1) * 176_400 * 6, "{how:?}");
     }
+}
+
+/// Somebody stops the Linn at the Linn a moment into a DSD song: the node doesn't start it again,
+/// and doesn't take it for a renderer that refuses DSD.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_linn_stopped_at_the_speaker_stays_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("long.dsf");
+    write_dsd(&file, 64, 352_800 * 60);
+    let (_s, zone, linn) = linn_zone(dir.path(), Dsd::Plays).await;
+    queue(&zone, &[&file]);
+    until("it says it plays", || linn.at.lock().unwrap().said_playing == 1).await;
+    linn.stop_by_hand();
+    let state = tokio::time::timeout(std::time::Duration::from_secs(30), zone.wait_stopped())
+        .await
+        .expect("the zone ends");
+    let sets = |l: &FakeLinn| l.log().iter().filter(|a| a.starts_with("SetAV")).count();
+    assert_eq!(sets(&linn), 1, "{:?}", linn.log());
+    assert!(state.error.is_some());
+    // The next song is offered as DSD again
+    zone.play();
+    until("the song again", || sets(&linn) == 2).await;
+    assert_eq!(
+        linn.log().iter().rfind(|a| a.starts_with("SetAV")).unwrap(),
+        "SetAVTransportURI song.dsf"
+    );
 }

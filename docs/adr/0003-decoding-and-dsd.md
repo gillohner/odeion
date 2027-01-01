@@ -54,8 +54,8 @@ as it is. Driven over UPnP AV, which Linn's OpenHome players answer too.
   keeps an album in one stream.
 - **How high.** The rate the entry states; else DSD128 for Linn (docs.linn.co.uk, DSD_Support) and
   DSD64 for others.
-- **A refusal** is an error to SetAVTransportURI or Play, an error state, staying stopped for 4 s, or
-  hanging up before it was seen playing. The track is planned again as PCM from where it was, and DSD of
-  that rate and above goes to PCM for 12 hours. A renderer seen playing for 2 s has taken the file: who
-  stops it then is somebody at the speaker.
+- **A refusal** is an error to SetAVTransportURI or Play, an error state, or staying stopped for 3 s
+  after Play without ever playing. The track is planned again as PCM from where it was, and DSD of that
+  rate and above goes to PCM for 12 hours. A renderer seen playing has taken the file: who stops it then
+  is somebody at the speaker, and the node does not start it again. A lost connection is no refusal.
 - **Groups** play PCM: they are kept in time frame by frame, which a 1-bit stream can't be.

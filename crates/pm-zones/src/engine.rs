@@ -1531,6 +1531,15 @@ impl Engine {
     }
 
     fn end_of_track(&mut self) {
+        // A renderer that turned out to refuse this DSD when all of it was written: the track has
+        // not been heard and comes again as what it takes
+        let refused = self.current.as_ref().is_some_and(|c| {
+            let fmt = c.proc.output_format();
+            fmt.kind == SampleKind::Dsd && !self.output.live_caps_for(c.source.format()).accepts(&fmt)
+        });
+        if refused && self.sink.as_ref().is_some_and(|s| s.reopen_now()) {
+            return self.plan_again();
+        }
         let Some(mut cur) = self.current.take() else {
             return;
         };

@@ -44,10 +44,15 @@ impl StreamKind {
         match self {
             StreamKind::Wav { .. } => "stream.wav",
             StreamKind::L16 => "stream.l16",
-            StreamKind::Dsd { container, .. } => match container {
-                DsdContainer::Dsf => "stream.dsf",
-                DsdContainer::Dff => "stream.dff",
-            },
+            StreamKind::Dsd { container, mime } => {
+                let x = mime.to_ascii_lowercase().starts_with("audio/x-");
+                match container {
+                    DsdContainer::Dsf if x => "stream.dsf",
+                    DsdContainer::Dsf => "song.dsf",
+                    DsdContainer::Dff if x => "stream.dff",
+                    DsdContainer::Dff => "song.dff",
+                }
+            }
         }
     }
 
@@ -182,8 +187,8 @@ mod tests {
             "http-get:*:audio/dsf:*",
             "http-get:*:audio/x-dsf:*",
         ];
-        assert_eq!(offer(&linn, true), Some(("stream.dsf", "audio/dsf".into(), 128)));
-        assert_eq!(offer(&linn, false), Some(("stream.dsf", "audio/dsf".into(), 64)));
+        assert_eq!(offer(&linn, true), Some(("song.dsf", "audio/dsf".into(), 128)));
+        assert_eq!(offer(&linn, false), Some(("song.dsf", "audio/dsf".into(), 64)));
         assert_eq!(
             offer(&["http-get:*:audio/X-DFF:*"], false),
             Some(("stream.dff", "audio/X-DFF".into(), 64))

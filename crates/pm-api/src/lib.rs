@@ -1509,14 +1509,18 @@ async fn pull_stream(
             mime: "audio/wav".into(),
         },
         "stream.l16" => pm_out_upnp::dlna::StreamKind::L16,
-        // Renderers that list DSD files: one of the track's length (see `DsdFile`).
-        "stream.dsf" => pm_out_upnp::dlna::StreamKind::Dsd {
-            container: pm_zones::outputs::DsdContainer::Dsf,
-            mime: "audio/x-dsf".into(),
-        },
-        "stream.dff" => pm_out_upnp::dlna::StreamKind::Dsd {
-            container: pm_zones::outputs::DsdContainer::Dff,
-            mime: "audio/x-dff".into(),
+        // Renderers that list DSD files: one of the track's length (see `DsdFile`), by the type
+        // they listed.
+        "stream.dsf" | "song.dsf" | "stream.dff" | "song.dff" => pm_out_upnp::dlna::StreamKind::Dsd {
+            container: if file.ends_with(".dsf") {
+                pm_zones::outputs::DsdContainer::Dsf
+            } else {
+                pm_zones::outputs::DsdContainer::Dff
+            },
+            mime: match file.split_once('.') {
+                Some(("song", ext)) => format!("audio/{ext}"),
+                _ => format!("audio/x-{}", &file["stream.".len()..]),
+            },
         },
         // Slimproto players: the PCM without a header (squeezelite would play the header).
         "stream.pcm" => pm_out_upnp::dlna::StreamKind::Wav {
