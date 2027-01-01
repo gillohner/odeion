@@ -350,9 +350,223 @@ impl<T> IdentityGrouper<T> {
     }
 }
 
+/// The addresses a song's own tags can be kept under: the link it was asked for with, and its
+/// MusicBrainz recording and ISRC (`ADR 0001`). A tag added from a service's link is saved under the
+/// shared address, so reading, removing and "already there" must all look at the same set.
+///
+/// Built from what is known of the asked link itself, so nothing chains. An ISRC of several
+/// recordings joins none of them and no other link.
+#[derive(Debug, Clone, Default)]
+pub struct SongAddresses {
+    recording: Option<String>,
+    isrcs: Vec<String>,
+    uris: HashSet<String>,
+}
+
+impl SongAddresses {
+    /// Only `uri` itself (an album, an artist, a post).
+    pub fn only(uri: &str) -> Self {
+        let uris = HashSet::from([uri.to_string(), norm_uri(uri)]);
+        Self {
+            uris,
+            ..Default::default()
+        }
+    }
+
+    /// `recording` and `isrcs` are what is known of `uri` itself. `recordings_of` names every
+    /// recording known for an ISRC, or `None` when it can't be told or is known to be several.
+    pub fn of_song(
+        uri: &str,
+        recording: Option<&str>,
+        isrcs: &[String],
+        recordings_of: impl Fn(&str) -> Option<Vec<String>>,
+    ) -> Self {
+        let mut a = Self::only(uri);
+        a.recording = recording.and_then(norm_mbid);
+        let mut clear: Vec<(String, Option<String>)> = Vec::new();
+        for i in isrcs.iter().filter_map(|i| validated_isrc(i)) {
+            if let Some(recs) = recordings_of(&i).filter(|r| !is_multi_recording(r)) {
+                clear.push((i, unambiguous_recording(&recs)));
+            }
+        }
+        if a.recording.is_none() {
+            let named: Vec<&String> = clear.iter().filter_map(|(_, r)| r.as_ref()).collect();
+            if is_multi_recording(&named) {
+                clear.clear();
+            } else {
+                a.recording = named.first().map(|r| r.to_string());
+            }
+        }
+        // (an ISRC that names another recording than this one is not this song's)
+        clear.retain(|(_, r)| r.is_none() || *r == a.recording);
+        a.isrcs = clear.into_iter().map(|(i, _)| i).collect();
+        if let Some(r) = &a.recording {
+            a.uris.insert(format!("https://musicbrainz.org/recording/{r}"));
+        }
+        a.uris.extend(
+            a.isrcs
+                .iter()
+                .map(|i| format!("https://musicbrainz.org/isrc/{i}")),
+        );
+        // A link whose ISRC names several recordings is saved under that ISRC: what was added from
+        // the link is found from it, and nothing else is joined by it
+        let is_link = matches!(MusicUri::parse(uri.trim()), Ok(MusicUri::Service(_)));
+        if is_link && a.recording.is_none() {
+            if let Some(i) = isrcs.iter().find_map(|i| validated_isrc(i)) {
+                a.uris.insert(format!("https://musicbrainz.org/isrc/{i}"));
+            }
+        }
+        a
+    }
+
+    /// Adds another service's link when what is known of it says it is this song.
+    pub fn add_link(&mut self, link: &str, recording: Option<&str>, isrc: Option<&str>) {
+        let same = match (&self.recording, recording.and_then(norm_mbid)) {
+            (Some(a), Some(b)) => *a == b,
+            _ => isrc
+                .and_then(validated_isrc)
+                .is_some_and(|i| self.isrcs.contains(&i)),
+        };
+        if same {
+            self.uris.insert(norm_uri(link));
+        }
+    }
+
+    pub fn has(&self, uri: &str) -> bool {
+        self.uris.contains(uri) || self.uris.contains(&norm_uri(uri))
+    }
+}
+
+/// Which of a song's addresses speaks for it: its recording, then its ISRC, then a service's link.
+/// The same whatever address was asked with, so that two answers can be told to be one tag.
+pub fn address_rank(uri: &str) -> (u8, &str) {
+    let kind = if uri.starts_with("https://musicbrainz.org/recording/") {
+        0
+    } else if uri.starts_with("https://musicbrainz.org/isrc/") {
+        1
+    } else {
+        2
+    };
+    (kind, uri)
+}
+
+/// A song's tags for the page: one row per label, however many addresses it is kept under, in the
+/// order given. Of a label's rows the one with the lowest `rank` stays.
+pub fn once_per_label<T, K: Ord>(rows: Vec<T>, label: impl Fn(&T) -> &str, rank: impl Fn(&T) -> K) -> Vec<T> {
+    let mut out: Vec<T> = Vec::new();
+    for r in rows {
+        match out.iter_mut().find(|o| label(o) == label(&r)) {
+            Some(o) if rank(&r) < rank(o) => *o = r,
+            Some(_) => {}
+            None => out.push(r),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const R1: &str = "11111111-1111-4111-8111-111111111101";
+    const R2: &str = "11111111-1111-4111-8111-111111111102";
+    const LINK: &str = "https://tidal.com/track/1";
+
+    fn rec(m: &str) -> String {
+        format!("https://musicbrainz.org/recording/{m}")
+    }
+
+    fn isrc(i: &str) -> String {
+        format!("https://musicbrainz.org/isrc/{i}")
+    }
+
+    #[test]
+    fn a_links_addresses_are_its_isrc_and_the_one_recording_it_names() {
+        let (i1, i2) = ("GBSIN0000001", "GBREM0000002");
+        let recs = |i: &str| {
+            Some(if i == i1 {
+                vec![R1.to_string()]
+            } else {
+                vec![R2.to_string()]
+            })
+        };
+        let mut a = SongAddresses::of_song(LINK, None, &[i1.into()], recs);
+        a.add_link("https://open.qobuz.com/track/2", None, Some(i1));
+        a.add_link("https://open.qobuz.com/track/3", None, Some(i2));
+        a.add_link("https://open.qobuz.com/track/4", Some(R2), Some(i1));
+        for yes in [
+            LINK.to_string(),
+            rec(R1),
+            isrc(i1),
+            "https://open.qobuz.com/track/2".into(),
+        ] {
+            assert!(a.has(&yes), "{yes}");
+        }
+        for no in [
+            rec(R2),
+            isrc(i2),
+            "https://open.qobuz.com/track/3".into(),
+            "https://open.qobuz.com/track/4".into(),
+        ] {
+            assert!(!a.has(&no), "{no}");
+        }
+        // Not asked at MusicBrainz yet, and no ISRC at all
+        let a = SongAddresses::of_song(LINK, None, &[i1.into()], |_| Some(Vec::new()));
+        assert!(a.has(&isrc(i1)) && !a.has(&rec(R1)));
+        let a = SongAddresses::of_song(LINK, None, &[], recs);
+        assert!(a.has(LINK) && !a.has(&isrc(i1)));
+    }
+
+    #[test]
+    fn an_isrc_of_several_recordings_joins_none() {
+        let i = "GBAMB0000003";
+        let several = |_: &str| Some(vec![R1.to_string(), R2.to_string()]);
+        // The link is saved under its ISRC, so that is where its own tags are
+        let mut a = SongAddresses::of_song(LINK, None, &[i.into()], several);
+        a.add_link("https://open.qobuz.com/track/2", None, Some(i));
+        assert!(a.has(LINK) && a.has(&isrc(i)));
+        assert!(!a.has(&rec(R1)) && !a.has(&rec(R2)) && !a.has("https://open.qobuz.com/track/2"));
+        // and neither recording, nor the ISRC's own page, takes anything from the others
+        for m in [R1, R2] {
+            let mut a = SongAddresses::of_song(&rec(m), Some(m), &[i.into()], several);
+            a.add_link(LINK, None, Some(i));
+            assert!(a.has(&rec(m)) && !a.has(&isrc(i)) && !a.has(LINK));
+        }
+        let mut a = SongAddresses::of_song(&isrc(i), None, &[i.into()], several);
+        a.add_link(LINK, None, Some(i));
+        assert!(a.has(&isrc(i)) && !a.has(LINK) && !a.has(&rec(R1)));
+        // (not known, as when the saved lookups can't be read: the same)
+        let a = SongAddresses::of_song(&rec(R1), Some(R1), &[i.into()], |_| None);
+        assert!(!a.has(&isrc(i)));
+    }
+
+    #[test]
+    fn isrcs_of_different_recordings_do_not_chain() {
+        let (i1, i2) = ("GBSIN0000001", "GBREM0000002");
+        let recs = |i: &str| {
+            Some(if i == i1 {
+                vec![R1.to_string()]
+            } else {
+                vec![R2.to_string()]
+            })
+        };
+        let a = SongAddresses::of_song(&rec(R1), Some(R1), &[i1.into(), i2.into()], recs);
+        assert!(a.has(&isrc(i1)) && !a.has(&isrc(i2)) && !a.has(&rec(R2)));
+        let a = SongAddresses::of_song("https://tidal.com/track/9", None, &[i1.into(), i2.into()], recs);
+        assert!(!a.has(&rec(R1)) && !a.has(&rec(R2)) && !a.has(&isrc(i2)));
+    }
+
+    #[test]
+    fn a_label_kept_under_two_addresses_is_one_row() {
+        let (link, rec) = (LINK.to_string(), rec(R1));
+        for rows in [
+            [("a", &link), ("b", &link), ("a", &rec)],
+            [("a", &rec), ("b", &link), ("a", &link)],
+        ] {
+            let one = once_per_label(rows.to_vec(), |r| r.0, |r| address_rank(r.1).0);
+            assert_eq!(one, vec![("a", &rec), ("b", &link)]);
+        }
+    }
 
     #[test]
     fn unambiguous_recording_blocks_multi_recording_chaining() {
