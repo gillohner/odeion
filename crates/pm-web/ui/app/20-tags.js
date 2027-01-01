@@ -28,16 +28,11 @@
   const tagTargetQs = (target) => new URLSearchParams(Object.entries(target).map(([k, v]) => [k, String(v)])).toString();
 
   // (`picks`: suggestions are on screen. Without any, "until you tap one" would point at nothing)
-  // (`waits`, tagsWaitHere's answer: the node isn't signed in with Pubky, so a tag stays on it and goes public with
-  // the sync after the sign-in)
-  const tagNoticeHtml = (picks = true, waits = false) => (hasSeenTagNotice() ? '' : `<p class="muted small tag-d1" role="note">${waits ? 'Your tags stay on this node until you sign in with Pubky. Then they are public, so others can find your picks.' : 'Tags are public on Pubky so others can find your picks.'}${picks ? ' Nothing is added until you tap one.' : ''}</p>`);
-  // Asked anew for each note, not taken from what this page heard before: the sign-in can have come from another
-  // device since. Only an answer that says nobody is signed in counts; until it is there, or when it fails, the
-  // note says the public line. A listener tags through their own homeserver, and phone mode starts with a sign-in.
-  const tagsWaitHere = async () => {
-    if (hasSeenTagNotice() || isListener() || phoneMode() || !offers('pubky')) return false;
-    try { return (await api('GET', '/pubky')).user === null; } catch { return false; }
-  };
+  // (a node not signed in with Pubky: a tag goes public with the sync after the sign-in. What this page last heard can
+  // be out of date, signed in from another device since, so the words are true then too: no "stays on this node".
+  // A listener tags through their own homeserver, and phone mode starts with a sign-in)
+  const beforeSignIn = () => !isListener() && !phoneMode() && state.pubkyUser === null && !!state.pubkyStatus && !state.pubkyStatus.user;
+  const tagNoticeHtml = (picks = true) => (hasSeenTagNotice() ? '' : `<p class="muted small tag-d1" role="note">Tags are public on Pubky${beforeSignIn() ? ' once you are signed in,' : ''} so others can find your picks.${picks ? ' Nothing is added until you tap one.' : ''}</p>`);
 
   // Keeps a pressed control's busy() mark across redraws while its async change is in flight.
   const trackBusyJob = (jobs, key, sel, ev, fn, extra = null) => {
@@ -243,7 +238,7 @@
     $('#tdclose', d).onclick = () => finish();
     d.addEventListener('cancel', (e) => { e.preventDefault(); finish(); });
 
-    let applied = null; let sugg = null; let hsState = null; let blocked = false; let partialErr = null; let dlgGen = 0; let sugGen = 0; let tagsWait = false;
+    let applied = null; let sugg = null; let hsState = null; let blocked = false; let partialErr = null; let dlgGen = 0; let sugGen = 0;
     const tagBuckets = new Map();
     const saving = new Map();
     // What a change came to: in the dialog, or as a toast once it is closed (nothing is lost unsaid)
@@ -291,7 +286,7 @@
                 : null;
       if (applied) sugg = newTagsOnly(sugg, applied.map((t) => t.label));
       const suggHtml = blocked ? '' : tagSuggestionsHtml(sugg);
-      $('#tdnotice', d).innerHTML = tagNoticeHtml(!!suggHtml, tagsWait);
+      $('#tdnotice', d).innerHTML = tagNoticeHtml(!!suggHtml);
       if (!multi && applied) {
         const body = $('#tdbody', d);
         const hsNote = hsState && (!hsState.connected || hsState.lost)
@@ -563,7 +558,6 @@
     };
     loadDlg();
     loadSugg();
-    tagsWaitHere().then((w) => { tagsWait = w; if (w && !closed) $('#tdnotice', d).innerHTML = tagNoticeHtml(!!$('[data-tsugg]', d), true); });
   });
 
   // "Your tags" management page (/tags): counts, filter, rename, merge, remove (owner & listener).
