@@ -4,7 +4,8 @@
 // profile says so in the hero only; tags that come in later (Try again on "Could not check whether
 // you follow them") bring their sections back and take the one line away. On your own page the headings
 // speak to you: "Collections you share", "Tags you use", not "they share", "they use". For a listener that is
-// the page of their own key, not the node owner's (`you` in the node's answer means its owner).
+// the page of their own key, not the node owner's (`you` in the node's answer means its owner). No heading
+// carries a "public on Pubky" note: the whole page is on Pubky.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-person-empty-sections.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -56,8 +57,9 @@ const seen = (page) => page.evaluate(() => {
   const nones = [...document.querySelectorAll('#main p.muted.small')].filter((p) => p.getClientRects().length > 0).map((p) => p.textContent.trim())
     .filter((t) => /^(No shared collections\.|No music tags from (?:them|you) on Pubky yet\.|Nothing tagged on Pubky yet\.)$/.test(t));
   const tagsLine = document.querySelector('#ptags p.muted.small');
+  const headNotes = [...document.querySelectorAll('#main .section-head > :not(h3):not(button)')].filter((e) => e.getClientRects().length > 0).map((e) => e.textContent.trim()).filter((t) => /pubky/i.test(t));
   const eyebrow = document.querySelector('#main .hero.person .eyebrow')?.textContent.trim() ?? null;
-  return { eyebrow, line: line && line.getClientRects().length > 0 ? line.textContent.trim() : null, shared: vis('#pshared'), tags: vis('#ptags'), tagged: vis('#ptaggedSec'), heads, nones, tagsLine: tagsLine ? tagsLine.textContent.trim() : null, ov: document.documentElement.scrollWidth - innerWidth };
+  return { eyebrow, line: line && line.getClientRects().length > 0 ? line.textContent.trim() : null, shared: vis('#pshared'), tags: vis('#ptags'), tagged: vis('#ptaggedSec'), heads, nones, headNotes, tagsLine: tagsLine ? tagsLine.textContent.trim() : null, ov: document.documentElement.scrollWidth - innerWidth };
 });
 
 (async () => {
@@ -77,6 +79,7 @@ const seen = (page) => page.evaluate(() => {
           check(s.shared === want.shared && s.tags === want.tags && s.tagged === want.tagged, `${at}: sections shown: collections ${want.shared}, tags ${want.tags}, tagged ${want.tagged} (${s.shared}, ${s.tags}, ${s.tagged}; headings ${JSON.stringify(s.heads)})`);
           check(!s.nones.length, `${at}: no heading stands over a "none" line (${JSON.stringify(s.nones)})`);
           if (want.heads) check(JSON.stringify(s.heads) === JSON.stringify(want.heads), `${at}: the headings are ${JSON.stringify(want.heads)} (${JSON.stringify(s.heads)})`);
+          if (want.tags) check(!s.headNotes.length, `${at}: no "public on Pubky" note by a heading, the page is all Pubky (${JSON.stringify(s.headNotes)})`);
           if (want.tagsLine) check(s.tagsLine === want.tagsLine, `${at}: the tags section says "${want.tagsLine}" (${JSON.stringify(s.tagsLine)})`);
           if (want.eyebrow) check(s.eyebrow === want.eyebrow, `${at}: the line over the name is "${want.eyebrow}" (${JSON.stringify(s.eyebrow)})`);
           if (want.retry) check(await page.locator(want.retry).isVisible(), `${at}: its Try again is there (${want.retry})`);
