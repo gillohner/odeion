@@ -84,6 +84,8 @@ libc = "0.2"
 rquickjs = { version = "0.15", default-features = false, features = ["bindgen"], optional = true }
 
 [dev-dependencies]
+# A clock the tests move themselves (which way to the node counts when)
+tokio = { version = "1", features = ["test-util"] }
 sha2 = "0.10"
 
 [features]
