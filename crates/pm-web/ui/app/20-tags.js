@@ -28,7 +28,11 @@
   const tagTargetQs = (target) => new URLSearchParams(Object.entries(target).map(([k, v]) => [k, String(v)])).toString();
 
   // (`picks`: suggestions are on screen. Without any, "until you tap one" would point at nothing)
-  const tagNoticeHtml = (picks = true) => (hasSeenTagNotice() ? '' : `<p class="muted small tag-d1" role="note">Tags are public on Pubky so others can find your picks.${picks ? ' Nothing is added until you tap one.' : ''}</p>`);
+  // (a node not signed in with Pubky: a tag goes public with the sync after the sign-in. What this page last heard can
+  // be out of date, signed in from another device since, so the words are true then too: no "stays on this node".
+  // A listener tags through their own homeserver, and phone mode starts with a sign-in)
+  const beforeSignIn = () => !isListener() && !phoneMode() && state.pubkyUser === null && !!state.pubkyStatus && !state.pubkyStatus.user;
+  const tagNoticeHtml = (picks = true) => (hasSeenTagNotice() ? '' : `<p class="muted small tag-d1" role="note">Tags are public on Pubky${beforeSignIn() ? ' once you are signed in,' : ''} so others can find your picks.${picks ? ' Nothing is added until you tap one.' : ''}</p>`);
 
   // Keeps a pressed control's busy() mark across redraws while its async change is in flight.
   const trackBusyJob = (jobs, key, sel, ev, fn, extra = null) => {
