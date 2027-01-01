@@ -1143,7 +1143,26 @@
     return orig;
   };
   let browserQueueMark = 0;
-  const markBrowserQueue = () => { browserQueueMark++; };
+  const markBrowserQueue = () => { browserQueueMark++; nameBrowserQueue(); };
+  // A service's songs queued here without a name (from a page that didn't know it, or kept from
+  // before): named by the node and kept so in the queue. What gets no name is asked again at the
+  // next change of the queue.
+  const nameless = (it) => it.track_id == null && /^(tidal|qobuz|deezer):track:/.test(it.uri || '') && (!it.title || (/^(Open Qobuz|Qobuz Player Widget)$/.test(it.title) && /^qobuz:/.test(it.uri)));
+  let namingQueue = false;
+  const nameBrowserQueue = async () => {
+    const uris = [...new Set(state.browserQueue.filter(nameless).map((it) => it.uri))].slice(0, 50);
+    if (!uris.length || namingQueue) return;
+    namingQueue = true;
+    try {
+      const got = await describe(uris.map((u) => uriOf('song', npPageId(u))));
+      const names = new Map(uris.map((u, k) => [u, got[k]]).filter(([, g]) => g && g.title));
+      const named = state.browserQueue.filter((it) => nameless(it) && names.has(it.uri));
+      if (!named.length) return;
+      for (const it of named) { const g = names.get(it.uri); Object.assign(it, { title: g.title, artist: it.artist || g.artist, album: it.album || g.album, album_id: it.album_id || g.album_id, image: it.image || g.image }); }
+      saveBrowserQueue();
+      if (isBrowser()) { renderBar(); queueShown(); if (!overlay.hidden) npStale(); }
+    } finally { namingQueue = false; }
+  };
   const browserAppend = (items) => { const top = state.browserQueue.reduce((m, it) => (typeof it.ord === 'number' ? Math.max(m, it.ord) : m), -1); items.forEach((it, k) => { it.ord = top + 1 + k; }); state.browserQueue.push(...items); markBrowserQueue(); if (state.browserIndex === state.browserQueue.length - items.length - 1) clearPreload(); };
   // A new queue here: in its order, shuffled after the first song when shuffle is on (`shuffle`, from a
   // page's Play or Shuffle, sets the mode first; Shuffle starts on a random song)

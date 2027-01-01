@@ -286,6 +286,7 @@
   // Back where it was, paused: the song in the bar and its position
   const restoreBrowserQueue = () => {
     if (typeof clearPreload === 'function') clearPreload();
+    nameBrowserQueue();
     const at = savedBrowserAt();
     const it = at && state.browserQueue[at.index];
     if (!it) return;

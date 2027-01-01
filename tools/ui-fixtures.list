@@ -140,6 +140,7 @@ ui-forced-focus-chosen.js forced-focus-chosen-shots
 ui-list-filter-ends.js list-filter-ends-shots
 ui-srow-click.js srow-click-shots 1
 ui-browser-start-title.js browser-start-title-shots 1
+ui-browser-queue-names.js browser-queue-names-shots
 ui-latest-press.js latest-press-shots
 ui-browser-source-toast.js browser-source-toast-shots
 ui-sticky-focus.js sticky-focus-shots 3

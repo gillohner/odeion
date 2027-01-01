@@ -65,17 +65,14 @@ pub(crate) async fn page(
     // A service's own track page: its ISRC ties it to the song, so the library copy and the
     // other services are "also on", not other versions
     if kind == "song" && pg.song_uri.is_none() {
-        if let Some((svc, n)) = id
-            .split_once('-')
-            .filter(|(svc, _)| matches!(*svc, "tidal" | "deezer" | "spotify"))
-        {
-            let isrc = tokio::time::timeout(std::time::Duration::from_secs(2), service_isrc(&s, svc, n))
+        if let Some((link, svc, n)) = own_service_track(&id) {
+            let isrc = tokio::time::timeout(std::time::Duration::from_secs(2), service_isrc(&s, svc, &n))
                 .await
                 .ok()
                 .flatten();
             if let Some(isrc) = isrc {
                 let generic = format!("isrc-{isrc}");
-                pg.song_uri = url_of_page("song", &generic);
+                pg.song_uri = Some(song_of_isrc(&s, &link, &isrc).await);
                 if let Ok(g) = raw_page(&s, &kind, &generic, &lang, false).await {
                     if let Some(n) = g.id.strip_prefix("lib-") {
                         pg.versions.push(Version {
@@ -105,6 +102,23 @@ pub(crate) async fn page(
     split_sources(&mut pg, &order);
     if kind == "song" {
         decide_play(&s, &mut pg).await;
+    }
+    // The album the page's own service named with the song
+    if kind == "song" && pg.albums.is_empty() {
+        let named = pg
+            .album
+            .as_ref()
+            .and_then(|a| Some((a.name.clone(), a.id.clone()?)));
+        if let Some((title, aid)) = named.filter(|(_, aid)| !aid.starts_with("lib-")) {
+            pg.albums.push(ItemAlbum {
+                page: url_of_page("album", &aid).unwrap_or_default(),
+                id: aid,
+                title,
+                year: pg.year,
+                image: pg.image.clone(),
+                release: Default::default(),
+            });
+        }
     }
     // A song's album when nothing else knew it: from the page's own service, then from the same
     // recording on another service (Deezer answers without a sign-in)
@@ -226,6 +240,33 @@ async fn raw_page(
         }
     }
     Ok(external(s, kind, id, &url, refresh).await)
+}
+
+/// The service's own track a song page is about, on the services that say a song's ISRC: its link,
+/// the service and the id. (Qobuz's pages are named by their link: `u-…`.)
+fn own_service_track(id: &str) -> Option<(String, &'static str, String)> {
+    let link = url_of_page("song", id)?;
+    let (svc, kind, n) = pm_sources::pages::service_item(&link)?;
+    (kind == "track" && matches!(svc, "tidal" | "qobuz" | "deezer" | "spotify")).then_some((link, svc, n))
+}
+
+/// The song a service's track is, by the track's ISRC: the MusicBrainz recording when the ISRC
+/// names exactly one, else the ISRC itself. MusicBrainz is waited for only a moment; a later
+/// answer is there for the next look.
+async fn song_of_isrc(s: &Arc<NodeState>, link: &str, isrc: &str) -> String {
+    crate::song_identity::save_link_identity(
+        &s.library.lock().expect("library poisoned"),
+        link,
+        Some(isrc),
+        None,
+        None,
+    );
+    let by_isrc = format!("https://musicbrainz.org/isrc/{isrc}");
+    let song = crate::song_identity::resolve_save_target(s, &by_isrc).await.url;
+    if song == by_isrc {
+        crate::song_identity::schedule_missing(s, vec![link.to_string()], false);
+    }
+    song
 }
 
 /// The ISRC of a service's track (kept once known: it does not change).
@@ -1580,6 +1621,8 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
         uri: it.playable.clone(),
         image: it.image.clone(),
         id: Some(id.to_string()),
+        album: it.album.clone(),
+        album_id: it.album_id.clone(),
         ..Default::default()
     });
     ItemPage {
@@ -1589,7 +1632,13 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
         target: serde_json::json!({ "uri": it.uri }),
         title: it.title.clone(),
         artist: it.artist.clone().map(|name| PageLink { name, id: None }),
-        album: None,
+        album: (kind == "song")
+            .then(|| it.album.clone())
+            .flatten()
+            .map(|name| PageLink {
+                name,
+                id: it.album_id.clone(),
+            }),
         year: None,
         image: it.image.clone(),
         source: it.site.clone().unwrap_or_else(|| "Pubky".into()),

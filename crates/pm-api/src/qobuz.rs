@@ -306,24 +306,15 @@ fn missed() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::
 /// signs nobody out, a slow answer is given up, and one without an answer isn't asked again for a
 /// while.
 pub(crate) async fn item_quietly(s: &NodeState, id: &str) -> Result<SourceItem, ApiError> {
+    if let Some(track) = id.strip_prefix("track:") {
+        return Ok(track_quietly(s, track).await?.0);
+    }
     let who = if id.starts_with("playlist:") {
         crate::accounts::asking().own()
     } else {
         crate::accounts::asking()
     };
     let (app, sess) = ready(s, &who)?;
-    let key = |what: &str| {
-        let account = sess.user_id.as_deref().unwrap_or_default();
-        format!("{}|{account}|{what}", who.tag())
-    };
-    let give_up = |m: &str| ApiError::new(StatusCode::BAD_GATEWAY, m);
-    {
-        let mut m = missed().lock().expect("qobuz misses");
-        m.retain(|_, until| *until > std::time::Instant::now());
-        if m.contains_key(&key(id)) || m.contains_key(&key("*")) {
-            return Err(give_up("Qobuz had no answer a moment ago"));
-        }
-    }
     let http = s.http_client();
     let asked = async {
         let Some(artist) = id.strip_prefix("artist:") else {
@@ -345,6 +336,38 @@ pub(crate) async fn item_quietly(s: &NodeState, id: &str) -> Result<SourceItem, 
             ..Default::default()
         })
     };
+    quietly(&who, &sess, id, asked).await
+}
+
+/// A song and its ISRC in one request, asked for like [`item_quietly`].
+pub(crate) async fn track_quietly(s: &NodeState, id: &str) -> Result<(SourceItem, Option<String>), ApiError> {
+    numeric(id)?;
+    let who = crate::accounts::asking();
+    let (app, sess) = ready(s, &who)?;
+    let http = s.http_client();
+    let asked = pm_sources::qobuz::track_detail(&http, &app, &sess.token, id);
+    quietly(&who, &sess, &format!("track:{id}"), asked).await
+}
+
+/// Waits for `asked` (about the item `id`) as [`item_quietly`] says.
+async fn quietly<T>(
+    who: &Who,
+    sess: &Session,
+    id: &str,
+    asked: impl std::future::Future<Output = Result<T, CallError>>,
+) -> Result<T, ApiError> {
+    let key = |what: &str| {
+        let account = sess.user_id.as_deref().unwrap_or_default();
+        format!("{}|{account}|{what}", who.tag())
+    };
+    let give_up = |m: &str| ApiError::new(StatusCode::BAD_GATEWAY, m);
+    {
+        let mut m = missed().lock().expect("qobuz misses");
+        m.retain(|_, until| *until > std::time::Instant::now());
+        if m.contains_key(&key(id)) || m.contains_key(&key("*")) {
+            return Err(give_up("Qobuz had no answer a moment ago"));
+        }
+    }
     let (what, wait, e) = match tokio::time::timeout(NAME_FOR, asked).await {
         Ok(Ok(it)) => return Ok(it),
         Ok(Err(CallError::Ended(e))) => (id, MISSED_FOR, give_up(&e.to_string())),
@@ -363,23 +386,10 @@ pub(crate) async fn node_track_isrc(s: &NodeState, id: &str) -> Option<String> {
     node_track_detail(s, id).await.and_then(|(_, isrc)| isrc)
 }
 
-/// Full detail + ISRC for a single Qobuz track (needs Qobuz on & signed in).
+/// Full detail + ISRC for a single Qobuz track (needs Qobuz on & signed in). Only names and ids:
+/// a refusal signs nobody out.
 pub(crate) async fn node_track_detail(s: &NodeState, id: &str) -> Option<(SourceItem, Option<String>)> {
-    numeric(id).ok()?;
-    let (app, sess) = ready(s, &crate::accounts::asking()).ok()?;
-    let res = tokio::time::timeout(
-        ISRC_FOR,
-        pm_sources::qobuz::track_detail(&s.http_client(), &app, &sess.token, id),
-    )
-    .await;
-    match res {
-        Ok(Ok(detail)) => Some(detail),
-        Ok(Err(CallError::Ended(e))) => {
-            update(s, &crate::accounts::asking(), |st| end(st, &e));
-            None
-        }
-        _ => None,
-    }
+    track_quietly(s, id).await.ok()
 }
 
 /// How long a song is looked for by its ISRC.

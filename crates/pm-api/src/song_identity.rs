@@ -60,6 +60,50 @@ fn norm_key(uri: &str) -> String {
     pm_pubky::smart_rules::norm_url(trimmed)
 }
 
+/// One key for a song's link however it is written (`qobuz:track:1`, its page with or without
+/// `open.`).
+pub(crate) fn link_key(uri: &str) -> String {
+    norm_key(&pm_sources::pages::page_of_queue_uri(uri.trim()).unwrap_or_else(|| uri.into()))
+}
+
+/// What is known by name about a link, without what only names its service ("Open Qobuz") and with
+/// its album as a page id.
+fn clean_meta(uri: &str, mut m: CachedLinkMeta) -> CachedLinkMeta {
+    m.title = m
+        .title
+        .filter(|t| !t.trim().is_empty() && !crate::discover::only_the_site(uri, Some(t)));
+    m.album_id = m.album_id.map(|a| {
+        if a.contains("://") {
+            pm_sources::pages::page_id(&a)
+        } else {
+            a
+        }
+    });
+    m
+}
+
+/// Queue items that came without a name (queued from a page that didn't know it, or kept from
+/// before) get the one known here; asks nobody.
+pub(crate) fn name_queue_items(lib: &Library, items: &mut [pm_zones::QueueItem]) {
+    for it in items.iter_mut() {
+        let link = link_key(&it.uri);
+        let nameless = it
+            .title
+            .as_deref()
+            .is_none_or(|t| t.trim().is_empty() || crate::discover::only_the_site(&link, Some(t)));
+        if !nameless || parse_service_track(&link).is_none() {
+            continue;
+        }
+        let m = cached_link_identity(lib, &link).meta.unwrap_or_default();
+        it.title = m.title;
+        it.artist = it.artist.take().or(m.artist);
+        it.album = it.album.take().or(m.album);
+        it.album_id = it.album_id.take().or(m.album_id);
+        it.image = it.image.take().or(m.image);
+        it.duration_ms = it.duration_ms.or(m.duration_ms);
+    }
+}
+
 /// Parse a track link for a streaming service (`("tidal", "42")`, `("qobuz", "99")`, ...).
 pub(crate) fn parse_service_track(uri: &str) -> Option<(String, String)> {
     let mu = MusicUri::parse(uri.trim()).ok()?;
@@ -243,7 +287,8 @@ pub(crate) fn cached_link_identity(lib: &Library, uri: &str) -> CachedLinkIdenti
         .get_setting(&format!("{LINK_META_PREFIX}{n}"))
         .ok()
         .flatten()
-        .and_then(|v| serde_json::from_str::<CachedLinkMeta>(&v).ok());
+        .and_then(|v| serde_json::from_str::<CachedLinkMeta>(&v).ok())
+        .map(|m| clean_meta(&n, m));
     CachedLinkIdentity {
         isrc,
         mbid,
@@ -733,12 +778,13 @@ pub(crate) fn save_link_identity_with(
             .flatten()
             .and_then(|v| serde_json::from_str::<CachedLinkMeta>(&v).ok())
             .unwrap_or_default();
+        let new_meta = clean_meta(&n, new_meta.clone());
         let merged = CachedLinkMeta {
-            title: new_meta.title.clone().or(existing.title),
-            artist: new_meta.artist.clone().or(existing.artist),
-            album: new_meta.album.clone().or(existing.album),
-            album_id: new_meta.album_id.clone().or(existing.album_id),
-            image: new_meta.image.clone().or(existing.image),
+            title: new_meta.title.or(existing.title),
+            artist: new_meta.artist.or(existing.artist),
+            album: new_meta.album.or(existing.album),
+            album_id: new_meta.album_id.or(existing.album_id),
+            image: new_meta.image.or(existing.image),
             duration_ms: new_meta.duration_ms.or(existing.duration_ms),
         };
         if let Ok(json) = serde_json::to_string(&merged) {
