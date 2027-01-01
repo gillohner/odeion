@@ -24,7 +24,8 @@ const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blin
 const setZoom = (page, k) => page.evaluate((k) => {
   let s = document.getElementById('test-text-zoom');
   if (!s) { s = document.createElement('style'); s.id = 'test-text-zoom'; document.head.append(s); }
-  s.textContent = `html { -webkit-text-size-adjust: ${Math.round(k * 100)}%; text-size-adjust: ${Math.round(k * 100)}%; }`;
+  // (and letters as wide as Arial's whatever font this machine draws, as the steps count them)
+  s.textContent = `html { -webkit-text-size-adjust: ${Math.round(k * 100)}%; text-size-adjust: ${Math.round(k * 100)}%; } * { font-size-adjust: ch-width 0.556 !important; }`;
 }, k);
 const ZOOMS = [1, 1.15, 1.3, 1.5, 2];
 // The largest text zoom at which the row is one, with the test fonts (evidence after-audit.log)
