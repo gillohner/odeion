@@ -3997,7 +3997,7 @@ async fn phone_a_tag_just_added_is_on_the_link_it_was_added_from() {
     fx.tag(tidal, "Dawn").await;
     fx.tag(qobuz, "dawn").await;
     assert_eq!(fx.tags_on(tidal).await, ["dawn", "dusk"]);
-    assert_eq!(fx.kept_under("dawn").await, [rec1.clone()]);
+    assert_eq!(fx.kept_under("dawn").await, std::slice::from_ref(&rec1));
     assert_eq!(fx.untag(tidal, "dawn").await, 1);
     assert_eq!(fx.tags_on(tidal).await, ["dusk"]);
     assert_eq!(fx.tags_on(&rec1).await, ["dusk"]);

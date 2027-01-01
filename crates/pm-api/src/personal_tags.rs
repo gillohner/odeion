@@ -1923,7 +1923,7 @@ mod tests {
             }
             // The same label twice, and a tag from before songs had one address, are one tag
             tag(qobuz, "Dawn").await;
-            assert_eq!(kept("dawn").await, [rec1.clone()], "{token}");
+            assert_eq!(kept("dawn").await, std::slice::from_ref(&rec1), "{token}");
             if token == "owner-secret" {
                 let lib = s.library.lock().unwrap();
                 let (t, id) = make_tag_url(tidal, "old").unwrap();

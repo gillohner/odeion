@@ -692,7 +692,7 @@
       const ids = facesOf(pub, t.label);
       const saving = tagAdding(t.own); // (no × and no move until it is saved)
       const move = t.own && !t.own.add && moves && !other.own.some((x) => sameTag(x, t.own)) ? `<button class="chipx" data-htag-move="${g.scope}" data-label="${esc(t.label)}" aria-label="Move ${esc(t.label)} ${esc(lower1(other.name))}" title="${g.scope === 'link' ? `Put it on the ${esc(ht.kind)} instead` : `Keep it on the ${esc(ht.linkName)} link only`}">${icon(g.scope === 'link' ? 'compass' : 'disc')}</button>` : '';
-      const chip = tagChip(t.label, { count: t.count, own: !!t.own, attrs: `data-htag-open="${esc(t.label)}"`, title: `${t.own ? `Your tag${t.own.synced ? '' : ', not pushed yet'}` : `${t.count} ${t.count === 1 ? 'person' : 'people'}`} · open ${t.label}`, del: t.own && edit && !saving ? `data-htag-del="${g.scope}" data-label="${esc(t.label)}"` : null, extra: move });
+      const chip = tagChip(t.label, { count: t.count, own: !!t.own, attrs: `data-htag-${saving ? 'adding' : 'open'}="${esc(t.label)}"`, title: `${t.own ? `Your tag${t.own.synced ? '' : ', not pushed yet'}` : `${t.count} ${t.count === 1 ? 'person' : 'people'}`} · open ${t.label}`, del: t.own && edit && !saving ? `data-htag-del="${g.scope}" data-label="${esc(t.label)}"` : null, extra: move });
       const wait = t.own && t.own.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : '';
       const who = ids.length ? `<button class="faces tagfaces" data-htag-faces="${g.scope}" data-label="${esc(t.label)}" aria-label="Who tagged ${esc(t.label)}" title="Who tagged ${esc(t.label)}">${tagFaces(ids.map(cardOf), t.count)}</button>` : '';
       return `<span class="tagitem" data-label="${esc(t.label)}"${t.own && tagJustAdded(t.label) ? ' data-just-added' : ''}>${chip}${wait}${who}</span>`;
@@ -734,7 +734,7 @@
     if (was) was.replaceWith(chip);
     else ($$('.tagitem', gr).pop() || $('.tgroup-name', gr)).after(chip);
     if (none) none.hidden = true;
-    $$('[data-htag-open]', chip).forEach((b) => b.onclick = () => setView('discover', { tag: label }));
+    $('[data-htag-adding]', chip).onclick = () => setView('discover', { tag: label });
     return () => { if (was) chip.replaceWith(was); else chip.remove(); if (none) none.hidden = false; };
   };
   // Suggestions while adding: the labels on this page, then your own from everywhere (read once)
@@ -912,7 +912,7 @@
   const bindHeroTags = (box, ht) => {
     const groupOf = (scope) => ht.groups.find((g) => g.scope === scope);
     const del = (ref, label) => api('DELETE', `/tags?${qsOf({ ...ref, label })}`);
-    $$('[data-htag-open]', box).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.htagOpen }));
+    $$('[data-htag-open], [data-htag-adding]', box).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.htagOpen || b.dataset.htagAdding }));
     $$('[data-htag-more]', box).forEach((b) => b.onclick = () => { ht.open.add(b.dataset.htagMore); const gr = b.closest('.tgroup'); const next = $('.tagitem[hidden] button', gr); $$('.tagitem', gr).forEach((it) => { it.hidden = false; }); b.remove(); if (next) next.focus(); });
     $$('[data-htag-faces]', box).forEach((b) => b.onclick = () => { const g = groupOf(b.dataset.htagFaces); const label = b.dataset.label; const ids = facesOf(g.pub, label); const cards = ids.map(cardOf); peopleMenu(b, label, cards, (new Map(g.pub.tags || []).get(label) || ids.length) - cards.length); });
     const noRepeat = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
@@ -1117,12 +1117,12 @@
     // no + (a listener), to its first tag
     // (a listener's group given the focus with nothing in it to press, below, keeps it too)
     const fb = document.activeElement;
-    const fbScope = box.contains(fb) && fb.matches('[data-htag-plus], [data-htag-retry], [data-htag-pubretry], [data-htag-del], [data-htag-move], [data-htag-open], [data-htag-more], [data-htag-faces], .tgroup[data-navfocus]') ? (fb.closest('.tgroup')?.dataset.tagScope || fb.dataset.tagScope) : null;
-    const fbPub = !!fbScope && fb.matches('[data-htag-pubretry], [data-htag-open], [data-htag-more], [data-htag-faces], .tgroup[data-navfocus]');
-    const fbSel = fbScope && fb.matches('[data-htag-del], [data-htag-move], [data-htag-open], [data-htag-more], [data-htag-faces]') ? (
+    const fbScope = box.contains(fb) && fb.matches('[data-htag-plus], [data-htag-retry], [data-htag-pubretry], [data-htag-del], [data-htag-move], [data-htag-open], [data-htag-adding], [data-htag-more], [data-htag-faces], .tgroup[data-navfocus]') ? (fb.closest('.tgroup')?.dataset.tagScope || fb.dataset.tagScope) : null;
+    const fbPub = !!fbScope && fb.matches('[data-htag-pubretry], [data-htag-open], [data-htag-adding], [data-htag-more], [data-htag-faces], .tgroup[data-navfocus]');
+    const fbSel = fbScope && fb.matches('[data-htag-del], [data-htag-move], [data-htag-open], [data-htag-adding], [data-htag-more], [data-htag-faces]') ? (
       fb.dataset.htagDel ? `[data-htag-del="${fb.dataset.htagDel}"][data-label="${CSS.escape(fb.dataset.label)}"]`
       : fb.dataset.htagMove ? `[data-htag-move="${fb.dataset.htagMove}"][data-label="${CSS.escape(fb.dataset.label)}"]`
-      : fb.dataset.htagOpen ? `.tgroup[data-tag-scope="${fbScope}"] [data-htag-open="${CSS.escape(fb.dataset.htagOpen)}"]`
+      : fb.dataset.htagOpen || fb.dataset.htagAdding ? ['open', 'adding'].map((x) => `.tgroup[data-tag-scope="${fbScope}"] [data-htag-${x}="${CSS.escape(fb.dataset.htagOpen || fb.dataset.htagAdding)}"]`).join(', ')
       : fb.dataset.htagMore ? `[data-htag-more="${fb.dataset.htagMore}"]`
       : `[data-htag-faces="${fb.dataset.htagFaces}"][data-label="${CSS.escape(fb.dataset.label)}"]`
     ) : null;
