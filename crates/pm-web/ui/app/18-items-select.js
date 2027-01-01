@@ -797,7 +797,8 @@
     // (`from`: the song pressed, whose row decides whether the song the focus goes on to is scrolled into sight)
     let resolveHold = null;
     const done = new Promise((r) => { resolveHold = r; });
-    const hold = { id, after: Infinity, focus: plFocusOf(document.activeElement) || (tf && tf.ok() ? { box: 'plsongs', sel: '[data-selstart]', i: 0, alt: PL_MORE, after: true, tf } : null), done, resolve: resolveHold }; hold.from = hold.focus; plHolds.set(id, hold); plHoldShow();
+    const selBox = tf && tf.where === 'pllocal' ? 'pllocal' : 'plsongs';
+    const hold = { id, after: Infinity, focus: plFocusOf(document.activeElement) || (tf && tf.ok() ? { box: selBox, sel: '[data-selstart]', i: 0, alt: PL_MORE, after: true, tf } : null), done, resolve: resolveHold }; hold.from = hold.focus; plHolds.set(id, hold); plHoldShow();
     const cut = new AbortController(); const limit = setTimeout(() => { cut.signal.why = new Error(`${phoneMode() ? 'This phone' : 'The node'} didn’t answer in time; the collection updates once it does`); cut.abort(); }, PL_HOLD_MS);
     let ok = false;
     try { await run(cut.signal); ok = true; if (focus) hold.focus = focus; } catch (e) { toast(e.message, 'error'); } finally { clearTimeout(limit); }
@@ -900,7 +901,7 @@
           const mark = (ev) => { if (ev.repeat) return; if (!ev.target.closest || !ev.target.closest('dialog, .selbar')) acted = true; };
           for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, mark, { capture: true, passive: true, signal: ctl.signal });
         }
-        return { ok: () => had && !acted && gen === navGen, stop: () => ctl.abort() };
+        return { where: selNow && selNow.where, ok: () => had && !acted && gen === navGen, stop: () => ctl.abort() };
       };
       const runSel = (what, ev, fn, closeOnDone = true) => {
         const tf = trackSelFocus();

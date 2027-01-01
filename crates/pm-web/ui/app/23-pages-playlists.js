@@ -1399,8 +1399,9 @@
               if (!onHere() || plHeld(targetPlId)) return;
               const bar = $('.selbar');
               if (!bar) return;
-              const hasChecked = !!$('#plsongs .selbox input:checked', main);
-              const hasVis = !!$('#plsongs .srow[data-srow]:not(.filtered), #plsongs .track[data-i]:not(.filtered)', main);
+              const sec = (selOn() && selOn().section && selOn().section.isConnected && main.contains(selOn().section)) ? selOn().section : $('#plsongs', main);
+              const hasChecked = !!(sec && $('.selbox input:checked', sec));
+              const hasVis = !!(sec && $('.srow[data-srow]:not(.filtered), .track[data-i]:not(.filtered)', sec));
               $$('button[data-sel]', bar).forEach((b) => {
                 const k = b.dataset.sel;
                 b.disabled = k === 'cancel' ? false : k === 'all' ? !hasVis : !hasChecked;
@@ -1546,14 +1547,14 @@
               run: () => restoreCollectionItems(targetPlId, snap, { ...opts, opId }),
             });
           };
-          // Playlist rows can also be removed together (highest index first, so positions hold)
-          enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), play: playPlSelect, remove: (idx, tf, noun) => plWrite(plId, async (signal) => {
+          // Multi-select Remove deletes rows highest-index first so positions stay valid, then offers one Undo.
+          const removePlSelect = (kind, makeSnap) => (idx, tf, noun) => plWrite(plId, async (signal) => {
             const removedIdx = [];
             let partialErr = null;
             try {
               for (const k of idx) {
                 try {
-                  await api('DELETE', `/playlists/${d.summary.id}/items/${k}`, undefined, { signal });
+                  await api('DELETE', `/playlists/${d.summary.id}/${kind}/${k}`, undefined, { signal });
                   removedIdx.push(k);
                 } catch (er) {
                   partialErr = er;
@@ -1561,18 +1562,7 @@
                 }
               }
               if (!removedIdx.length && partialErr) throw partialErr;
-              const removedSet = new Set(removedIdx);
-              const keptCounts = new Map();
-              d.playlist.items.forEach((it, j) => {
-                if (!removedSet.has(j)) keptCounts.set(it.uri, (keptCounts.get(it.uri) || 0) + 1);
-              });
-              const snap = {
-                items: removedIdx.map((k) => {
-                  const it = d.playlist.items[k];
-                  return it ? { index: k, uri: it.uri, added_at: it.added_at, source: it.source || null, after_copies: keptCounts.get(it.uri) || 0, title: titleOfPlItem(it, songs[k]) } : null;
-                }).filter(Boolean),
-                local: [],
-              };
+              const snap = makeSnap(removedIdx);
               if (partialErr) {
                 const msg = `Removed ${removedIdx.length} of ${idx.length} ${noun || 'songs'}${partialErr.message ? ` (${partialErr.message})` : ''}`;
                 collectionUndoToast(d.summary.id, snap, msg, { kind: 'error', noun, fallbackToast: true });
@@ -1580,7 +1570,21 @@
                 collectionUndoToast(d.summary.id, snap, `Removed ${countOf(idx.length, noun || 'songs')}`, { noun, fallbackToast: true });
               }
             } finally { clearPlPf(); }
-          }, null, tf) });
+          }, null, tf);
+          enableSelect($('#plsongs'), songs, { keys: d.playlist.items.map((it) => it.uri), held: () => plHeld(plId), play: playPlSelect, remove: removePlSelect('items', (removedIdx) => {
+            const removedSet = new Set(removedIdx);
+            const keptCounts = new Map();
+            d.playlist.items.forEach((it, j) => {
+              if (!removedSet.has(j)) keptCounts.set(it.uri, (keptCounts.get(it.uri) || 0) + 1);
+            });
+            return {
+              items: removedIdx.map((k) => {
+                const it = d.playlist.items[k];
+                return it ? { index: k, uri: it.uri, added_at: it.added_at, source: it.source || null, after_copies: keptCounts.get(it.uri) || 0, title: titleOfPlItem(it, songs[k]) } : null;
+              }).filter(Boolean),
+              local: [],
+            };
+          }) });
           // (a song on this node only that is identified joins the Songs card with the next read, so the songs
           // after it move up a place: no change by place until then, plWrite. The focus follows the song)
           const identifyLocal = async (k) => {
@@ -1592,7 +1596,23 @@
             const uris = d.playlist.items.map((it) => it.uri);
             return plWrite(plId, async () => {}, uri ? plSongFocus('plsongs', [...uris, uri], uris.length, PL_MORE) : null);
           };
-          if (localSongs.length) bindSongRows($('#pllocal'), localSongs, { identify: identifyLocal });
+          if (localSongs.length) {
+            bindSongRows($('#pllocal'), localSongs, { identify: identifyLocal });
+            enableSelect($('#pllocal'), localSongs, { keys: localKeys, held: () => plHeld(plId), remove: removePlSelect('local', (removedIdx) => {
+              const removedSet = new Set(removedIdx);
+              const keptCounts = new Map();
+              d.local_tracks.forEach((t, j) => {
+                if (!removedSet.has(j) && t && t.id != null) keptCounts.set(t.id, (keptCounts.get(t.id) || 0) + 1);
+              });
+              return {
+                items: [],
+                local: removedIdx.map((k) => {
+                  const t = d.local_tracks[k];
+                  return t && t.id != null ? { index: k, track_id: t.id, after_copies: keptCounts.get(t.id) || 0, title: t.title || 'this song' } : null;
+                }).filter(Boolean),
+              };
+            }) });
+          }
           // (the last one there: to the Songs card's last song that shows, its ⋯)
           $$('[data-lrm]', main).forEach((b) => b.onclick = (e) => {
             e.stopPropagation();
@@ -2179,7 +2199,15 @@
             // the Songs card's last one (it hides): to the other box, as × does, the Songs card's last
             // song that shows, or the first song on this node only, its ⋯)
             const across = () => {
-              if (f.song == null) return null;
+              if (f.song == null) {
+                if (!f.after && !isChip(f)) return null;
+                const rows = f.box === 'pllocal' ? shown('plsongs') : [];
+                const row = rows[rows.length - 1];
+                const m = row && $(PL_MORE, row); if (can(m)) return { b: m };
+                const loc = f.box !== 'pllocal' && $$('#pllocal [data-smore], #pllocal [data-cmore]', main).find(can); if (loc) return { b: loc };
+                const h = $('#plsongs .section-head h3', main); if (can(h)) return { b: h, page: true };
+                const more = $('#plmore', main); return can(more) ? { b: more } : null;
+              }
               let rows = shown(f.box); let row;
               if (rows.length) { const at = f.was ? plPlaceOf(f.was, f.song, f.copy) : -1; row = rows[Math.min(Math.max(at, 0), rows.length - 1)]; } else { rows = shown(f.box === 'pllocal' ? 'plsongs' : 'pllocal'); row = f.box === 'pllocal' ? rows[rows.length - 1] : rows[0]; }
               const m = row && $(PL_MORE, row); if (can(m)) return { b: m };
