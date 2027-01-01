@@ -792,6 +792,9 @@ html[data-shell="phone"] #main > .hero.person { container: phero / inline-size; 
    tap, as a page's buttons are (Now playing's empty view with Leave is outside #main) */
 .empty .btn .ic { width: 18px; height: 18px; margin-bottom: 0; color: inherit; }
 html[data-shell="phone"] .empty .btn { min-height: 44px; }
+/* (on a phone, an empty list under a page's header, such as a new collection's Songs, has less air above and
+   below: with 56 px its one next step, Open Songs, sat under the mini player on a 360 x 740 screen) */
+html[data-shell="phone"] #main .section > .empty { padding-top: var(--sp-5); padding-bottom: var(--sp-5); }
 /* Now playing's Leave names the person: a long name (or a big text size) wraps inside the button, as
    the narrow Now playing would cut it */
 .empty #npleave { white-space: normal; max-width: 100%; overflow-wrap: anywhere; text-align: center; justify-content: center; }

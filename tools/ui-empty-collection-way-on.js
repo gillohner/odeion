@@ -7,6 +7,8 @@
 // node) has no Add music and doesn't count the phone's songs in /v1/info: an empty collection and
 // empty Bookmarks there have Search music, which opens Search as the tabs do (Bookmarks' Add music
 // used to send a tap to Home); without search, no button.
+// On a 360 x 740 phone the box's button is above the mini player on the first screen (it had 56 px of air above
+// and below, as on a computer, and went under it).
 // Real UI in Chromium against fixtures (no node), 1280, 1024 and 768 px, a 412 px phone, and phone
 // mode at 360 and 412 px (also with the Android app's pmDesktop).
 //   node tools/ui-empty-collection-way-on.js [repo] [shots]
@@ -201,6 +203,34 @@ const opened = async (page, id) => { await fx.go(page, `/playlist/${id}`); retur
       const fb = await favButtons(page);
       check(!fb.length, `${tag}: empty Bookmarks have no button (${JSON.stringify(fb)})`);
       check(!state.errors.length, `${tag}: no page errors${state.errors.length ? ` (${state.errors.join('; ')})` : ''}`);
+      await context.close();
+    }
+    // 6. A 360 x 740 phone (the browser, the Android app, phone mode): the empty box's one button is on the
+    // first screen, above the mini player, without scrolling. With the box's 56 px above and below (the
+    // desktop's, kept there) Open Songs went 10 px under the mini player.
+    const firstScreen = () => {
+      const b = document.querySelector('#plsongs .empty button'); const p = document.querySelector('.player');
+      const box = document.querySelector('#plsongs .empty');
+      const top = p && p.getClientRects().length ? p.getBoundingClientRect().top : innerHeight;
+      return { bottom: b ? Math.round(b.getBoundingClientRect().bottom) : null, playerTop: Math.round(top), scrollY, pad: box ? getComputedStyle(box).paddingTop : '' };
+    };
+    for (const [tag, android, mode] of [['360 x 740 phone', false, false], ['360 x 740 Android app', true, false], ['360 x 740 phone mode', true, true]]) {
+      const { context, page, state } = await fx.create(browser, 360, { role: 'owner', fixtures: { ...fixtures, ...(mode ? { ...phoneInfoOf(phoneCaps), ...fav } : {}) }, tracks: mode ? [] : [fx.track], collections: lists.map((c) => c.summary), mobile: true, touch: true });
+      if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+      await page.setViewportSize({ width: 360, height: 740 });
+      check(await opened(page, 'em'), `${tag}: the empty collection is drawn`);
+      await sleep(300);
+      const s = await page.evaluate(firstScreen);
+      check(s.bottom != null && s.scrollY === 0 && s.bottom <= s.playerTop, `${tag}: the empty box's button ends above the mini player on the first screen (bottom ${s.bottom}, mini player at ${s.playerTop}, scrolled ${s.scrollY})`);
+      await page.screenshot({ path: path.join(SHOTS, `360x740-${mode ? 'phone-mode' : android ? 'android' : 'phone'}-empty.png`) });
+      check(!state.errors.length, `${tag}: no page errors${state.errors.length ? ` (${state.errors.join('; ')})` : ''}`);
+      await context.close();
+    }
+    {
+      const { context, page } = await fx.create(browser, 1280, { role: 'owner', fixtures, tracks: [fx.track], collections: lists.map((c) => c.summary) });
+      check(await opened(page, 'em'), '1280: the empty collection is drawn');
+      const s = await page.evaluate(firstScreen);
+      check(s.pad === '56px', `1280: the empty box keeps its 56 px above and below (${s.pad})`);
       await context.close();
     }
   } finally { await browser.close(); }

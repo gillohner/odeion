@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2027-01-01
+
+- **On a phone, a new or empty collection's *Open Songs* (or *Search music* in the app's phone mode) now shows whole above the player at the bottom, with no scrolling, also on a 360 × 740 screen.** Before, the empty box had as much space above and below as on a computer, and the player covered the button's bottom edge. Empty lists under a page's header are a bit shorter on a phone; computers and tablets are unchanged. Test: `tools/ui-empty-collection-way-on.js`.
+
 ### 2026-12-31
 
 - **A collection's *Suggested songs* now line up with its songs: they show covers exactly when the songs above do, and a suggestion with no picture shows its initials.** Before, on a smart collection a suggestion without a picture started further left than the songs' titles, and on a collection whose songs show no covers a suggestion with a picture started further right. This is where song rows have covers: on a computer, a tablet and a phone held sideways; a phone held upright is unchanged. Test: `tools/ui-collection-song-covers.js`.
