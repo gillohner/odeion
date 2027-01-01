@@ -14,6 +14,8 @@
 //   * nothing wider than the screen; on the narrowest phones Shuffle is its word only, as elsewhere.
 //   * a tag page's Make a collection is "+ Collection" on a phone (its name stays Make a collection), so the head
 //     keeps Play songs, Shuffle and it on one row at 360 and 412 px; before, it took a second row.
+//     It is as tall as Play songs everywhere, and on a computer its text is Play songs' size too; before, it was
+//     a small button (31 px, smaller text) beside the 38 px Play songs.
 // At 1280, 1024 and 768 px, and the phone shell at 412 and 360 px. Isolated API fixtures; no node needed.
 //   node tools/ui-bookmarks-shuffle.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -87,7 +89,7 @@ const tagPage = async (page) => {
                 const b = document.querySelector('#tagmkcol'); const p = document.querySelector('#tagplay'); if (!b || !p) return null;
                 const r = b.getBoundingClientRect(); const pr = p.getBoundingClientRect();
                 const seen = [...b.querySelectorAll(':scope > span')].filter((x) => getComputedStyle(x).display !== 'none').map((x) => x.textContent).join('') || b.textContent.trim();
-                return { seen, name: b.getAttribute('aria-label') || b.textContent.trim(), icon: !!b.querySelector(':scope > svg.ic use[href="#i-plus"]'), mid: Math.round(r.top + r.height / 2), pmid: Math.round(pr.top + pr.height / 2), right: Math.round(r.right), h: Math.round(r.height) };
+                return { seen, name: b.getAttribute('aria-label') || b.textContent.trim(), icon: !!b.querySelector(':scope > svg.ic use[href="#i-plus"]'), mid: Math.round(r.top + r.height / 2), pmid: Math.round(pr.top + pr.height / 2), right: Math.round(r.right), h: Math.round(r.height), ph: Math.round(pr.height), fs: getComputedStyle(b).fontSize, pfs: getComputedStyle(p).fontSize };
               });
               const phone = width < 600;
               check(!!mk, `${at}: Make a collection is in the head`);
@@ -98,6 +100,9 @@ const tagPage = async (page) => {
                   check(Math.abs(mk.mid - mk.pmid) <= 1 && mk.right <= width, `${at}: it is on Play songs' row, inside the screen (${mk.mid} / ${mk.pmid}, right ${mk.right})`);
                   check(mk.h >= 44, `${at}: it is 44 px tall, level with them (${mk.h})`);
                 }
+                // One size of button in the head: as tall as Play songs everywhere, and its text on a computer
+                check(Math.abs(mk.h - mk.ph) <= 1, `${at}: it is as tall as Play songs (${mk.h} / ${mk.ph})`);
+                if (!phone) check(mk.fs === mk.pfs && Math.abs(mk.mid - mk.pmid) <= 1, `${at}: its text is Play songs' size, on its row (${mk.fs} / ${mk.pfs}, ${mk.mid} / ${mk.pmid})`);
               }
             }
             // Shuffle: the songs, shuffle on, and it spins while they start
