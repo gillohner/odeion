@@ -45,7 +45,7 @@
   // (an address a result names, with a token or a signature in it)
   const recentSecretUrl = (u) => {
     if (!u) return false;
-    try { const x = new URL(String(u), location.origin); return !!(x.username || x.password) || [...x.searchParams.keys(), ...new URLSearchParams(x.hash.slice(1)).keys()].some((k) => /token|key|secret|auth|sig|code|pass|jwt|session|credential|hmac|ticket|^[tspu]$/i.test(k)); } catch { return true; }
+    try { const x = new URL(String(u), location.origin); return !!(x.username || x.password) || (x.pathname + x.search + x.hash).split(/[?&#;]/).filter((p) => p.includes('=')).map((p) => decodeURIComponent(p.split('=')[0])).some((k) => /token|key|secret|auth|sig|code|pass|jwt|session|credential|hmac|ticket|^[tspu]$/i.test(k)); } catch { return true; }
   };
   const recentFold = (x) => String(x || '').trim().toLowerCase();
   // The same entry: the same page, or for music the same words (your library's copy and a service's read alike)
@@ -198,12 +198,12 @@
   // ---- Settings: one row, with the person's own things ----
   const recentSetting = (group, row) => {
     const ok = recentCan();
-    return group('Search', row('Remember searches', ok ? `Search lists what you searched for and opened last. Kept only on this device${phoneMode() ? '' : ', until you log out'}.` : 'This browser keeps nothing for this page, so searches aren’t remembered.', `<input type="checkbox" class="switch" role="switch" id="setsearches" ${ok && !recentOff() ? 'checked' : ''} ${ok ? '' : 'disabled'} aria-label="Remember searches">`));
+    return group('Search', row('Remember searches', ok ? `Search lists what you searched for and opened last. Kept only on this device${phoneMode() ? '' : ', until you log out'}.` : `${hereName()} keeps nothing for this page, so searches aren’t remembered.`, `<input type="checkbox" class="switch" role="switch" id="setsearches" ${ok && !recentOff() ? 'checked' : ''} ${ok ? '' : 'disabled'} aria-label="Remember searches">`));
   };
   const bindRecentSetting = () => {
     const sw = $('#setsearches', main); if (!sw) return;
     sw.onchange = () => {
-      try { if (sw.checked) localStorage.removeItem(RECENT_OFF); else { localStorage.setItem(RECENT_OFF, '1'); Object.keys(localStorage).filter((k) => k.startsWith(RECENT_KEY)).forEach((k) => localStorage.removeItem(k)); } } catch { sw.checked = !sw.checked; toast('This browser couldn’t keep that', 'error'); return; }
+      try { if (sw.checked) localStorage.removeItem(RECENT_OFF); else { localStorage.setItem(RECENT_OFF, '1'); Object.keys(localStorage).filter((k) => k.startsWith(RECENT_KEY)).forEach((k) => localStorage.removeItem(k)); } } catch { sw.checked = !sw.checked; toast(`${hereName()} couldn’t keep that`, 'error'); return; }
       toast(sw.checked ? 'Searches are remembered on this device' : 'Searches aren’t remembered any more, and the list is cleared');
     };
   };

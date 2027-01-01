@@ -25,7 +25,7 @@ const HITS = [
   { kind: 'artist', id: 'lib-11', title: 'Sefa', subtitle: '', keys: ['artist:11'] },
   { kind: 'album', id: 'lib-7', title: 'Journey', subtitle: 'Sefa', keys: ['album:7'] },
   { kind: 'song', id: 'lib-1', title: 'Journey Through Time', subtitle: 'Sefa, Dr. Peacock', keys: ['track:1'], track_id: 1, image: '/v1/library/albums/7/cover?token=fixture-owner' },
-  { kind: 'song', id: 'tidal-5', title: 'Journey Home', subtitle: 'Sefa', keys: ['tidal:5'], page: 'https://tidal.com/track/5', image: 'https://covers.example/5.jpg?%74oken=s3cr3t' },
+  { kind: 'song', id: 'tidal-5', title: 'Journey Home', subtitle: 'Sefa', keys: ['tidal:5'], page: 'https://tidal.com/track/5' },
 ];
 const node = (key, more = {}) => ({ '/me': { body: { role: 'owner', key, zones: null } }, '/me/token': { body: {} }, '/auth/pubky/renewal': { body: {} }, '/search/tags': { body: { mine: [], others: [] } }, ...more });
 const listener = () => node(BEN, { '/me': { body: { role: 'listener', key: BEN, zones: null } } });
@@ -195,8 +195,11 @@ async function secrets(browser) {
       await empty(page); await page.locator('#search').fill(q); await page.locator('#search').press('Enter'); await sleep(350);
       const s = await kept(page); check(s && !s.includes(q.replace(/^.*(pubky:|pk:)/, '')) && JSON.parse(s).length === 3, `not kept: ${q.slice(0, 34)}${q.length > 34 ? '…' : ''}`);
     }
-    await empty(page); await type(page, 'home'); await press(page, '#sresults [data-ssong="1"]', 'the second song'); await until(async () => (await where(page)).startsWith('/song/')); await empty(page);
-    check((await rows(page))[0] === 'Journey Home|Song · Sefa' && !/s3cr3t/.test(await kept(page)), `a cover's address with a token in it is left out (${(await rows(page))[0]})`);
+    for (const [end, left] of [['?%74oken=s3cr3t', true], ['?jwt=s3cr3t', true], ['?size=1;token=s3cr3t', true], ['?size=s3cr3t', false]]) {
+      state.searchHits = HITS.map((h) => (h.id === 'tidal-5' ? { ...h, image: `https://covers.example/5.jpg${end}` } : h));
+      await empty(page); await page.evaluate(() => localStorage.removeItem('pm.searches.owner')); await type(page, 'home'); await press(page, '#sresults [data-ssong="1"]', 'the second song'); await until(async () => (await where(page)).startsWith('/song/')); await empty(page);
+      check((await rows(page))[0] === 'Journey Home|Song · Sefa' && /s3cr3t/.test(await kept(page)) !== left, `a cover at 5.jpg${end} is ${left ? 'left out of what is kept' : 'kept'}`);
+    }
     check(!state.errors.length, `links and keys: no page errors (${state.errors.join('; ')})`);
   } finally { await context.close(); }
 }
