@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2027-01-02
 
+- **On a computer or tablet, tapping *Follow* on a shared collection no longer moves *Duplicate* and *Copy link* to the right.** *Follow* now keeps the width of *Following* in both layouts, so neither tapping it nor finishing the read on one you already follow shifts those buttons by 19 px. On narrow phones or with a larger font size on Android, the loading spinner while waiting on *Follow* or *Following* now turns over the hidden word (also in forced colours, for *Play* too), so *Following* no longer stretches wider and knocks *Duplicate* and *Copy link* onto a second row. Test: `tools/ui-shared-smart-hero-size.js`.
 - **Nothing changes on screen (groundwork for Listen together):** `/v1/events` `pong` answers now include `at`, the node's steady monotonic clock in milliseconds, and `pm-zones` gains a wall-clock-paced silent output (`ClockOutput`), `SilentSource`, `Zones::create_with`, and atomic `(position_ms, at_ms)` clock snapshots captured together inside `publish()`. Idle nodes and existing speakers and queues behave as before. Tests: `crates/pm-zones/src/outputs/clock.rs`, `crates/pm-zones/tests/zone.rs`, `crates/pm-api/tests/node_setup.rs`, `crates/pm-client/tests/resync.rs`.
 
 ### 2027-01-01

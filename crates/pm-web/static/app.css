@@ -786,18 +786,21 @@ html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .eyebrow 
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) .eyebrow :is(code, #shauthor > span) { white-space: normal; overflow-wrap: anywhere; }
 html[data-shell="phone"] #main > .hero:has(> div > .actions > #shplay) { container: shhero / inline-size; }
 /* (its row looks like an album's: Play and Follow 48 px tall, Duplicate and Copy link plain 48 px icons on the right,
-   not an outlined box beside a plain one; Follow keeps the width of Following, so tapping it doesn't move the icons) */
+   not an outlined box beside a plain one; Follow keeps the width of Following in both layouts so Follow/Following
+   never moves Duplicate or Copy link) */
 html[data-shell="phone"] #main > .hero .actions > :is(#shplay, #shfollow.btn) { min-height: 48px; }
 html[data-shell="phone"] #main > .hero .actions > #shplay { padding: 0 18px 0 var(--sp-3h); }
-html[data-shell="phone"] #main > .hero .actions > #shfollow.btn { padding: 0 var(--sp-3h); margin-left: var(--sp-1); min-width: calc(56px + 7.9ch); justify-content: center; }
+html[data-shell="phone"] #main > .hero .actions > #shfollow.btn { padding: 0 var(--sp-3h); margin-left: var(--sp-1); }
+#main > .hero .actions > #shfollow.btn { min-width: calc(56px + 7.9ch); justify-content: center; }
 html[data-shell="phone"] #main > .hero .actions > :is(#shcopy, #shlink) { width: 48px; min-width: 48px; height: 48px; padding: 0; justify-content: center; border: 0; background: none; color: var(--fg-2); border-radius: 50%; }
 html[data-shell="phone"] #main > .hero .actions > :is(#shcopy, #shlink) .ic { width: 24px; height: 24px; }
 html[data-shell="phone"] #main > .hero .actions:has(> #shplay) > .hero-act:not(.hero-act ~ .hero-act) { margin-left: auto; }
 /* (where the row is short for its words, on a narrow phone or with a larger font size, the album's steps: Follow
-   drops its icon, then the sides tighten and the icons go 48 → 44 px, then Play drops its icon, then the gaps tighten
-   once more, so Copy link stays on the row. Play, Follow at its widest (Following) and two icons: 228 px + 11.6ch;
-   each button is about 56 px plus its word, and ch follows Android's font size, as on the album) */
-@container shhero (width < calc(228px + 11.6ch)) { html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > #shfollow > .ic { display: none; } html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > #shfollow { min-width: calc(28px + 7.9ch); } }
+   drops its icon — its spinner stands centered over its hidden words so Following never pushes Copy link down — then
+   the sides tighten and the icons go 48 → 44 px, then Play drops its icon, then the gaps tighten once more, so Copy
+   link stays on the row. Play, Follow at its widest (Following) and two icons: 228 px + 11.6ch; each button is about
+   56 px plus its word, and ch follows Android's font size, as on the album) */
+@container shhero (width < calc(228px + 11.6ch)) { html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > #shfollow > .ic { display: none; } html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > #shfollow { min-width: calc(28px + 7.9ch); } html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > #shfollow.is-spinning { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > #shfollow.is-spinning::after { position: absolute; inset: 0; margin: auto; } }
 @container shhero (width < calc(200px + 11.6ch)) {
   html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > :is(#shplay, #shfollow) { padding-left: var(--sp-2h); padding-right: var(--sp-2h); }
   html[data-shell="phone"] #main > .hero .actions:has(> #shfollow.btn) > #shfollow { margin-left: 0; min-width: calc(20px + 7.9ch); }
@@ -4478,10 +4481,10 @@ html[data-shell="phone"] #plshared { flex-basis: max(160px, 18ch); }
   /* (a spinner: its ring was one colour all round, so it showed no turning; now its turning part is Highlight.
      Each of the spinners' own selectors, so this wins over theirs.) */
   .spin, .chip.scope .spin, .srcchip .spin, .toast.wait::before, .starting::after, .is-spinning::after, :is(.btn.primary, .tile-play, .rowplay, .icon-btn.play):is(.starting, .is-spinning)::after, .np-qitem.is-spinning > :last-child::after { forced-color-adjust: none; border-color: GrayText; border-top-color: Highlight; }
-  /* (Play, Shuffle and a person's Follow while they spin: the system painted the words that wait unseen under the spinner of a
+  /* (Play, Shuffle and Follow while they spin: the system painted the words that wait unseen under the spinner of a
      button showing only its words; the button now keeps the system's button colours itself, so they stay unseen,
      at once: no fade from the page's own colours. Its keyboard ring is Highlight, as the system draws every other one) */
-  :is(#iplay, #ishuffle, #plplay, #plshuffle, #shuffle, #allshuffle, #favplay, #favshuffle, #gplay, #gshuffle, #tagplay, #tagshuffle, #pfollow):is(.starting, .is-spinning) { forced-color-adjust: none; color: ButtonText; background-color: ButtonFace; border-color: ButtonBorder; outline-color: Highlight; box-shadow: none; transition: none; }
+  :is(#iplay, #ishuffle, #plplay, #plshuffle, #shuffle, #allshuffle, #favplay, #favshuffle, #gplay, #gshuffle, #tagplay, #tagshuffle, #pfollow, #shplay, #shfollow):is(.starting, .is-spinning) { forced-color-adjust: none; color: ButtonText; background-color: ButtonFace; border-color: ButtonBorder; outline-color: Highlight; box-shadow: none; transition: none; }
   /* (and a queue item's length, under the spinner that takes its place) */
   .np-qitem.is-spinning > :last-child { forced-color-adjust: none; color: transparent; }
   /* (the keyboard ring of an item that can be the chosen one: the chosen one's mark above is a single line
