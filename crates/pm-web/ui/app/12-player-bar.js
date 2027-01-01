@@ -710,13 +710,15 @@
     if (!$('#nppubky', overlay)) { clearNpTagWait(); return; }
     const target = t ? { track_id: Number(tid) } : pageUri ? { uri: pageUri } : null;
     const pageRow = songPage && !$('.np-bsheet', overlay) ? `<div class="np-pubky-row"><button class="btn ghost sm" id="nppage">${icon('compass')} Go to song page</button></div>` : '';
-    let tags = []; let hs = null; let needsMatch = false; let sugAsk = null; let tagsErr = null; let pinakesSugg = null;
+    let tags = []; let hs = null; let needsMatch = false; let sugAsk = null; let tagsErr = null; let pinakesSugg = null; let tagsWait = false;
     if (target && (canTag() || offers('suggested-tags'))) {
       const qs = tagTargetQs(target);
       if (canTag()) {
         const wait = $('#nppubky', overlay);
         if (wait && !wait.innerHTML.trim()) wait.innerHTML = '<p class="muted small" id="nptagload"><span class="spin"></span> Loading tags…</p>';
         sugAsk = api('GET', `/tags/suggestions?${qs}`).catch(() => null);
+        // (nothing waits for it: a note already on screen is written again when it comes)
+        tagsWaitHere().then((w) => { tagsWait = w; const n = w && live() && $('#nppubky .tag-d1', overlay); if (n) n.outerHTML = tagNoticeHtml(true, true); });
       }
       const [tr, psr] = await Promise.all([
         canTag() ? api('GET', `/tags?${qs}`).catch((e) => { tagsErr = e; return null; }) : Promise.resolve(null),
@@ -770,7 +772,7 @@
       : target && needsMatch
         ? `<p class="muted small">This song needs a MusicBrainz match before you can tag it.</p>${npExtraChips ? `<div class="np-tags">${npExtraChips}</div>` : ''}`
         : target
-          ? `${hsNote}<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, del: `data-nptagrm="${esc(x.label)}"`, attrs: `data-np-tag="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}${npExtraChips}<form class="np-tagform" id="nptagform"><input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" enterkeyhint="done" autocomplete="off" aria-label="Add a tag to this song"${savingHere ? ' readonly aria-busy="true"' : ''}><button class="btn sm${savingHere ? ' is-busy is-spinning' : ''}" type="submit" id="nptagbtn"${savingHere ? ' aria-disabled="true" aria-busy="true"' : ''}>Add</button><button class="btn sm ghost" type="button" id="nptagai"${aiReady() ? '' : ' hidden'}>${icon('ai')} Tag these</button></form></div>${tagsErr ? `<p class="muted small warn-text">Couldn’t read your tags: ${esc(tagsErr.message)} <button type="button" class="btn sm ghost again" id="nptagretry">Try again</button></p>` : ''}${tagNoticeHtml()}<div class="np-tagsugg" id="nptagsugg">${sugWas}</div>`
+          ? `${hsNote}<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, del: `data-nptagrm="${esc(x.label)}"`, attrs: `data-np-tag="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}${npExtraChips}<form class="np-tagform" id="nptagform"><input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" enterkeyhint="done" autocomplete="off" aria-label="Add a tag to this song"${savingHere ? ' readonly aria-busy="true"' : ''}><button class="btn sm${savingHere ? ' is-busy is-spinning' : ''}" type="submit" id="nptagbtn"${savingHere ? ' aria-disabled="true" aria-busy="true"' : ''}>Add</button><button class="btn sm ghost" type="button" id="nptagai"${aiReady() ? '' : ' hidden'}>${icon('ai')} Tag these</button></form></div>${tagsErr ? `<p class="muted small warn-text">Couldn’t read your tags: ${esc(tagsErr.message)} <button type="button" class="btn sm ghost again" id="nptagretry">Try again</button></p>` : ''}${tagNoticeHtml(true, tagsWait)}<div class="np-tagsugg" id="nptagsugg">${sugWas}</div>`
           : t ? '<p class="muted small">Pick which song this is (⋯ › Which song is this?…) to tag it and keep it in collections.</p>'
             : `<p class="muted">Nothing to tag here: ${it.stream || np2Stream(it) ? 'this is a live stream' : 'this song has no page yet'}.</p>`);
     const npsm = $('[data-npsugg-more]', box);
