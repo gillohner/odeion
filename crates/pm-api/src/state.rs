@@ -1071,20 +1071,18 @@ impl NodeState {
 
     /// Put the saved queue back into a freshly created zone (no playback).
     pub(crate) fn restore_queue(&self, zone: &Arc<Zone>) {
-        let json = {
+        let saved = {
             let lib = self.library.lock().expect("library poisoned");
-            lib.get_setting(&queue_key(zone.id())).ok().flatten()
+            let json = lib.get_setting(&queue_key(zone.id())).ok().flatten();
+            json.and_then(|j| serde_json::from_str::<SavedQueue>(&j).ok())
+                .map(|mut saved| {
+                    crate::song_identity::name_queue_items(&lib, &mut saved.items);
+                    saved
+                })
         };
-        let Some(json) = json else {
+        let Some(saved) = saved else {
             return;
         };
-        let Ok(mut saved) = serde_json::from_str::<SavedQueue>(&json) else {
-            return;
-        };
-        crate::song_identity::name_queue_items(
-            &self.library.lock().expect("library poisoned"),
-            &mut saved.items,
-        );
         if saved.items.is_empty() || !zone.queue().is_empty() {
             return;
         }

@@ -209,6 +209,12 @@ pub(crate) fn ingest_reader_card(
     start_epoch: u64,
 ) {
     let kind = kind_of_music_uri(uri, "track");
+    if let crate::pinakes_reader::Card::Found(detail) = card {
+        let lib = s.library.lock().expect("library poisoned");
+        if s.pinakes_epoch() == start_epoch {
+            crate::song_identity::keep_card(&lib, uri, detail);
+        }
+    }
     match card {
         crate::pinakes_reader::Card::Found(detail) => {
             ingest_resource_detail(s, uri, kind, detail, false, start_epoch);
@@ -828,6 +834,7 @@ pub(crate) async fn pass(s: &NodeState, pace: Duration) -> PassReport {
                         let kind = kind_by_uri.get(uri).map(String::as_str).unwrap_or("track");
                         let key = uri.trim_end_matches('/');
                         if let Some(card) = by_uri.get(key) {
+                            crate::song_identity::keep_card_links(lib, uri, card, &card.also_on);
                             let isrcs = card
                                 .isrc
                                 .iter()

@@ -414,6 +414,16 @@ fn isrc_kept(s: &NodeState, who: &Who, sess: &Session, isrc: &str) -> Option<Vec
     (now() - at < ISRC_KEPT).then_some(v)
 }
 
+/// What [`isrc_versions`] kept for the asking person, asking nobody. `None`: never looked up, or the
+/// person has no Qobuz and nothing would come of asking (then it is an empty answer).
+pub(crate) fn isrc_kept_versions(s: &NodeState, isrc: &str) -> Option<Vec<Version>> {
+    let who = crate::accounts::asking();
+    match ready(s, &who) {
+        Ok((_, sess)) => isrc_kept(s, &who, &sess, isrc),
+        Err(_) => Some(Vec::new()),
+    }
+}
+
 /// How many songs one opening of a collection looks up on Qobuz, and for how long from the first
 /// one on. What is found is kept, so the next opening goes on where this one stopped; until then a
 /// song plays from the next service that has it.
@@ -500,6 +510,7 @@ pub(crate) async fn isrc_versions(s: &NodeState, isrc: &str) -> Result<Vec<Versi
             label: "Qobuz".into(),
             url: h.url,
             uri: h.uri,
+            ..Default::default()
         })
         .collect();
     let j = serde_json::to_string(&(now(), &out)).expect("serializes");

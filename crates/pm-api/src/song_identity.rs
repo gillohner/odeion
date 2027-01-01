@@ -104,6 +104,488 @@ pub(crate) fn name_queue_items(lib: &Library, items: &mut [pm_zones::QueueItem])
     }
 }
 
+// ---- what is known of a song ------------------------------------------------------------------
+//
+// One answer to "which song is this" for every screen: the file's tags and MusicBrainz (the
+// recording and its ISRCs), the person's own services (a track's ISRC) and Pinakes (the same song
+// elsewhere). Joined only by an exact link, one MusicBrainz recording, or an ISRC that names one
+// recording; never by title and artist, and never by a link Pinakes only calls probable.
+
+/// Where the same song's links are kept, per song address ([`link_key`]).
+const SONG_LINKS_PREFIX: &str = "song.links.";
+/// When a recording's ISRCs were last asked for, also when it has none.
+const REC_ASKED_PREFIX: &str = "mb.rec.at.";
+/// How long a recording without ISRCs isn't asked about again.
+const REC_AGAIN_SECS: i64 = 30 * 86_400;
+/// How many recordings or ISRCs one MusicBrainz search asks about, and the most rows it answers.
+const MB_BATCH: usize = 25;
+const MB_ROWS: usize = 100;
+/// Recordings one search may ask for: each answers one row.
+const MB_RECORDINGS: usize = 80;
+/// The library's own lookups leave MusicBrainz's next second to what someone is waiting for.
+const LIBRARY_PACE: Duration = Duration::from_secs(2);
+
+/// A link to the same song, as it was learned.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SongLink {
+    pub url: String,
+    pub site: String,
+    /// Only probably the same song: shown as that, never joins anything.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maybe: bool,
+    /// Who said so (`pinakes`, `tidal`, `qobuz`…).
+    pub from: String,
+}
+
+/// The one recording an ISRC names in MusicBrainz; `None` for several, or when nobody looked yet.
+pub(crate) fn sure_recording(lib: &Library, isrc: &str) -> Option<String> {
+    pm_pubky::song_identity::unambiguous_recording(&cached_isrc_recordings(lib, isrc))
+}
+
+/// A recording's ISRCs that name it and no other recording.
+pub(crate) fn sure_isrcs(lib: &Library, mbid: &str) -> Vec<String> {
+    let Some(mbid) = norm_mbid(mbid) else {
+        return Vec::new();
+    };
+    cached_recording_isrcs(lib, &mbid)
+        .into_iter()
+        .filter(|i| sure_recording(lib, i).as_deref() == Some(mbid.as_str()))
+        .collect()
+}
+
+/// Keeps what `from` says about where the song `uri` is too, in place of what it said before (a
+/// link it no longer names is gone).
+pub(crate) fn keep_song_links(lib: &Library, uri: &str, from: &str, links: Vec<SongLink>) {
+    let key = format!("{SONG_LINKS_PREFIX}{}", link_key(uri));
+    let was = kept_song_links(lib, uri);
+    let mut all: Vec<SongLink> = was.iter().filter(|l| l.from != from).cloned().collect();
+    all.extend(links);
+    if all == was {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(&all) {
+        let _ = lib.set_setting(&key, &json);
+    }
+}
+
+fn kept_song_links(lib: &Library, uri: &str) -> Vec<SongLink> {
+    lib.get_setting(&format!("{SONG_LINKS_PREFIX}{}", link_key(uri)))
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default()
+}
+
+/// Keeps the links of a song's Pinakes card, the probable ones marked. A card about several
+/// recordings says nothing sure.
+pub(crate) fn keep_card_links(
+    lib: &Library,
+    uri: &str,
+    card: &pm_pubky::pinakes::Card,
+    also_on: &[pm_pubky::pinakes::AlsoOn],
+) {
+    let track = matches!(
+        MusicUri::parse(uri.trim()),
+        Ok(MusicUri::Recording { .. } | MusicUri::Isrc { .. })
+    ) || parse_service_track(uri).is_some();
+    if !track || pm_pubky::song_identity::card_is_multi_recording(card) {
+        return;
+    }
+    let link = |a: &pm_pubky::pinakes::AlsoOn, maybe: bool| SongLink {
+        url: a.uri.clone(),
+        site: a.site.clone().unwrap_or_else(|| "link".into()),
+        maybe,
+        from: "pinakes".into(),
+    };
+    let links = also_on
+        .iter()
+        .map(|a| link(a, false))
+        .chain(card.probable().iter().map(|a| link(a, true)))
+        .filter(|l| !l.url.contains("://musicbrainz.org/"))
+        .collect();
+    keep_song_links(lib, uri, "pinakes", links);
+}
+
+/// The links of every card that carries one ISRC or recording: the cards' own, and the ones they name.
+pub(crate) fn links_of_cards(cards: &[pm_pubky::pinakes::Card]) -> Vec<SongLink> {
+    let link = |url: &str, site: &Option<String>, maybe: bool| SongLink {
+        url: url.into(),
+        site: site.clone().unwrap_or_else(|| "link".into()),
+        maybe,
+        from: "pinakes-key".into(),
+    };
+    let sure = |c: &&pm_pubky::pinakes::Card| {
+        c.is_ok()
+            && c.type_.as_deref() == Some("MusicRecording")
+            && !pm_pubky::song_identity::card_is_multi_recording(c)
+    };
+    let mut out: Vec<SongLink> = Vec::new();
+    for c in cards.iter().filter(sure) {
+        out.push(link(&c.uri, &c.site, false));
+        out.extend(c.also_on.iter().map(|a| link(&a.uri, &a.site, false)));
+        out.extend(c.probable().iter().map(|a| link(&a.uri, &a.site, true)));
+    }
+    out.retain(|l| !l.url.contains("://musicbrainz.org/"));
+    out.sort_by_key(|l| l.maybe);
+    let mut seen = HashSet::new();
+    out.retain(|l| seen.insert(link_key(&l.url)));
+    out
+}
+
+/// Keeps what a full Pinakes read says of a song: its links, and a recording's ISRCs.
+pub(crate) fn keep_card(lib: &Library, uri: &str, r: &pm_pubky::pinakes::ResourceDetail) {
+    keep_card_links(lib, uri, &r.card, r.also_on());
+    if let Ok(MusicUri::Recording { mbid }) = MusicUri::parse(uri.trim()) {
+        save_recording_isrcs(lib, &mbid.to_string(), &r.isrcs());
+    }
+}
+
+/// The addresses a song goes by here: its own link, its MusicBrainz recording, and the ISRCs that
+/// name only this song.
+pub(crate) fn song_addresses(lib: &Library, uri: &str) -> Vec<String> {
+    let own = link_key(uri);
+    let known = cached_link_identity(lib, &own);
+    let (mut rec, mut isrcs) = (None, Vec::new());
+    match MusicUri::parse(&own) {
+        Ok(MusicUri::Recording { mbid }) => rec = norm_mbid(&mbid.to_string()),
+        Ok(MusicUri::Isrc { isrc }) => isrcs.push(isrc.to_string()),
+        _ => {
+            rec = known.mbid.filter(|_| !known.ambiguous);
+            isrcs.extend(known.isrc);
+        }
+    }
+    let rec = rec.or_else(|| isrcs.first().and_then(|i| sure_recording(lib, i)));
+    if let Some(r) = &rec {
+        isrcs.extend(sure_isrcs(lib, r));
+    }
+    let mut out = vec![own];
+    let of_rec = rec.map(|r| format!("https://musicbrainz.org/recording/{r}"));
+    let of_isrc = isrcs
+        .into_iter()
+        .map(|i| format!("https://musicbrainz.org/isrc/{i}"));
+    for a in of_rec.into_iter().chain(of_isrc) {
+        if !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    out
+}
+
+/// Every link kept for a song, sure ones first, each address once.
+pub(crate) fn known_song_links(lib: &Library, uri: &str) -> Vec<SongLink> {
+    let addresses = song_addresses(lib, uri);
+    let mut all: Vec<SongLink> = addresses.iter().flat_map(|a| kept_song_links(lib, a)).collect();
+    all.sort_by_key(|l| l.maybe);
+    let mut seen: HashSet<String> = addresses.into_iter().collect();
+    all.retain(|l| seen.insert(link_key(&l.url)));
+    all
+}
+
+/// The keys a search row joins other sources' rows by, beside its own: the recording its ISRC
+/// names, the ISRCs its recording has, and the song's own pages on the services.
+pub(crate) fn add_song_keys(lib: &Library, hits: &mut [crate::search::SearchHit]) {
+    for h in hits.iter_mut().filter(|h| h.kind == "song") {
+        let mut addresses: Vec<String> = Vec::new();
+        for k in &h.keys {
+            if let Some(m) = k.strip_prefix("mb:") {
+                addresses.push(format!("https://musicbrainz.org/recording/{m}"));
+            } else if let Some(i) = k.strip_prefix("isrc:") {
+                addresses.push(format!("https://musicbrainz.org/isrc/{i}"));
+            }
+        }
+        addresses.extend(h.page.clone().filter(|p| parse_service_track(p).is_some()));
+        let mut keys = Vec::new();
+        for a in &addresses {
+            for known in song_addresses(lib, a) {
+                keys.push(match known.strip_prefix("https://musicbrainz.org/") {
+                    Some(m) => match m.split_once('/') {
+                        Some(("recording", r)) => format!("mb:{r}"),
+                        Some((_, i)) => format!("isrc:{i}"),
+                        None => continue,
+                    },
+                    None => format!("link:{known}"),
+                });
+            }
+            keys.extend(
+                known_song_links(lib, a)
+                    .into_iter()
+                    .filter(|l| !l.maybe && parse_service_track(&l.url).is_some())
+                    .map(|l| format!("link:{}", link_key(&l.url))),
+            );
+        }
+        for k in keys {
+            if !h.keys.contains(&k) {
+                h.keys.push(k);
+            }
+        }
+    }
+}
+
+/// The ISRCs of search rows nobody asked MusicBrainz about yet: asked now, in one request, so that
+/// the next search joins them with the library.
+pub(crate) fn learn_isrcs_of(s: &Arc<NodeState>, hits: &[crate::search::SearchHit]) {
+    let mut ask: Vec<String> = Vec::new();
+    {
+        let lib = s.library.lock().expect("library poisoned");
+        for h in hits.iter().filter(|h| h.kind == "song") {
+            for i in h.keys.iter().filter_map(|k| k.strip_prefix("isrc:")) {
+                let new = !ask.iter().any(|a| a == i) && !has_cached_isrc_recordings(&lib, i);
+                if new && ask.len() < MB_BATCH && can_try_now(&format!("mb:{i}")) {
+                    ask.push(i.to_string());
+                }
+            }
+        }
+    }
+    if ask.is_empty() {
+        return;
+    }
+    let s = s.clone();
+    tokio::spawn(async move {
+        let ok = match mb_client_if_active(&s) {
+            Some(mb) => ask_isrcs(&s, &mb, &ask).await,
+            None => false,
+        };
+        for i in &ask {
+            finish_try(&format!("mb:{i}"), ok);
+        }
+    });
+}
+
+/// One MusicBrainz search (`query` on recordings) as (recording, its ISRCs); `None` when it didn't
+/// answer, or has more rows than it sends at once.
+async fn mb_recordings(
+    mb: &pm_library::musicbrainz::MusicBrainzClient,
+    field: &str,
+    ids: &[String],
+) -> Option<Vec<(String, Vec<String>)>> {
+    let query = format!("{field}:({})", ids.join(" OR "));
+    let limit = MB_ROWS.to_string();
+    let v = mb
+        .get_json(
+            "recording",
+            &[("query", query.as_str()), ("limit", limit.as_str())],
+        )
+        .await
+        .inspect_err(|e| tracing::debug!("MusicBrainz recordings by {field}: {e}"))
+        .ok()??;
+    let rows = v["recordings"].as_array()?;
+    if v["count"].as_u64()? > rows.len() as u64 {
+        return None;
+    }
+    Some(
+        rows.iter()
+            .filter_map(|r| {
+                let isrcs = r["isrcs"].as_array().into_iter().flatten();
+                let isrcs = isrcs.filter_map(|i| validated_isrc(i.as_str()?)).collect();
+                Some((norm_mbid(r["id"].as_str()?)?, isrcs))
+            })
+            .collect(),
+    )
+}
+
+/// Asks which recordings have these ISRCs ([`MB_BATCH`] at most) and keeps it, several included:
+/// that is what says an ISRC joins none.
+async fn ask_isrcs(s: &NodeState, mb: &pm_library::musicbrainz::MusicBrainzClient, isrcs: &[String]) -> bool {
+    let found = match mb_recordings(mb, "isrc", isrcs).await {
+        Some(f) => f,
+        // (too many rows for one answer: one by one)
+        None => {
+            let mut all = true;
+            for i in isrcs {
+                let Ok(code) = pm_model::Isrc::parse(i) else {
+                    continue;
+                };
+                match mb.recordings_by_isrc(&code).await {
+                    Ok(recs) => {
+                        let recs: Vec<String> = recs.iter().map(|m| m.to_string().to_lowercase()).collect();
+                        save_isrc_recordings(&s.library.lock().expect("library poisoned"), i, &recs);
+                    }
+                    Err(_) => {
+                        all = false;
+                        break;
+                    }
+                }
+            }
+            return all;
+        }
+    };
+    let lib = s.library.lock().expect("library poisoned");
+    for i in isrcs {
+        let recs: Vec<String> = found
+            .iter()
+            .filter(|(_, of)| of.contains(i))
+            .map(|(r, _)| r.clone())
+            .collect();
+        save_isrc_recordings(&lib, i, &recs);
+    }
+    true
+}
+
+/// Learns the ISRCs of recordings ([`MB_RECORDINGS`] at most) and whether each names only one.
+async fn learn_recordings(
+    s: &NodeState,
+    mb: &pm_library::musicbrainz::MusicBrainzClient,
+    recs: &[String],
+) -> bool {
+    let (ask, now) = {
+        let lib = s.library.lock().expect("library poisoned");
+        let now = pm_library::db::now_unix();
+        let ask: Vec<String> = recs
+            .iter()
+            .filter(|r| !isrcs_asked(&lib, r, now))
+            .cloned()
+            .collect();
+        (ask, now)
+    };
+    if !ask.is_empty() {
+        let Some(found) = mb_recordings(mb, "rid", &ask).await else {
+            return false;
+        };
+        let lib = s.library.lock().expect("library poisoned");
+        for r in &ask {
+            if let Some((_, isrcs)) = found.iter().find(|(m, _)| m == r) {
+                save_recording_isrcs(&lib, r, isrcs);
+            }
+            let _ = lib.set_setting(&format!("{REC_ASKED_PREFIX}{r}"), &now.to_string());
+        }
+    }
+    let unsure: Vec<String> = {
+        let lib = s.library.lock().expect("library poisoned");
+        let mut all: Vec<String> = recs
+            .iter()
+            .flat_map(|r| cached_recording_isrcs(&lib, r))
+            .collect();
+        all.sort();
+        all.dedup();
+        all.retain(|i| !has_cached_isrc_recordings(&lib, i));
+        all
+    };
+    for chunk in unsure.chunks(MB_BATCH) {
+        if !ask_isrcs(s, mb, chunk).await {
+            return false;
+        }
+    }
+    true
+}
+
+fn isrcs_asked(lib: &Library, mbid: &str, now: i64) -> bool {
+    let at = lib
+        .get_setting(&format!("{REC_ASKED_PREFIX}{mbid}"))
+        .ok()
+        .flatten();
+    at.and_then(|v| v.parse::<i64>().ok())
+        .is_some_and(|at| now - at < REC_AGAIN_SECS || !cached_recording_isrcs(lib, mbid).is_empty())
+}
+
+/// A recording's sure ISRCs, asked of MusicBrainz when nobody did yet; waited for `wait` long, a
+/// later answer is there for the next look.
+pub(crate) async fn isrcs_of_recording(s: &Arc<NodeState>, mbid: &str, wait: Duration) -> Vec<String> {
+    let Some(mbid) = norm_mbid(mbid) else {
+        return Vec::new();
+    };
+    let known = || {
+        let lib = s.library.lock().expect("library poisoned");
+        let asked = isrcs_asked(&lib, &mbid, pm_library::db::now_unix());
+        let of = cached_recording_isrcs(&lib, &mbid);
+        let done = asked && of.iter().all(|i| has_cached_isrc_recordings(&lib, i));
+        (done, sure_isrcs(&lib, &mbid))
+    };
+    let (done, sure) = known();
+    let key = format!("rec:{mbid}");
+    if done || !can_try_now(&key) {
+        return sure;
+    }
+    let (st, m) = (s.clone(), mbid.clone());
+    let asked = tokio::spawn(async move {
+        let ok = match mb_client_if_active(&st) {
+            Some(mb) => learn_recordings(&st, &mb, std::slice::from_ref(&m)).await,
+            None => false,
+        };
+        finish_try(&format!("rec:{m}"), ok);
+    });
+    let _ = tokio::time::timeout(wait, asked).await;
+    known().1
+}
+
+/// Learns the ISRCs of the library's songs, so that they meet the services' songs in search and on
+/// their pages: the files' own ISRC tags first, then MusicBrainz, many recordings a request and kept
+/// for good. `false`: MusicBrainz didn't answer, the rest waits for the next time.
+pub(crate) async fn learn_library(s: &NodeState, pace: Duration) -> bool {
+    if s.is_scanning() {
+        return false;
+    }
+    let lib = s.library.clone();
+    let listed = tokio::task::spawn_blocking(move || {
+        library_recordings_to_learn(&lib.lock().expect("library poisoned")).unwrap_or_default()
+    });
+    let todo = listed.await.unwrap_or_default();
+    if todo.is_empty() {
+        return true;
+    }
+    let Some(mb) = mb_client_paced(s, pace) else {
+        return false;
+    };
+    for batch in todo.chunks(MB_RECORDINGS) {
+        if s.is_scanning() || !learn_recordings(s, &mb, batch).await {
+            return false;
+        }
+    }
+    true
+}
+
+/// The library's recordings MusicBrainz still has to be asked about (their ISRCs, or whether one of
+/// those names several recordings). Keeps the ISRCs the files themselves carry on the way.
+fn library_recordings_to_learn(lib: &Library) -> pm_library::Result<Vec<String>> {
+    let now = pm_library::db::now_unix();
+    let kept = |prefix: &str| -> pm_library::Result<HashMap<String, String>> {
+        let rows = lib.settings_with_prefix(prefix)?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(k, v)| Some((k.strip_prefix(prefix)?.to_string(), v)))
+            .collect())
+    };
+    let (asked, isrcs) = (kept(REC_ASKED_PREFIX)?, kept(MB_REC_ISRCS_PREFIX)?);
+    let (named, nameless) = (kept(MB_ISRC_RECS_PREFIX)?, kept(MB_ISRC_EMPTY_AT_PREFIX)?);
+    let list = |v: &String| serde_json::from_str::<Vec<String>>(v).unwrap_or_default();
+    let looked_up = |i: &String| {
+        let empty_at = nameless.get(i).and_then(|v| v.parse::<i64>().ok());
+        named.get(i).is_some_and(|v| !list(v).is_empty())
+            || empty_at.is_some_and(|at| now - at < EMPTY_RESULT_TTL_SECS)
+    };
+    let (mut todo, mut seen) = (Vec::new(), HashSet::new());
+    for (rec, tag) in lib.recordings_with_isrc()? {
+        let Some(rec) = norm_mbid(&rec) else { continue };
+        let mut of = isrcs.get(&rec).map(list).unwrap_or_default();
+        if let Some(i) = tag
+            .as_deref()
+            .and_then(validated_isrc)
+            .filter(|i| !of.contains(i))
+        {
+            save_recording_isrcs(lib, &rec, std::slice::from_ref(&i));
+            of.push(i);
+        }
+        let asked_at = asked.get(&rec).and_then(|v| v.parse::<i64>().ok());
+        let done = asked_at.is_some_and(|at| !of.is_empty() || now - at < REC_AGAIN_SECS);
+        if !(done && of.iter().all(looked_up)) && seen.insert(rec.clone()) {
+            todo.push(rec);
+        }
+    }
+    Ok(todo)
+}
+
+/// Keeps [`learn_library`] going in the background.
+pub fn spawn(s: &Arc<NodeState>) {
+    let s = s.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        loop {
+            // (all done: new songs wait an hour at most; MusicBrainz busy, or a scan: ten minutes)
+            let done = learn_library(&s, LIBRARY_PACE).await;
+            tokio::time::sleep(Duration::from_secs(if done { 3600 } else { 600 })).await;
+        }
+    });
+}
+
 /// Parse a track link for a streaming service (`("tidal", "42")`, `("qobuz", "99")`, ...).
 pub(crate) fn parse_service_track(uri: &str) -> Option<(String, String)> {
     let mu = MusicUri::parse(uri.trim()).ok()?;
@@ -870,6 +1352,10 @@ pub(crate) fn matching_library_tracks(
             if let Ok(list) = lib.tracks_by_mbid(mbid) {
                 push(list);
             }
+            // (a song identified without an ID in its tags)
+            if let Ok(list) = lib.tracks_by_canonical(&MusicUri::Recording { mbid }) {
+                push(list.into_iter().filter(|t| t.recording() == Some(mbid)).collect());
+            }
         }
     }
     for isrc in &keys.isrcs {
@@ -911,6 +1397,10 @@ fn finish_try(key: &str, ok: bool) {
 }
 
 fn mb_client_if_active(s: &NodeState) -> Option<pm_library::musicbrainz::MusicBrainzClient> {
+    mb_client_paced(s, Duration::from_secs(1))
+}
+
+fn mb_client_paced(s: &NodeState, pace: Duration) -> Option<pm_library::musicbrainz::MusicBrainzClient> {
     let base = s.mb_base.read().expect("mb lock").clone();
     #[cfg(any(test, feature = "test-hooks"))]
     if base == pm_library::musicbrainz::DEFAULT_BASE {
@@ -928,6 +1418,7 @@ fn mb_client_if_active(s: &NodeState) -> Option<pm_library::musicbrainz::MusicBr
         contact
     };
     let mut cfg = pm_library::musicbrainz::MusicBrainzConfig::new(contact);
+    cfg.min_interval = pace;
     #[cfg(any(test, feature = "test-hooks"))]
     if base.starts_with("http://127.0.0.1") || base.starts_with("http://localhost") {
         cfg.min_interval = Duration::from_millis(0);

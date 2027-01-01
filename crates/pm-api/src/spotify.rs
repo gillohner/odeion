@@ -1514,6 +1514,7 @@ fn version(kind: &str, v: &Value) -> Option<Version> {
         label: format!("Spotify · {}", v["name"].as_str().unwrap_or("")),
         url: spotify_url(kind, id),
         uri: None,
+        ..Default::default()
     })
 }
 

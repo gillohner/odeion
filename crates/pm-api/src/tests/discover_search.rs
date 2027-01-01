@@ -1161,8 +1161,11 @@ async fn search_streams_each_source_as_it_answers() {
     assert!(dz.ms >= 500, "the slow source: {} ms", dz.ms);
     assert_eq!(
         dz.hits[0].keys,
-        vec!["isrc:GBUM71029604".to_string()],
-        "rows merge by ISRC"
+        vec![
+            "isrc:GBUM71029604".to_string(),
+            "link:https://www.deezer.com/track/3135556".to_string()
+        ],
+        "rows merge by ISRC, or by the song's own page"
     );
     assert_eq!(dz.hits[0].uri.as_deref(), Some("deezer:track:3135556"));
     let pk = lines.iter().find(|a| a.source == "pubky").unwrap();

@@ -859,6 +859,26 @@ impl Library {
         Ok((out, has_more))
     }
 
+    /// Each MusicBrainz recording of the library's songs (the ID in the tags, or a sure
+    /// identification) with the ISRC in the file's tags.
+    pub fn recordings_with_isrc(&self) -> Result<Vec<(String, Option<String>)>> {
+        let conn = self.lock();
+        let mut out = Vec::new();
+        for sql in [
+            "SELECT t.recording_mbid, t.isrc FROM tracks t WHERE t.recording_mbid IS NOT NULL".to_string(),
+            format!(
+                "SELECT substr(t.canonical_uri, 35), t.isrc FROM tracks t WHERE {}",
+                identified_recording()
+            ),
+        ] {
+            let mut q = conn.prepare(&sql)?;
+            for row in q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+                out.push(row?);
+            }
+        }
+        Ok(out)
+    }
+
     /// URIs eligible for slow `POST /v1/resolve` (stopgap when MusicBrainz catalogue is off,
     /// or non-MB service URLs). Never queues bulk library recordings.
     pub fn next_resolve_candidates(

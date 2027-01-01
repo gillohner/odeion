@@ -2637,6 +2637,7 @@ pub(crate) async fn album_versions(s: &NodeState, album: &pm_model::Album) -> Re
                         label: format!("TIDAL · {}", format_label(al).trim_end_matches(" (TIDAL)")),
                         url: tidal_url("album", id),
                         uri: None,
+                        ..Default::default()
                     })
                 })
                 .collect()
@@ -2655,6 +2656,14 @@ pub(crate) async fn track_versions(s: &NodeState, track: &pm_model::Track) -> Re
         return Ok(Vec::new());
     };
     isrc_versions(s, &isrc.to_string()).await
+}
+
+/// What [`isrc_versions`] kept, asking nobody. `None`: never looked up.
+pub(crate) fn isrc_kept_versions(s: &NodeState, isrc: &str) -> Option<Vec<Version>> {
+    if !creds(s).configured() {
+        return Some(Vec::new());
+    }
+    cache_get(s, &format!("tidal.version.isrc.{}.{isrc}", country(s)))
 }
 
 /// TIDAL tracks with this ISRC (cached per ISRC and country: catalogues differ, so one person's
@@ -2687,6 +2696,7 @@ pub(crate) async fn isrc_versions(s: &NodeState, isrc: &str) -> Result<Vec<Versi
                         label: format!("TIDAL · {}", format_label(t).trim_end_matches(" (TIDAL)")),
                         url: tidal_url("track", id),
                         uri: Some(track_uri(id)),
+                        ..Default::default()
                     })
                 })
                 .collect()

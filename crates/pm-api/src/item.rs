@@ -71,8 +71,9 @@ pub(crate) async fn page(
                 .ok()
                 .flatten();
             if let Some(isrc) = isrc {
-                let generic = format!("isrc-{isrc}");
-                pg.song_uri = Some(song_of_isrc(&s, &link, &isrc).await);
+                let song = song_of_isrc(&s, &link, &isrc).await;
+                let generic = page_id(&song);
+                pg.song_uri = Some(song);
                 if let Ok(g) = raw_page(&s, &kind, &generic, &lang, false).await {
                     if let Some(n) = g.id.strip_prefix("lib-") {
                         pg.versions.push(Version {
@@ -86,6 +87,7 @@ pub(crate) async fn page(
                                 .unwrap_or_else(|| "Your library".into()),
                             url: String::new(),
                             uri: Some(format!("track:{n}")),
+                            ..Default::default()
                         });
                     }
                     pg.versions.extend(g.versions);
@@ -95,6 +97,10 @@ pub(crate) async fn page(
                 }
             }
         }
+    }
+    if kind == "song" {
+        let link = own_service_track(&id).map(|(link, _, _)| link);
+        crate::song_sources::add_to_page(&s, &mut pg, link.as_deref()).await;
     }
     let order = crate::play_from::global_order(&s.library.lock().expect("library poisoned"));
     // Sources switched off on Sources are not offered anywhere on the page
@@ -509,7 +515,7 @@ fn best_instance(s: &NodeState, pg: &ItemPage) -> Option<(String, String)> {
     let mut here: Vec<(usize, String, String)> = pg
         .versions
         .iter()
-        .filter(|v| !is_metadata(v) && usable(&v.source))
+        .filter(|v| !is_metadata(v) && !v.maybe && usable(&v.source))
         .filter_map(|v| {
             let pos = order.iter().position(|o| *o == v.source)?;
             Some((pos, page_of(&pg.kind, v)?, v.url.clone()))
@@ -544,10 +550,22 @@ fn split_sources(pg: &mut ItemPage, order: &[String]) {
         .filter(|v| !is_metadata(v) && v.page.as_deref() != Some(pg.id.as_str()))
         .filter(|v| seen.insert(source_key(v)))
         .collect();
-    also.sort_by_key(|v| order.iter().position(|o| *o == v.source).unwrap_or(usize::MAX));
+    // (the probable ones after the sure ones, and never a second link of a service)
+    let sure: std::collections::HashSet<String> = also
+        .iter()
+        .filter(|v| !v.maybe)
+        .map(|v| v.source.clone())
+        .collect();
+    also.retain(|v| !v.maybe || !sure.contains(&v.source));
+    also.sort_by_key(|v| {
+        (
+            v.maybe,
+            order.iter().position(|o| *o == v.source).unwrap_or(usize::MAX),
+        )
+    });
     pg.open_on = also
         .iter()
-        .filter(|v| v.url.starts_with("http"))
+        .filter(|v| v.url.starts_with("http") && !v.maybe)
         .cloned()
         .collect();
     pg.also_on = also;
@@ -607,6 +625,7 @@ fn other_recordings(s: &NodeState, pg: &ItemPage) -> Vec<Version> {
                 },
                 url: String::new(),
                 uri: Some(format!("track:{n}")),
+                ..Default::default()
             })
         })
         .take(12)
@@ -1068,6 +1087,7 @@ async fn library_song(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPage
         label: format!("Your library · {}", t.file.format),
         url: String::new(),
         uri: Some(format!("track:{n}")),
+        ..Default::default()
     }];
     versions.extend(
         crate::track_versions(State(s.clone()), Path(n))
@@ -1226,6 +1246,7 @@ async fn library_album(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPag
         ),
         url: String::new(),
         uri: None,
+        ..Default::default()
     }];
     versions.extend(
         crate::album_versions(State(s.clone()), Path(n))
@@ -1516,6 +1537,7 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
                 label: format!("Your library · {}", t.file.format),
                 url: String::new(),
                 uri: Some(format!("track:{}", tid.0)),
+                ..Default::default()
             });
         }
     }
@@ -1527,6 +1549,7 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
             label: "Your library".into(),
             url: String::new(),
             uri: None,
+            ..Default::default()
         });
     }
     if let Some(p) = &it.page {
@@ -1543,6 +1566,7 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
                 label: it.site.clone().unwrap_or_else(|| "This link".into()),
                 url: p.clone(),
                 uri: it.playable.clone(),
+                ..Default::default()
             });
         }
     }
@@ -1715,6 +1739,7 @@ mod instance_tests {
             label: label.into(),
             url: url.into(),
             uri: uri.map(str::to_string),
+            ..Default::default()
         }
     }
 

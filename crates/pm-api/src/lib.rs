@@ -116,6 +116,7 @@ pub mod smart;
 pub mod smart_network;
 pub mod soloist;
 pub mod song_identity;
+mod song_sources;
 pub mod soundcloud;
 pub mod sources;
 pub mod spotify;
@@ -6007,6 +6008,7 @@ mod tests {
     mod scrobblers;
     mod sign_in_ways;
     mod song_identity_save;
+    mod song_sources;
     mod streaming_services;
     mod suggested_tags;
     mod tidal_flows;

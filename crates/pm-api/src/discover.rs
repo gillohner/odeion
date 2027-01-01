@@ -58,8 +58,13 @@ fn card_title(c: &pm_pubky::pinakes::Card) -> Option<String> {
 
 /// Name a service's item that has no title from the service itself; what is known stays.
 async fn name_from_service(s: &NodeState, it: &mut DiscoverItem) -> bool {
+    it.title.is_none() && fill_from_service(s, it).await
+}
+
+/// Takes what an item lacks (name, artist, cover, album) from the service itself.
+async fn fill_from_service(s: &NodeState, it: &mut DiscoverItem) -> bool {
     let url = it.page.clone().unwrap_or_else(|| it.uri.clone());
-    if it.title.is_some() || service_link(&url, true).is_none() {
+    if service_link(&url, true).is_none() {
         return false;
     }
     let Some(named) = describe_from_provider(s, &url)
@@ -68,7 +73,7 @@ async fn name_from_service(s: &NodeState, it: &mut DiscoverItem) -> bool {
     else {
         return false;
     };
-    it.title = named.title;
+    it.title = it.title.take().or(named.title);
     it.artist = it.artist.take().or(named.artist);
     it.image = it.image.take().or(named.image);
     it.album = it.album.take().or(named.album);
@@ -237,6 +242,7 @@ pub(crate) fn also_on_rows(links: &[pm_pubky::pinakes::AlsoOn]) -> Vec<Version> 
                 label: site.clone(),
                 url: a.uri.clone(),
                 uri: playable_uri(&a.uri),
+                ..Default::default()
             }
         })
         .collect()
@@ -1180,7 +1186,11 @@ pub(crate) async fn describe(
     } else {
         DescribeMode::Full
     };
-    Ok(Json(describe_uris_with(&s, &req.uris, mode).await))
+    let rows = describe_uris_with(&s, &req.uris, mode).await;
+    if mode == DescribeMode::Full {
+        crate::song_sources::look_up_later(&s, &rows);
+    }
+    Ok(Json(rows))
 }
 
 fn miss_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>> {
@@ -1305,6 +1315,7 @@ async fn pinakes_cached_lookup(
                         duration_ms: pm_pubky::song_identity::card_duration_ms(card),
                     };
                     crate::song_identity::save_card_identity(&lib, u, card, Some(&meta));
+                    crate::song_identity::keep_card_links(&lib, u, card, &card.also_on);
                     if !card.uri.is_empty() && card.uri != *u {
                         crate::song_identity::save_card_identity(&lib, &card.uri, card, Some(&meta));
                     }
@@ -1564,7 +1575,8 @@ async fn describe_uris_with(s: &Arc<NodeState>, uris: &[String], mode: DescribeM
             it.kind = "track".into();
         }
     }
-    uris.iter()
+    let mut out: Vec<DiscoverItem> = uris
+        .iter()
         .map(|u| {
             found.remove(u).unwrap_or_else(|| DiscoverItem {
                 versions: 0,
@@ -1588,7 +1600,9 @@ async fn describe_uris_with(s: &Arc<NodeState>, uris: &[String], mode: DescribeM
                 ..Default::default()
             })
         })
-        .collect()
+        .collect();
+    crate::song_sources::add_to_rows(s, &mut out);
+    out
 }
 
 /// The service a URL belongs to, as people say it (shared with phone mode via `pm_sources::pages`).
@@ -2119,8 +2133,9 @@ pub(crate) async fn load_external_with(s: &Arc<NodeState>, uri: &str, refresh: b
     // A card can be empty (Qobuz's public pages say nothing of the song): what was learned about
     // the link before, then the service with the person's own sign-in, then a play's own name
     name_from_here(s, &mut it);
-    if r.is_some() {
-        name_from_service(s, &mut it).await;
+    let song = it.kind == "track" && (it.artist.is_none() || it.image.is_none());
+    if r.is_some() && (it.title.is_none() || song) {
+        fill_from_service(s, &mut it).await;
     }
     name_from_plays(s, &mut it);
     let acc = service_access(s);
@@ -2946,6 +2961,7 @@ pub(crate) async fn also_on_versions(s: &NodeState, key: &str, cache_key: &str) 
             label: site.clone(),
             url: card.uri.clone(),
             uri: playable_uri(&card.uri),
+            ..Default::default()
         });
     }
     for card in &page.items {
@@ -2961,10 +2977,26 @@ pub(crate) async fn also_on_versions(s: &NodeState, key: &str, cache_key: &str) 
                 label: site.clone(),
                 url: a.uri.clone(),
                 uri: playable_uri(&a.uri),
+                ..Default::default()
             });
         }
     }
     crate::tidal::cache_put(s, cache_key, &out);
+    let song = match key.split_once(':') {
+        Some(("mbid", m)) => format!("https://musicbrainz.org/recording/{m}"),
+        Some(("isrc", i)) => format!("https://musicbrainz.org/isrc/{i}"),
+        _ => return out,
+    };
+    // (the probable links of the song's cards too, marked as that)
+    let links = crate::song_identity::links_of_cards(&page.items);
+    if !links.is_empty() {
+        crate::song_identity::keep_song_links(
+            &s.library.lock().expect("library poisoned"),
+            &song,
+            "pinakes-key",
+            links,
+        );
+    }
     out
 }
 
@@ -3288,6 +3320,7 @@ mod archive_links {
             url: url.into(),
             uri: None,
             page: None,
+            ..Default::default()
         };
         let others = vec![
             row("https://archive.org/details/some-live-set"),
