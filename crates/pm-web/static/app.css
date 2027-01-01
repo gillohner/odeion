@@ -1985,6 +1985,9 @@ html[data-shell="phone"] :is(.track:has(.row-actions .heart.on) .title, .srow:ha
   -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 4h10a1.5 1.5 0 0 1 1.5 1.5v15L12 16.2l-6.5 4.3v-15A1.5 1.5 0 0 1 7 4z'/%3E%3C/svg%3E") center / contain no-repeat;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M7 4h10a1.5 1.5 0 0 1 1.5 1.5v15L12 16.2l-6.5 4.3v-15A1.5 1.5 0 0 1 7 4z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
+/* …except on Bookmarks itself: every song there is bookmarked, and one taken off leaves the list, so the mark
+   said nothing on every row and took a long title's last word */
+html[data-shell="phone"] #favsongs .track .title::after { content: none; }
 
 /* Row reorder buttons outside the queue (playlist songs), and the up chevron everywhere */
 .ic.up { transform: rotate(180deg); }
