@@ -263,7 +263,9 @@
       }
       const rows = items.map(toRow);
       box.innerHTML = head + songRows(rows, {
-        covers: true,
+        // a monogram where a suggestion has no picture; app.css shows the column only when the songs
+        // above have covers, so the titles line up
+        covers: 'always',
         numbers: 'index',
         listClass: 'suggest-list',
         under: (t) => (t.reason ? `<div class="sub">${esc(t.reason)}</div>` : ''),
