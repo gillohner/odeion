@@ -38,6 +38,8 @@ class PlayerService : Service() {
     // music itself (through the tunnel, the offline app) ends the service, and its locks, after a
     // while with nothing playing while the app is out of sight; it starts again when the app
     // comes back. (isMusicActive counts any app's music: another app playing keeps it running.)
+    // Another zone that plays, controlled from here, keeps it running too; when it ends, that
+    // zone's controls go, since nobody would change them any more.
     private var zone = true
     private var idleMs = 0L
     private var lastStart = 0
@@ -54,7 +56,9 @@ class PlayerService : Service() {
             // The app's own player counts as music too (Exclusive USB is no AudioTrack, so
             // isMusicActive says nothing of it)
             val signingIn = android.os.SystemClock.elapsedRealtime() < signInUntilMs
-            val music = am.isMusicActive || appPlays
+            // And another zone that the app controls and that plays: its song is on the lock
+            // screen, and only a running app keeps that the right one
+            val music = am.isMusicActive || appPlays || MediaControl.playing()
             idleMs = if (music || seen || signingIn) 0L else idleMs + WATCH_MS
             // (debug: what the watch saw, for tools/android-background-probe.py part E2)
             android.util.Log.d("pubky-music", "player service: watch music=$music app=$appPlays seen=$seen importance=${me.importance} idle=${idleMs / 1000} s")
@@ -62,6 +66,7 @@ class PlayerService : Service() {
                 // Only if no start came since: a start still on its way keeps the service
                 if (stopSelfResult(lastStart)) {
                     android.util.Log.i("pubky-music", "player service: nothing played for ${IDLE_MS / 60000} min, stopped")
+                    MediaControl.asleep()
                     return
                 }
                 idleMs = 0L
@@ -129,6 +134,7 @@ class PlayerService : Service() {
 
     /// Swiping the app away ends the zone too.
     override fun onTaskRemoved(rootIntent: Intent?) {
+        MediaControl.asleep()
         stopSelf()
     }
 

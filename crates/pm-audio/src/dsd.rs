@@ -686,6 +686,30 @@ mod tests {
         }
     }
 
+    /// DSD sent to a renderer as a DSF or DFF file is a file of its length that reads back as it
+    /// went in, however it comes in pieces; its end comes with the last of them.
+    #[test]
+    fn a_stream_as_a_dsd_file_reads_back() {
+        use pm_zones::outputs::{DsdContainer, DsdFile};
+        let fmt = AudioFormat::dsd(AudioFormat::DSD128_RATE, 2);
+        let dir = tempfile::tempdir().unwrap();
+        for (kind, name) in [(DsdContainer::Dsf, "a.dsf"), (DsdContainer::Dff, "a.dff")] {
+            for frames in [1usize, 4096, 10_001] {
+                let data = pattern(frames, 2);
+                let mut f = DsdFile::new(kind, fmt, frames as u64);
+                let mut file = f.header();
+                data.chunks(2 * 1500)
+                    .for_each(|c| file.extend(f.push(c.to_vec())));
+                assert_eq!(file.len() as u64, f.len(), "{name}, {frames}");
+                let p = dir.path().join(name);
+                std::fs::write(&p, file).unwrap();
+                let mut r = DsdReader::open(&p).unwrap();
+                assert_eq!((r.format(), r.total_frames()), (fmt, frames as u64));
+                assert!(r.read_all().unwrap() == data, "{name}, {frames}");
+            }
+        }
+    }
+
     /// A DSF file cut short in its last block ends in silence: zeros would be a full-scale pop.
     #[test]
     fn a_dsf_cut_short_ends_in_silence() {

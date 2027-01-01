@@ -5,6 +5,8 @@
 //   * the selection bar's Add to collection… (an album's songs): the same;
 //   * New collection in that picker, for a library song and for a service song (Bookmarks): the same button;
 //   * a song's ⋯ on the collection's own page, added to that same collection: no button;
+//   * a song already in the collection (the node adds it again): the toast says "again", for one song,
+//     for a selection all in it and for one with some in it;
 //   * the button is at least 44 px tall on a phone, and the page has no sideways scroll;
 // at 360 px (phone shell, Android app stub, touch), 412 px (phone shell, touch) and 1280 px.
 //   node tools/ui-add-toast-open-collection.js [repo] [shots]
@@ -132,6 +134,22 @@ const noSideways = (page) => page.evaluate(() => document.documentElement.scroll
         await songMenuAdd('#plsongs [data-smore="0"]');
         const t3 = await says(page, '“Music and notes”', () => pick('Music and notes'));
         check(t3.button === null, `${at} on the collection's own page: no Open collection (${JSON.stringify(t3)})`);
+        // (the node adds a song that is already in it a second time: the toast says "again", not
+        // "(already in it)", which read as if nothing had been added)
+        check(/Added to “Music and notes” again/.test(t3.text) && !/already in it/.test(t3.text), `${at} a song already in it: the toast says it was added again (${JSON.stringify(t3.text)})`);
+
+        // 3b. The selection bar, both of an album's songs: both already in it, then one of them
+        for (const [already, words] of [[2, '2 songs added to “Music and notes” again'], [1, '2 songs added to “Music and notes”, 1 of them again']]) {
+          state.fixtures['/playlists/c1/items'] = { body: { summary: { ...c1, items: 4, updated_at: 600 + already }, already_in: already } };
+          await fx.go(page, '/album/lib-7');
+          await page.waitForSelector('#isongs [data-selstart]', { timeout: LIMIT });
+          await press(page.locator('#isongs [data-selstart]'));
+          for (const box of await page.locator('#isongs .selbox input').all()) await box.check();
+          await press(page.locator('.selbar [data-sel="playlist"]'));
+          const t = await says(page, 'added to “Music and notes”', () => pick('Music and notes'));
+          check(t.text.includes(words) && !/already in it/.test(t.text), `${at} Select add, ${already} of 2 already in it: the toast says "${words}" (${JSON.stringify(t.text)})`);
+          if (already === 1) await page.screenshot({ path: path.join(SHOTS, `toast-again-${width}.png`) });
+        }
       } catch (e) {
         check(false, `${at}: ${e.message.split('\n')[0]}`);
         await page.screenshot({ path: path.join(SHOTS, `error-${width}.png`) }).catch(() => {});

@@ -2,7 +2,7 @@
 // - Smart collection / Tag page / Bookmarks: one merged row per song, winner in play order
 //   (badge, cover, album), others listed in menu › Sources…, joined tags/bookmarks, multi-entry
 //   tag & bookmark removal (reporting when one fails), progressive merge without jumping under
-//   a held finger/scroll, and hand-made collection Add warning ("already in it") keeping duplicates.
+//   a held finger/scroll, and hand-made collection Add warning ("already in it", the toast "… again") keeping duplicates.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-song-identity-merge.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -339,7 +339,7 @@ async function runAt(browser, width, opts = {}) {
     const pickerRowText = await page.locator('#pplist [data-ppi="0"]').innerText();
     assert.ok(/already in/i.test(pickerRowText), `picker says song already in collection (${pickerRowText})`);
     await page.locator('#pplist [data-ppi="0"]').click();
-    await page.waitForFunction(() => /already in/i.test((document.querySelector('#toast') || {}).textContent || ''), null, { timeout: 4000 });
+    await page.waitForFunction(() => /Added to “Hand Mix” again/.test((document.querySelector('#toast') || {}).textContent || ''), null, { timeout: 4000 });
     assert.equal(playlistsPosted.length, 1, 'duplicate still added to hand-made collection');
 
     // 2. Tag page keeps different recordings apart, shows winning badge/album, and plays winning streaming source even when `in_library` is present!

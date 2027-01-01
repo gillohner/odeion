@@ -746,25 +746,25 @@ html[data-shell="phone"] #main > .hero .actions:has(> #plplay) { justify-content
 html[data-shell="phone"] #main > .hero .actions > :is(#plplay, #plshuffle) { min-height: 48px; }
 html[data-shell="phone"] #main > .hero .actions > #plplay { padding: 0 18px 0 var(--sp-3h); }
 html[data-shell="phone"] #main > .hero .actions > #plshuffle { padding: 0 var(--sp-3h); margin-left: var(--sp-1); }
-html[data-shell="phone"] #main > .hero .actions > :is(#plzone, #plshare, #plcopylink, #plunshare, #plmore) { width: 48px; min-width: 48px; height: 48px; padding: 0; justify-content: center; border: 0; background: none; color: var(--fg-2); border-radius: 50%; }
+html[data-shell="phone"] #main > .hero .actions > :is(#plzone, #plshare, #plmore) { width: 48px; min-width: 48px; height: 48px; padding: 0; justify-content: center; border: 0; background: none; color: var(--fg-2); border-radius: 50%; }
 html[data-shell="phone"] #main > .hero .actions > #plshare[aria-pressed="true"] { color: var(--accent-strong); }
-html[data-shell="phone"] #main > .hero .actions > :is(#plzone, #plshare, #plcopylink, #plunshare, #plmore) .ic { width: 24px; height: 24px; }
+html[data-shell="phone"] #main > .hero .actions > :is(#plzone, #plshare, #plmore) .ic { width: 24px; height: 24px; }
 html[data-shell="phone"] #main > .hero .actions > #plzone { margin-left: auto; }
 /* (the album's first steps, below the rule for the narrowest phones: Shuffle drops its icon, then Play's and
    Shuffle's sides tighten and the icons go 48 → 44 px; then the collection's own: Play drops its icon, then the
    gaps and sides tighten once more. Play keeps its icon on a 320 px phone, as before) */
 @container plhero (width < calc(284px + 9.2ch)) { html[data-shell="phone"] #main > .hero #plshuffle > .ic { display: none; } html[data-shell="phone"] #main > .hero #plshuffle:is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] #main > .hero #plshuffle:is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
 @container plhero (width < calc(258px + 9.2ch)) {
-  html[data-shell="phone"] #main > .hero .actions:has(> :is(#plshuffle, #plcopylink)) > :is(#plplay, #plshuffle) { padding-left: var(--sp-2h); padding-right: var(--sp-2h); }
-  html[data-shell="phone"] #main > .hero .actions:has(> :is(#plshuffle, #plcopylink)) > #plshuffle { margin-left: 0; }
-  html[data-shell="phone"] #main > .hero .actions:has(> :is(#plshuffle, #plcopylink)) > #plplay { gap: var(--sp-1h); }
-  html[data-shell="phone"] #main > .hero .actions:has(> :is(#plshuffle, #plcopylink)) > :is(#plzone, #plshare, #plcopylink, #plunshare, #plmore) { width: 44px; min-width: 44px; height: 44px; }
+  html[data-shell="phone"] #main > .hero .actions:has(> #plshuffle) > :is(#plplay, #plshuffle) { padding-left: var(--sp-2h); padding-right: var(--sp-2h); }
+  html[data-shell="phone"] #main > .hero .actions:has(> #plshuffle) > #plshuffle { margin-left: 0; }
+  html[data-shell="phone"] #main > .hero .actions:has(> #plshuffle) > #plplay { gap: var(--sp-1h); }
+  html[data-shell="phone"] #main > .hero .actions:has(> #plshuffle) > :is(#plzone, #plshare, #plmore) { width: 44px; min-width: 44px; height: 44px; }
 }
-@container plhero (width < calc(216px + 9.7ch)) { html[data-shell="phone"] #main > .hero .actions:has(> :is(#plshuffle, #plcopylink)) > #plplay > .ic { display: none; } html[data-shell="phone"] #main > .hero .actions:has(> :is(#plshuffle, #plcopylink)) > #plplay:is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] #main > .hero .actions:has(> :is(#plshuffle, #plcopylink)) > #plplay:is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
+@container plhero (width < calc(216px + 9.7ch)) { html[data-shell="phone"] #main > .hero .actions:has(> #plshuffle) > #plplay > .ic { display: none; } html[data-shell="phone"] #main > .hero .actions:has(> #plshuffle) > #plplay:is(.starting, .is-spinning) { position: relative; -webkit-text-fill-color: transparent; } html[data-shell="phone"] #main > .hero .actions:has(> #plshuffle) > #plplay:is(.starting, .is-spinning)::after { position: absolute; inset: 0; margin: auto; } }
 /* (Android's font size in Chrome, as page zoom: 130 % on a 360 px phone lays the page out 277 px wide) */
 @container plhero (width < calc(190px + 9.7ch)) {
-  html[data-shell="phone"] #main > .hero .actions:has(> :is(#plshuffle, #plcopylink)) { gap: var(--sp-0h); }
-  html[data-shell="phone"] #main > .hero .actions:has(> :is(#plshuffle, #plcopylink)) > :is(#plplay, #plshuffle) { padding-left: var(--sp-1h); padding-right: var(--sp-1h); min-width: 44px; justify-content: center; }
+  html[data-shell="phone"] #main > .hero .actions:has(> #plshuffle) { gap: var(--sp-0h); }
+  html[data-shell="phone"] #main > .hero .actions:has(> #plshuffle) > :is(#plplay, #plshuffle) { padding-left: var(--sp-1h); padding-right: var(--sp-1h); min-width: 44px; justify-content: center; }
 }
 /* (a playlist's sharing note, a person's follower line: a little air under the buttons; on desktop
    they touched them) */
@@ -2312,7 +2312,6 @@ html[data-shell="phone"] .set-row:has(#densepick) { display: none; }
 /* Identify's rows (the AcoustID key and the two switches) line up with the card's own text and buttons */
 #idbox > .set-row { padding-inline: 0; }
 .set-panel > .src-failed { margin: 0 0 var(--sp-3h); overflow-wrap: anywhere; }
-.set-rows #pkfiles .list { margin-top: var(--sp-1h); }
 .nowrap { white-space: nowrap; }
 .page-head h2 { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .page-head h2 .nowrap { display: inline-block; max-width: 100%; white-space: normal; overflow-wrap: anywhere; vertical-align: bottom; }
