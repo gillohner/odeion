@@ -4,7 +4,7 @@
 use crate::state::NodeState;
 use pm_library::Library;
 use pm_model::{MusicUri, ServiceLinkKind};
-use pm_pubky::song_identity::{is_multi_recording, norm_mbid, validated_isrc, SongKeys};
+use pm_pubky::song_identity::{is_multi_recording, norm_mbid, validated_isrc, SongAddresses, SongKeys};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -187,6 +187,64 @@ pub(crate) fn cached_service_urls_for(lib: &Library, uri: &str) -> Vec<String> {
     }
     out.sort();
     out
+}
+
+/// Every address a person's own tags on the song behind `uri` can be kept under, from what this node
+/// has saved already (no request). `tagged`: the addresses that have tags, so that other services'
+/// links are looked up only when there are any.
+pub(crate) fn addresses_of<'a>(
+    lib: &Library,
+    uri: &str,
+    tagged: impl IntoIterator<Item = &'a str>,
+) -> SongAddresses {
+    let parsed = MusicUri::parse(uri.trim()).ok();
+    let is_song = match &parsed {
+        Some(MusicUri::Recording { .. } | MusicUri::Isrc { .. }) => true,
+        Some(MusicUri::Service(l)) => l.kind == ServiceLinkKind::Track,
+        _ => false,
+    };
+    let other: HashSet<&str> = tagged.into_iter().filter(|t| *t != uri).collect();
+    if !is_song || other.is_empty() {
+        return SongAddresses::only(uri);
+    }
+    let keys = keys_for_entry(lib, uri, None, None, None);
+    let cached = cached_link_identity(lib, uri);
+    let recording = keys.recording.or(cached.mbid);
+    let mut isrcs = keys.isrcs;
+    if let Some(MusicUri::Recording { mbid }) = &parsed {
+        isrcs.extend(cached_recording_isrcs(lib, &mbid.to_string()));
+        // (the ISRC in the files of a library song)
+        let songs = lib.tracks_by_mbid(*mbid).unwrap_or_default();
+        isrcs.extend(
+            songs
+                .iter()
+                .filter_map(|t| t.isrc.as_ref().map(|i| i.to_string())),
+        );
+    }
+    let lists: Vec<(String, Vec<String>)> = if isrcs.is_empty() {
+        Vec::new()
+    } else {
+        let rows = lib.settings_with_prefix(MB_REC_ISRCS_PREFIX).unwrap_or_default();
+        rows.into_iter()
+            .filter_map(|(k, v)| {
+                let list = serde_json::from_str(&v).ok()?;
+                Some((k.strip_prefix(MB_REC_ISRCS_PREFIX)?.to_string(), list))
+            })
+            .collect()
+    };
+    let mut a = SongAddresses::of_song(uri, recording.as_deref(), &isrcs, |i| {
+        let mut recs = cached_isrc_recordings(lib, i);
+        let listing = lists.iter().filter(|(_, l)| l.iter().any(|x| x == i));
+        recs.extend(listing.map(|(m, _)| m.clone()));
+        Some(recs)
+    });
+    for link in other.into_iter().filter(|t| parse_service_track(t).is_some()) {
+        let known = cached_link_identity(lib, link);
+        if !known.ambiguous {
+            a.add_link(link, known.mbid.as_deref(), known.isrc.as_deref());
+        }
+    }
+    a
 }
 
 /// Read all cached identity + presentation facts for `uri` synchronously from SQLite.

@@ -3916,3 +3916,170 @@ async fn phone_exact_recording_rejects_unverified_service_hit_when_mb_isrc_empty
         }
     }
 }
+
+impl Fx {
+    /// The person's tags on `uri`, as its page reads them.
+    async fn tags_on(&self, uri: &str) -> Vec<String> {
+        let q: String = url::form_urlencoded::byte_serialize(uri.as_bytes()).collect();
+        let (st, v) = self.req("GET", &format!("/v1/tags?uri={q}"), None).await;
+        assert_eq!(st, 200, "{v}");
+        let tags = v["tags"].as_array().unwrap();
+        tags.iter().map(|t| t["label"].as_str().unwrap().into()).collect()
+    }
+
+    /// Adds a tag; the address it was saved under, and the tags the answer names.
+    async fn tag(&self, uri: &str, label: &str) -> (String, Vec<String>) {
+        let body = json!({ "uri": uri, "label": label });
+        let (st, v) = self.req("PUT", "/v1/tags", Some(body)).await;
+        assert_eq!(st, 200, "{v}");
+        let tags = v["tags"].as_array().unwrap();
+        let labels = tags.iter().map(|t| t["label"].as_str().unwrap().into()).collect();
+        (v["uri"].as_str().unwrap().into(), labels)
+    }
+
+    async fn untag(&self, uri: &str, label: &str) -> u64 {
+        let q: String = url::form_urlencoded::byte_serialize(uri.as_bytes()).collect();
+        let (st, v) = self
+            .req("DELETE", &format!("/v1/tags?uri={q}&label={label}"), None)
+            .await;
+        assert_eq!(st, 200, "{v}");
+        v["deleted"].as_u64().unwrap()
+    }
+
+    /// Every address that holds a tag with this label.
+    async fn kept_under(&self, label: &str) -> Vec<String> {
+        let (_, v) = self.req("GET", "/v1/tags", None).await;
+        let tags = v["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["label"] == label);
+        tags.map(|t| t["uri"].as_str().unwrap().into()).collect()
+    }
+}
+
+/// Gil, 2027-01-01: "Tags don't show directly after adding locally". A tag added from a TIDAL or
+/// Qobuz link is saved under the song's MusicBrainz recording or ISRC; the link's page asks with the link.
+#[tokio::test]
+async fn phone_a_tag_just_added_is_on_the_link_it_was_added_from() {
+    let fx = Fx::new(tempfile::tempdir().unwrap()).await;
+    let rec1 = format!("https://musicbrainz.org/recording/{REC_1}");
+    let rec2 = format!("https://musicbrainz.org/recording/{REC_2}");
+    let (tidal, qobuz) = ("https://tidal.com/track/101", "https://open.qobuz.com/track/201");
+
+    // With a MusicBrainz recording: from TIDAL, and the same song's Qobuz link once that is known
+    let (at, now) = fx.tag(tidal, "dawn").await;
+    assert_eq!((at, now), (rec1.clone(), vec!["dawn".to_string()]));
+    assert_eq!(fx.tags_on(tidal).await, ["dawn"]);
+    assert_eq!(fx.tags_on(&rec1).await, ["dawn"]);
+    let (_, now) = fx.tag(qobuz, "dusk").await;
+    assert_eq!(now, ["dawn", "dusk"]);
+    assert_eq!(fx.tags_on(qobuz).await, ["dawn", "dusk"]);
+    assert_eq!(fx.tags_on(tidal).await, ["dawn", "dusk"]);
+    // and the suggestions don't offer it again
+    let (_, sug) = fx
+        .req(
+            "GET",
+            "/v1/tags/suggestions?uri=https%3A%2F%2Ftidal.com%2Ftrack%2F101",
+            None,
+        )
+        .await;
+    assert!(
+        !sug["mine"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["label"] == "dawn"),
+        "{sug}"
+    );
+
+    // The same label twice is one tag; taken off right after adding, it is gone everywhere
+    fx.tag(tidal, "Dawn").await;
+    fx.tag(qobuz, "dawn").await;
+    assert_eq!(fx.tags_on(tidal).await, ["dawn", "dusk"]);
+    assert_eq!(fx.kept_under("dawn").await, [rec1.clone()]);
+    assert_eq!(fx.untag(tidal, "dawn").await, 1);
+    assert_eq!(fx.tags_on(tidal).await, ["dusk"]);
+    assert_eq!(fx.tags_on(&rec1).await, ["dusk"]);
+
+    // The remix is a song of its own, at its link and at MusicBrainz
+    fx.tag("https://tidal.com/track/102", "club").await;
+    assert_eq!(fx.tags_on("https://tidal.com/track/102").await, ["club"]);
+    assert_eq!(fx.tags_on(&rec2).await, ["club"]);
+    assert_eq!(fx.tags_on(tidal).await, ["dusk"]);
+
+    // An ISRC only: MusicBrainz names no recording for it
+    let only_isrc = "https://tidal.com/track/202";
+    let (at, now) = fx.tag(only_isrc, "late").await;
+    assert_eq!(
+        (at.as_str(), now),
+        (
+            "https://musicbrainz.org/isrc/GBEXM0000067",
+            vec!["late".to_string()]
+        )
+    );
+    assert_eq!(fx.tags_on(only_isrc).await, ["late"]);
+    assert_eq!(fx.untag(only_isrc, "late").await, 1);
+    assert!(fx.tags_on(only_isrc).await.is_empty());
+
+    // Neither: the link itself
+    let bare = "https://tidal.com/track/103";
+    assert_eq!(
+        fx.tag(bare, "bare").await,
+        (bare.to_string(), vec!["bare".to_string()])
+    );
+    assert_eq!(fx.tags_on(bare).await, ["bare"]);
+
+    // An ISRC MusicBrainz has for two recordings: on the link it was added from, on neither recording
+    // and not on another link with that ISRC
+    let several = "https://tidal.com/track/301";
+    fx.tag(several, "mixed").await;
+    assert_eq!(fx.tags_on(several).await, ["mixed"]);
+    for other in [&rec1, &rec2] {
+        assert!(!fx.tags_on(other).await.contains(&"mixed".to_string()), "{other}");
+    }
+    fx.tag(&rec2, "remixonly").await;
+    assert!(!fx.tags_on(several).await.contains(&"remixonly".to_string()));
+    assert_eq!(fx.untag(several, "mixed").await, 1);
+    assert!(fx.kept_under("mixed").await.is_empty());
+}
+
+/// On a slow or dead line the tag stays on the link; once the song is known it is still the one tag.
+#[tokio::test]
+async fn phone_a_tag_added_on_a_slow_or_dead_line_stays_one_tag() {
+    let fx = Fx::new(tempfile::tempdir().unwrap()).await;
+    let rec1 = format!("https://musicbrainz.org/recording/{REC_1}");
+    let slow = "https://tidal.com/track/105";
+    fx.stand.stall_105_ms.store(3500, Ordering::SeqCst);
+    let t0 = Instant::now();
+    assert_eq!(
+        fx.tag(slow, "slow").await,
+        (slow.to_string(), vec!["slow".to_string()])
+    );
+    println!(
+        "PUT /v1/tags with a service that doesn't answer: {:?}",
+        t0.elapsed()
+    );
+    assert_eq!(fx.tags_on(slow).await, ["slow"]);
+
+    fx.stand.down.store(true, Ordering::SeqCst);
+    let t0 = Instant::now();
+    fx.tag("https://tidal.com/track/101", "gone").await;
+    println!("PUT /v1/tags with the service down: {:?}", t0.elapsed());
+    assert_eq!(fx.tags_on("https://tidal.com/track/101").await, ["gone"]);
+    fx.stand.down.store(false, Ordering::SeqCst);
+    fx.stand.stall_105_ms.store(0, Ordering::SeqCst);
+
+    // The song is known now: no second tag, the recording's page has it, and one removal is enough
+    fx.tag(slow, "other").await;
+    let (at, now) = fx.tag(slow, "slow").await;
+    assert_eq!(
+        (at, now),
+        (rec1.clone(), vec!["other".to_string(), "slow".to_string()])
+    );
+    assert_eq!(fx.kept_under("slow").await, [slow]);
+    assert_eq!(fx.tags_on(&rec1).await, ["other", "slow"]);
+    assert_eq!(fx.untag(&rec1, "slow").await, 1);
+    assert_eq!(fx.tags_on(slow).await, ["other"]);
+    assert!(fx.kept_under("slow").await.is_empty());
+}

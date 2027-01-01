@@ -669,22 +669,33 @@
   // "constructor" is a label, not something every object has)
   const facesOf = (pub, label) => { const f = pub && pub.faces; return f && Object.prototype.hasOwnProperty.call(f, label) && Array.isArray(f[label]) ? f[label] : []; };
   const cardOf = (id) => profileCache.get(id) || { id, name: shortKey(id), known: false };
+  // Your tags of a group, with the ones being added. When the source's link is the page's own song for the node too, it
+  // names the same tag (one address) for both: that is the song group's then, one chip for one person
+  const ownNow = (g) => withTagAdds(g.ref, g.own) || []; // (without one refused since they were read)
+  const sameTag = (a, b) => a.label === b.label && !!a.uri && a.uri === b.uri;
+  const heroOwnTags = (g, ht) => {
+    const own = ownNow(g); const pub = g.pub.tags || []; const song = g.scope === 'link' && ht.groups.find((x) => x.scope === 'song');
+    if (!song || !song.own) return { own, pub };
+    const both = new Set(own.filter((t) => song.own.some((x) => sameTag(x, t))).map((t) => t.label)); const me = state.me && (state.me.key || state.me.pubky);
+    return { own: own.filter((t) => !both.has(t.label)), pub: pub.map(([l, n]) => [l, both.has(l) && facesOf(g.pub, l).includes(me) ? n - 1 : n]).filter(([, n]) => n > 0) };
+  };
   const heroTagGroup = (g, ht, extraItems = '') => {
-    const pub = g.pub; const counts = new Map(pub.tags || []);
-    const mine = new Map((g.own || []).map((t) => [t.label, t]));
+    const pub = g.pub; const sh = heroOwnTags(g, ht); const counts = new Map(sh.pub);
+    const mine = new Map(sh.own.map((t) => [t.label, t]));
     const edit = ht.canEdit && !!g.own;
     const other = ht.groups.find((x) => x !== g);
     const moves = edit && other && !!other.own;
-    const list = [...new Set([...(pub.tags || []).map(([l]) => l), ...mine.keys()])]
+    const list = [...new Set([...sh.pub.map(([l]) => l), ...mine.keys()])]
       .map((label, i) => ({ label, count: Math.max(counts.get(label) || 0, mine.has(label) ? 1 : 0), own: mine.get(label), i }))
       .sort((a, b) => b.count - a.count || a.i - b.i);
     const items = list.map((t) => {
       const ids = facesOf(pub, t.label);
-      const move = t.own && moves ? `<button class="chipx" data-htag-move="${g.scope}" data-label="${esc(t.label)}" aria-label="Move ${esc(t.label)} ${esc(lower1(other.name))}" title="${g.scope === 'link' ? `Put it on the ${esc(ht.kind)} instead` : `Keep it on the ${esc(ht.linkName)} link only`}">${icon(g.scope === 'link' ? 'compass' : 'disc')}</button>` : '';
-      const chip = tagChip(t.label, { count: t.count, own: !!t.own, attrs: `data-htag-open="${esc(t.label)}"`, title: `${t.own ? `Your tag${t.own.synced ? '' : ', not pushed yet'}` : `${t.count} ${t.count === 1 ? 'person' : 'people'}`} · open ${t.label}`, del: t.own && edit ? `data-htag-del="${g.scope}" data-label="${esc(t.label)}"` : null, extra: move });
+      const saving = tagAdding(t.own); // (no × and no move until it is saved)
+      const move = t.own && !t.own.add && moves && !other.own.some((x) => sameTag(x, t.own)) ? `<button class="chipx" data-htag-move="${g.scope}" data-label="${esc(t.label)}" aria-label="Move ${esc(t.label)} ${esc(lower1(other.name))}" title="${g.scope === 'link' ? `Put it on the ${esc(ht.kind)} instead` : `Keep it on the ${esc(ht.linkName)} link only`}">${icon(g.scope === 'link' ? 'compass' : 'disc')}</button>` : '';
+      const chip = tagChip(t.label, { count: t.count, own: !!t.own, attrs: `data-htag-open="${esc(t.label)}"`, title: `${t.own ? `Your tag${t.own.synced ? '' : ', not pushed yet'}` : `${t.count} ${t.count === 1 ? 'person' : 'people'}`} · open ${t.label}`, del: t.own && edit && !saving ? `data-htag-del="${g.scope}" data-label="${esc(t.label)}"` : null, extra: move });
       const wait = t.own && t.own.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : '';
       const who = ids.length ? `<button class="faces tagfaces" data-htag-faces="${g.scope}" data-label="${esc(t.label)}" aria-label="Who tagged ${esc(t.label)}" title="Who tagged ${esc(t.label)}">${tagFaces(ids.map(cardOf), t.count)}</button>` : '';
-      return `<span class="tagitem" data-label="${esc(t.label)}">${chip}${wait}${who}</span>`;
+      return `<span class="tagitem" data-label="${esc(t.label)}"${t.own && tagJustAdded(t.label) ? ' data-just-added' : ''}>${chip}${wait}${who}</span>`;
     }).join('');
     const unread = ht.canEdit && !g.own && g.unread;
     const pubFailed = pub.state === 'error';
@@ -707,8 +718,24 @@
       const more = $('[data-htag-more]', gr); if (!more) return;
       const items = $$('.tagitem', gr); items.forEach((it) => { it.hidden = false; }); more.hidden = true;
       const shown = () => [...items.filter((it) => !it.hidden), ...$$('.tgroup-name, [data-htag-more]:not([hidden]), [data-htag-plus]:not([hidden]), input[data-htag-add], .tag-hint, .tgroup > .muted.small, [data-htag-retry], [data-htag-pubretry]', gr)].filter((el) => el.getClientRects().length);
-      for (let k = items.length - 1; k > 0 && rows(shown()) > 2; k--) { items[k].hidden = true; more.hidden = false; more.textContent = `+${items.length - k} more`; }
+      // (one just added stays in sight)
+      let n = 0;
+      for (let k = items.length - 1; k > 0 && rows(shown()) > 2; k--) { if (items[k].dataset.justAdded != null) continue; items[k].hidden = true; more.hidden = false; more.textContent = `+${++n} more`; }
     });
+  };
+  // The chip of a tag at the tap, before the node has it: put in beside the others, so the box it was typed in stays.
+  // Gives back how to take it out again when it is refused (a page drawn again meanwhile leaves it out by itself)
+  const showHeroAdd = (box, ht, g, label) => {
+    const gr = $(`.tgroup[data-tag-scope="${g.scope}"]`, box); if (!gr || !gr.isConnected) return () => {};
+    const made = document.createElement('div'); made.innerHTML = heroTagGroup(g, ht);
+    const of = (root) => $(`.tagitem[data-label="${CSS.escape(label)}"]`, root);
+    const chip = of(made); const was = of(gr); if (!chip) return () => {};
+    const none = $$('.muted.small', gr).find((x) => x.textContent === 'No tags yet');
+    if (was) was.replaceWith(chip);
+    else ($$('.tagitem', gr).pop() || $('.tgroup-name', gr)).after(chip);
+    if (none) none.hidden = true;
+    $$('[data-htag-open]', chip).forEach((b) => b.onclick = () => setView('discover', { tag: label }));
+    return () => { if (was) chip.replaceWith(was); else chip.remove(); if (none) none.hidden = false; };
   };
   // Suggestions while adding: the labels on this page, then your own from everywhere (read once)
   const tagLabels = { mine: null };
@@ -792,8 +819,10 @@
       const sel = (root) => tagSuggsOf(root, label);
       const tok = {};
       const out = trackBusyJob(heroTagJobs, jobKey, sel, ev, async () => {
+        let takeOut = () => {};
         try {
-          await api('PUT', '/tags', { ...g.ref, label });
+          const saved = api('PUT', '/tags', { ...g.ref, label }); takeOut = showHeroAdd(box, ht, g, label);
+          await saved;
           markTagNoticeSeen(); invalidateTagCaches();
           if (!fromSugg) { heroSending.delete(jobKey); heroDraftFocus.delete(dk); }
           if (cleanTag(heroDrafts.get(dk)) === label) heroDrafts.delete(dk);
@@ -805,7 +834,7 @@
           const curJob = heroTagJobs.get(jobKey);
           if (curJob && curJob.tok === tok) heroTagJobs.delete(jobKey);
           if (!fromSugg) heroSending.delete(jobKey);
-          toast(er.message, 'error');
+          takeOut(); toast(er.message, 'error');
           if (suggEl.isConnected) {
             if (!fromSugg) { inp.readOnly = false; inp.removeAttribute('aria-busy'); inp.classList.remove('is-busy'); }
             if (!fromSugg && tr.active() && lostFocus()) inp.focus({ preventScroll: true });
@@ -837,9 +866,9 @@
     inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.readOnly && !hasHeroJob(dk) && !pickingSugg && document.activeElement !== inp && !suggEl.contains(document.activeElement)) close(); pickingSugg = false; }, 220);
     suggEl.onkeydown = (e) => { if (!escKey(e)) return; e.preventDefault(); e.stopPropagation(); close(); b.focus(); };
     suggEl.addEventListener('focusout', inp.onblur);
-    const own = (g.own || []).map((t) => t.label);
-    const here = ht.groups.flatMap((x) => [...(x.pub.tags || []).map(([l]) => l), ...(x.own || []).map((t) => t.label)]);
-    const fill = () => { const dl = $(`#htagsugg-${g.scope}`, box); if (dl) dl.innerHTML = newTagsOnly({ mine: [...new Set([...here, ...(tagLabels.mine || [])])].map((label) => ({ label })) }, own).mine.slice(0, 200).map(({ label: l }) => `<option value="${esc(l)}"></option>`).join(''); };
+    const own = () => ownNow(g).filter((t) => !tagAdding(t)).map((t) => t.label); // (one being saved: its suggestion waits with it)
+    const here = ht.groups.flatMap((x) => [...(x.pub.tags || []).map(([l]) => l), ...ownNow(x).map((t) => t.label)]);
+    const fill = () => { const dl = $(`#htagsugg-${g.scope}`, box); if (dl) dl.innerHTML = newTagsOnly({ mine: [...new Set([...here, ...(tagLabels.mine || [])])].map((label) => ({ label })) }, own()).mine.slice(0, 200).map(({ label: l }) => `<option value="${esc(l)}"></option>`).join(''); };
     fill();
     if (!tagLabels.mine) { try { tagLabels.mine = [...new Set(((await api('GET', '/tags')).tags || []).map((t) => t.label))]; if (suggEl.isConnected) fill(); } catch { /* this page's labels will do */ } }
     if (suggEl.isConnected && canTag()) {
@@ -855,7 +884,7 @@
       if (suggEl.isConnected) {
         let focused = false;
         if (sug) {
-          suggEl.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, own));
+          suggEl.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, own()));
           bindTagSuggestions(suggEl, (lbl, btn, ev) => submitLabel(lbl, true, btn, ev));
           reapplyBusyJobs(suggEl, heroTagJobs, (j) => j.dk === dk);
           if (suggFocus !== null && !acted && lostFocus()) {
@@ -907,7 +936,12 @@
       const idx = Math.max(0, $$(`[data-htag-move="${g.scope}"]`, box).filter(shown).indexOf(b));
       const tr = trackHeroFocus(b, ht.page); b.disabled = true;
       try {
-        await api('PUT', '/tags', { ...to.ref, label }); await del(g.ref, label); toast(`${label} is ${lower1(to.name)} now`); render().catch(() => {});
+        await api('PUT', '/tags', { ...to.ref, label });
+        // (kept under another address: both are one song for the node by now, and taking it off one takes it off both)
+        const now = await api('GET', `/tags?${qsOf(to.ref)}`); const there = (now.tags || []).find((t) => t.label === label);
+        if (there && there.uri && to.ref.uri && there.uri !== to.ref.uri) toast(`The ${ht.linkName} link is this same ${ht.kind}: ${label} is on both`);
+        else { await del(g.ref, label); toast(`${label} is ${lower1(to.name)} now`); }
+        render().catch(() => {});
         await latestDraw(tr.gen);
         tr.done((nb) => { const rest = $$(`[data-htag-move="${g.scope}"]`, nb).filter(shown); return rest[Math.min(idx, rest.length - 1)] || firstShown(`[data-htag-del="${g.scope}"]`, nb) || firstShown(`[data-htag-plus="${g.scope}"]`, nb) || firstShown(`[data-htag-move="${to.scope}"][data-label="${CSS.escape(label)}"]`, nb) || firstShown(`[data-htag-del="${to.scope}"][data-label="${CSS.escape(label)}"]`, nb); });
       } catch (er) {
@@ -1109,7 +1143,7 @@
     // button above Play was "placed weirdly and very large"); other notes stay with the tags
     const slot = $('#hmatch');
     const matchRow = ht.note && ht.match && slot;
-    const existingSet = new Set(ht.groups.flatMap((g) => [...(g.pub.tags || []).map(([l]) => cleanTag(l)), ...(g.own || []).map((t) => cleanTag(t.label))]).filter(Boolean));
+    const existingSet = new Set(ht.groups.flatMap((g) => [...(g.pub.tags || []).map(([l]) => cleanTag(l)), ...ownNow(g).map((t) => cleanTag(t.label))]).filter(Boolean));
     const seenExtra = new Set(existingSet);
     const extraList = [];
     for (const t of (ht.suggested || [])) {

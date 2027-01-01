@@ -9,7 +9,7 @@ use pm_library::musicbrainz::{gap_after, MusicBrainzClient, MusicBrainzConfig};
 use pm_library::suggested_tags::{artist_uri, recording_uri};
 use pm_library::LibraryError;
 use pm_model::ids::{parse_pinakes_uri, Isrc, Mbid, MusicUri};
-use pm_pubky::song_identity::{is_multi_recording, norm_mbid, validated_isrc};
+use pm_pubky::song_identity::{is_multi_recording, norm_mbid, validated_isrc, SongAddresses};
 use pm_pubky::tags_util::{ERROR_RETRY_SECS, NONE_RETRY_SECS, OK_REFRESH_SECS};
 use pm_sources::SourceError;
 use serde::{Deserialize, Serialize};
@@ -886,6 +886,30 @@ impl IsrcCache {
             }
         }
         out
+    }
+
+    /// What the cache knows that `isrc` can name: the recordings listing it, and its links' own.
+    fn recordings_with(&self, isrc: &str) -> Vec<String> {
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let lists = st.mbid_isrcs.iter().filter(|(_, l)| l.iter().any(|i| i == isrc));
+        let links = st.links.values().filter(|e| e.isrc.as_deref() == Some(isrc));
+        lists
+            .map(|(m, _)| m.clone())
+            .chain(links.filter_map(|e| e.mbid.clone()))
+            .collect()
+    }
+
+    fn add_links_to(&self, a: &mut SongAddresses) {
+        let st = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        for (url, e) in st
+            .links
+            .iter()
+            .filter(|(_, e)| !e.legacy_case_folded && !e.ambiguous)
+        {
+            if matches!(MusicUri::parse(url), Ok(MusicUri::Service(_))) {
+                a.add_link(url, e.mbid.as_deref(), e.isrc.as_deref());
+            }
+        }
     }
 
     pub(crate) fn save_recording_isrcs(
@@ -2800,6 +2824,47 @@ pub(crate) fn keys_for_uri(
         }
     }
     keys
+}
+
+/// Every address the person's own tags on the song behind `uri` can be kept under, from what this
+/// phone has saved already (no request).
+pub(crate) fn addresses_of(p: &Phone, l: &data::Local, uri: &str) -> SongAddresses {
+    let is_song = match MusicUri::parse(uri.trim()) {
+        Ok(MusicUri::Recording { .. } | MusicUri::Isrc { .. }) => true,
+        Ok(MusicUri::Service(s)) => s.kind == pm_model::ServiceLinkKind::Track,
+        _ => false,
+    };
+    if !is_song {
+        return SongAddresses::only(uri);
+    }
+    let snap = LocalSnapshot::Ready(l);
+    let keys = keys_for_uri(p, snap, uri, None);
+    let mut isrcs = keys.isrcs;
+    isrcs.extend(p.isrc_cache.isrcs_for_recording(uri));
+    // (a file's own ISRC, for a song of this phone)
+    let here = p.songs.list();
+    let same = here.iter().filter(|s| {
+        s.canonical
+            .as_deref()
+            .is_some_and(|c| norm_uri(c) == norm_uri(uri))
+    });
+    isrcs.extend(same.filter_map(|s| p.isrc_cache.cached_song_isrc(s)));
+    let mut a = SongAddresses::of_song(uri, keys.recording.as_deref(), &isrcs, |i| {
+        (!p.isrc_cache.is_ambiguous_isrc_in(snap, i)).then(|| {
+            let mut recs = p.isrc_cache.recs_of_in(snap, i);
+            recs.extend(p.isrc_cache.recordings_with(i));
+            recs
+        })
+    });
+    p.isrc_cache.add_links_to(&mut a);
+    for (link, known) in &l.suggested_song_isrc {
+        a.add_link(
+            link,
+            p.isrc_cache.entry(link).and_then(|e| e.mbid).as_deref(),
+            known.isrc.as_deref(),
+        );
+    }
+    a
 }
 
 /// Build compatible `also_on` URLs and safe non-chaining [`SongKeys`] for a Pinakes song card,

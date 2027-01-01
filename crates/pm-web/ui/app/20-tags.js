@@ -284,7 +284,8 @@
             : curAct?.hasAttribute?.('data-tdconnect') ? '[data-tdconnect]'
               : curAct?.hasAttribute?.('data-tdmatch') ? '[data-tdmatch]'
                 : null;
-      if (applied) sugg = newTagsOnly(sugg, applied.map((t) => t.label));
+      if (applied && !multi) applied = withTagAdds(target, applied);
+      if (applied) sugg = newTagsOnly(sugg, applied.filter((t) => !tagAdding(t)).map((t) => t.label));
       const suggHtml = blocked ? '' : tagSuggestionsHtml(sugg);
       $('#tdnotice', d).innerHTML = tagNoticeHtml(!!suggHtml);
       if (!multi && applied) {
@@ -296,7 +297,7 @@
           ? `<div class="notice warn retry" role="alert"><p class="small">${esc(partialErr)}</p><button type="button" class="btn sm again" id="tdretry">Try again</button></div>`
           : '';
         body.innerHTML = hsNote + partialNote + (applied.length
-          ? `<div class="chips" role="list" aria-label="Current tags">${applied.map((t) => tagChip(t.label, { own: true, del: partialErr ? `data-tdrm="${esc(t.label)}" disabled title="Load all entries before removing tags"` : `data-tdrm="${esc(t.label)}"`, title: `Open #${t.label}`, attrs: `data-tdopen="${esc(t.label)}"` })).join('')}</div>`
+          ? `<div class="chips" role="list" aria-label="Current tags">${applied.map((t) => tagChip(t.label, { own: true, del: tagAdding(t) ? null : partialErr ? `data-tdrm="${esc(t.label)}" disabled title="Load all entries before removing tags"` : `data-tdrm="${esc(t.label)}"`, title: `Open #${t.label}`, attrs: `data-td${tagAdding(t) ? 'adding' : 'open'}="${esc(t.label)}"` })).join('')}</div>`
           : `<p class="muted small">${blocked ? 'This needs a MusicBrainz match before it can be tagged.' : suggHtml ? 'No tags on this yet. Pick one below or type your own.' : 'No tags on this yet.'}${blocked && match ? ` <button type="button" class="btn sm lineact" data-tdmatch>${esc(match.label)}</button>` : ''}</p>`);
         $('#tdform', d).hidden = blocked;
         // (the way on from "needs a match": not a dead end)
@@ -311,7 +312,7 @@
         bindRetry($('#tdretry', body));
         const dc = $('[data-tdconnect]', body);
         if (dc) dc.onclick = async () => { if (await homeserverDialog(!!(hsState && hsState.lost))) loadDlg(); };
-        $$('[data-tdopen]', body).forEach((b) => b.onclick = () => { const lbl = b.dataset.tdopen; finish(); setView('tag', lbl); });
+        $$('[data-tdopen], [data-tdadding]', body).forEach((b) => b.onclick = () => { const lbl = b.dataset.tdopen || b.dataset.tdadding; finish(); setView('tag', lbl); });
         $$('[data-tdrm]', body).forEach((b) => {
           b.onclick = (e) => {
             if (partialErr || b.disabled) return;
@@ -384,6 +385,19 @@
       }
     };
 
+    // The chip of a tag at the tap, before the node has it; gives back how to take it out when it is refused
+    // (tags still being read show it with their answer)
+    const showAdd = (label) => {
+      const body = $('#tdbody', d);
+      if (closed || !applied || $(`[data-tdopen="${CSS.escape(label)}"]`, body)) return () => {};
+      const made = document.createElement('div'); made.innerHTML = tagChip(label, { own: true, title: `Open #${label}`, attrs: `data-tdadding="${esc(label)}"` });
+      const chip = made.firstChild; chip.onclick = () => { finish(); setView('tag', label); };
+      let list = $('.chips', body); const none = list ? null : $$('p.muted.small:not(.warn-text)', body).pop();
+      if (!list) { list = document.createElement('div'); list.className = 'chips'; list.setAttribute('role', 'list'); list.setAttribute('aria-label', 'Current tags'); body.append(list); if (none) none.hidden = true; }
+      list.append(chip);
+      return () => { if (chip.isConnected) { chip.remove(); if (none) { none.hidden = false; list.remove(); } } else paint(); };
+    };
+
     const applyLabel = (raw, from, ev) => {
       if (!multi && partialErr) {
         say('Some entries couldn\u2019t be read. Try again before changing tags.', true);
@@ -397,6 +411,7 @@
         return from ? saving.get(key).p : false;
       }
       const out = trackBusyJob(saving, key, sel, ev, async () => {
+        let takeOut = () => {};
         try {
           const label = clean;
           if (!label) return false;
@@ -426,7 +441,8 @@
           const btnsBefore = $$('[data-tsugg]', d);
           const allBefore = btnsBefore.map((b) => b.dataset.tsugg);
           const atBefore = from ? btnsBefore.indexOf(from) : -1;
-          const r = await api('PUT', '/tags', { ...target, label });
+          const saved = api('PUT', '/tags', { ...target, label }); takeOut = showAdd(label);
+          const r = await saved;
           // (a suggestion pressed: on to the next one, unless you have gone to something else in the dialog)
           const btnsNow = $$('[data-tsugg]', d);
           const allNow = btnsNow.map((b) => b.dataset.tsugg);
@@ -447,6 +463,7 @@
           landed();
           return true;
         } catch (er) {
+          takeOut();
           // Keep errors inside #tdmsg while open instead of showing a temporary floating toast over the dialog.
           say((er && er.message) || 'Could not save tag', true);
           if (!closed && !multi && er && er.body && er.body.needs_connect) loadDlg();

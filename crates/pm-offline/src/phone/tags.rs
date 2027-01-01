@@ -2,12 +2,14 @@
 //! on the person's homeserver, sharing validation, normalization, counting, and rename/merge
 //! planning with `pm-api` via `pm_pubky::tags_util`.
 
+use super::song_ids::addresses_of;
 use super::{data, err, home, source_err, Phone};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use pm_pubky::discovery::MUSIC_TAG;
+use pm_pubky::song_identity::{address_rank, once_per_label};
 use pm_pubky::tags_util::{make_tag_url, normal_label, plan_rename_or_merge_with_fallback, summarize_tags};
 use pm_pubky::SearchQuery;
 use serde::Deserialize;
@@ -110,15 +112,23 @@ fn entry_json(p: &Phone, l: &data::Local, t: &data::StoredTag) -> Value {
     })
 }
 
+/// The person's tags on `uri`, wherever the song's tags are kept: one row per label, the one that
+/// can be changed here before an older read-only one.
 fn entries_for(p: &Phone, l: &data::Local, uri: &str) -> Vec<Value> {
-    let mut rows: Vec<_> = l
-        .tags
-        .values()
-        .filter(|t| t.uri == uri)
+    let song = addresses_of(p, l, uri);
+    let mut rows: Vec<_> = l.tags.values().filter(|t| song.has(&t.uri)).collect();
+    rows.sort_by(|a, b| (&a.label, &a.uri).cmp(&(&b.label, &b.uri)));
+    once_per_label(rows, |t| &t.label, |t| (is_read_only(t), address_rank(&t.uri).0))
+        .into_iter()
         .map(|t| entry_json(p, l, t))
-        .collect();
-    rows.sort_by(|a, b| a["label"].as_str().cmp(&b["label"].as_str()));
-    rows
+        .collect()
+}
+
+/// Whether the song has this tag under another of its addresses, so that no second one is made.
+fn tagged_elsewhere(p: &Phone, l: &data::Local, url: &str, label: &str) -> bool {
+    let song = addresses_of(p, l, url);
+    let mut with = l.tags.values().filter(|t| t.label == label && !is_read_only(t));
+    with.any(|t| t.uri != url && song.has(&t.uri))
 }
 
 fn entries_all(p: &Phone, l: &data::Local) -> Vec<Value> {
@@ -236,6 +246,9 @@ async fn put_resolved(p: &Arc<Phone>, url: String, raw_label: String) -> Respons
     let mut need_suggested = false;
     let shown_for_target = take_phone_shown(&url);
     if let Err(e) = data::change(p, |l| {
+        if tagged_elsewhere(p, l, &url, &tag.label) {
+            return;
+        }
         l.tags.insert(
             id.clone(),
             data::StoredTag {
@@ -299,10 +312,12 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery
     let mut only_legacy = false;
     let mut bad_label = None;
     if let Err(e) = data::change(&p, |l| {
+        // (all the song's addresses: the tag goes wherever it is kept)
+        let song = target_url.as_deref().map(|u| addresses_of(&p, l, u));
         let matched: Vec<_> = l
             .tags
             .iter()
-            .filter(|(_, t)| target_url.as_deref().is_none_or(|u| t.uri == u))
+            .filter(|(_, t)| song.as_ref().is_none_or(|a| a.has(&t.uri)))
             .collect();
         let editable_have = matched
             .iter()
@@ -336,9 +351,9 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery
             .iter()
             .filter(|(_, t)| {
                 !is_read_only(t)
-                    && target_url
-                        .as_deref()
-                        .map_or_else(|| is_bulk_editable_uri(&p, l, &t.uri), |u| t.uri == u)
+                    && song
+                        .as_ref()
+                        .map_or_else(|| is_bulk_editable_uri(&p, l, &t.uri), |a| a.has(&t.uri))
                     && t.label == label
             })
             .map(|(id, t)| (id.clone(), t.uri.clone(), t.label.clone()))
@@ -441,7 +456,7 @@ pub(crate) async fn batch_apply(p: &Arc<Phone>, pairs: &[pm_pubky::ai::TagBatchP
     let mut skipped_existing = 0usize;
 
     for (url, label) in normalized {
-        if !have.insert((url.clone(), label.clone())) {
+        if !have.insert((url.clone(), label.clone())) || tagged_elsewhere(p, &local, &url, &label) {
             skipped_existing += 1;
             continue;
         }
@@ -791,9 +806,10 @@ pub(crate) async fn suggestions(State(p): State<Arc<Phone>>, Query(q): Query<Tag
     let on_target: HashSet<String> = target_url
         .as_deref()
         .map(|u| {
+            let song = addresses_of(&p, &l, u);
             l.tags
                 .values()
-                .filter(|t| t.uri == u)
+                .filter(|t| song.has(&t.uri))
                 .map(|t| t.label.clone())
                 .collect()
         })
