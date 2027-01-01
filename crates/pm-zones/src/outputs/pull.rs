@@ -413,6 +413,13 @@ pub fn wav_header_continuous(fmt: AudioFormat) -> Vec<u8> {
     wav_header_sized(fmt, 0, 0)
 }
 
+/// The header of a WAV file with `data` bytes of PCM (one beyond the 4 GB its sizes can say gets
+/// the largest, which players take as "to the end").
+pub fn wav_header_of(fmt: AudioFormat, data: u64) -> Vec<u8> {
+    let size = |n: u64| u32::try_from(n).unwrap_or(u32::MAX);
+    wav_header_sized(fmt, size(36 + data), size(data))
+}
+
 /// The most PCM a sized stream ([`wav_header_sized_stream`]) carries: 4 GB, under the WAV
 /// header's 32-bit sizes. A Linn Klimax DS plays and pauses streams up to this long (NUC,
 /// 2026-11-01: 0.6, 1.9, 2.2 and 4.0 GB).
