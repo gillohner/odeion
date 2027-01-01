@@ -664,7 +664,9 @@ html[data-shell="phone"] .actions > :is(.hero-zone, .hero-act, #imore, #plmore, 
 #tagmkcol > .mk-short { display: none; }
 html[data-shell="phone"] #tagmkcol > .mk-long { display: none; }
 html[data-shell="phone"] #tagmkcol > .mk-short { display: inline; }
-html[data-shell="phone"] .page-head > .actions > #tagmkcol { min-height: 44px; } /* (level with them) */
+/* It is a button of the same size as Play songs on a computer; on a phone it keeps a small button's sides and text
+   so the row still fits at 360 px (44 px tall, level with them, from the phone's .actions rule) */
+html[data-shell="phone"] .page-head > .actions > #tagmkcol { padding-left: var(--sp-2h); padding-right: var(--sp-2h); font-size: var(--fs-sm); }
 /* (and Songs' Play all is its word there, so the filter, Play all and + keep one row with a larger font size) */
 /* Songs' Shuffle and Add music beside Play all: their icons under 900 px (as Play on…), so the head
    stays one row on a tablet with Select beside the title. */
