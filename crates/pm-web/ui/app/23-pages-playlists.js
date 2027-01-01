@@ -407,7 +407,9 @@
                 ? `<p class="muted small">Could not load ${mine(page) ? 'your' : 'their'} tags from Pubky.</p>`
                 : `<p class="muted small">No music tags from ${mine(page) ? 'you' : 'them'} on Pubky yet.</p>`;
           };
-          const tagsSecHtml = (page) => `<div class="section-head"><h3>Tags ${mine(page) ? 'you use' : 'they use'}</h3><span class="muted small">public on Pubky</span></div>${personTagsHtml(page)}`;
+          // No "public on Pubky" note by the heading: the whole page is on Pubky (the hero says so), and
+          // the Tag dialog says tags are public when you add one
+          const tagsSecHtml = (page) => `<div class="section-head"><h3>Tags ${mine(page) ? 'you use' : 'they use'}</h3></div>${personTagsHtml(page)}`;
           const noTags = (page) => !dedupeTagCounts(page.tags).length && !page.tagged_error;
           const noTagged = (page) => !(page.tagged || []).length && !page.tagged_error;
           // (a key with no profile already says so in the hero: no second line under it)

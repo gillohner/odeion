@@ -360,11 +360,16 @@ const TINY_PNG = Buffer.from(
     await page.waitForSelector('#plexout', { timeout: 6000 });
     check(await page.isVisible('#plexout'), 'Plex direct connection transitions cleanly to connected card');
 
+    // The app draws Settings again after each switch: a press that falls into that redraw is lost, Plex
+    // stays off, and the search below finds nothing. So wait for the newly drawn switch, and press it in one step.
+    await page.evaluate(() => { document.querySelector('[data-src-on="plex"]').dataset.before = '1'; });
     await page.click('[data-src-on="plex"]');
     await until(() => off.has('plex'));
     check(off.has('plex'), 'Source toggle turns Plex off');
-    await page.click('[data-src-on="plex"]');
+    await page.waitForSelector('[data-src-on="plex"]:not([data-before]):not(:checked)', { timeout: 6000 });
+    await page.evaluate(() => document.querySelector('[data-src-on="plex"]').click());
     await until(() => !off.has('plex'));
+    check(!off.has('plex'), 'Source toggle turns Plex on again');
 
     // 2. Search returns Plex album & track (`id: 'u-'`, `source_item`): check bookmark notice, Go to song page, and album view.
     await fx.go(page, '/search');
