@@ -169,6 +169,7 @@ pub fn phone_kind() -> Option<VolumeKind> {
         pcm_bits: vec![16, 24],
         max_channels: 2,
         dsd: None,
+        dsd_note: None,
         hw_volume: Some(VolumeKind::Percent),
         standby: false,
         source_switch: false,

@@ -1509,6 +1509,15 @@ async fn pull_stream(
             mime: "audio/wav".into(),
         },
         "stream.l16" => pm_out_upnp::dlna::StreamKind::L16,
+        // Renderers that list DSD files: one of the track's length (see `DsdFile`).
+        "stream.dsf" => pm_out_upnp::dlna::StreamKind::Dsd {
+            container: pm_zones::outputs::DsdContainer::Dsf,
+            mime: "audio/x-dsf".into(),
+        },
+        "stream.dff" => pm_out_upnp::dlna::StreamKind::Dsd {
+            container: pm_zones::outputs::DsdContainer::Dff,
+            mime: "audio/x-dff".into(),
+        },
         // Slimproto players: the PCM without a header (squeezelite would play the header).
         "stream.pcm" => pm_out_upnp::dlna::StreamKind::Wav {
             mime: "application/octet-stream".into(),
@@ -1589,6 +1598,18 @@ async fn pull_stream(
             format!("LPCM is 16-bit; the zone plays {fmt}"),
         ));
     }
+    let dsd = match (&kind, fmt.kind) {
+        (pm_out_upnp::dlna::StreamKind::Dsd { container, .. }, pm_model::SampleKind::Dsd) => Some(
+            pm_zones::outputs::DsdFile::new(*container, fmt, live.frames_left.unwrap_or(0)),
+        ),
+        (pm_out_upnp::dlna::StreamKind::Dsd { .. }, _) | (_, pm_model::SampleKind::Dsd) => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                format!("{file} can't carry what the zone plays: {fmt}"),
+            ))
+        }
+        _ => None,
+    };
     let mime = kind.mime(fmt.rate_hz, fmt.channels);
     // Each listener gets its own header: one that leaves and comes back (OpenHome renderers do,
     // after reading the start) decodes the stream from the top again.
@@ -1599,12 +1620,18 @@ async fn pull_stream(
             let (h, len) = pm_zones::outputs::wav_header_sized_stream(fmt);
             (Some(h), Some(len))
         }
-        _ => (None, None),
+        _ => (dsd.as_ref().map(|f| f.header()), dsd.as_ref().map(|f| f.len())),
     };
     let to_l16 = kind == pm_out_upnp::dlna::StreamKind::L16;
     // The live stream moves into the body; when the listener goes, it is given back
-    let chunks = futures_util::stream::unfold(live, |mut live| async move {
-        live.next_chunk().await.map(|c| (c, live))
+    let chunks = futures_util::stream::unfold((live, dsd), |(mut live, mut dsd)| async move {
+        let chunk = live.next_chunk().await?;
+        // (a DSF file is written in blocks: an empty piece while one fills)
+        let piece = match &mut dsd {
+            Some(f) => f.push(chunk),
+            None => chunk,
+        };
+        Some((piece, (live, dsd)))
     });
     let mut l16 = L16::default();
     // A sized stream never goes past its length (the zone starts a fresh one before; this only

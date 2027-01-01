@@ -762,7 +762,7 @@ impl Engine {
             }
         }
         // A seek while paused closed the paused device's sink: a fresh one starts here
-        if self.sink.is_none() && !self.open_or_pause(fmt) {
+        if self.sink.is_none() && !self.open_or_pause(fmt, self.paused_at()) {
             return;
         }
         let Some(c) = self.current.as_mut() else {
@@ -817,7 +817,12 @@ impl Engine {
         if let Some(mut s) = self.sink.take() {
             let _ = s.flush();
         }
-        self.open_or_pause(fmt)
+        self.open_or_pause(fmt, self.paused_at())
+    }
+
+    /// Where the current track is paused.
+    fn paused_at(&self) -> u64 {
+        self.current.as_ref().and_then(|c| c.paused_at_ms).unwrap_or(0)
     }
 
     /// Before writing `block`: a sink whose fixed-size stream can't take it (its track ran longer
@@ -832,7 +837,53 @@ impl Engine {
         // A sink that may not carry on as it is (it says so: `AudioSink::reopen_now`): a fresh
         // one, planned as things are now
         let reopen = self.sink.as_ref().is_some_and(|s| s.reopen_now());
+        let refused = reopen
+            && self.current.as_ref().is_some_and(|c| {
+                let caps = self.output.live_caps_for(c.source.format());
+                !caps.accepts(&block.format)
+            });
+        if refused {
+            // (`block` is not written: its part of the track comes again in the new plan)
+            self.plan_again();
+            return false;
+        }
         !(full || reopen) || self.renew_full_sink(block.format, reopen)
+    }
+
+    /// The output takes the current track's format no more (a renderer refused it): the track is
+    /// planned for what it takes now and goes on from what was last heard.
+    fn plan_again(&mut self) {
+        let Some(mut s) = self.sink.take() else {
+            return;
+        };
+        let Some(c) = self.current.as_mut() else {
+            return;
+        };
+        let heard = s
+            .frames_written()
+            .saturating_sub(c.start_frame + s.buffer_level().queued_frames);
+        let at = c.base_ms + frames_to_ms(c.proc.output_format(), heard);
+        let _ = s.flush();
+        drop(s);
+        let caps = self.output.live_caps_for(c.source.format());
+        match self.factory.plan(c.source.as_ref(), &caps, &self.output.id()) {
+            Ok(proc) => c.proc = proc,
+            Err(e) => return self.fail(e.to_string()),
+        }
+        tracing::info!(zone = %self.id, "the output refused the format; going on from {at} ms in another");
+        let fmt = c.proc.output_format();
+        self.dirty = true;
+        if !self.open_or_pause(fmt, at) {
+            return;
+        }
+        let written = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
+        if let Some(c) = self.current.as_mut() {
+            c.base_ms = match c.source.resume_ms(at) {
+                Ok(from) => from,
+                Err(_) => c.source.place_ms().unwrap_or(at),
+            };
+            c.start_frame = written;
+        }
     }
 
     /// The sink's fixed-size stream is full: play it out and go on on a fresh one from here. The
@@ -857,7 +908,7 @@ impl Engine {
                 tracing::warn!(zone = %self.id, "closing a full sink: {e}");
             }
         }
-        if !self.open_or_pause(fmt) {
+        if !self.open_or_pause(fmt, at.unwrap_or(0)) {
             return false;
         }
         let written = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
@@ -1226,8 +1277,13 @@ impl Engine {
         }
     }
 
-    /// [`Self::ensure_sink`] where a track is current: a device gone pauses it there.
-    fn open_or_pause(&mut self, fmt: AudioFormat) -> bool {
+    /// [`Self::ensure_sink`] where a track is current, for the rest of it from `at` ms: a device
+    /// gone pauses it there.
+    fn open_or_pause(&mut self, fmt: AudioFormat, at: u64) -> bool {
+        if let Some(c) = &self.current {
+            self.output
+                .next_stream_frames(frames_from(c.source.as_ref(), fmt, at));
+        }
         if self.ensure_sink(fmt, false) {
             return true;
         }
@@ -1301,6 +1357,8 @@ impl Engine {
         }
         let gapless = self.sink.as_ref().is_some_and(|s| s.format() == fmt) && self.current.is_some();
         self.output.now_playing(Some(&item));
+        self.output
+            .next_stream_frames(frames_from(source.as_ref(), fmt, 0));
         // A device gone at this boundary: the song starts paused, on no device
         let gone = match self.pending_gone.take() {
             Some(why) => Some(why),
@@ -1970,6 +2028,13 @@ fn service_of(uri: &str) -> &str {
         Some((scheme, _)) if !scheme.is_empty() => scheme,
         _ => "library",
     }
+}
+
+/// The frames from `at` ms to the end of `source`, when it knows them and is played as it is, in
+/// `fmt`.
+fn frames_from(source: &dyn FrameSource, fmt: AudioFormat, at: u64) -> Option<u64> {
+    let total = source.total_frames().filter(|_| source.format() == fmt)?;
+    Some(total.saturating_sub(at * u64::from(fmt.frames_per_second()) / 1000))
 }
 
 /// Open `item` through `factory` and plan its chain to `output` (on the audio thread, or on a

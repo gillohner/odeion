@@ -7,13 +7,20 @@
 //! full DLNA protocolInfo; a Stop goes first, because some TVs refuse a new
 //! URI while they hold one; Play is retried while the TV still loads (UPnP
 //! error 701, "transition not available").
+//!
+//! A renderer that lists DSF or DFF files gets DSD as it is ([`UpnpOutput::with_dsd`]): one file
+//! per track, of that track's length, still paced by the zone. A seek starts a new file from
+//! there. One that refuses it (an error to SetAVTransportURI or Play, or it stops on it or hangs
+//! up at once) gets this track and the ones after it as PCM.
 
-use crate::dlna::StreamKind;
+use crate::dlna::{choose_dsd, StreamKind};
 use crate::soap::{self, didl};
 use crate::{Renderer, UpnpError, AV_TRANSPORT, RENDERING_CONTROL};
 use async_trait::async_trait;
-use pm_model::{AudioBlock, AudioFormat, OutputCaps, QualityCeiling, SampleKind, Volume};
-use pm_zones::outputs::PullOutput;
+use pm_model::{
+    AudioBlock, AudioFormat, DsdSupport, OutputCaps, QualityCeiling, SampleKind, Samples, Volume,
+};
+use pm_zones::outputs::{PullOutput, LISTENER_LEFT};
 use pm_zones::{AudioSink, BufferLevel, Describe, Output, OutputId, QueueItem, SinkError, TrackMeta};
 use std::sync::{Arc, Mutex};
 
@@ -36,6 +43,30 @@ pub struct UpnpOutput {
     /// a pause instead, and started again on resume. Learned on the first try (an OpenHome
     /// renderer's live stream starts out stopped for a pause, see [`UpnpOutput::open`]).
     stops_for_pause: Arc<std::sync::atomic::AtomicBool>,
+    /// How it takes DSD as it is, when it does.
+    dsd: Option<StreamKind>,
+    /// The frames the next stream is for ([`Output::next_stream_frames`]).
+    frames: Mutex<Option<u64>>,
+    refusal: Arc<Refusal>,
+}
+
+/// The DSD a renderer listed but did not play: the lowest bit rate it refused, and when.
+#[derive(Default)]
+struct Refusal(Mutex<Option<(u32, std::time::Instant)>>);
+
+/// How long a refusal counts: a renderer may get an update, or have refused for another reason.
+const REFUSAL_KEPT: std::time::Duration = std::time::Duration::from_secs(12 * 3600);
+
+impl Refusal {
+    fn rate(&self) -> Option<u32> {
+        let kept = self.0.lock().expect("refusal");
+        kept.filter(|(_, at)| at.elapsed() < REFUSAL_KEPT).map(|(r, _)| r)
+    }
+
+    fn remember(&self, rate_hz: u32) {
+        let lowest = self.rate().map_or(rate_hz, |r| r.min(rate_hz));
+        *self.0.lock().expect("refusal") = Some((lowest, std::time::Instant::now()));
+    }
 }
 
 impl UpnpOutput {
@@ -43,8 +74,8 @@ impl UpnpOutput {
     /// `stream_url` serves it.
     pub fn new(renderer: Renderer, pull: Arc<PullOutput>, stream_url: String) -> Self {
         let mut caps = OutputCaps::unlimited();
-        // LPCM over HTTP: what renderers accept as WAV. Hi-res beyond 192 kHz
-        // and DSD would need FLAC/DoP transport; left to a device-db entry.
+        // LPCM over HTTP: what renderers accept as WAV. Hi-res beyond 192 kHz would need FLAC;
+        // DSD comes with `with_dsd`
         caps.pcm_rates = vec![44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
         caps.max_pcm_bits = 24;
         caps.pcm_bits = vec![16, 24];
@@ -83,7 +114,20 @@ impl UpnpOutput {
             meta: Mutex::new(None),
             duration_ms: Mutex::new(None),
             stops_for_pause: Arc::default(),
+            dsd: None,
+            frames: Mutex::new(None),
+            refusal: Arc::default(),
         }
+    }
+
+    /// Give it DSD as it is, when its sink list (`dlna::sink_protocols`) names DSD files.
+    pub fn with_dsd(mut self, sinks: &[String]) -> Self {
+        let offer = choose_dsd(sinks, self.openhome);
+        self.caps.dsd = offer
+            .as_ref()
+            .map(|o| DsdSupport::Native { max_rate: o.max_rate });
+        self.dsd = offer.map(|o| o.kind);
+        self
     }
 
     /// Offer the stream as `kind` (from `dlna::choose`). DLNA LPCM is 16-bit at 44.1 or 48 kHz,
@@ -110,8 +154,8 @@ impl UpnpOutput {
 
     /// The URL for this renderer's stream kind (`…/stream.wav` → `…/stream.l16`; for an OpenHome
     /// renderer `…/sized.wav`, or `…/live.wav` when the stream can't be `sized`).
-    fn url(&self, sized: bool) -> String {
-        let file = match self.kind {
+    fn url(&self, kind: &StreamKind, sized: bool) -> String {
+        let file = match *kind {
             StreamKind::Wav { .. } if self.openhome && sized => "sized.wav",
             StreamKind::Wav { .. } if self.openhome => "live.wav",
             ref k => k.file(),
@@ -198,6 +242,29 @@ impl Output for UpnpOutput {
         &self.caps
     }
 
+    /// DSD it can't take, or refused before, is planned as PCM, and the signal path says why.
+    fn live_caps_for(&self, src: AudioFormat) -> OutputCaps {
+        let mut caps = self.caps.clone();
+        if src.kind != SampleKind::Dsd || caps.dsd.is_none() {
+            return caps;
+        }
+        let refused = self.refusal.rate().filter(|r| src.rate_hz >= *r);
+        let why = if src.channels != 2 {
+            "the speaker takes DSD only in stereo".to_string()
+        } else if refused.is_some() {
+            format!("the speaker refused DSD{}", src.dsd_multiple().unwrap_or(0))
+        } else {
+            return caps;
+        };
+        caps.dsd = None;
+        caps.dsd_note = Some(why);
+        caps
+    }
+
+    fn next_stream_frames(&self, frames: Option<u64>) {
+        *self.frames.lock().expect("frames") = frames;
+    }
+
     fn now_playing(&self, item: Option<&QueueItem>) {
         let meta = item.map(|it| match &self.describe {
             Some(d) => d(it),
@@ -208,26 +275,37 @@ impl Output for UpnpOutput {
     }
 
     async fn open(&self, fmt: AudioFormat) -> Result<Box<dyn AudioSink>, SinkError> {
-        if fmt.kind != SampleKind::Pcm || !self.caps.accepts(&fmt) {
+        // DSD as it is: a file of exactly the rest of the track
+        let file = match (fmt.kind, &self.dsd, *self.frames.lock().expect("frames")) {
+            (SampleKind::Dsd, Some(kind), Some(frames)) => Some((kind, frames)),
+            (SampleKind::Pcm, ..) => None,
+            _ => return Err(SinkError::UnsupportedFormat(self.id(), fmt)),
+        };
+        if !self.caps.accepts(&fmt) {
             return Err(SinkError::UnsupportedFormat(self.id(), fmt));
         }
-        let inner = self.pull.open(fmt).await?;
+        let inner = match file {
+            Some((_, frames)) => self.pull.open_dsd(fmt, frames)?,
+            None => self.pull.open(fmt).await?,
+        };
+        let kind = file.map_or(&self.kind, |(kind, _)| kind);
         // An OpenHome renderer (a Linn) takes a stream without a length for live radio: it
         // answers Pause and plays on. Offered as a WAV file of fixed size, it pauses at once and
         // holds its buffer and the connection until Play (NUC, 2026-11-01): so it gets that
         // whenever the track fits in one. The zone starts a track that doesn't fit the rest on a
         // fresh stream (`room_frames`). A track of unknown length (radio) stays live.
-        let sized = self.openhome
-            && matches!(self.kind, StreamKind::Wav { .. })
-            && pm_zones::outputs::fits_in(
-                Some(pm_zones::outputs::sized_stream_frames(fmt)),
-                fmt,
-                *self.duration_ms.lock().expect("duration"),
-            );
+        let sized = file.is_some()
+            || self.openhome
+                && matches!(self.kind, StreamKind::Wav { .. })
+                && pm_zones::outputs::fits_in(
+                    Some(pm_zones::outputs::sized_stream_frames(fmt)),
+                    fmt,
+                    *self.duration_ms.lock().expect("duration"),
+                );
         // The URL names this stream: the renderer's polls of an older one (a stopped Linn asks
         // for its last URI every 15 s) are answered, never given this stream
-        let url = with_generation(&self.url(sized), self.pull.generation());
-        let protocol_info = self.kind.protocol_info(fmt.rate_hz, fmt.channels);
+        let url = with_generation(&self.url(kind, sized), self.pull.generation());
+        let protocol_info = kind.protocol_info(fmt.rate_hz, fmt.channels);
         let meta = didl(
             &self.meta.lock().expect("meta").clone().unwrap_or_default(),
             &url,
@@ -260,18 +338,54 @@ impl Output for UpnpOutput {
         } else {
             self.stops_for_pause.clone()
         };
+        let said_no = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let no = said_no.clone();
+        let fps = u64::from(fmt.frames_per_second().max(1));
+        let mut watch = file.and_then(|(_, frames)| Watch::new(frames / fps));
+        let seen_playing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let plays = seen_playing.clone();
         std::thread::Builder::new()
             .name("upnp-play".into())
             .spawn(move || {
-                let result = start(&renderer, &url, &meta, &target_set, &stop_retrying);
+                let result = start(&renderer, &url, &meta, &target_set, &stop_retrying, &no);
                 if let Err(e) = &result {
                     // Nobody will fetch the stream: the zone hears why now, not after 15 s
                     pull.abort(generation, e.clone());
                 }
                 let started = result.is_ok();
                 let _ = played_tx.send(result);
+                watch = watch.filter(|_| started);
                 // Then the zone's pauses and resumes, in the order it gave them
-                for c in controls {
+                loop {
+                    use std::sync::mpsc::RecvTimeoutError;
+                    let c = match &mut watch {
+                        None => controls.recv().ok(),
+                        // (the first of them ends the watch: a paused renderer stopped for that)
+                        Some(w) => match controls.recv_timeout(WATCH_STEP) {
+                            Ok(c) => {
+                                watch = None;
+                                Some(c)
+                            }
+                            Err(RecvTimeoutError::Disconnected) => None,
+                            Err(RecvTimeoutError::Timeout) => {
+                                let av = target_set.lock().expect("target").clone();
+                                match w.look(av.as_deref().unwrap_or_default()) {
+                                    Seen::Undecided => {}
+                                    Seen::Plays => {
+                                        watch = None;
+                                        plays.store(true, std::sync::atomic::Ordering::SeqCst);
+                                    }
+                                    Seen::Refused => {
+                                        watch = None;
+                                        no.store(true, std::sync::atomic::Ordering::SeqCst);
+                                        pull.abort(generation, "the renderer stopped on the file".into());
+                                    }
+                                }
+                                continue;
+                            }
+                        },
+                    };
+                    let Some(c) = c else { break };
                     if stop_retrying.load(std::sync::atomic::Ordering::SeqCst) {
                         break;
                     }
@@ -291,13 +405,21 @@ impl Output for UpnpOutput {
                         Control::Play => {
                             let r = match av {
                                 Some(av) if started => {
-                                    play_after_pause(&av, &renderer, &url, &meta, &target_set, &stop_retrying)
-                                        .map(|restarted| {
-                                            // Set again, it starts with an empty buffer
-                                            if restarted {
-                                                emptied.store(true, std::sync::atomic::Ordering::SeqCst);
-                                            }
-                                        })
+                                    play_after_pause(
+                                        &av,
+                                        &renderer,
+                                        &url,
+                                        &meta,
+                                        &target_set,
+                                        &stop_retrying,
+                                        &no,
+                                    )
+                                    .map(|restarted| {
+                                        // Set again, it starts with an empty buffer
+                                        if restarted {
+                                            emptied.store(true, std::sync::atomic::Ordering::SeqCst);
+                                        }
+                                    })
                                 }
                                 // Nothing started: a Play has nothing to go on with
                                 _ => Err("the renderer never started the stream".into()),
@@ -325,7 +447,18 @@ impl Output for UpnpOutput {
             pause_results,
             pauses_pending: 0,
             pause_outcome: None,
-            room: sized.then(|| pm_zones::outputs::sized_stream_frames(fmt)),
+            room: match file {
+                Some((_, frames)) => Some(frames),
+                None => sized.then(|| pm_zones::outputs::sized_stream_frames(fmt)),
+            },
+            file: file.map(|(_, frames)| FileSink {
+                frames,
+                said_no,
+                seen_playing,
+                refusal: self.refusal.clone(),
+                refused: false,
+                sought: false,
+            }),
         }))
     }
 
@@ -390,7 +523,14 @@ fn start(
     meta: &str,
     target: &Mutex<Option<String>>,
     cancelled: &std::sync::atomic::AtomicBool,
+    said_no: &std::sync::atomic::AtomicBool,
 ) -> Result<(), String> {
+    // (an answer that refuses, not a renderer that can't be reached)
+    let note = |e: &UpnpError| {
+        if matches!(e, UpnpError::Soap { .. }) {
+            said_no.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    };
     // A Sonos player in a Sonos group plays through its coordinator.
     let av = if crate::sonos::is_sonos(renderer) {
         crate::sonos::transport_target(renderer)
@@ -416,7 +556,10 @@ fn start(
             ("CurrentURIMetaData", meta),
         ],
     )
-    .map_err(|e| format!("the renderer refused the stream: {e}"))?;
+    .map_err(|e| {
+        note(&e);
+        format!("the renderer refused the stream: {e}")
+    })?;
     if closed() {
         return Ok(());
     }
@@ -431,8 +574,71 @@ fn start(
                 tracing::debug!(tries, "renderer Play refused, retrying: {e}");
                 std::thread::sleep(std::time::Duration::from_millis(400));
             }
-            Err(e) => return Err(format!("the renderer refused Play: {e}")),
+            Err(e) => {
+                note(&e);
+                return Err(format!("the renderer refused Play: {e}"));
+            }
         }
+    }
+}
+
+/// How often a renderer that was just given a DSD file is asked whether it plays it.
+const WATCH_STEP: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// What a look at the renderer said.
+#[derive(Debug, PartialEq, Eq)]
+enum Seen {
+    Undecided,
+    Plays,
+    Refused,
+}
+
+/// Whether a renderer plays the DSD file it took: one that can't read it answers Play all the
+/// same and stops (Linn's pipeline does with a stream no codec of its own recognises).
+struct Watch {
+    looks: u32,
+    playing: u32,
+    stopped: u32,
+}
+
+impl Watch {
+    /// Looks that settle it: 4 s stopped in a row, or 2 s playing (who stops it after that is
+    /// somebody at the speaker). 20 s undecided ends it too.
+    const STOPPED: u32 = 8;
+    const PLAYING: u32 = 4;
+    const MOST: u32 = 40;
+    /// A shorter file may be over before it was seen playing.
+    const SHORTEST_S: u64 = 8;
+
+    fn new(seconds: u64) -> Option<Self> {
+        (seconds >= Self::SHORTEST_S).then_some(Self {
+            looks: 0,
+            playing: 0,
+            stopped: 0,
+        })
+    }
+
+    fn look(&mut self, av: &str) -> Seen {
+        let info = soap::call(av, AV_TRANSPORT, "GetTransportInfo", &[("InstanceID", "0")]).ok();
+        let said = |name| info.as_deref().and_then(|x| soap::element_text(x, name));
+        let error = said("CurrentTransportStatus").is_some_and(|s| s == "ERROR_OCCURRED");
+        self.saw(said("CurrentTransportState").as_deref().unwrap_or(""), error)
+    }
+
+    fn saw(&mut self, state: &str, error: bool) -> Seen {
+        self.looks += 1;
+        match state {
+            "PLAYING" => (self.playing, self.stopped) = (self.playing + 1, 0),
+            "STOPPED" | "NO_MEDIA_PRESENT" => self.stopped += 1,
+            _ => self.stopped = 0,
+        }
+        if error || self.stopped >= Self::STOPPED {
+            return Seen::Refused;
+        }
+        if self.playing >= Self::PLAYING || self.looks >= Self::MOST {
+            return Seen::Plays;
+        }
+        Seen::Undecided
     }
 }
 
@@ -524,12 +730,13 @@ fn play_after_pause(
     meta: &str,
     target: &Mutex<Option<String>>,
     cancelled: &std::sync::atomic::AtomicBool,
+    said_no: &std::sync::atomic::AtomicBool,
 ) -> Result<bool, String> {
     match soap::call(av, AV_TRANSPORT, "Play", &[("InstanceID", "0"), ("Speed", "1")]) {
         Ok(_) => Ok(false),
         Err(e) => {
             tracing::info!("renderer refused Play after the pause ({e}); setting the stream again");
-            start(renderer, url, meta, target, cancelled).map(|()| true)
+            start(renderer, url, meta, target, cancelled, said_no).map(|()| true)
         }
     }
 }
@@ -606,9 +813,116 @@ struct UpnpSink {
     pause_outcome: Option<Paused>,
     /// The frames a sized stream carries in all; `None` for a live one.
     room: Option<u64>,
+    /// The stream is a DSD file.
+    file: Option<FileSink>,
 }
 
+/// What a sink keeps of the DSD file it writes.
+struct FileSink {
+    /// The frames its header promises.
+    frames: u64,
+    /// The renderer refused it (from the Play thread).
+    said_no: Arc<std::sync::atomic::AtomicBool>,
+    /// It plays it: should it hang up now, somebody stopped it at the speaker.
+    seen_playing: Arc<std::sync::atomic::AtomicBool>,
+    refusal: Arc<Refusal>,
+    /// The zone is to plan the track again: nothing more is written here.
+    refused: bool,
+    /// The zone sought: the file no longer fits what comes, a new one starts there.
+    sought: bool,
+}
+
+/// A renderer that hangs up on a DSD file before this much of it was sent did not take it.
+const REFUSED_WITHIN_S: u64 = 10;
+/// How long a renderer may take to play out a file it has whole: what the zone writes ahead of
+/// time and a margin. Most say STOPPED before that.
+const FILE_PLAYOUT: std::time::Duration = std::time::Duration::from_secs(7);
+
 impl UpnpSink {
+    /// `block` as the file still has room for it. (A pause takes the track up again at the
+    /// millisecond before, so up to one of them comes twice.)
+    fn write_file(&mut self, block: &AudioBlock) -> Result<(), SinkError> {
+        let Some(f) = &self.file else {
+            return Ok(());
+        };
+        if f.refused || f.said_no.load(std::sync::atomic::Ordering::SeqCst) {
+            return self.refuse();
+        }
+        let left = f.frames.saturating_sub(self.inner.frames_written());
+        let result = if block.frames() as u64 <= left {
+            self.inner.write(block)
+        } else if let (Samples::Dsd(v), true) = (&block.samples, left > 0) {
+            let part = v[..left as usize * usize::from(block.format.channels)].to_vec();
+            self.inner.write(&AudioBlock::dsd(block.format, part))
+        } else {
+            Ok(())
+        };
+        let Err(e) = result else {
+            return Ok(());
+        };
+        let Some(f) = &self.file else {
+            return Err(e);
+        };
+        let early = !f.seen_playing.load(std::sync::atomic::Ordering::SeqCst)
+            && self.inner.frames_written() < REFUSED_WITHIN_S * u64::from(block.format.frames_per_second());
+        let hung_up = early && e.to_string().contains(LISTENER_LEFT);
+        if hung_up || f.said_no.load(std::sync::atomic::Ordering::SeqCst) {
+            return self.refuse();
+        }
+        Err(self.play_refused().unwrap_or(e))
+    }
+
+    /// The renderer does not take this DSD: remembered, and the zone plans the track again
+    /// ([`AudioSink::reopen_now`]).
+    fn refuse(&mut self) -> Result<(), SinkError> {
+        let rate = self.inner.format().rate_hz;
+        if let Some(f) = &mut self.file {
+            if !f.refused {
+                f.refused = true;
+                f.refusal.remember(rate);
+                tracing::info!(renderer = %self.renderer, rate, "the renderer listed DSD files but refused one; PCM from now on");
+            }
+        }
+        Ok(())
+    }
+
+    /// The end of the file: filled up where a cut file gave less than it said, and played out.
+    /// The renderer knows the length and stops by itself.
+    fn drain_file(&mut self) -> Result<(), SinkError> {
+        // (sought to the end: what it still holds is from before)
+        if self.file.as_ref().is_some_and(|f| f.sought) {
+            return Ok(());
+        }
+        let fmt = self.inner.format();
+        let left = self
+            .file
+            .as_ref()
+            .filter(|f| !f.refused)
+            .map_or(0, |f| f.frames.saturating_sub(self.inner.frames_written()));
+        if (1..=u64::from(fmt.frames_per_second())).contains(&left) {
+            let silence = vec![pm_zones::outputs::DSD_SILENCE; left as usize * usize::from(fmt.channels)];
+            self.write_file(&AudioBlock::dsd(fmt, silence))?;
+        }
+        let av = self.av_transport.lock().expect("target").clone();
+        let deadline = std::time::Instant::now() + FILE_PLAYOUT;
+        let mut stopped = 0;
+        while stopped < 2 && std::time::Instant::now() < deadline {
+            if self.file.as_ref().is_some_and(|f| f.refused) || self.play_refused().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            let state = av.as_deref().filter(|_| self.pending == 0).and_then(|av| {
+                let info = soap::call(av, AV_TRANSPORT, "GetTransportInfo", &[("InstanceID", "0")]).ok()?;
+                soap::element_text(&info, "CurrentTransportState")
+            });
+            match state.as_deref() {
+                Some("STOPPED" | "NO_MEDIA_PRESENT") => stopped += 1,
+                _ => stopped = 0,
+            }
+        }
+        Ok(())
+    }
+
     /// Play's answers that came: a refusal is this sink's error from now on.
     fn play_refused(&mut self) -> Option<SinkError> {
         while self.pending > 0 {
@@ -631,6 +945,9 @@ impl AudioSink for UpnpSink {
         self.inner.format()
     }
     fn write(&mut self, block: &AudioBlock) -> Result<(), SinkError> {
+        if self.file.is_some() {
+            return self.write_file(block);
+        }
         if let Some(e) = self.play_refused() {
             return Err(e);
         }
@@ -643,12 +960,33 @@ impl AudioSink for UpnpSink {
             .map_err(|e| self.play_refused().unwrap_or(e))
     }
     fn buffer_level(&self) -> BufferLevel {
-        self.inner.buffer_level()
+        let level = self.inner.buffer_level();
+        // Nothing of a refused file was heard: the zone goes on from where it began
+        if self.file.as_ref().is_some_and(|f| f.refused) {
+            return BufferLevel {
+                queued_frames: self.inner.frames_written(),
+                ..level
+            };
+        }
+        level
     }
     fn flush(&mut self) -> Result<(), SinkError> {
+        if let Some(f) = &mut self.file {
+            f.sought = true;
+        }
         self.inner.flush()
     }
+    fn reopen_now(&self) -> bool {
+        // (emptied in a pause: it would get the rest of a file it expects from the start)
+        let emptied = || self.refill.load(std::sync::atomic::Ordering::SeqCst);
+        self.file
+            .as_ref()
+            .is_some_and(|f| f.refused || f.sought || emptied())
+    }
     fn drain(&mut self) -> Result<(), SinkError> {
+        if self.file.is_some() {
+            return self.drain_file();
+        }
         self.inner.drain()
     }
     /// The renderer's own Pause, in order after its start (on the Play thread, so a renderer
@@ -704,7 +1042,14 @@ impl AudioSink for UpnpSink {
         self.inner.frames_written()
     }
     fn room_frames(&self) -> Option<u64> {
-        self.room.map(|r| r.saturating_sub(self.inner.frames_written()))
+        // (a file takes its track's last block whole and cuts it itself, see `write_file`; no
+        // other track fits after it)
+        let over = self
+            .file
+            .as_ref()
+            .map_or(0, |_| u64::from(self.inner.format().frames_per_second()) / 10);
+        self.room
+            .map(|r| (r + over).saturating_sub(self.inner.frames_written()))
     }
 }
 
@@ -766,6 +1111,75 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::sync::Mutex;
+
+    /// A renderer counts as refusing a DSD file when it stays stopped on it or reports an error,
+    /// not when it is slow to begin, hiccups, or is stopped once it played.
+    #[test]
+    fn what_a_renderer_does_with_a_dsd_file_says_whether_it_takes_it() {
+        let verdict = |states: &str| {
+            let mut w = Watch::new(200).unwrap();
+            let mut seen = states.chars().map(|c| match c {
+                'p' => w.saw("PLAYING", false),
+                's' => w.saw("STOPPED", false),
+                't' => w.saw("TRANSITIONING", false),
+                '-' => w.saw("", false),
+                _ => w.saw("STOPPED", true),
+            });
+            seen.find(|s| *s != Seen::Undecided)
+        };
+        assert_eq!(verdict("sssssss"), None);
+        assert_eq!(verdict("ssssssss"), Some(Seen::Refused));
+        assert_eq!(verdict("ttpssssssss"), Some(Seen::Refused));
+        assert_eq!(verdict("te"), Some(Seen::Refused));
+        assert_eq!(verdict("ssstpppsp"), Some(Seen::Plays));
+        assert_eq!(
+            verdict("tppppssssssss"),
+            Some(Seen::Plays),
+            "stopped at the speaker"
+        );
+        assert_eq!(verdict(&"-".repeat(39)), None);
+        assert_eq!(verdict(&"-".repeat(40)), Some(Seen::Plays), "it never said");
+        assert!(Watch::new(3).is_none(), "over before it was seen playing");
+    }
+
+    /// What can't go to the renderer as DSD is planned as PCM with the reason: more channels than
+    /// two, and a rate it refused or above; lower ones still go.
+    #[test]
+    fn dsd_it_cant_take_is_planned_as_pcm_with_the_reason() {
+        let sinks = ["http-get:*:audio/dsf:*".to_string()];
+        let r = Renderer {
+            udn: "uuid:dsd".into(),
+            friendly_name: "Fake DS".into(),
+            manufacturer: Some("Linn Products Ltd.".into()),
+            model: None,
+            av_transport: "http://127.0.0.1:9/av".into(),
+            rendering_control: None,
+            connection_manager: None,
+            zone_group_topology: None,
+            events: Default::default(),
+            location: "http://127.0.0.1:9/desc.xml".into(),
+        };
+        let out = UpnpOutput::new(
+            r,
+            Arc::new(PullOutput::controlled("p")),
+            "http://x/stream.wav".into(),
+        )
+        .with_dsd(&sinks);
+        let dsd = |m: u32, ch| AudioFormat::dsd(44_100 * m, ch);
+        let max = |f| out.live_caps_for(f).dsd.map(|d| d.max_rate() / 44_100);
+        let why = |f| out.live_caps_for(f).dsd_note;
+        assert_eq!(
+            (max(dsd(64, 2)), max(dsd(128, 2)), why(dsd(128, 2))),
+            (Some(128), Some(128), None)
+        );
+        assert_eq!(max(dsd(64, 6)), None);
+        assert_eq!(why(dsd(64, 1)).unwrap(), "the speaker takes DSD only in stereo");
+        out.refusal.remember(dsd(128, 2).rate_hz);
+        assert_eq!(why(dsd(128, 2)).unwrap(), "the speaker refused DSD128");
+        assert_eq!(max(dsd(64, 2)), Some(128));
+        out.refusal.remember(dsd(64, 2).rate_hz);
+        assert_eq!(max(dsd(64, 2)), None);
+    }
 
     /// A fake renderer: answers SOAP posts, records the actions, and on Play
     /// fetches nothing (the test takes the pull stream itself).
@@ -963,15 +1377,15 @@ mod tests {
             "http://node.local:7788/v1/outputs/pull/linn/stream.wav?k=1".into(),
         );
         assert_eq!(
-            linn.url(false),
+            linn.url(&linn.kind, false),
             "http://node.local:7788/v1/outputs/pull/linn/live.wav?k=1"
         );
         assert_eq!(
-            linn.url(true),
+            linn.url(&linn.kind, true),
             "http://node.local:7788/v1/outputs/pull/linn/sized.wav?k=1"
         );
         assert_eq!(
-            out.url(true),
+            out.url(&out.kind, true),
             "http://node.local:7788/v1/outputs/pull/fake/stream.wav"
         );
     }

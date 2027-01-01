@@ -1773,6 +1773,7 @@ impl NodeState {
         let out = Arc::new(
             pm_out_upnp::UpnpOutput::new(r.clone(), pull.clone(), self.pull_url(&name))
                 .with_stream_kind(kind.clone())
+                .with_dsd(&sinks)
                 .with_describe(self.describe_for_renderers()),
         );
         if !self.add_found_output(out.clone()) {

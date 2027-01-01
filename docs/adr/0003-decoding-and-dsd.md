@@ -41,3 +41,21 @@ bit-exactness proof for free. It has no DSD support.
 - **Players the node does not drive** (a browser, the app's own player, Subsonic apps) get the file as
   24/88.2 WAV from `/v1/library/tracks/{id}/file` and Subsonic's `stream` (`pm_audio::dsd_wav`),
   converted while it is sent, with byte ranges. Downloads stay the original file.
+
+## Update 2027-01-01: DSD files to UPnP renderers
+
+A renderer that names `audio/dsf` or `audio/dff` (or their `x-` forms) in its sink list gets stereo DSD
+as it is. Driven over UPnP AV, which Linn's OpenHome players answer too.
+
+- **A file, not a stream.** Linn's reader (OpenHome, `CodecDsdDsf`, `CodecDsdDff`) takes the sizes in the
+  header literally and asserts that they agree, so the file has the song's exact length
+  (`FrameSource::total_frames`, `pm_zones::outputs::DsdFile`). A seek starts a new file from there.
+- **Not without gaps.** Each song is a file of its own, played out before the next. *Convert to PCM*
+  keeps an album in one stream.
+- **How high.** The rate the entry states; else DSD128 for Linn (docs.linn.co.uk, DSD_Support) and
+  DSD64 for others.
+- **A refusal** is an error to SetAVTransportURI or Play, an error state, staying stopped for 4 s, or
+  hanging up before it was seen playing. The track is planned again as PCM from where it was, and DSD of
+  that rate and above goes to PCM for 12 hours. A renderer seen playing for 2 s has taken the file: who
+  stops it then is somebody at the speaker.
+- **Groups** play PCM: they are kept in time frame by frame, which a 1-bit stream can't be.

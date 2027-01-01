@@ -422,7 +422,9 @@ pub trait AudioSink: Send {
 
     /// The sink may not carry on as it is with the next write (what it plays through changed
     /// under it). Whoever writes opens the output again in the same format first (planned as it
-    /// is now) and writes there.
+    /// is now) and writes there. When the output no longer takes that format (its
+    /// [`Output::live_caps_for`] says so: a renderer that refused DSD), the track is planned
+    /// again, from what was last heard.
     fn reopen_now(&self) -> bool {
         false
     }
@@ -772,6 +774,10 @@ pub trait Output: Send + Sync {
     fn device(&self) -> Option<OutputDevice> {
         None
     }
+
+    /// How many frames the stream the zone opens next is for (the rest of its track), when that is
+    /// known to the frame: an output that offers DSD as a file writes its sizes from this.
+    fn next_stream_frames(&self, _frames: Option<u64>) {}
 
     /// Open the output in exactly `fmt`. Implementations must not convert:
     /// if the device cannot take `fmt` as-is, return
