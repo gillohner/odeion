@@ -2056,7 +2056,9 @@ async fn delete_zone(
 }
 
 async fn queue(State(s): State<Arc<NodeState>>, Path(id): Path<String>) -> ApiResult<Vec<QueueItem>> {
-    Ok(Json(zone_of(&s, &id)?.queue()))
+    let mut items = zone_of(&s, &id)?.queue();
+    song_identity::name_queue_items(&s.library.lock().expect("library poisoned"), &mut items);
+    Ok(Json(items))
 }
 
 /// The node's addresses for a request's links: its own, and the one the request came to (the
@@ -2144,6 +2146,7 @@ async fn enqueue(
     for it in &mut items {
         it.by = by.clone();
     }
+    song_identity::name_queue_items(&s.library.lock().expect("library poisoned"), &mut items);
     if body.replace {
         zone.stop();
         zone.clear();
@@ -3147,7 +3150,7 @@ async fn history(
 ) -> ApiResult<History> {
     let limit = p.limit.unwrap_or(100).min(1000);
     if let accounts::Who::Listener(key) = accounts::Who::of(&c) {
-        let plays = personal_listens::history_entries(&s, &key, limit as usize)?;
+        let plays = personal_listens::history_entries(&s, &key, limit as usize).await?;
         return Ok(Json(History { plays }));
     }
     let plays = s.library.lock().expect("library poisoned").history(limit)?;
@@ -3231,10 +3234,10 @@ async fn home(
     }))
 }
 
-async fn listener_home(s: &NodeState, key: &str, limit: u32) -> ApiResult<HomePage> {
+async fn listener_home(s: &Arc<NodeState>, key: &str, limit: u32) -> ApiResult<HomePage> {
     let limit_usize = limit as usize;
     let (bm_uris, _bm_state) = personal::bookmark_uris(s, key).await?;
-    let (plays, by_track, by_uri) = personal_listens::last_played_maps(s, key)?;
+    let (plays, by_track, by_uri) = personal_listens::last_played_maps(s, key).await?;
 
     let lib = s.library.lock().expect("library poisoned");
     let mut favs = Bookmarks::default();
