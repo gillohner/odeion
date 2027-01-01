@@ -518,7 +518,7 @@ impl Plan {
             DsdMode::DoP => by_hand("DoP", dop_ok)?,
             DsdMode::ToPcm => return to_pcm("the zone is set to convert DSD"),
             DsdMode::Auto => match caps.dsd {
-                None => return to_pcm("the output takes no DSD"),
+                None => return to_pcm(caps.dsd_note.as_deref().unwrap_or("the output takes no DSD")),
                 Some(d) if source.rate_hz > d.max_rate() => {
                     let max = d.max_rate() / 44_100;
                     return to_pcm(&format!("the output takes DSD up to DSD{max}"));

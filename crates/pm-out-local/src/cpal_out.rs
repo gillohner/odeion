@@ -109,6 +109,7 @@ impl CpalOutput {
                 pcm_bits: vec![16, 24],
                 max_channels,
                 dsd: None,
+                dsd_note: None,
                 hw_volume: None,
                 standby: false,
                 source_switch: false,

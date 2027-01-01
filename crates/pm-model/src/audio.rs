@@ -220,6 +220,10 @@ pub struct OutputCaps {
     pub pcm_bits: Vec<u8>,
     pub max_channels: u8,
     pub dsd: Option<DsdSupport>,
+    /// Why DSD is converted here although it might not have to be ("the speaker refused DSD128"),
+    /// for the signal path; only with `dsd: None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dsd_note: Option<String>,
     pub hw_volume: Option<VolumeKind>,
     pub standby: bool,
     pub source_switch: bool,
@@ -268,6 +272,7 @@ impl OutputCaps {
             dsd: Some(DsdSupport::Native {
                 max_rate: AudioFormat::DSD512_RATE,
             }),
+            dsd_note: None,
             hw_volume: None,
             standby: false,
             source_switch: false,
