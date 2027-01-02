@@ -4108,6 +4108,12 @@ html[data-shell="phone"] .section-head > .btn.selstart::before { content: none; 
 html[data-shell="phone"] .section-head:has(> .btn.selstart:not(.selone)) + .pfnote { margin-top: var(--sp-5); }
 /* (the source chips filter the list down to one row and Select hides: the room stays, or the rows would jump) */
 html[data-shell="phone"] .section-head:has(> .btn.selstart) + .plsummary { margin-top: var(--sp-5); }
+/* Keep phone Select (-12 px top reach, z-index above) clear of Search source notes ("Add it" / "Try again" /
+   "Search couldn't finish"), open Filters chips (-4 px touch reach), and the source/Filters bar when
+   Songs is the first visible Search section, while keeping source notes within 16 px of the heading line. */
+html[data-shell="phone"] .sbar + #sresults:has(> #scontent > :is([data-skind="song"]:first-child, .sfilters[hidden]:first-child + [data-skind="song"]) > .section-head > .btn.selstart) { margin-top: var(--sp-5); }
+html[data-shell="phone"] #scontent > .sfilters:not([hidden]) + [data-skind="song"]:has(> .section-head > .btn.selstart) { margin-top: var(--sp-5); }
+html[data-shell="phone"] #scontent > .snotes + [data-skind="song"]:has(> .section-head > .btn.selstart) { margin-top: var(--sp-4); }
 
 /* Album page (phones): a compact header (the cover beside the title, artist and source), Play and
    Shuffle, then three icon buttons of one kind; "Not matched · Match" as one small row under them */
