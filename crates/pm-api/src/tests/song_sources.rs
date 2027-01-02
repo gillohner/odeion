@@ -748,7 +748,7 @@ async fn qobuz_and_library_songs_recover_pinakes_links_from_isrc_hub() {
         "cold Pinakes ISRC hub must resolve via /v1/resolve on Qobuz page: {pg_cold}"
     );
 
-    // 4. Multi-recording ISRC (`CH3960600037`) must NOT join Pinakes links, local ISRC match, or `keep_card_links`
+    // 4. Multi-recording ISRC (`CH3960600037`) must NOT join Pinakes links or `keep_card_links`
     {
         let lib = s.library.lock().unwrap();
         let mut local_dup = untagged_track(dir.path().join("dup.flac"), "The Call", "Gotthard");
@@ -767,10 +767,8 @@ async fn qobuz_and_library_songs_recover_pinakes_links_from_isrc_hub() {
     .await;
     assert_eq!(st, StatusCode::OK, "{pg_multi}");
     assert!(
-        !sources(&pg_multi)
-            .iter()
-            .any(|(svc, _)| svc == "spotify" || svc == "library"),
-        "multi-recording ISRC must not join Pinakes links or library ISRC track: {pg_multi}"
+        !sources(&pg_multi).iter().any(|(svc, _)| svc == "spotify"),
+        "multi-recording ISRC must not join Pinakes links: {pg_multi}"
     );
     assert!(
         pinakes_isrc_asks
@@ -2071,4 +2069,356 @@ async fn also_on_versions_isrc_recording_check_and_legacy_undeclared_rows() {
         sources(&pg_leg_after).contains(&("spotify".into(), false)),
         "normal refresh after declared R_LEGACY card must recover Spotify link: {pg_leg_after}"
     );
+}
+
+#[tokio::test]
+async fn bohemian_rhapsody_merged_mbid_was_fixtures_bring_links_to_page() {
+    const BOH_CURRENT: &str = "759d23d2-f48b-4197-a364-d9e00aa27bed";
+    const BOH_OLD: &str = "b1a9c0e9-d987-4042-ae91-78d6a3267d69";
+    const BOH_ISRC: &str = "GBUM71029604";
+
+    let spotify_card: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../pm-pubky/tests/fixtures/pinakes/music/card-spotify-track.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let tidal_card: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../pm-pubky/tests/fixtures/pinakes/music/card-tidal-track-bohemian.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let spotify_detail: pm_pubky::pinakes::ResourceDetail =
+        serde_json::from_value(spotify_card.clone()).unwrap();
+
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    let mock = Router::new()
+        .route(
+            "/mb/recording/{id}",
+            get(
+                move |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                    let isrcs = if id == BOH_CURRENT {
+                        vec![BOH_ISRC]
+                    } else {
+                        Vec::new()
+                    };
+                    Json(serde_json::json!({"id": id, "title": "Bohemian Rhapsody", "isrcs": isrcs}))
+                },
+            ),
+        )
+        .route(
+            "/mb/isrc/{isrc}",
+            get(
+                move |axum::extract::Path(isrc): axum::extract::Path<String>| async move {
+                    if isrc == BOH_ISRC {
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "isrc": isrc,
+                                "recordings": [{"id": BOH_CURRENT, "title": "Bohemian Rhapsody"}]
+                            })),
+                        )
+                    } else {
+                        (StatusCode::NOT_FOUND, Json(serde_json::json!({})))
+                    }
+                },
+            ),
+        )
+        .route(
+            "/v1/search",
+            get({
+                let spotify_card = spotify_card.clone();
+                let tidal_card = tidal_card.clone();
+                move |Query(q): Query<HashMap<String, String>>| {
+                    let spotify_card = spotify_card.clone();
+                    let tidal_card = tidal_card.clone();
+                    async move {
+                        if q.get("key").map(String::as_str) == Some(&format!("isrc:{BOH_ISRC}")) {
+                            return Json(serde_json::json!({
+                                "items": [spotify_card, tidal_card],
+                                "cursor": null,
+                                "reach_truncated": false
+                            }));
+                        }
+                        Json(serde_json::json!({"items": [], "cursor": null, "reach_truncated": false}))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/resources/by-uri",
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                if q["uri"] == format!("https://musicbrainz.org/recording/{BOH_CURRENT}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "rec-boh-empty",
+                            "uri": q["uri"],
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Bohemian Rhapsody",
+                            "site": "MusicBrainz",
+                            "also_on": []
+                        })),
+                    );
+                }
+                (StatusCode::NOT_FOUND, Json(serde_json::json!({})))
+            }),
+        )
+        .fallback(|| async { (StatusCode::NOT_FOUND, Json(serde_json::json!({}))) });
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, _) = two_people_node(dir.path(), &base).await;
+    s.set_contact("test@example.org").unwrap();
+    s.set_pinakes_base(&base).unwrap();
+    *s.mb_base.write().unwrap() = format!("{base}/mb");
+    s.set_source_enabled("youtube", true).unwrap();
+    s.set_source_enabled("deezer", true).unwrap();
+    crate::tidal::cache_put(&s, &format!("deezer.version.isrc.{BOH_ISRC}"), &[]);
+    {
+        let lib = s.library.lock().unwrap();
+        song_identity::save_isrc_recordings(&lib, BOH_ISRC, &[BOH_CURRENT.into()]);
+        song_identity::save_recording_isrcs(&lib, BOH_CURRENT, &[BOH_ISRC.into()]);
+    }
+
+    let key_links =
+        crate::discover::also_on_versions(&s, &format!("isrc:{BOH_ISRC}"), "pinakes.version.test.boh").await;
+    assert!(
+        !key_links.is_empty(),
+        "real merged-MBID fixture cards must produce also_on_versions links"
+    );
+    {
+        let lib = s.library.lock().unwrap();
+        assert!(
+            song_identity::isrc_pinakes_links_fit(&lib, "pinakes-key", BOH_ISRC, Some(BOH_CURRENT)),
+            "pinakes-key declaration must be stored and fit current MBID"
+        );
+        assert!(
+            song_identity::isrc_pinakes_links_fit(&lib, "pinakes-key", BOH_ISRC, Some(BOH_OLD)),
+            "pinakes-key declaration must fit merged old MBID"
+        );
+        assert!(
+            song_identity::resource_matches_recording(&spotify_detail, BOH_CURRENT)
+                && song_identity::resource_matches_recording(&spotify_detail, BOH_OLD),
+            "ResourceDetail with mbid_was must match both current and merged old MBID"
+        );
+    }
+
+    let app = router(s.clone());
+    let tok = accounts::mint(&s, anna).unwrap();
+    let (st, pg, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/mb-{BOH_CURRENT}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg}");
+    let got = sources(&pg);
+    assert!(
+        got.contains(&("spotify".into(), false))
+            && got.contains(&("youtube".into(), false))
+            && got.contains(&("deezer".into(), false))
+            && got.contains(&("tidal".into(), false)),
+        "759d song page must show Spotify, YouTube, Deezer and TIDAL links from merged-MBID cards: {pg}"
+    );
+}
+
+#[tokio::test]
+async fn also_on_versions_caches_empty_and_rejected_answers_when_recording_is_known() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+
+    const I_EMPTY: &str = "USEMP0000001";
+    const R_EMPTY: &str = "11111111-1111-4111-8111-500000000001";
+    const I_REJ: &str = "USREJ0000001";
+    const R_REJ_KNOWN: &str = "11111111-1111-4111-8111-500000000002";
+    const R_REJ_OTHER: &str = "22222222-2222-4222-8222-500000000003";
+
+    let empty_calls = Arc::new(AtomicUsize::new(0));
+    let rej_calls = Arc::new(AtomicUsize::new(0));
+
+    let mock = Router::new()
+        .route(
+            "/v1/search",
+            get({
+                let empty_calls = empty_calls.clone();
+                let rej_calls = rej_calls.clone();
+                move |Query(q): Query<HashMap<String, String>>| {
+                    let empty_calls = empty_calls.clone();
+                    let rej_calls = rej_calls.clone();
+                    async move {
+                        let key = q.get("key").map(String::as_str).unwrap_or("");
+                        if key == format!("isrc:{I_EMPTY}") {
+                            empty_calls.fetch_add(1, SeqCst);
+                            return Json(serde_json::json!({
+                                "items": [],
+                                "cursor": null,
+                                "reach_truncated": false
+                            }));
+                        }
+                        if key == format!("isrc:{I_REJ}") {
+                            rej_calls.fetch_add(1, SeqCst);
+                            return Json(serde_json::json!({
+                                "items": [{
+                                    "id": "key-rej",
+                                    "uri": "https://open.spotify.com/track/rejsp",
+                                    "status": "ok",
+                                    "type": "MusicRecording",
+                                    "name": "Other Song",
+                                    "site": "Spotify",
+                                    "mbid": R_REJ_OTHER,
+                                    "also_on": [{"uri": "https://tidal.com/track/555001", "site": "TIDAL"}]
+                                }],
+                                "cursor": null,
+                                "reach_truncated": false
+                            }));
+                        }
+                        Json(serde_json::json!({"items": [], "cursor": null, "reach_truncated": false}))
+                    }
+                }
+            }),
+        )
+        .fallback(|| async { (StatusCode::NOT_FOUND, Json(serde_json::json!({}))) });
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        pinakes_base: base.clone(),
+        nexus_base: base.clone(),
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), None, pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    {
+        let lib = s.library.lock().unwrap();
+        song_identity::save_isrc_recordings(&lib, I_EMPTY, &[R_EMPTY.into()]);
+        song_identity::save_isrc_recordings(&lib, I_REJ, &[R_REJ_KNOWN.into()]);
+    }
+
+    assert!(
+        crate::discover::also_on_versions(&s, &format!("isrc:{I_EMPTY}"), "pinakes.version.test.empty")
+            .await
+            .is_empty()
+    );
+    assert!(
+        crate::discover::also_on_versions(&s, &format!("isrc:{I_EMPTY}"), "pinakes.version.test.empty")
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        empty_calls.load(SeqCst),
+        1,
+        "two also_on_versions calls with empty answer must search Pinakes once"
+    );
+
+    assert!(
+        crate::discover::also_on_versions(&s, &format!("isrc:{I_REJ}"), "pinakes.version.test.rej")
+            .await
+            .is_empty()
+    );
+    assert!(
+        crate::discover::also_on_versions(&s, &format!("isrc:{I_REJ}"), "pinakes.version.test.rej")
+            .await
+            .is_empty()
+    );
+    assert_eq!(
+        rej_calls.load(SeqCst),
+        1,
+        "two also_on_versions calls with rejected answer must search Pinakes once"
+    );
+}
+
+#[tokio::test]
+async fn owned_isrc_track_with_conflicting_pinakes_card_still_plays_from_library() {
+    const I_OWNED: &str = "USOWN0000001";
+    const R1_OWNED: &str = "11111111-1111-4111-8111-600000000001";
+    const R2_CONFLICT: &str = "22222222-2222-4222-8222-600000000002";
+
+    let mock = Router::new()
+        .route(
+            "/v1/search",
+            get(|| async {
+                Json(serde_json::json!({"items": [], "cursor": null, "reach_truncated": false}))
+            }),
+        )
+        .route(
+            "/v1/resources/by-uri",
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                let uri = q["uri"].as_str();
+                if uri == format!("https://musicbrainz.org/isrc/{I_OWNED}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "isrc-owned-conflict",
+                            "uri": uri,
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Owned Song",
+                            "site": "MusicBrainz",
+                            "facts": {"mbid": R2_CONFLICT, "isrc": I_OWNED},
+                            "also_on": [{"uri": "https://tidal.com/track/999666", "site": "TIDAL"}]
+                        })),
+                    );
+                }
+                (StatusCode::NOT_FOUND, Json(serde_json::json!({})))
+            }),
+        )
+        .fallback(|| async { (StatusCode::NOT_FOUND, Json(serde_json::json!({}))) });
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, _) = two_people_node(dir.path(), &base).await;
+    s.set_contact("test@example.org").unwrap();
+    s.set_pinakes_base(&base).unwrap();
+    let isrc = pm_model::Isrc::parse(I_OWNED).unwrap();
+    let owned_id = {
+        let lib = s.library.lock().unwrap();
+        song_identity::save_isrc_recordings(&lib, I_OWNED, &[R1_OWNED.into()]);
+        let mut t = untagged_track(dir.path().join("owned.flac"), "Owned Song", "Artist");
+        t.isrc = Some(isrc.clone());
+        t.canonical = Some((
+            pm_model::MusicUri::Isrc { isrc: isrc.clone() },
+            pm_model::Confidence::TaggedIsrc,
+        ));
+        lib.upsert_track(&t).unwrap().0
+    };
+
+    let app = router(s.clone());
+    let tok = accounts::mint(&s, anna).unwrap();
+    let target = format!("https://musicbrainz.org/isrc/{I_OWNED}");
+    let (st, plan, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/discover/play?uri={target}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{plan}");
+    assert_eq!(
+        plan["plays_from"]["service"].as_str(),
+        Some("library"),
+        "owned ISRC file with conflicting Pinakes card must still plan library: {plan}"
+    );
+    assert_eq!(plan["track_ids"], serde_json::json!([owned_id]), "{plan}");
 }

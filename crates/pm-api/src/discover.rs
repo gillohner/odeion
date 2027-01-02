@@ -255,48 +255,25 @@ pub(crate) fn also_on_rows(links: &[pm_pubky::pinakes::AlsoOn]) -> Vec<Version> 
 }
 
 fn find_track_in_library(lib: &Library, d: &DiscoveredItem) -> Option<pm_model::Track> {
-    let multi_card = pm_pubky::song_identity::card_is_multi_recording(&d.card);
-    if !multi_card {
-        if let Some(t) = lib
-            .tracks_by_canonical(&d.uri)
-            .ok()
-            .and_then(|v| v.into_iter().next())
-        {
+    if let Some(t) = lib
+        .tracks_by_canonical(&d.uri)
+        .ok()
+        .and_then(|v| v.into_iter().next())
+    {
+        return Some(t);
+    }
+    if let Some(mbid) = d.card.mbid.as_deref().and_then(|m| pm_model::Mbid::parse(m).ok()) {
+        if let Some(t) = lib.tracks_by_mbid(mbid).ok().and_then(|v| v.into_iter().next()) {
             return Some(t);
         }
     }
-    if !multi_card {
-        if let Some(mbid) = d.card.mbid.as_deref().and_then(|m| pm_model::Mbid::parse(m).ok()) {
-            if let Some(t) = lib.tracks_by_mbid(mbid).ok().and_then(|v| v.into_iter().next()) {
-                return Some(t);
-            }
+    if let Some(isrc) = d.card.isrc.as_deref() {
+        if let Some(t) = lib.tracks_by_isrc(isrc).ok().and_then(|v| v.into_iter().next()) {
+            return Some(t);
         }
-    }
-    if !multi_card {
-        if let Some(isrc) = d
-            .card
-            .isrc
-            .as_deref()
-            .filter(|i| !crate::song_identity::is_multi_recording_isrc(lib, i))
-        {
-            if let Some(t) = lib.tracks_by_isrc(isrc).ok().and_then(|v| v.into_iter().next()) {
-                return Some(t);
-            }
-        }
-    }
-    if multi_card {
-        return None;
     }
     for alt in &d.card.also_on {
         if let Ok(u) = MusicUri::parse(&alt.uri) {
-            match &u {
-                MusicUri::Isrc { isrc }
-                    if crate::song_identity::is_multi_recording_isrc(lib, isrc.as_str()) =>
-                {
-                    continue;
-                }
-                _ => {}
-            }
             if let Some(t) = lib
                 .tracks_by_canonical(&u)
                 .ok()
@@ -2923,48 +2900,23 @@ fn detail_item(s: &NodeState, r: &pm_pubky::pinakes::ResourceDetail) -> (Discove
     let acc = service_access(s);
     let lib = s.library.lock().expect("library poisoned");
     let music = MusicUri::parse(&r.card.uri).ok();
-    let multi_isrc_uri = match music.as_ref() {
-        Some(MusicUri::Isrc { isrc }) => {
-            let code = isrc.to_string();
-            crate::song_identity::is_multi_recording_isrc(&lib, &code)
-                || crate::song_identity::sure_recording(&lib, &code)
-                    .is_some_and(|sure| !crate::song_identity::resource_matches_recording(r, &sure))
-        }
-        _ => false,
-    };
-    let ambiguous = pm_pubky::song_identity::card_is_multi_recording(&r.card) || multi_isrc_uri;
-    let in_library = if ambiguous {
-        None
-    } else {
-        music
-            .as_ref()
-            .and_then(|m| lib.tracks_by_canonical(m).ok())
-            .and_then(|v| v.into_iter().next())
-    };
-    let by_isrc = (!ambiguous)
-        .then(|| {
-            r.isrcs().iter().find_map(|i| {
-                if crate::song_identity::is_multi_recording_isrc(&lib, i) {
-                    return None;
-                }
-                let isrc = pm_model::Isrc::parse(i).ok()?;
-                lib.tracks_by_canonical(&MusicUri::Isrc { isrc })
-                    .ok()?
-                    .into_iter()
-                    .next()
-            })
-        })
-        .flatten();
-    let by_mbid = (!ambiguous)
-        .then(|| {
-            facts
-                .mbid
-                .as_deref()
-                .and_then(|m| pm_model::Mbid::parse(m).ok())
-                .and_then(|mbid| lib.tracks_by_canonical(&MusicUri::Recording { mbid }).ok())
-                .and_then(|v| v.into_iter().next())
-        })
-        .flatten();
+    let in_library = music
+        .as_ref()
+        .and_then(|m| lib.tracks_by_canonical(m).ok())
+        .and_then(|v| v.into_iter().next());
+    let by_isrc = facts.isrcs().iter().find_map(|i| {
+        let isrc = pm_model::Isrc::parse(i).ok()?;
+        lib.tracks_by_canonical(&MusicUri::Isrc { isrc })
+            .ok()?
+            .into_iter()
+            .next()
+    });
+    let by_mbid = facts
+        .mbid
+        .as_deref()
+        .and_then(|m| pm_model::Mbid::parse(m).ok())
+        .and_then(|mbid| lib.tracks_by_canonical(&MusicUri::Recording { mbid }).ok())
+        .and_then(|v| v.into_iter().next());
     let in_library = in_library.or(by_mbid).or(by_isrc);
     let album = facts
         .upc
@@ -2993,11 +2945,7 @@ fn detail_item(s: &NodeState, r: &pm_pubky::pinakes::ResourceDetail) -> (Discove
         group_size: r.card.group.as_ref().map(|g| g.size),
         group_id: r.card.group.as_ref().map(|g| g.id.clone()),
         playable: playable_uri(&r.card.uri),
-        also_on: if ambiguous {
-            Vec::new()
-        } else {
-            also_on_rows(r.also_on())
-        },
+        also_on: also_on_rows(r.also_on()),
         page: Some(r.card.uri.clone()),
         plays_from: None,
         connect: Vec::new(),
@@ -3043,16 +2991,9 @@ pub(crate) fn playable_uri(url: &str) -> Option<String> {
 pub(crate) async fn hub_versions(s: &Arc<NodeState>, hub: &str) -> Vec<Version> {
     match crate::pinakes_reader::card(s, hub).await {
         crate::pinakes_reader::Card::Found(r) => {
-            if pm_pubky::song_identity::card_is_multi_recording(&r.card) {
-                return Vec::new();
-            }
             if let Ok(MusicUri::Isrc { isrc }) = MusicUri::parse(hub.trim()) {
-                let code = isrc.to_string();
                 let lib = s.library.lock().expect("library poisoned");
-                if crate::song_identity::is_multi_recording_isrc(&lib, &code)
-                    || crate::song_identity::sure_recording(&lib, &code)
-                        .is_some_and(|sure| !crate::song_identity::resource_matches_recording(&r, &sure))
-                {
+                if !crate::song_identity::isrc_resource_fits(&lib, &isrc.to_string(), &r) {
                     return Vec::new();
                 }
             }
@@ -3075,14 +3016,15 @@ pub(crate) async fn also_on_versions(s: &NodeState, key: &str, cache_key: &str) 
     // (without `from`: kept by a version that took probable links for sure ones)
     let kept = crate::tidal::cache_get_ttl(s, cache_key, 24 * 3600);
     if let Some(v) = kept.filter(|v| v.iter().all(|v| v.from.is_some())) {
-        let allowed = match &isrc_key {
-            Some(code) => {
-                let lib = s.library.lock().expect("library poisoned");
-                let sure = crate::song_identity::sure_recording(&lib, code);
-                crate::song_identity::isrc_pinakes_links_fit(&lib, "pinakes-key", code, sure.as_deref())
-            }
-            None => true,
-        };
+        let allowed = v.is_empty()
+            || match &isrc_key {
+                Some(code) => {
+                    let lib = s.library.lock().expect("library poisoned");
+                    let sure = crate::song_identity::sure_recording(&lib, code);
+                    crate::song_identity::isrc_pinakes_links_fit(&lib, "pinakes-key", code, sure.as_deref())
+                }
+                None => true,
+            };
         if allowed {
             return v;
         }
@@ -3149,6 +3091,7 @@ pub(crate) async fn also_on_versions(s: &NodeState, key: &str, cache_key: &str) 
             crate::song_identity::keep_key_cards(&lib, &song, &page.items)
         };
         if !accepted {
+            crate::tidal::cache_put(s, cache_key, &[]);
             return Vec::new();
         }
     }

@@ -267,31 +267,20 @@ pub(crate) fn keep_key_cards(lib: &Library, uri: &str, cards: &[pm_pubky::pinake
 /// The links of every card that carries one ISRC or recording: the cards' own, and the ones they name.
 /// None when the cards are of several recordings: then the ISRC they share is no song's own.
 pub(crate) fn links_of_cards(cards: &[pm_pubky::pinakes::Card]) -> Vec<SongLink> {
+    if CardRecordingClaim::from_cards(cards).ambiguous {
+        return Vec::new();
+    }
     let link = |url: &str, site: &Option<String>, maybe: bool| SongLink {
         url: url.into(),
         site: site.clone().unwrap_or_else(|| "link".into()),
         maybe,
         from: "pinakes-key".into(),
     };
-    let sure = |c: &&pm_pubky::pinakes::Card| {
-        c.is_ok()
-            && c.type_.as_deref() == Some("MusicRecording")
-            && !pm_pubky::song_identity::card_is_multi_recording(c)
-    };
-    let recordings: Vec<String> = cards
-        .iter()
-        .flat_map(|c| {
-            let of_card = c.mbid.as_deref().and_then(norm_mbid);
-            pm_pubky::song_identity::card_recordings(c)
-                .into_iter()
-                .chain(of_card)
-        })
-        .collect();
-    if is_multi_recording(&recordings) {
-        return Vec::new();
-    }
     let mut out: Vec<SongLink> = Vec::new();
-    for c in cards.iter().filter(sure) {
+    for c in cards
+        .iter()
+        .filter(|c| c.is_ok() && c.type_.as_deref() == Some("MusicRecording"))
+    {
         out.push(link(&c.uri, &c.site, false));
         out.extend(c.also_on.iter().map(|a| link(&a.uri, &a.site, false)));
         out.extend(c.probable().iter().map(|a| link(&a.uri, &a.site, true)));
@@ -311,148 +300,113 @@ fn mbids_from_was_val(val: Option<&serde_json::Value>) -> Vec<String> {
         .collect()
 }
 
-fn mbids_from_also_on(also_on: &[pm_pubky::pinakes::AlsoOn]) -> Vec<String> {
-    let mut out: Vec<String> = also_on
-        .iter()
-        .filter_map(|a| match MusicUri::parse(a.uri.trim()) {
-            Ok(MusicUri::Recording { mbid }) => norm_mbid(&mbid.to_string()),
-            _ => None,
-        })
-        .collect();
-    out.sort();
-    out.dedup();
-    out
-}
-
 struct CardRecordingClaim {
-    card_recs: Vec<String>,
-    mbids: Vec<String>,
-    also_recs: Vec<String>,
-    was: Vec<String>,
-    multi_card: bool,
+    ids: Vec<String>,
+    ambiguous: bool,
 }
 
 impl CardRecordingClaim {
-    fn from_resource(r: &pm_pubky::pinakes::ResourceDetail) -> Self {
-        let mut claim = Self::from_card(&r.card, r.also_on());
-        if let Some(m) = r.mbid().and_then(|m| norm_mbid(&m)) {
-            if !claim.mbids.contains(&m) {
-                claim.mbids.push(m);
-            }
+    /// One reduction for a single card or a set of cards: treat `mbid_was` as aliases of the
+    /// declared recording, remove aliases before counting distinct recordings, and keep the full
+    /// equivalence set when unambiguous.
+    fn reduce(mut ids: Vec<String>, mut was: Vec<String>) -> Self {
+        was.sort();
+        was.dedup();
+        ids.sort();
+        ids.dedup();
+        ids.retain(|m| !was.contains(m));
+        if is_multi_recording(&ids) {
+            return Self {
+                ids: Vec::new(),
+                ambiguous: true,
+            };
         }
-        claim
-            .was
-            .extend(mbids_from_was_val(r.facts().extra.get("mbid_was")));
-        claim.was.sort();
-        claim.was.dedup();
-        claim
+        ids.extend(was);
+        ids.sort();
+        ids.dedup();
+        Self {
+            ids,
+            ambiguous: false,
+        }
     }
 
-    fn from_card(card: &pm_pubky::pinakes::Card, also_on: &[pm_pubky::pinakes::AlsoOn]) -> Self {
-        let card_recs = pm_pubky::song_identity::card_recordings(card);
+    fn collect_card(
+        card: &pm_pubky::pinakes::Card,
+        also_on: &[pm_pubky::pinakes::AlsoOn],
+        ids: &mut Vec<String>,
+        was: &mut Vec<String>,
+    ) {
+        ids.extend(pm_pubky::song_identity::card_recordings(card));
         let facts = card.extra.get("facts");
-        let mbids: Vec<String> = facts
-            .and_then(|f| f.get("mbid"))
-            .and_then(|v| v.as_str())
-            .and_then(norm_mbid)
-            .or_else(|| card.mbid.as_deref().and_then(norm_mbid))
-            .into_iter()
-            .collect();
-        let also_recs = mbids_from_also_on(also_on);
-        let was = mbids_from_was_val(
+        ids.extend(
+            facts
+                .and_then(|f| f.get("mbid"))
+                .and_then(|v| v.as_str())
+                .and_then(norm_mbid),
+        );
+        ids.extend(card.mbid.as_deref().and_then(norm_mbid));
+        ids.extend(
+            also_on
+                .iter()
+                .filter_map(|a| match MusicUri::parse(a.uri.trim()) {
+                    Ok(MusicUri::Recording { mbid }) => norm_mbid(&mbid.to_string()),
+                    _ => None,
+                }),
+        );
+        was.extend(mbids_from_was_val(
             facts
                 .and_then(|f| f.get("mbid_was"))
                 .or_else(|| card.extra.get("mbid_was")),
-        );
-        let multi_card = pm_pubky::song_identity::card_is_multi_recording(card);
-        Self {
-            card_recs,
-            mbids,
-            also_recs,
-            was,
-            multi_card,
-        }
+        ));
+    }
+
+    fn from_resource(r: &pm_pubky::pinakes::ResourceDetail) -> Self {
+        let (mut ids, mut was) = (Vec::new(), Vec::new());
+        Self::collect_card(&r.card, r.also_on(), &mut ids, &mut was);
+        ids.extend(r.mbid().and_then(|m| norm_mbid(&m)));
+        was.extend(mbids_from_was_val(r.facts().extra.get("mbid_was")));
+        Self::reduce(ids, was)
+    }
+
+    fn from_card(card: &pm_pubky::pinakes::Card, also_on: &[pm_pubky::pinakes::AlsoOn]) -> Self {
+        let (mut ids, mut was) = (Vec::new(), Vec::new());
+        Self::collect_card(card, also_on, &mut ids, &mut was);
+        Self::reduce(ids, was)
     }
 
     fn from_cards(cards: &[pm_pubky::pinakes::Card]) -> Self {
-        let mut card_recs = Vec::new();
-        let mut mbids = Vec::new();
-        let mut also_on = Vec::new();
-        let mut was = Vec::new();
-        let mut multi_card = false;
+        let (mut ids, mut was) = (Vec::new(), Vec::new());
         for c in cards.iter().filter(|c| c.is_ok()) {
-            if pm_pubky::song_identity::card_is_multi_recording(c) {
-                multi_card = true;
-            }
-            let one = Self::from_card(c, &c.also_on);
-            card_recs.extend(one.card_recs);
-            mbids.extend(one.mbids);
-            also_on.extend(c.also_on.iter().cloned());
-            was.extend(one.was);
+            Self::collect_card(c, &c.also_on, &mut ids, &mut was);
         }
-        card_recs.sort();
-        card_recs.dedup();
-        mbids.sort();
-        mbids.dedup();
-        was.sort();
-        was.dedup();
-        let also_recs = mbids_from_also_on(&also_on);
-        let mut primary = card_recs.clone();
-        primary.extend(mbids.iter().cloned());
-        if is_multi_recording(&primary) {
-            multi_card = true;
-        }
-        Self {
-            card_recs,
-            mbids,
-            also_recs,
-            was,
-            multi_card,
-        }
-    }
-
-    fn declared(&self) -> Vec<String> {
-        let mut out = self.card_recs.clone();
-        out.extend(self.mbids.iter().cloned());
-        out.extend(self.was.iter().cloned());
-        out.extend(self.also_recs.iter().cloned());
-        out.sort();
-        out.dedup();
-        out
-    }
-
-    fn is_consistent(&self) -> bool {
-        if self.multi_card {
-            return false;
-        }
-        let declared = self.declared();
-        declared.is_empty() || declared.iter().any(|m| self.matches(m))
+        Self::reduce(ids, was)
     }
 
     fn matches(&self, want_mbid: &str) -> bool {
         let Some(want) = norm_mbid(want_mbid) else {
             return true;
         };
-        if self.multi_card || self.declared().is_empty() {
-            return false;
-        }
-        let was_ok = || self.was.iter().any(|m| m == &want);
-        if is_multi_recording(&self.also_recs) && !was_ok() {
-            return false;
-        }
-        if !self.card_recs.is_empty() && !self.card_recs.iter().any(|m| m == &want) && !was_ok() {
-            return false;
-        }
-        if !self.mbids.is_empty() && !self.mbids.iter().any(|m| m == &want) && !was_ok() {
-            return false;
-        }
-        self.also_recs.is_empty() || self.also_recs.iter().any(|m| m == &want) || was_ok()
+        !self.ambiguous && self.ids.iter().any(|m| m == &want)
     }
+}
+
+/// Whether a Pinakes card declares multiple unmerged recordings.
+pub(crate) fn resource_is_ambiguous(r: &pm_pubky::pinakes::ResourceDetail) -> bool {
+    CardRecordingClaim::from_resource(r).ambiguous
 }
 
 /// Whether a Pinakes card's declared recording identity is known and agrees with `want_mbid`.
 pub(crate) fn resource_matches_recording(r: &pm_pubky::pinakes::ResourceDetail, want_mbid: &str) -> bool {
     CardRecordingClaim::from_resource(r).matches(want_mbid)
+}
+
+/// Whether a Pinakes ISRC card's links may be shown for `isrc`.
+pub(crate) fn isrc_resource_fits(lib: &Library, isrc: &str, r: &pm_pubky::pinakes::ResourceDetail) -> bool {
+    if is_multi_recording_isrc(lib, isrc) {
+        return false;
+    }
+    let claim = CardRecordingClaim::from_resource(r);
+    !claim.ambiguous && sure_recording(lib, isrc).is_none_or(|sure| claim.matches(&sure))
 }
 
 /// Single ISRC recording check and storage path for every Pinakes link writer (`keep_card`,
@@ -471,12 +425,7 @@ fn keep_pinakes_links(
     if !track {
         return false;
     }
-    if !claim.is_consistent() {
-        if let Ok(MusicUri::Isrc { isrc }) = MusicUri::parse(uri.trim()) {
-            if is_multi_recording(&claim.card_recs) {
-                save_isrc_recordings(lib, &isrc.to_string(), &claim.card_recs);
-            }
-        }
+    if claim.ambiguous {
         keep_song_links(lib, uri, from, Vec::new());
         return false;
     }
@@ -486,16 +435,15 @@ fn keep_pinakes_links(
             keep_song_links(lib, uri, from, Vec::new());
             return false;
         }
-        let declared = claim.declared();
         if let Some(sure) = sure_recording(lib, &code) {
-            if !(links.is_empty() && declared.is_empty()) && !claim.matches(&sure) {
+            if !(links.is_empty() && claim.ids.is_empty()) && !claim.matches(&sure) {
                 return false;
             }
         }
         let key = isrc_mbids_key(from, &code);
-        if declared.is_empty() {
+        if claim.ids.is_empty() {
             let _ = lib.delete_setting(&key);
-        } else if let Ok(json) = serde_json::to_string(&declared) {
+        } else if let Ok(json) = serde_json::to_string(&claim.ids) {
             let _ = lib.set_setting(&key, &json);
         }
     }

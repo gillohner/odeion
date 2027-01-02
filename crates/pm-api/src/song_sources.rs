@@ -173,7 +173,7 @@ async fn pinakes_isrc(
             });
             match &card {
                 crate::pinakes_reader::Card::Found(r) => {
-                    if pm_pubky::song_identity::card_is_multi_recording(&r.card) {
+                    if crate::song_identity::resource_is_ambiguous(r) {
                         s.pinakes_reader.ingest_once(s, &isrc_uri, &card, epoch);
                         continue;
                     }
