@@ -124,16 +124,25 @@ async function create(browser, width, opts={}) {
  const shot=page.screenshot.bind(page);page.screenshot=(o={})=>shot({timeout:60000,...o}); // (and a picture needs the whole browser: over 15 s when it gets hardly any processor time)
  return {context,page,state};
 }
-// Wait for a closed layer's pending popTransient() history.go(-1) before page.goto, or it can
-// abort the navigation with net::ERR_ABORTED. Poll from Node (safe with page.clock) up to ~2 s.
+// The app closes a menu, a dialog or Now playing with one step back in the history (popTransient), which
+// lands a moment later and would end a page.goto already on its way (net::ERR_ABORTED). So `go` first waits
+// until no such step is due: the history entry of a layer is still there, the layer isn't. A layer on top of
+// Now playing (a sheet, the shortcuts) has an entry of its own. Asked from node, as a test can stop the page's
+// clock, and at most 2 s in all, also when the page doesn't answer.
+const backDue = () => {
+ const s = history.state || {}; if (!s.transient) return false;
+ const np = '#nowplaying:not([hidden])';
+ return !document.querySelector(`dialog[open], .popover:not([hidden]), ${s.layer ? `${np} .np-bsheet:not([hidden]):not(.closing)` : np}`);
+};
 const go = async (page, p) => {
-  const end = Date.now() + 2000;
-  while (!page.isClosed()) {
-    const pending = await page.evaluate(() => !!(history.state && history.state.transient) && !document.querySelector('dialog[open], .popover:not([hidden]), #nowplaying:not([hidden])')).catch(() => false);
-    if (!pending || Date.now() >= end) break;
-    await new Promise((r) => setTimeout(r, 20));
-  }
-  await page.goto(ORIGIN + p);
+ const end = Date.now() + 2000;
+ while (!page.isClosed() && Date.now() < end) {
+  let timer; const limit = new Promise((r) => { timer = setTimeout(() => r(false), end - Date.now()); });
+  const due = await Promise.race([page.evaluate(backDue).catch(() => false), limit]); clearTimeout(timer);
+  if (!due) break;
+  await new Promise((r) => setTimeout(r, 20));
+ }
+ await page.goto(ORIGIN + p);
 };
 async function cleanCopy(page) {
  const text = await page.evaluate(() => {
