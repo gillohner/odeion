@@ -186,6 +186,12 @@ pub(crate) fn forget_pinakes_links(lib: &Library) {
             let _ = lib.set_setting(&key, &json);
         }
     }
+    for (key, _) in lib
+        .settings_with_prefix(PINAKES_ISRC_MBIDS_PREFIX)
+        .unwrap_or_default()
+    {
+        let _ = lib.delete_setting(&key);
+    }
 }
 
 fn kept_song_links(lib: &Library, uri: &str) -> Vec<SongLink> {
@@ -216,9 +222,25 @@ pub(crate) fn keep_card_links(
         return;
     }
     if let Ok(MusicUri::Isrc { isrc }) = MusicUri::parse(uri.trim()) {
-        if is_multi_recording_isrc(lib, &isrc.to_string()) {
+        let code = isrc.to_string();
+        if is_multi_recording_isrc(lib, &code) {
             keep_song_links(lib, uri, "pinakes", Vec::new());
             return;
+        }
+        let mut recs = pm_pubky::song_identity::card_recordings(card);
+        recs.extend(card.mbid.as_deref().and_then(norm_mbid));
+        recs.sort();
+        recs.dedup();
+        if let Some(sure) = sure_recording(lib, &code) {
+            if !recs.is_empty() && !recs.iter().any(|m| m == &sure) {
+                return;
+            }
+        }
+        if !recs.is_empty() {
+            let key = format!("{PINAKES_ISRC_MBIDS_PREFIX}{code}");
+            if let Ok(json) = serde_json::to_string(&recs) {
+                let _ = lib.set_setting(&key, &json);
+            }
         }
     }
     let link = |a: &pm_pubky::pinakes::AlsoOn, maybe: bool| SongLink {
@@ -352,6 +374,10 @@ pub(crate) fn keep_card(lib: &Library, uri: &str, r: &pm_pubky::pinakes::Resourc
                 return;
             }
         }
+    }
+    keep_card_links(lib, uri, &r.card, r.also_on());
+    if let Ok(MusicUri::Isrc { isrc }) = MusicUri::parse(uri.trim()) {
+        let code = isrc.to_string();
         let declared = declared_card_mbids(r);
         let key = format!("{PINAKES_ISRC_MBIDS_PREFIX}{code}");
         if declared.is_empty() {
@@ -360,7 +386,6 @@ pub(crate) fn keep_card(lib: &Library, uri: &str, r: &pm_pubky::pinakes::Resourc
             let _ = lib.set_setting(&key, &json);
         }
     }
-    keep_card_links(lib, uri, &r.card, r.also_on());
     if let Ok(MusicUri::Recording { mbid }) = MusicUri::parse(uri.trim()) {
         save_recording_isrcs(lib, &mbid.to_string(), &r.isrcs());
     }
@@ -403,9 +428,40 @@ pub(crate) fn song_addresses(lib: &Library, uri: &str) -> Vec<String> {
     out
 }
 
+fn pinakes_isrc_mbids(lib: &Library, isrc: &str) -> Vec<String> {
+    let Some(norm_i) = validated_isrc(isrc) else {
+        return Vec::new();
+    };
+    lib.get_setting(&format!("{PINAKES_ISRC_MBIDS_PREFIX}{norm_i}"))
+        .ok()
+        .flatten()
+        .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
+        .unwrap_or_default()
+}
+
 /// Every link kept for a song, sure ones first, each address once.
 pub(crate) fn known_song_links(lib: &Library, uri: &str) -> Vec<SongLink> {
+    known_song_links_for(lib, uri, None)
+}
+
+/// Every link kept for a song, filtering out ISRC links declared for a different recording when
+/// `expected_recording` (or the song's own recording address) is known.
+pub(crate) fn known_song_links_for(
+    lib: &Library,
+    uri: &str,
+    expected_recording: Option<&str>,
+) -> Vec<SongLink> {
     let addresses = song_addresses(lib, uri);
+    let rec = addresses
+        .iter()
+        .find_map(|a| {
+            if let Ok(MusicUri::Recording { mbid }) = MusicUri::parse(a) {
+                norm_mbid(&mbid.to_string())
+            } else {
+                None
+            }
+        })
+        .or_else(|| expected_recording.and_then(norm_mbid));
     // (what was kept for an ISRC of several recordings is of any of them)
     let several = |a: &String| {
         let isrc = a.strip_prefix("https://musicbrainz.org/isrc/");
@@ -414,7 +470,16 @@ pub(crate) fn known_song_links(lib: &Library, uri: &str) -> Vec<SongLink> {
     let mut all: Vec<SongLink> = addresses
         .iter()
         .filter(|a| !several(a))
-        .flat_map(|a| kept_song_links(lib, a))
+        .flat_map(|a| {
+            let mut links = kept_song_links(lib, a);
+            if let (Some(r1), Some(isrc)) = (&rec, a.strip_prefix("https://musicbrainz.org/isrc/")) {
+                let declared = pinakes_isrc_mbids(lib, isrc);
+                if !declared.is_empty() && !declared.iter().any(|m| m == r1) {
+                    links.retain(|l| !l.from.starts_with("pinakes"));
+                }
+            }
+            links
+        })
         .collect();
     all.sort_by_key(|l| l.maybe);
     let mut seen: HashSet<String> = addresses.into_iter().collect();
@@ -1549,15 +1614,9 @@ pub(crate) fn save_isrc_recordings(lib: &Library, isrc: &str, recs: &[String]) {
         if is_multi_recording(&clean) {
             keep_song_links(lib, &isrc_uri, "pinakes", Vec::new());
         } else if let Some(sure) = clean.first() {
-            if let Some(declared) = lib
-                .get_setting(&format!("{PINAKES_ISRC_MBIDS_PREFIX}{norm_i}"))
-                .ok()
-                .flatten()
-                .and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok())
-            {
-                if !declared.is_empty() && !declared.iter().any(|m| m == sure) {
-                    keep_song_links(lib, &isrc_uri, "pinakes", Vec::new());
-                }
+            let declared = pinakes_isrc_mbids(lib, &norm_i);
+            if !declared.is_empty() && !declared.iter().any(|m| m == sure) {
+                keep_song_links(lib, &isrc_uri, "pinakes", Vec::new());
             }
         }
     }

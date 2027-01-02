@@ -190,6 +190,14 @@ impl Discovery {
         Ok(self.pinakes.resource_by_uri(url).await?)
     }
 
+    /// Single-attempt `resource_for`: never sleeps on `429`/`503` and surfaces `Retry-After`.
+    pub async fn resource_for_once(
+        &self,
+        url: &str,
+    ) -> Result<Option<pinakes::ResourceDetail>, DiscoveryError> {
+        Ok(self.pinakes.resource_by_uri_once(url).await?)
+    }
+
     /// Who tagged this recording: distinct taggers from Nexus, `None` if the
     /// link is not indexed there. Joins by the card's URL, never by a
     /// Pinakes id (answers §5).
