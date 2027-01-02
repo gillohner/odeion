@@ -1,14 +1,9 @@
 // fx.go opens the next page only once a closed layer's step back in the history has landed, and doesn't wait
 // for a layer a test leaves open. The app's history.go is held here and let go by the test, so nothing
 // depends on how fast the machine is.
-//   NODE_PATH=/tmp/pw/node_modules node tools/ui-goto-after-close.js [repo] [shots]
+//   NODE_PATH=/tmp/pw/node_modules node tools/ui-goto-after-close.js [repo]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
-const fs = require('node:fs');
-const path = require('node:path');
 const fx = require('./ui-fixture');
-
-const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.', 'goto-after-close-shots'));
-fs.mkdirSync(SHOTS, { recursive: true });
 
 let passed = 0;
 let failed = 0;
@@ -27,20 +22,38 @@ const countAsks = (page) => {
   return () => { page.evaluate = real; return n; };
 };
 
-// What a layer is opened and closed with, and what shows that it is open
+// A phone's Now playing with a song on a speaker, for its Up next sheet
+const fmt = { kind: 'pcm', rate_hz: 44100, bits: 16, channels: 2 };
+const song = { id: 1, uri: 'track:1', title: fx.track.title, artist: 'Sefa, Dr. Peacock', album: 'Journey', duration_ms: 240000 };
+const kitchen = { id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen', transport: 'playing', queue: [song], queue_index: 0, queue_version: 1, repeat: 'off', shuffle: false, radio: false, error: null, acked: 1, sync: 'single', crossfade_ms: 0, volume: { percent: 20, muted: false }, now_playing: { item: song, index: 0, position_ms: 61000, duration_ms: 240000, source_format: fmt, output_format: fmt, signal_path: { stages: [] }, format: { codec: 'FLAC', lossless: true, service: 'library', preview: false } } };
+const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw_volume: 'percent', max_pcm_bits: 24, pcm_rates: [44100] } }];
+const withSong = { zone: 'kitchen', fixtures: { '/zones': { body: [kitchen] }, '/outputs': { body: outputs }, '/zones/kitchen/queue': { body: [song] } } };
+const playing = (context) => context.routeWebSocket(/\/v1\/events/, (ws) => {
+  ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); });
+  ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [kitchen] }));
+});
+
+// What a layer is opened and closed with (Escape, if nothing else is said), and what shows that it is open
 const MENU = '.popover.menu:not([hidden])';
 const LAYERS = [
   { name: 'a menu', open: async (page) => { await page.click('#main .track [data-act="more"]'); }, top: MENU },
   { name: 'a menu, the page\'s clock stopped', clock: true, open: async (page) => { await page.click('#main .track [data-act="more"]'); }, top: MENU },
   { name: 'Now playing', open: async (page) => { await page.keyboard.press('n'); }, top: '#nowplaying:not([hidden])' },
   { name: 'the shortcuts over Now playing, which stays open', open: async (page) => { await page.keyboard.press('n'); await until(() => page.locator('#nowplaying:not([hidden])').count()); await page.keyboard.press('?'); }, top: 'dialog[open]', under: '#nowplaying:not([hidden])' },
+  { name: 'a phone\'s Up next sheet over Now playing, which stays open', phone: true, open: async (page) => { await page.click('#np .np-art'); await page.click('.np-dock [data-npsheet="queue"]'); }, close: (page) => page.evaluate(() => document.querySelector('#npgrab').click()), top: '#nowplaying .np-bsheet:not([hidden])', under: '#nowplaying:not([hidden])' },
 ];
+const READY = { false: '#main .track [data-act="more"]', true: '#np .np-art' };
+const start = async (browser, phone) => {
+  const made = await fx.create(browser, phone ? 412 : 1280, { tracks: [fx.track], ...(phone ? withSong : {}) });
+  if (phone) await playing(made.context);
+  return made;
+};
 
 (async () => {
   const browser = await chromium.launch();
   try {
-    for (const { name, clock, open, top, under } of LAYERS) {
-      const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track] });
+    for (const { name, clock, phone, open, close, top, under } of LAYERS) {
+      const { context, page, state } = await start(browser, phone);
       try {
         await context.addInitScript(() => {
           const real = history.go.bind(history); const held = [];
@@ -50,11 +63,11 @@ const LAYERS = [
         });
         if (clock) await page.clock.install();
         await fx.go(page, '/tracks');
-        await page.waitForSelector('#main .track [data-act="more"]');
+        await page.waitForSelector(READY[!!phone]);
         await open(page);
         check(await until(() => page.locator(top).count()), `${name}: open`);
         await page.evaluate(() => { window.__hold = true; });
-        await page.keyboard.press('Escape');
+        if (close) await close(page); else await page.keyboard.press('Escape');
         const closed = await until(async () => !(await page.locator(top).count()) && await page.evaluate(() => window.__held() === 1));
         check(closed && (!under || await page.locator(under).count() === 1), `${name}: closed, its step back is on its way`);
 
@@ -77,24 +90,30 @@ const LAYERS = [
       }
     }
 
-    const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track] });
-    try {
-      for (const { name, clock, open, top } of LAYERS) {
-        if (clock) continue;
+    for (const { name, clock, phone, open, top } of LAYERS) {
+      if (clock) continue;
+      const { context, page } = await start(browser, phone);
+      try {
         await fx.go(page, '/tracks');
-        await page.waitForSelector('#main .track [data-act="more"]');
+        await page.waitForSelector(READY[!!phone]);
         await open(page); await until(() => page.locator(top).count());
         const entry = await page.evaluate(() => !!(history.state && history.state.transient));
         const asks = countAsks(page); await fx.go(page, '/playlists'); const n = asks();
-        check(entry && n === 1 && pathOf(page) === '/playlists', `${name} left open: no wait (asked ${n} time)`);
+        check(entry && n === 1 && pathOf(page) === '/playlists', `${name}, left open: no wait (asked ${n} time)`);
+      } finally {
+        await context.close();
       }
+    }
 
+    const { context, page, state } = await start(browser, false);
+    try {
       // A step back that never lands, and a page that doesn't answer at all: page.goto is called all the same, once,
       // after the limit (a stand-in page: the app would tidy up an entry put there by hand)
       for (const [what, evaluate] of [['a step back that never lands', async () => true], ["a page that doesn't answer", () => new Promise(() => {})]]) {
         let went = 0; const t0 = Date.now();
-        await Promise.race([fx.go({ isClosed: () => false, evaluate, goto: async () => { went++; } }, '/tracks'), sleep(20000)]);
-        check(went === 1 && Date.now() - t0 >= 1900, `${what}: page.goto is called after the limit (${went} time)`);
+        await Promise.race([fx.go({ isClosed: () => false, evaluate, goto: async () => { went++; } }, '/tracks'), new Promise((r) => { setTimeout(r, 20000).unref(); })]);
+        const ms = Date.now() - t0;
+        check(went === 1 && ms >= 1900 && ms < 10000, `${what}: page.goto is called after the limit (${went} time, ${ms} ms)`);
       }
 
       const blank = await context.newPage();
