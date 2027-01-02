@@ -22,6 +22,7 @@ tools/release/updater-manifest.py, as a release does) and made the phone's local
    it must find the file N wrote to the app's data (and offer nothing: it is the newest).
 
 Usage: android-update-probe.py <apk N> <apk N+1> <out dir> [--settings-optional]
+       android-update-probe.py --self-test   (notification prompt and find() checks; no adb)
 """
 import hashlib
 import html
@@ -39,9 +40,11 @@ PKG = "to.synonym.pubkymusic"
 PORT = 18480
 OLD_CODE, NEW_CODE = 1000, 1001
 OLD_NAME, NEW_NAME = "0.0.1-1", "0.0.1-2"
-apk_old, apk_new, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
-settings_optional = "--settings-optional" in sys.argv[4:]
-out.mkdir(parents=True, exist_ok=True)
+SELF_TEST = sys.argv[1:] == ["--self-test"]
+if not SELF_TEST:
+    apk_old, apk_new, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3])
+    settings_optional = "--settings-optional" in sys.argv[4:]
+    out.mkdir(parents=True, exist_ok=True)
 served = []
 state = {"tampered": True}
 
@@ -169,6 +172,12 @@ PROMPT = re.compile(r'text="(Don.t allow|Deny)"', re.I)
 dump_said = ""
 
 
+def permission_window(displays):
+    """Whether Android's permission dialog has the focus in `dumpsys window displays`. A dump can
+    still hold the dialog after the tap that closed it (android run 52947822766)."""
+    return bool(re.search(r"\bmCurrentFocus=Window\{[^\n}]*\bpermissioncontroller/", displays))
+
+
 def ui_nodes():
     """The nodes on screen now; none when uiautomator could not read it (never an older dump)."""
     global dump_said
@@ -201,6 +210,10 @@ def find(pred, timeout, what):
         # Android 13+'s notification prompt, whenever it shows, is refused.
         deny = next((n for n in nodes if PROMPT.search(n)), None)
         if deny:
+            if not permission_window(adb("shell", "dumpsys", "window", "displays")):
+                log("the notification prompt in the dump is not on the screen: not tapped")
+                time.sleep(1)
+                continue
             adb("shell", "input", "tap", *map(str, center(deny)))
             log("notifications refused")
             time.sleep(1)
@@ -483,4 +496,64 @@ def main():
     log("ok: a tampered download is refused; the update installs over the app and keeps its data")
 
 
-main()
+def self_test():
+    """find() with stubbed adb/sh: "Don't allow" is tapped only while the dialog has focus."""
+    dialog = '<node index="0" text="Don\u2019t allow" resource-id="com.android.permissioncontroller:id/permission_deny_button" package="com.google.android.permissioncontroller" bounds="[48,383][272,439]" />'
+    target = '<node index="0" text="Install" resource-id="android:id/button1" package="to.synonym.pubkymusic" bounds="[200,400][300,440]" />'
+    asking = "  mCurrentFocus=Window{b2bed1b u0 com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity}\n"
+    app_focus = f"  mCurrentFocus=Window{{a844148 u0 {PKG}/{PKG}.MainActivity}}\n"
+
+    def run_find(screens, timeout=10):
+        taps, now, at = [], [0.0], [-1]
+
+        def fake_sh(*args, **kwargs):
+            if args[:2] == ("uiautomator", "dump"):
+                at[0] = min(at[0] + 1, len(screens) - 1)
+                return "UI hierchary dumped to: /sdcard/ui.xml"
+            return ""
+
+        def fake_adb(*args, **kwargs):
+            if args[:2] == ("exec-out", "cat"):
+                return screens[at[0]][0]
+            if args[:3] == ("shell", "dumpsys", "window"):
+                return screens[at[0]][1]
+            if args[:3] == ("shell", "input", "tap"):
+                taps.append(args[3:])
+            return ""
+
+        def fake_sleep(s):
+            now[0] += s
+
+        g = globals()
+        real = (g["adb"], g["sh"], g["shot"], g["log"], time.time, time.sleep)
+        g["adb"], g["sh"], g["shot"], g["log"] = fake_adb, fake_sh, (lambda n: None), (lambda m: None)
+        time.time, time.sleep = (lambda: now[0]), fake_sleep
+        try:
+            hit = find(text_is("Install"), timeout, "Install")
+            return len(taps), hit
+        finally:
+            g["adb"], g["sh"], g["shot"], g["log"], time.time, time.sleep = real
+
+    taps, hit = run_find([(dialog, asking), (dialog, app_focus), (target, app_focus)])
+    assert taps == 1 and 'text="Install"' in hit, f"stale dump tapped again (taps={taps}, hit={hit})"
+    taps, hit = run_find([(dialog, asking), (dialog, asking), (target, app_focus)])
+    assert taps == 2 and 'text="Install"' in hit, f"open prompt not tapped again (taps={taps}, hit={hit})"
+    taps, hit = run_find([(dialog, asking)] + [(dialog, app_focus)] * 4 + [(target, app_focus)])
+    assert taps == 1 and 'text="Install"' in hit, (taps, hit)
+    timed_out = False
+    try:
+        run_find([(dialog, app_focus)], timeout=3)
+    except RuntimeError as e:
+        timed_out = "timed out waiting for Install" in str(e)
+    assert timed_out, "stale dump did not time out when dialog never cleared"
+    assert permission_window(asking.replace("com.google.android.permissioncontroller/", "com.android.permissioncontroller/"))
+    assert not permission_window("  mCurrentFocus=null\n")
+    assert not permission_window(app_focus)
+    print("android-update-probe self-test: ok")
+
+
+if __name__ == "__main__":
+    if SELF_TEST:
+        self_test()
+    else:
+        main()
