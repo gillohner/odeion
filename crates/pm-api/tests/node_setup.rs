@@ -4,7 +4,7 @@
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use http_body_util::BodyExt;
 use pm_api::{router, NodeSettings, NodeState};
 use pm_audio::PipelineConfig;
@@ -1040,4 +1040,83 @@ async fn the_node_stops_when_asked_with_an_event_socket_open() {
         (st.transport, late.state().error),
         (pm_zones::Transport::Stopped, None)
     );
+}
+
+/// `/v1/events` answers `ping` with `pong` carrying `at` (the node's steady monotonic clock in
+/// ms, without `seq`), and an idle node exposes no clock zone or output.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn events_pong_carries_steady_monotonic_at_and_leaves_idle_zones_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = node(dir.path(), vec![], just_null());
+    let app = router(s.clone());
+    let (st, zones) = call(&app, OWNER, "GET", "/v1/zones", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let zlist = zones.as_array().unwrap();
+    assert_eq!(zlist.len(), 1);
+    assert_eq!(zlist[0]["id"], "null-output");
+    let (st, outs) = call(&app, OWNER, "GET", "/v1/outputs", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let olist = outs.as_array().unwrap();
+    assert_eq!(olist.len(), 1);
+    assert_eq!(olist[0]["id"], "null");
+
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(pm_api::serve_listener(s, l));
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/v1/events?token={OWNER}"))
+        .await
+        .unwrap();
+    let snap = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert!(snap.into_text().unwrap().contains("\"snapshot\""));
+
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(
+        serde_json::json!({"type": "ping", "id": 1}).to_string().into(),
+    ))
+    .await
+    .unwrap();
+    let p1: serde_json::Value = loop {
+        let m = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let tokio_tungstenite::tungstenite::Message::Text(t) = m {
+            let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+            if v["type"] == "pong" {
+                break v;
+            }
+        }
+    };
+    assert_eq!(p1["id"], 1);
+    assert!(p1["seq"].is_null(), "pong carries no seq: {p1}");
+    let at1 = p1["at"].as_u64().expect("pong carries numeric at");
+    assert!(at1 >= 1, "at={at1}");
+
+    tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+    ws.send(tokio_tungstenite::tungstenite::Message::Text(
+        serde_json::json!({"type": "ping", "id": 2}).to_string().into(),
+    ))
+    .await
+    .unwrap();
+    let p2: serde_json::Value = loop {
+        let m = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let tokio_tungstenite::tungstenite::Message::Text(t) = m {
+            let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+            if v["type"] == "pong" {
+                break v;
+            }
+        }
+    };
+    assert_eq!(p2["id"], 2);
+    assert!(p2["seq"].is_null());
+    let at2 = p2["at"].as_u64().expect("second pong carries numeric at");
+    assert!(at2 >= at1 + 20, "at1={at1}, at2={at2}");
 }

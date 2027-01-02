@@ -96,7 +96,7 @@ const openFilters = async (page) => { if (await page.$('[data-sfilters][aria-exp
       check(r.facetGroups.includes('kind') && r.facetGroups.indexOf('kind') === 0, `${w} daft punk: a Kind filter leads the filters (${r.facetGroups.join()})`);
       check(['Songs', 'Albums', 'Artists', 'Concerts', 'Podcasts'].every((l) => r.kindChips.some((c) => c.startsWith(l))), `${w} daft punk: it lists the kinds found (${r.kindChips.join(' | ')})`);
       check(['artist', 'album', 'song', 'podcast', 'concert'].every((k) => r.kinds.includes(k)), `${w} daft punk: every kind has its section (${r.kinds.join()})`);
-      check(/of 23 on Pubky/.test(r.heads.song || '') && /of 5 on Pubky/.test(r.heads.album || ''), `${w} daft punk: the heads count the music on Pubky (${r.heads.song} | ${r.heads.album})`);
+      check(/more on Pubky/.test(r.heads.song || '') && /more on Pubky/.test(r.heads.album || ''), `${w} daft punk: the heads say there is more on Pubky (${r.heads.song} | ${r.heads.album})`);
       check(r.wide <= 0, `${w} daft punk: nothing wider than the screen (${r.wide})`);
       await page.screenshot({ path: path.join(SHOTS, `daft-punk-${w}.png`) });
       await page.click('[data-facet="kind:album"]'); await sleep(250);

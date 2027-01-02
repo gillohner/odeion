@@ -181,6 +181,7 @@ ui-home-retry.js home-retry-shots
 ui-home-trend-fail-chips.js home-trend-fail-chips-shots
 ui-progress-toast.js progress-toast-shots
 ui-move-toast.js move-toast-shots 2
+ui-goto-after-close.js goto-after-close-shots 1
 ui-phone-libnav-focus.js phone-libnav-focus-shots 2
 ui-queue-head-phone.js queue-head-phone-shots
 ui-queue-row-height.js queue-row-height-shots
@@ -485,4 +486,4 @@ ui-shared-smart-hero-size.js shared-smart-hero-size-shots
 ui-tag-at-once.js tag-at-once-shots
 ui-tag-head-text-zoom.js tag-head-text-zoom-shots
 ui-search-recent.js search-recent-shots
-ui-goto-after-close.js goto-after-close-shots
+ui-one-page.js one-page-shots
