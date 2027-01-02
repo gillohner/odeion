@@ -1592,8 +1592,15 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
         None => None,
     };
     let mut about = Vec::new();
+    let card_fits = ext.card.as_ref().is_some_and(|r| {
+        if kind != "song" {
+            return true;
+        }
+        let lib = s.library.lock().expect("library poisoned");
+        crate::discover::detail_links_fit(&lib, r)
+    });
     // The item itself on every source (what tags "on the song" attach to)
-    let song_uri = ext.card.as_ref().and_then(|r| {
+    let song_uri = ext.card.as_ref().filter(|_| card_fits).and_then(|r| {
         let entity = match kind {
             "artist" => "artist",
             "album" => "release-group",
@@ -1619,15 +1626,17 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
             "album" => "release",
             _ => "recording",
         };
-        if let Some(m) = r.mbid() {
-            about.push(mb_fact("MusicBrainz", entity, &m));
-        }
-        let isrcs = r.isrcs();
-        if !isrcs.is_empty() {
-            about.push(reference(
-                "ISRC",
-                isrcs.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
-            ));
+        if card_fits {
+            if let Some(m) = r.mbid() {
+                about.push(mb_fact("MusicBrainz", entity, &m));
+            }
+            let isrcs = r.isrcs();
+            if !isrcs.is_empty() {
+                about.push(reference(
+                    "ISRC",
+                    isrcs.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
+                ));
+            }
         }
         if let Some(u) = r.upc() {
             about.push(reference("UPC", u));

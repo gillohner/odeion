@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2027-01-02
 
+- **A song's page and *Play* no longer show or pick a streaming link from a Pinakes card that names a different recording or several recordings.** Before, opening an ISRC address showed and could play a card's links even when MusicBrainz mapped that ISRC to a different recording or when the card itself combined multiple recordings. Cards whose recording agrees, whose ISRC is not known to MusicBrainz yet, or that name no recording keep their links. Tests: `isrc_page_and_play_drop_conflicting_tidal_link_with_and_without_own_file`, `detail_item_gates_ambiguous_and_keeps_fitting_or_undecided_links`.
 - **Nothing changes on screen (groundwork for Listen together):** `/v1/events` `pong` answers now include `at`, the node's steady monotonic clock in milliseconds, and `pm-zones` gains a wall-clock-paced silent output (`ClockOutput`), `SilentSource`, `Zones::create_with`, and atomic `(position_ms, at_ms)` clock snapshots captured together inside `publish()`. Idle nodes and existing speakers and queues behave as before. Tests: `crates/pm-zones/src/outputs/clock.rs`, `crates/pm-zones/tests/zone.rs`, `crates/pm-api/tests/node_setup.rs`, `crates/pm-client/tests/resync.rs`.
 
 ### 2027-01-01
