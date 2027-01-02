@@ -46,7 +46,8 @@ One WebSocket per controller carries every change. The REST API (`/v1/...`) carr
   a `zone` event, so every controller sees it.
 - When a socket falls behind (more than 1024 events queued), the node skips ahead and sends a fresh
   snapshot.
-- The node answers `{"type":"ping","id":n}` with `{"type":"pong","id":n}`. Pongs carry no `seq`.
+- The node answers `{"type":"ping","id":n}` with `{"type":"pong","id":n,"at":ms}` (`at` is the node's
+  steady monotonic clock in milliseconds). Pongs carry no `seq`.
 - On `{"type":"resync"}` the node sends a fresh snapshot.
 - The node sends a WebSocket ping every 20 s. A controller that has pinged at least once is dropped
   after 45 s of silence, so the half-open socket of a laptop that went to sleep does not linger.

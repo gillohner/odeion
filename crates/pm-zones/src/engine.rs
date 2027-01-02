@@ -301,6 +301,7 @@ struct Engine {
     /// The device went away while the old sink played out at a song boundary (a USB DAC
     /// unplugged): the next song starts paused, on no other device.
     pending_gone: Option<String>,
+    clock_sample: Arc<Mutex<crate::zone::ClockSample>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -313,6 +314,7 @@ pub(crate) fn spawn(
     state: watch::Sender<ZoneState>,
     events: broadcast::Sender<ZoneEvent>,
     crossfade: Arc<AtomicU64>,
+    clock_sample: Arc<Mutex<crate::zone::ClockSample>>,
 ) {
     let name = format!("zone-{id}");
     let engine = Engine {
@@ -341,6 +343,7 @@ pub(crate) fn spawn(
         handling: 0,
         sink_paused: false,
         pending_gone: None,
+        clock_sample,
     };
     std::thread::Builder::new()
         .name(name)
@@ -1955,6 +1958,16 @@ impl Engine {
     fn publish(&mut self) {
         self.last_position_publish = Instant::now();
         self.dirty = false;
+        let (pos_ms, at_ms) = (self.position_ms(), crate::outputs::monotonic_ms());
+        {
+            let mut cs = self.clock_sample.lock().unwrap_or_else(|e| e.into_inner());
+            *cs = crate::zone::ClockSample {
+                item_id: self.current.as_ref().map(|c| c.item.id),
+                position_ms: pos_ms,
+                at_ms,
+                playing: self.transport == Transport::Playing,
+            };
+        }
         let (queue, queue_index, queue_version, repeat, shuffle, radio) = {
             let q = self.queue.lock().expect("queue poisoned");
             (
@@ -1969,7 +1982,7 @@ impl Engine {
         let now_playing = self.current.as_ref().map(|c| NowPlaying {
             item: c.item.clone(),
             index: c.index,
-            position_ms: self.position_ms(),
+            position_ms: pos_ms,
             // Streams (HLS, radio) rarely know their length; the queue item may.
             duration_ms: c.source.duration_ms().or(c.item.duration_ms),
             source_format: c.proc.source_format(),

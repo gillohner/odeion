@@ -4022,3 +4022,183 @@ async fn a_next_during_a_slow_open_goes_to_the_song_after_it() {
     r.zone.stop();
     r.zone.wait_stopped().await;
 }
+
+/// `Zones::create_with` runs a zone with its own `SourceFactory` (`SilentSourceFactory` on
+/// `ClockOutput`) without touching the shared factory or existing zones.
+#[tokio::test]
+async fn zones_create_with_uses_custom_factory_without_touching_shared_zones() {
+    struct CountingFailFactory(AtomicU64);
+    impl SourceFactory for CountingFailFactory {
+        fn open(&self, item: &QueueItem) -> Result<Box<dyn FrameSource>, SourceError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(SourceError::Open {
+                uri: item.uri.clone(),
+                reason: "shared factory refused".into(),
+            })
+        }
+        fn plan(
+            &self,
+            source: &dyn FrameSource,
+            _caps: &OutputCaps,
+            _output: &OutputId,
+        ) -> Result<Box<dyn Processor>, SourceError> {
+            Ok(Box::new(Identity(source.format(), SignalPath::new())))
+        }
+    }
+
+    let shared_opens = Arc::new(CountingFailFactory(AtomicU64::new(0)));
+    let zones = Zones::new(shared_opens.clone());
+    let normal = zones.create("Kitchen", Arc::new(NullOutput::new()));
+    let clock_out = Arc::new(pm_zones::ClockOutput::new());
+    let party = zones.create_with(
+        "Listen together",
+        clock_out.clone(),
+        Arc::new(pm_zones::SilentSourceFactory),
+    );
+    let party2 = zones.create_with(
+        "Listen together",
+        Arc::new(pm_zones::ClockOutput::with_id("s2")),
+        Arc::new(pm_zones::SilentSourceFactory),
+    );
+    assert_eq!(party.id().0, "listen-together");
+    assert_eq!(party2.id().0, "listen-together-2");
+
+    let mut ev_rx = party.subscribe();
+    let mut t1 = QueueItem::new("tidal:track:111");
+    t1.duration_ms = Some(70);
+    let mut t2 = QueueItem::new("track:222");
+    t2.duration_ms = Some(70);
+    party.enqueue(vec![t1, t2], Insert::End);
+    party.play();
+
+    let st = tokio::time::timeout(Duration::from_secs(3), party.wait_stopped())
+        .await
+        .expect("clock zone stops at end of queue");
+    assert_eq!(st.error, None);
+    assert_eq!(st.transport, Transport::Stopped);
+    assert!(clock_out.frames_total() > 0);
+    assert_eq!(
+        shared_opens.0.load(Ordering::SeqCst),
+        0,
+        "shared factory was never called by the clock zone"
+    );
+
+    let evs = drain_events(&mut ev_rx);
+    assert!(
+        evs.iter().any(|e| matches!(
+            e,
+            ZoneEvent::TrackStarted {
+                index: 1,
+                gapless: true,
+                ..
+            }
+        )),
+        "second silent track joins gaplessly: {evs:?}"
+    );
+    assert!(
+        evs.iter()
+            .any(|e| matches!(e, ZoneEvent::Stopped { queue_ended: true })),
+        "clock zone ended naturally: {evs:?}"
+    );
+
+    // Normal zone created with `Zones::create` still uses the shared factory.
+    normal.enqueue(vec![QueueItem::new("track:1")], Insert::End);
+    normal.play();
+    let nst = tokio::time::timeout(Duration::from_secs(3), normal.wait_stopped())
+        .await
+        .expect("normal zone finishes");
+    assert!(nst.error.is_some());
+    assert_eq!(shared_opens.0.load(Ordering::SeqCst), 1);
+}
+
+/// `Engine::publish()` captures `position_ms` and `at_ms` together into `Zone::clock_sample()`
+/// so reading `clock_sample()` later does not mix an old position with the current clock.
+#[tokio::test]
+async fn engine_publish_captures_position_and_monotonic_time_atomically() {
+    let zones = Zones::new(Arc::new(pm_zones::SilentSourceFactory));
+    let clock_out = Arc::new(pm_zones::ClockOutput::new());
+    let zone = zones.create_with("Party", clock_out, Arc::new(pm_zones::SilentSourceFactory));
+    let mut item = QueueItem::new("track:long");
+    item.duration_ms = Some(10_000);
+    let ids = zone.enqueue(vec![item], Insert::End);
+    let item_id = ids[0];
+
+    let mut w = zone.watch();
+    zone.play();
+
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        w.wait_for(|s| s.now_playing.as_ref().is_some_and(|np| np.position_ms >= 50)),
+    )
+    .await
+    .expect("clock zone advances past 50 ms")
+    .unwrap();
+    let s1 = zone.clock_sample();
+    assert!(s1.playing);
+    assert_eq!(s1.item_id, Some(item_id));
+    assert!(s1.at_ms >= 1);
+
+    // Wait for the next publish() and read state + sample together before any later tick.
+    tokio::time::timeout(Duration::from_secs(3), w.changed())
+        .await
+        .expect("next publish tick")
+        .unwrap();
+    let (st2, s2) = loop {
+        let st = w.borrow_and_update().clone();
+        let s = zone.clock_sample();
+        if !w.has_changed().unwrap_or(false) {
+            break (st, s);
+        }
+    };
+
+    assert_eq!(
+        s2.position_ms,
+        st2.now_playing.as_ref().unwrap().position_ms,
+        "clock_sample position matches published ZoneState"
+    );
+    let d_pos = s2.position_ms as i64 - s1.position_ms as i64;
+    let d_at = s2.at_ms as i64 - s1.at_ms as i64;
+    assert!(
+        d_at > 0 && (d_pos - d_at).abs() <= 20,
+        "position_ms and at_ms move together: d_pos={d_pos} d_at={d_at}"
+    );
+
+    // Pause stops clock progression and pins `at_ms` to publish() time without idle wake-ups.
+    zone.pause();
+    zone.wait_acked().await;
+    let p1 = zone.clock_sample();
+    assert!(!p1.playing);
+    assert_eq!(p1.item_id, Some(item_id));
+    assert!(p1.position_ms > 0);
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let p2 = zone.clock_sample();
+    assert_eq!(p2, p1, "paused zone wakes nothing and keeps publish() at_ms");
+    assert!(
+        pm_zones::monotonic_ms() >= p2.at_ms + 60,
+        "at_ms stayed pinned to publish() time, not read time"
+    );
+
+    // Seek updates position_ms and at_ms together while paused.
+    zone.seek_ms(3_000);
+    zone.wait_acked().await;
+    let s_seek = zone.clock_sample();
+    assert!(!s_seek.playing);
+    assert_eq!(s_seek.position_ms, 3_000);
+    assert!(s_seek.at_ms >= p1.at_ms + 50);
+
+    // Resume continues from the sought position, then stop clears item and position.
+    zone.play();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        w.wait_for(|s| s.now_playing.as_ref().is_some_and(|np| np.position_ms >= 3_060)),
+    )
+    .await
+    .expect("resumed from 3000 ms")
+    .unwrap();
+    zone.stop();
+    zone.wait_stopped().await;
+    let s_stop = zone.clock_sample();
+    assert!(!s_stop.playing);
+    assert_eq!(s_stop.item_id, None);
+    assert_eq!(s_stop.position_ms, 0);
+}

@@ -163,6 +163,15 @@ pub enum ZoneEvent {
     },
 }
 
+/// Position and steady-clock timestamp captured together inside `Engine::publish`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ClockSample {
+    pub item_id: Option<u64>,
+    pub position_ms: u64,
+    pub at_ms: u64,
+    pub playing: bool,
+}
+
 /// Handle to a running zone. Cloneable through `Arc`; dropping the last
 /// handle stops the audio thread.
 /// How many of a queue's items shuffle weighs (play history, skips).
@@ -194,6 +203,8 @@ pub struct Zone {
     volume_published: Arc<std::sync::Mutex<Published>>,
     /// The zone's volume limit, when the node set one ([`Zones::set_volume_limit`]).
     volume_limit: Arc<std::sync::RwLock<Option<VolumeLimit>>>,
+    /// Latest position + steady-clock timestamp captured together inside `Engine::publish`.
+    clock_sample: Arc<Mutex<ClockSample>>,
 }
 
 /// What a zone last said its level was, and how many levels the device announced itself.
@@ -265,6 +276,7 @@ impl Zone {
         };
         let (state_tx, state) = watch::channel(initial);
         let crossfade = Arc::new(AtomicU64::new(0));
+        let clock_sample = Arc::new(Mutex::new(ClockSample::default()));
         engine::spawn(
             id.clone(),
             output.clone(),
@@ -274,6 +286,7 @@ impl Zone {
             state_tx,
             events.clone(),
             crossfade.clone(),
+            clock_sample.clone(),
         );
         Self {
             id,
@@ -292,7 +305,13 @@ impl Zone {
             unmute_safety: Default::default(),
             volume_published: Default::default(),
             volume_limit: Default::default(),
+            clock_sample,
         }
+    }
+
+    /// The latest `(position_ms, at_ms)` sample captured atomically on the zone's audio thread.
+    pub fn clock_sample(&self) -> ClockSample {
+        *self.clock_sample.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Crossfade between tracks, in ms (0 = off, the default). Songs of the same album
@@ -928,9 +947,20 @@ impl Zones {
         *self.node_origins.write().expect("zones poisoned") = origins;
     }
 
-    /// Create a zone named `name` on `output`. The id is derived from the
-    /// name (`Living Room` → `living-room`), made unique with a suffix.
+    /// Create a zone named `name` on `output` using the node's shared source factory. The id is
+    /// derived from the name (`Living Room` → `living-room`), made unique with a suffix.
     pub fn create(&self, name: &str, output: Arc<dyn Output>) -> Arc<Zone> {
+        self.create_with(name, output, self.factory.clone())
+    }
+
+    /// Create a zone named `name` on `output` with an explicit `factory` (e.g. a silent source
+    /// factory for a clock zone).
+    pub fn create_with(
+        &self,
+        name: &str,
+        output: Arc<dyn Output>,
+        factory: Arc<dyn SourceFactory>,
+    ) -> Arc<Zone> {
         let mut map = self.inner.write().expect("zones poisoned");
         let base = slug(name);
         let mut id = ZoneId(base.clone());
@@ -939,7 +969,7 @@ impl Zones {
             id = ZoneId(format!("{base}-{n}"));
             n += 1;
         }
-        let zone = Arc::new(Zone::new(id.clone(), name, output, self.factory.clone()));
+        let zone = Arc::new(Zone::new(id.clone(), name, output, factory));
         let origins = self.node_origins.read().expect("zones poisoned").clone();
         let check = self.token_check.read().expect("zones poisoned").clone();
         {
