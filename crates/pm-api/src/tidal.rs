@@ -173,6 +173,10 @@ fn creds(s: &NodeState) -> TidalCredentials {
     endpoints(s).creds
 }
 
+pub(crate) fn is_configured(s: &NodeState) -> bool {
+    creds(s).configured()
+}
+
 fn can_use_v2(s: &NodeState) -> bool {
     let c = creds(s);
     c.configured() && (c.has_secret() || load_user(s, &crate::accounts::asking()).is_some())
@@ -2684,16 +2688,38 @@ pub(crate) fn cache_get(s: &NodeState, key: &str) -> Option<Vec<Version>> {
     cache_get_ttl(s, key, 7 * 24 * 3600)
 }
 
+const VERSION_CACHE_VER: u8 = 2;
+
+pub(crate) fn decode_version_cache(j: &str, now: i64, ttl_secs: i64) -> Option<Vec<Version>> {
+    let (at, v) = if let Ok((at, v, ver)) = serde_json::from_str::<(i64, Vec<Version>, u8)>(j) {
+        if ver != VERSION_CACHE_VER {
+            return None;
+        }
+        (at, v)
+    } else {
+        // Legacy pre-v2 empty `[]` entries must stop counting automatically on every node.
+        let (at, v) = serde_json::from_str::<(i64, Vec<Version>)>(j).ok()?;
+        if v.is_empty() {
+            return None;
+        }
+        (at, v)
+    };
+    (now - at < ttl_secs).then_some(v)
+}
+
+pub(crate) fn encode_version_cache(now: i64, v: &[Version]) -> String {
+    serde_json::to_string(&(now, v, VERSION_CACHE_VER)).expect("serializes")
+}
+
 pub(crate) fn cache_get_ttl(s: &NodeState, key: &str, ttl_secs: i64) -> Option<Vec<Version>> {
     let lib = s.library.lock().expect("library poisoned");
     let j = lib.get_setting(key).ok().flatten()?;
-    let (at, v): (i64, Vec<Version>) = serde_json::from_str(&j).ok()?;
-    (now_unix() - at < ttl_secs).then_some(v)
+    decode_version_cache(&j, now_unix(), ttl_secs)
 }
 
 pub(crate) fn cache_put(s: &NodeState, key: &str, v: &[Version]) {
     let lib = s.library.lock().expect("library poisoned");
-    let _ = lib.set_setting(key, &serde_json::to_string(&(now_unix(), v)).expect("serializes"));
+    let _ = lib.set_setting(key, &encode_version_cache(now_unix(), v));
 }
 
 /// TIDAL albums with the library album's UPC.

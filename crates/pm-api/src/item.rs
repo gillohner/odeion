@@ -65,44 +65,64 @@ pub(crate) async fn page(
         pg.song_uri = pg.song_uri.take().or(generic);
     }
     // A service's own track page: its ISRC ties it to the song, so the library copy and the
-    // other services are "also on", not other versions
-    if kind == "song" && pg.song_uri.is_none() {
+    // other services are "also on", not other versions. Also learn the track's ISRC when a
+    // Pinakes card already named a song URI, so service-to-service ISRC lookups and rows work.
+    if kind == "song" {
         if let Some((link, svc, n)) = own_service_track(&id) {
-            let isrc = tokio::time::timeout(std::time::Duration::from_secs(2), service_isrc(&s, svc, &n))
-                .await
-                .ok()
-                .flatten();
+            let need_isrc = pg.song_uri.is_none() || {
+                let lib = s.library.lock().expect("library poisoned");
+                crate::song_identity::cached_link_identity(&lib, &link)
+                    .isrc
+                    .is_none()
+            };
+            let isrc = if need_isrc {
+                tokio::time::timeout(std::time::Duration::from_secs(2), service_isrc(&s, svc, &n))
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
             if let Some(isrc) = isrc {
-                let song = song_of_isrc(&s, &link, &isrc).await;
-                let generic = page_id(&song);
-                pg.song_uri = Some(song);
-                if let Ok(g) = raw_page(&s, &kind, &generic, &lang, false).await {
-                    if let Some(n) = g.id.strip_prefix("lib-") {
-                        pg.versions.push(Version {
-                            page: None,
-                            source: "library".into(),
-                            id: n.into(),
-                            label: g
-                                .plays_from
-                                .as_ref()
-                                .map(|p| p.label.clone())
-                                .unwrap_or_else(|| "Your library".into()),
-                            url: String::new(),
-                            uri: Some(format!("track:{n}")),
-                            ..Default::default()
-                        });
+                if pg.song_uri.is_none() {
+                    let song = song_of_isrc(&s, &link, &isrc).await;
+                    let generic = page_id(&song);
+                    pg.song_uri = Some(song);
+                    if let Ok(g) = raw_page(&s, &kind, &generic, &lang, false).await {
+                        if let Some(n) = g.id.strip_prefix("lib-") {
+                            pg.versions.push(Version {
+                                page: None,
+                                source: "library".into(),
+                                id: n.into(),
+                                label: g
+                                    .plays_from
+                                    .as_ref()
+                                    .map(|p| p.label.clone())
+                                    .unwrap_or_else(|| "Your library".into()),
+                                url: String::new(),
+                                uri: Some(format!("track:{n}")),
+                                ..Default::default()
+                            });
+                        }
+                        pg.versions.extend(g.versions);
+                        if pg.on_pubky.is_none() {
+                            pg.on_pubky = g.on_pubky;
+                        }
                     }
-                    pg.versions.extend(g.versions);
-                    if pg.on_pubky.is_none() {
-                        pg.on_pubky = g.on_pubky;
-                    }
+                } else {
+                    crate::song_identity::save_link_identity(
+                        &s.library.lock().expect("library poisoned"),
+                        &link,
+                        Some(&isrc),
+                        None,
+                        None,
+                    );
                 }
             }
+            crate::song_sources::add_to_page(&s, &mut pg, Some(&link)).await;
+        } else {
+            crate::song_sources::add_to_page(&s, &mut pg, None).await;
         }
-    }
-    if kind == "song" {
-        let link = own_service_track(&id).map(|(link, _, _)| link);
-        crate::song_sources::add_to_page(&s, &mut pg, link.as_deref()).await;
     }
     let order = crate::play_from::global_order(&s.library.lock().expect("library poisoned"));
     // Sources switched off on Sources are not offered anywhere on the page
@@ -296,8 +316,9 @@ pub(crate) async fn service_isrc(s: &NodeState, svc: &str, id: &str) -> Option<S
         .get_setting(&key)
         .ok()
         .flatten()
+        .filter(|v| !v.is_empty())
     {
-        return (!v.is_empty()).then_some(v);
+        return Some(v);
     }
     let found = match svc {
         "deezer" => crate::deezer::track_isrc(s, id).await,

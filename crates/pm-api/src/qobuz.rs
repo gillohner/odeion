@@ -433,8 +433,7 @@ fn isrc_kept(s: &NodeState, who: &Who, sess: &Session, isrc: &str) -> Option<Vec
         &s.library.lock().expect("library poisoned"),
         &isrc_key(who, sess, isrc),
     )?;
-    let (at, v) = serde_json::from_str::<(i64, Vec<Version>)>(&kept).ok()?;
-    (now() - at < ISRC_KEPT).then_some(v)
+    crate::tidal::decode_version_cache(&kept, now(), ISRC_KEPT)
 }
 
 /// What [`isrc_versions`] kept for the asking person, asking nobody. `None`: never looked up, or the
@@ -536,7 +535,7 @@ pub(crate) async fn isrc_versions(s: &NodeState, isrc: &str) -> Result<Vec<Versi
             ..Default::default()
         })
         .collect();
-    let j = serde_json::to_string(&(now(), &out)).expect("serializes");
+    let j = crate::tidal::encode_version_cache(now(), &out);
     let _ = who.put(&s.library.lock().expect("library poisoned"), &key, Some(&j));
     Ok(out)
 }
