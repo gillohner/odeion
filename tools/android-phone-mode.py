@@ -411,6 +411,14 @@ def logcat():
 PROMPT = re.compile(r'text="(Don.t allow|Deny)"', re.I)
 
 
+def permission_window(displays):
+    """Whether Android's permission dialog has the focus in `dumpsys window displays`. A dump can
+    still hold the dialog after the tap that closed it. Its "Don't allow" lies over Home's
+    "Shuffle my music": repeated taps started a song each time instead of waiting for the search
+    box (run 53268598335)."""
+    return bool(re.search(r"\bmCurrentFocus=Window\{[^\n}]*\bpermissioncontroller/", displays))
+
+
 def not_responding(nodes):
     """An "isn't responding" dialog in a dump: None when there is none; ("app", title, None) when it
     is the app's own; ("system", title, the button to tap or None) for another app's: Close app for
@@ -615,7 +623,12 @@ def ui_nodes(evidence=False):
         prompt = next((n for n in nodes if PROMPT.search(n)), None)
         if not prompt:
             return nodes
+        if not permission_window(adb("shell", "dumpsys", "window", "displays")):
+            log("the notification prompt in the dump is not on the screen: not tapped")
+            time.sleep(1)
+            continue
         adb("shell", "input", "tap", *map(str, center(prompt)))
+        log("notifications refused")
         time.sleep(1)
     return nodes
 
@@ -1307,11 +1320,15 @@ def self_test():
     def on_screens(screens, fn):
         """fn() with adb showing `screens` in turn (each tap moves to the next); returns (result, taps)."""
         taps = []
+        asking = "  mCurrentFocus=Window{b2bed1b u0 com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity}\n"
+        app_focus = f"  mCurrentFocus=Window{{a844148 u0 {PKG}/{PKG}.MainActivity}}\n"
 
         def fake_adb(*args, check=True):
             if args[:2] == ("shell", "input"):
                 taps.append(args[3:])
                 screens.pop(0)
+            if args[:3] == ("shell", "dumpsys", "window"):
+                return asking if screens and screens[0] == prompt else app_focus
             return "".join(screens[0]) if args[:2] == ("exec-out", "cat") else ""
         g = globals()
         real = (g["adb"], g["log"], time.sleep)
@@ -1326,6 +1343,52 @@ def self_test():
     assert nodes == page, nodes
     nodes, taps = on_screens([anr("System UI isn't responding"), page], ui_nodes)
     assert taps == [("160", "379")] and nodes == page, taps
+
+    # ui_nodes() taps "Don't allow" only while the permission dialog has focus; a stale dump
+    # after closing is not tapped again and does not block waiting once the dialog clears
+    dialog = '<node index="0" text="Don\u2019t allow" resource-id="com.android.permissioncontroller:id/permission_deny_button" package="com.google.android.permissioncontroller" bounds="[48,383][272,439]" />'
+    search_page = '<node index="0" text="" resource-id="search" class="android.widget.EditText" bounds="[20,80][300,124]" />'
+    asking = "  mCurrentFocus=Window{b2bed1b u0 com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity}\n"
+    app_focus = f"  mCurrentFocus=Window{{a844148 u0 {PKG}/{PKG}.MainActivity}}\n"
+
+    def refuse(screens, fn=ui_nodes):
+        taps, dumps, at = [], [0], [-1]
+
+        def fake_adb(*args, check=True):
+            if args[:3] == ("shell", "uiautomator", "dump"):
+                dumps[0] += 1
+                at[0] = min(at[0] + 1, len(screens) - 1)
+            elif args[:2] == ("exec-out", "cat"):
+                return screens[at[0]][0]
+            elif args[:3] == ("shell", "dumpsys", "window"):
+                return screens[at[0]][1]
+            elif args[:3] == ("shell", "input", "tap"):
+                taps.append(args[3:])
+            return ""
+
+        g = globals()
+        real = (g["adb"], g["log"], time.sleep)
+        g["adb"], g["log"], time.sleep = fake_adb, (lambda m: None), (lambda s: None)
+        try:
+            res = fn()
+            return len(taps), dumps[0], res
+        finally:
+            g["adb"], g["log"], time.sleep = real
+
+    taps, _, nodes = refuse([(dialog, asking), (dialog, app_focus), (search_page, app_focus)])
+    assert taps == 1 and not any(PROMPT.search(n) for n in nodes), f"stale dump tapped again (taps={taps}, nodes={nodes})"
+    taps, _, nodes = refuse([(dialog, asking), (dialog, asking), (search_page, app_focus)])
+    assert taps == 2 and not any(PROMPT.search(n) for n in nodes), f"open prompt not tapped again (taps={taps}, nodes={nodes})"
+    taps, dumps, node_hit = refuse(
+        [(dialog, asking)] + [(dialog, app_focus)] * 4 + [(search_page, app_focus)],
+        lambda: until("the search box", lambda: find(lambda n: 'resource-id="search"' in n), timeout=5, every=0),
+    )
+    assert taps == 1 and 'resource-id="search"' in node_hit, (taps, dumps, node_hit)
+    taps, dumps, nodes = refuse([(dialog, app_focus)] * 10)
+    assert taps == 0 and dumps == 4, (taps, dumps, nodes)
+    assert permission_window(asking.replace("com.google.android.permissioncontroller/", "com.android.permissioncontroller/"))
+    assert not permission_window("  mCurrentFocus=null\n")
+    assert not permission_window(app_focus)
 
     def own_dialog():
         try:

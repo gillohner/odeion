@@ -253,24 +253,25 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
         body: JSON.stringify({ playlist: { id: 'sm-sugg-1', name: '#hardcore', reach: 'suggested', tags: ['hardcore'], match: 'any', rules: [] }, ...SMART_PREVIEW }),
       }));
 
-      // 1. Item page: normal tagChips inline in "On this song", folded by +N more, no duplicate for person-used label,
+      // 1. Item page: dashed suggested chips inline in #htags, folded by +N, no duplicate for person-used label,
       // Details credit "Tags: MusicBrainz, ...", no "suggest" word on page, and no right-edge overflow at 412px.
       await fx.go(page, '/song/lib-1');
-      await page.waitForSelector('#htags .tagitem [data-htag-open="frenchcore"]');
-      const peakCount = await page.locator('#htags .tagitem[data-label="peak-time"]').count();
+      await page.waitForSelector('#htags .ptag[data-htag-sugg="frenchcore"]');
+      const peakCount = await page.locator('#htags [data-htag-chip="peak-time"]').count();
       check(peakCount === 1, `${at}: person-used label peak-time shown only once (${peakCount})`);
-      const fcBtn = page.locator('#htags [data-htag-open="frenchcore"]');
+      const fcBtn = page.locator('#htags [data-htag-sugg="frenchcore"]');
       const fcTagMeta = await fcBtn.evaluate((el) => {
         const cs = getComputedStyle(el);
         return {
           cls: [...el.classList].sort(),
           attrs: [...el.attributes].map((a) => a.name).sort(),
-          title: el.getAttribute('title'),
-          text: el.textContent,
+          title: el.getAttribute('title') || '',
+          text: el.textContent.trim(),
           countChild: !!el.querySelector('.ptag-n'),
-          faces: !!(el.closest('.tagitem') && el.closest('.tagitem').querySelector('.tagfaces')),
+          faces: !!el.querySelector('.tagfaces'),
           borderStyle: cs.borderTopStyle,
           fontStyle: cs.fontStyle,
+          fontWeight: cs.fontWeight,
           height: cs.height,
           padL: cs.paddingLeft,
           padR: cs.paddingRight,
@@ -279,21 +280,21 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
           bg: cs.backgroundColor,
         };
       });
-      check(!fcTagMeta.cls.includes('ptag-sugg') && fcTagMeta.cls.includes('ptag'), `${at}: suggested chip has normal ptag classes only`);
+      check(fcTagMeta.cls.includes('ptag-sugg') && fcTagMeta.cls.includes('ptag'), `${at}: suggested chip has ptag + ptag-sugg classes`);
       check(!fcTagMeta.countChild && !fcTagMeta.faces, `${at}: suggested chip has no count and no faces`);
-      check(await page.locator('#htags .tagitem[data-label="peak-time"] .ptag-n').textContent() === '2', `${at}: human tag peak-time shows count 2`);
-      check(await page.locator('#htags .tagitem[data-label="peak-time"] .tagfaces').count() === 1, `${at}: human tag peak-time shows tagger faces while suggested labels never do`);
-      check(fcTagMeta.text === 'frenchcore' && fcTagMeta.title === 'frenchcore', `${at}: suggested chip text and title match normal tag without # or origin (${fcTagMeta.text})`);
-      check(fcTagMeta.borderStyle === 'solid' && fcTagMeta.fontStyle === 'normal', `${at}: no dashed border and no italic`);
+      check(await page.locator('#htags [data-htag-chip="peak-time"] .ptag-n').textContent() === '2', `${at}: human tag peak-time shows count 2`);
+      check(await page.locator('#htags .tagfaces').count() === 0, `${at}: small view hides tagger faces inline`);
+      check(fcTagMeta.text === 'frenchcore', `${at}: suggested chip text matches normal tag without # (${fcTagMeta.text})`);
+      check(fcTagMeta.borderStyle === 'dashed' && fcTagMeta.fontStyle === 'normal' && fcTagMeta.fontWeight === '500', `${at}: dashed border, normal style, medium weight`);
       check(await page.$('.suggested-row') === null, `${at}: no separate Suggested row`);
 
       const overflowItem = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
       check(!overflowItem, `${at}: item page has no horizontal overflow`);
 
-      // Check +N more folding inside hero group
+      // Check +N folding inside hero group
       const hasHeroMore = await page.locator('#htags [data-htag-more="song"]:visible').count() > 0;
       if (mobile) {
-        check(hasHeroMore, `${at}: narrow hero folds tags with +N more`);
+        check(hasHeroMore, `${at}: narrow hero folds tags with +N`);
       }
       const creditText = await page.textContent('.credit') || '';
       check(creditText.startsWith('Tags: MusicBrainz, ') && creditText.includes('CC-BY-NC-SA-3.0'), `${at}: Details carries "Tags: MusicBrainz, ..." credit (${creditText})`);
@@ -301,10 +302,14 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
       await fx.cleanCopy(page);
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `after-item-${width}.png`), fullPage: true });
 
-      // Expand +N more if folded
+      // +N opens Tag sheet where remaining labels & human tagger faces live
       if (hasHeroMore) {
         await page.click('#htags [data-htag-more="song"]');
-        check(await page.locator('#htags [data-htag-open="happy-hardcore"]').isVisible(), `${at}: +N more reveals remaining chips`);
+        await page.waitForSelector('dialog.tagsheet[open]');
+        check(await page.locator('dialog.tagsheet [data-tsheet-open="happy-hardcore"], dialog.tagsheet [data-tsheet-sugg="happy-hardcore"]').first().isVisible(), `${at}: +N opens Tag sheet with remaining tags`);
+        check(await page.locator('dialog.tagsheet .tsheet-item[data-label="peak-time"] .tagfaces').count() === 1, `${at}: Tag sheet shows tagger faces for human tag peak-time`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog.tagsheet[open]'));
       }
 
       // 2. Tag picker (+ button): no "Suggested" heading, no origin tooltip, tap #frenchcore converts it to own tag immediately
@@ -322,9 +327,9 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
       if (SHOTS && width === 412) await page.screenshot({ path: path.join(SHOTS, `after-picker-${width}.png`), fullPage: true });
 
       await page.click('.htag-sugg [data-tsugg="frenchcore"]');
-      await page.waitForSelector('#htags .tagitem[data-label="frenchcore"] .ptag.own');
+      await page.waitForSelector('#htags .ptag.own[data-htag-chip="frenchcore"]');
       check(putTags.some((p) => p.label === 'frenchcore' && p.track_id === 1), `${at}: tapping #frenchcore in picker sends PUT /tags`);
-      check(await page.locator('#htags .tagitem[data-label="frenchcore"]').count() === 1, `${at}: tapped tag moves to own tags without duplicate`);
+      check(await page.locator('#htags [data-htag-chip="frenchcore"], #htags [data-htag-sugg="frenchcore"]').count() === 1, `${at}: tapped tag moves to own tags without duplicate`);
 
       // Check picker no longer offers frenchcore once tagged
       await page.click('[data-htag-plus="song"]');
@@ -332,7 +337,7 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
       check(await page.locator('.htag-sugg [data-tsugg="frenchcore"]').count() === 0, `${at}: newly tagged frenchcore gone from picker`);
       await page.keyboard.press('Escape');
 
-      // 3. Open Now playing, verify suggested tags inline in .np-tags folded with +N more, then close
+      // 3. Open Now playing, verify suggested tags inline in .np-tags folded with +N, then close
       await page.waitForSelector('#np .np-art');
       await page.click('#np .np-art');
       await page.waitForSelector('#nowplaying:not([hidden])');
@@ -350,15 +355,16 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
       check(await page.locator('.np-tags [data-np-tag="euphoric"]').count() === 1, `${at}: Now playing deduplicates person-used euphoric tag`);
       check(await page.locator('#nptagsugg [data-tsugg="euphoric"]').count() === 0, `${at}: Now playing picker excludes already-applied euphoric tag`);
       check(await page.$('#npsuggrow') === null, `${at}: Now playing has no separate Suggested strip`);
-      check(await page.$('#nowplaying [data-npsugg-more]') !== null, `${at}: Now playing folds extra tags with +N more`);
+      check(await page.$('#nowplaying [data-npsugg-more]') !== null, `${at}: Now playing folds extra tags with +N`);
       await checkNoSuggestWord(page, `${at} Now playing`, '#nowplaying');
       await fx.cleanCopy(page);
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, `after-now-playing-${width}.png`) });
       const suggBeforeMore = suggFetches;
       await page.click('#nowplaying [data-npsugg-more]');
-      await page.waitForSelector('.np-tags [data-np-tag="happy-hardcore"]');
-      const npMoreFocus = await page.evaluate(() => document.activeElement?.dataset?.npTag || '');
-      check(suggFetches === suggBeforeMore && !!npMoreFocus, `${at}: Now playing +N more expands inline without refetching and focuses revealed tag (${npMoreFocus})`);
+      await page.waitForSelector('dialog.tagsheet[open]');
+      check(suggFetches === suggBeforeMore && await page.locator('dialog.tagsheet [data-tsheet-sugg="happy-hardcore"], dialog.tagsheet [data-tsheet-open="happy-hardcore"]').first().isVisible(), `${at}: Now playing +N opens Tag sheet without refetching suggestions`);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('dialog.tagsheet[open]'));
       if (await page.$('#npbsheet:not([hidden])')) {
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('#npbsheet:not([hidden])'));
@@ -366,8 +372,12 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
       await page.keyboard.press('Escape');
       await page.waitForFunction(() => document.getElementById('nowplaying')?.hidden === true);
 
-      // 4. Tapping suggested chip opens /tag/hardcore cleanly (people's matches first, no filter chip, no "suggest")
-      await page.click('#htags [data-htag-open="hardcore"]');
+      // 4. Opening /tag/hardcore from Tag sheet (people's matches first, no filter chip, no "suggest")
+      await page.locator('#htags .tgroup').first().dispatchEvent('contextmenu');
+      await page.waitForSelector('dialog.tagsheet[open]');
+      await page.click('dialog.tagsheet [data-tsheet-sugg="hardcore"]');
+      await page.waitForSelector('dialog.tagsheet [data-tsheet-open="hardcore"]');
+      await page.click('dialog.tagsheet [data-tsheet-open="hardcore"]');
       await page.waitForSelector('#tagbody .srow');
       check(page.url().includes('/tag/hardcore'), `${at}: tapping suggested chip opens tag page (/tag/hardcore)`);
       check(await page.$('#tagsuggfilt') === null, `${at}: tag page has no Suggested tags filter chip`);
@@ -407,9 +417,9 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
           color: cs.color,
         };
       });
-      check(JSON.stringify(fcTagMeta.cls) === JSON.stringify(normMeta.cls), `${at}: suggested chip classes match normal uncounted chip`);
-      check(fcTagMeta.borderStyle === normMeta.borderStyle && fcTagMeta.fontStyle === normMeta.fontStyle && fcTagMeta.height === normMeta.height && fcTagMeta.padL === normMeta.padL && fcTagMeta.padR === normMeta.padR && fcTagMeta.radius === normMeta.radius && fcTagMeta.color === normMeta.color, `${at}: suggested chip computed styles match normal uncounted chip except tag colour`);
-      check(fcTagMeta.attrs.filter((a) => !a.startsWith('data-htag')).join(',') === normMeta.attrs.filter((a) => !a.startsWith('data-stag')).join(','), `${at}: suggested chip attribute set matches normal uncounted chip`);
+      check(fcTagMeta.cls.filter((c) => c !== 'ptag-sugg').join(',') === normMeta.cls.join(','), `${at}: suggested chip shares base ptag class with normal uncounted chip`);
+      check(fcTagMeta.height === normMeta.height && fcTagMeta.padL === normMeta.padL && fcTagMeta.padR === normMeta.padR && fcTagMeta.radius === normMeta.radius && fcTagMeta.color === normMeta.color, `${at}: suggested chip height, padding, radius and colour match normal uncounted chip`);
+      check(fcTagMeta.attrs.filter((a) => !a.startsWith('data-htag') && a !== 'aria-pressed' && a !== 'aria-label').join(',') === normMeta.attrs.filter((a) => !a.startsWith('data-stag')).join(','), `${at}: suggested chip attribute set matches normal uncounted chip`);
 
       await checkNoSuggestWord(page, `${at} Search`);
       await fx.cleanCopy(page);
@@ -633,8 +643,8 @@ async function checkNoSuggestWord(page, where, rootSel = 'body') {
       });
       await page.route('**/v1/smart/preview', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ matched: 1, tracks: [fx.track], items: [] }) }));
       await fx.go(page, '/song/lib-1');
-      await page.waitForSelector('#htags [data-htag-open="dub-techno"]');
-      check((await page.textContent('#htags [data-htag-open="dub-techno"]') || '') === 'dub-techno', 'phone 412px: song page renders normal tagChip without library capability');
+      await page.waitForSelector('#htags [data-htag-sugg="dub-techno"]');
+      check((await page.textContent('#htags [data-htag-sugg="dub-techno"]') || '') === 'dub-techno', 'phone 412px: song page renders uncounted dashed suggested chip without library capability');
       check((await page.textContent('.credit') || '').startsWith('Tags: MusicBrainz, '), 'phone 412px: song page renders "Tags: MusicBrainz, ..." credit');
       await checkNoSuggestWord(page, 'phone 412px item page');
       await fx.cleanCopy(page);

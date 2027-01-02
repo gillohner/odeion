@@ -182,10 +182,8 @@ const PEOPLE = { homeserver: { configured: true, reachable: true, version: '0.6.
       for (let i = 0; i < 100 && await page.locator('#htags .tag-skel').count(); i++) await page.waitForTimeout(100);
       const h = await page.locator('#htags .ptag.own').first().evaluate((e) => e.getBoundingClientRect().height);
       assert.ok(Math.abs(h - 32) < 0.6, `a tag chip is drawn 32 px high at ${width} (${h})`);
-      for (const part of ['.chiplink', '.chipx']) {
-        const ph = await page.locator(`#htags .ptag.own ${part}`).first().evaluate(reachH);
-        assert.ok(ph >= tagMin, `a tag chip's ${part} takes a press on 44 px of height at ${width} (${ph})`);
-      }
+      const ph = await page.locator('#htags .ptag.own').first().evaluate(reachH);
+      assert.ok(ph >= tagMin, `a tag chip takes a press on 44 px of height at ${width} (${ph})`);
       await page.locator('#htags [data-htag-plus]').first().click();
       assert.match(await page.locator('#htags .tag-hint').textContent(), /Tags are public on Pubky/);
       await page.goto(`${BASE}/genres`);

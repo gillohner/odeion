@@ -183,10 +183,10 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       check(await page.waitForFunction(() => !document.querySelector('#nptagsugg [data-tsugg="hypnotic"]') && document.querySelector('#nptagsugg [data-tsugg="hardcore"]'), null, { timeout: 15000 }).then(() => true, () => false)
         && await page.$('#nptagsugg [data-tsugg="Hypnotic"]') === null, `${at}: Now playing offers no tag that is there already, also spelled Hypnotic`);
 
-      // Remove tag with X button in Now playing
-      await page.click('[data-nptagrm="hypnotic"]');
+      // Tap own tag chip in Now playing removes via DELETE /tags (with Undo)
+      await page.click('[data-np-tag="hypnotic"].own');
       await page.waitForFunction(() => !document.querySelector('[data-np-tag="hypnotic"]'));
-      check(writeLog.some((w) => w.op === 'del' && w.label === 'hypnotic'), `${at}: X button removed tag via DELETE /tags`);
+      check(writeLog.some((w) => w.op === 'del' && w.label === 'hypnotic'), `${at}: tapping own chip removed tag via DELETE /tags`);
       await page.keyboard.press('Escape');
 
       // Song row menu -> Tag… -> held/IME Enter ignored, focus stays on suggestion while saving, one-tap suggestion

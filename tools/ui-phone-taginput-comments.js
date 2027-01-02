@@ -185,7 +185,7 @@ async function openSong(browser, width, { mobile = false, android = false, layou
       await page.locator('[data-htag-plus]').click();
       await inp.fill('dub');
       await inp.press('Enter');
-      await page.locator('#htags .tagitem[data-label="dub"]').waitFor({ state: 'attached' });
+      await page.locator('#htags .ptag[data-htag-chip="dub"]').waitFor({ state: 'attached' });
       check(sentTags.includes('dub'), `${cfg.label}: taginput submits new tag`);
 
       check(state.errors.length === 0, `${cfg.label}: no page errors${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);

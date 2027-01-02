@@ -1130,7 +1130,7 @@ function installAiTagRoutes(page, opts = {}) {
         await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
         await p.evaluate(() => new Promise((r) => queueMicrotask(() => setTimeout(r, 0))));
         const tagGetsAfterPub = routes.tagGetCalls.slice(tagGetsBeforePub);
-        const npTags = await p.locator('#nppubky .ptag').allTextContents();
+        const npTags = await p.locator('#nppubky .ptag .ptag-l').allTextContents();
         check(tagGetsAfterPub.length === 0 && npTags.some((t) => /^dub\b/i.test(t.trim())) && !npTags.some((t) => /ambient-techno|techno|jungle/i.test(t)), `${tag} Publish after track switch with #nppubky open does not refresh or overwrite track 1 tags (${tagGetsAfterPub.length} /tags GET, ${JSON.stringify(npTags)})`);
         await p.locator('#nowplaying #npgrab').click();
         await p.locator('#nowplaying #npbsheet').waitFor({ state: 'hidden' });

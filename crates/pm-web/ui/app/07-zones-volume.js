@@ -241,7 +241,7 @@
   // Every 2 s, and at once when the page is hidden or closed (a phone's app is usually ended in
   // the background, so a song queued just before would otherwise be gone after a reload)
   const saveBrowserQueue = () => {
-    if (accountForgotten) return;
+    if (accountForgotten || window.__pmAppWiped) return;
     try {
       const keep = state.browserQueue.filter((it) => !isLiveRadio(it)).map((it) => { const { stream, nativeNo, ...rest } = it; return rest; });
       const j = JSON.stringify(keep);
@@ -254,6 +254,7 @@
     } catch { /* storage unavailable */ }
   };
   setInterval(saveBrowserQueue, 2000);
+  window.addEventListener('pm:appwipe', () => { accountForgotten = true; state.browserQueue = []; state.browserIndex = -1; });
   window.addEventListener('pagehide', saveBrowserQueue);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveBrowserQueue(); });
   // The saved song and its position, if it is still in the queue (whose stream links are rebuilt:

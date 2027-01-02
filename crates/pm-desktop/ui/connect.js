@@ -42,21 +42,68 @@
     $('ring').disabled = false;
     $('passport').disabled = false;
     $('ring').textContent = 'Sign in with Pubky Ring';
+    if ($('use-kept')) {
+      $('use-kept').disabled = false;
+      $('use-kept').textContent = 'Connect to my node';
+    }
+    if ($('back-phone')) $('back-phone').disabled = false;
     pendingAutoOpen = false;
     ringUrl = '';
     passportUrl = '';
+  }
+
+  function showKept(acct) {
+    const kept = $('kept');
+    if (!kept || $('connect').hidden) return;
+    if (!acct || !acct.pubky || !acct.has_phone_session) {
+      kept.hidden = true;
+      $('ring').className = 'primary';
+      return;
+    }
+    $('kept-msg').textContent = `Signed in as ${acct.short_key}. Your collections, bookmarks, tags and music services stay with you.`;
+    show('back-phone', true);
+    kept.hidden = false;
+    $('ring').className = 'secondary';
+  }
+
+  let currentLeaveNode = null;
+  function showLeaveNote(note) {
+    const box = $('leave-note');
+    if (!box) return;
+    if (!note || (!note.node && !note.unreadable)) {
+      currentLeaveNode = null;
+      box.hidden = true;
+      return;
+    }
+    currentLeaveNode = note;
+    const unreadable = !!note.unreadable;
+    const apiToken = !unreadable && !!note.api_token;
+    $('leave-note-msg').textContent = unreadable
+      ? 'A sign-out could not be read; its owner can check Settings › People on the node.'
+      : apiToken
+        ? `This device left ${note.node}, but the node’s own API token still works and has to be replaced on the node.`
+        : `This device may still be signed in on ${note.node}; its owner can remove it in Settings › People.`;
+    show('leave-retry', !unreadable && !apiToken);
+    box.hidden = false;
   }
 
   function connectView() {
     clearErr();
     resetRingUi();
     showOnly('connect');
+    show('kept', false);
+    show('leave-note', false);
+    $('ring').className = 'primary';
+    invoke('leave_notice').then(showLeaveNote).catch(() => showLeaveNote(null));
+    invoke('phone_account').then(showKept).catch(() => showKept(null));
     searchLan();
   }
   // Back to the start: a Try again that still runs ends (clear_sign_in) and isn't heard any more
   function backToStart() {
     signing++;
     asking = false;
+    usedRingOpen = false;
+    usedPassport = false;
     invoke('clear_sign_in').catch(() => {});
     connectView();
     $('ring').focus();
@@ -249,7 +296,23 @@
     const s = await invoke('saved');
     if (s) reconnect(s.node_url); else connectView();
   };
-  $('other').onclick = async () => { attempt++; asking = false; await invoke('forget'); connectView(); };
+  $('other').onclick = async () => {
+    attempt++;
+    asking = false;
+    $('other').disabled = true;
+    $('retry').disabled = true;
+    $('other').textContent = 'Leaving…';
+    try {
+      await invoke('forget');
+      connectView();
+    } catch (e) {
+      fail(e);
+    } finally {
+      $('other').disabled = false;
+      $('retry').disabled = false;
+      $('other').textContent = 'Connect to another node';
+    }
+  };
 
   function openPassport(url) {
     if (!url) return;
@@ -354,7 +417,7 @@
     $('others-title').textContent = `This node says it belongs to ${res.owner_name}`;
     $('others-msg').textContent = `${node}: the owner is ${owner}.${res.account ? ` You are signing in as ${res.account}.` : ''}`;
     $('others-help').textContent = (res.account ? `This works if ${res.owner_name} gave you music access.` : `Sign in as ${res.owner_name}, or as someone they gave music access.`)
-      + ' With music access you play their library on this device and in the zones they opened to you; this device doesn’t become a zone.';
+      + ' With music access you play their library on this device and in the zones they opened to you; this device doesn’t become a zone. Your collections, bookmarks, tags and streaming accounts stay yours.';
     $('others-go').textContent = res.account ? `Sign in as ${res.account}` : 'Sign in with Pubky Ring';
     $('others-go').disabled = false;
     announce(`${$('others-title').textContent}. ${$('others-msg').textContent}`);
@@ -381,6 +444,7 @@
     switch (res.outcome) {
       case 'connected': return;
       case 'phone_notice': showAside(res.notice); return;
+      case 'leave_notice': connectView(); return;
       case 'no_node_desktop': showNoNodeDesktop(); return;
       case 'node_unreachable': showNodeDown(res); return;
       case 'record_failed': showRecordErr(res.message); return;
@@ -413,6 +477,82 @@
   }
 
   $('ring').onclick = () => startSignIn('ring');
+  if ($('use-kept')) {
+    $('use-kept').onclick = async () => {
+      clearErr();
+      if ($('use-kept').disabled) return;
+      usedRingOpen = false;
+      usedPassport = false;
+      $('use-kept').disabled = true;
+      $('back-phone').disabled = true;
+      $('ring').disabled = true;
+      $('passport').disabled = true;
+      $('use-kept').textContent = 'Finding your node…';
+      try {
+        await goOn('connect_with_kept');
+      } finally {
+        resetRingUi();
+      }
+    };
+  }
+  if ($('leave-retry')) {
+    $('leave-retry').onclick = async () => {
+      clearErr();
+      $('leave-retry').disabled = true;
+      if ($('leave-dismiss')) $('leave-dismiss').disabled = true;
+      $('leave-retry').textContent = 'Trying again…';
+      try {
+        const res = await invoke('retry_leave_sign_out');
+        if (res && res.ok) {
+          showLeaveNote(res.next || null);
+          announce('Signed out on the node.');
+        } else if (res && res.api_token) {
+          showLeaveNote({ node: (currentLeaveNode && currentLeaveNode.node) || '', api_token: true });
+          announce(res.message || '');
+        } else {
+          fail(res && res.message ? `Still couldn’t sign out: ${res.message}` : 'Still couldn’t sign out.');
+        }
+      } catch (e) {
+        fail(e);
+      } finally {
+        $('leave-retry').disabled = false;
+        if ($('leave-dismiss')) $('leave-dismiss').disabled = false;
+        $('leave-retry').textContent = 'Try signing out again';
+      }
+    };
+  }
+  if ($('leave-dismiss')) {
+    $('leave-dismiss').onclick = async () => {
+      clearErr();
+      $('leave-dismiss').disabled = true;
+      if ($('leave-retry')) $('leave-retry').disabled = true;
+      try {
+        const next = await invoke('dismiss_leave_notice');
+        showLeaveNote(next || null);
+      } catch (e) {
+        fail(e);
+      } finally {
+        $('leave-dismiss').disabled = false;
+        if ($('leave-retry')) $('leave-retry').disabled = false;
+      }
+    };
+  }
+  if ($('back-phone')) {
+    $('back-phone').onclick = async () => {
+      clearErr();
+      if ($('back-phone').disabled) return;
+      $('back-phone').disabled = true;
+      if ($('use-kept')) $('use-kept').disabled = true;
+      try {
+        const notice = await invoke('resume_phone');
+        if (notice) showAside(notice);
+      } catch (e) {
+        fail(e);
+        if ($('back-phone')) $('back-phone').disabled = false;
+        if ($('use-kept')) $('use-kept').disabled = false;
+      }
+    };
+  }
   $('passport').onclick = () => {
     clearErr();
     if (passportUrl && $('ring').disabled) {
@@ -561,6 +701,8 @@
   const start = () => invoke('saved')
     .then(async (s) => {
       if (s) return reconnect(s.node_url);
+      const notice = await invoke('leave_notice').catch(() => null);
+      if (notice && (notice.node || notice.unreadable)) return connectView();
       const phone = await invoke('phone_saved').catch(() => null);
       return phone ? openPhone() : connectView();
     })
