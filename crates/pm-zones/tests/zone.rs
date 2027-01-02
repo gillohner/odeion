@@ -4133,23 +4133,17 @@ async fn engine_publish_captures_position_and_monotonic_time_atomically() {
     .await
     .expect("clock zone advances past 50 ms")
     .unwrap();
-    let s1 = zone.clock_sample();
+    let (_st1, s1) = read_matching_sample(&mut w, &zone).await;
     assert!(s1.playing);
     assert_eq!(s1.item_id, Some(item_id));
     assert!(s1.at_ms >= 1);
 
-    // Wait for the next publish() and read state + sample together before any later tick.
+    // Wait for the next publish() and read a matching state + sample pair.
     tokio::time::timeout(Duration::from_secs(3), w.changed())
         .await
         .expect("next publish tick")
         .unwrap();
-    let (st2, s2) = loop {
-        let st = w.borrow_and_update().clone();
-        let s = zone.clock_sample();
-        if !w.has_changed().unwrap_or(false) {
-            break (st, s);
-        }
-    };
+    let (st2, s2) = read_matching_sample(&mut w, &zone).await;
 
     assert_eq!(
         s2.position_ms,
@@ -4201,4 +4195,338 @@ async fn engine_publish_captures_position_and_monotonic_time_atomically() {
     assert!(!s_stop.playing);
     assert_eq!(s_stop.item_id, None);
     assert_eq!(s_stop.position_ms, 0);
+}
+
+struct GatedSilentFactory {
+    gate: Arc<Gate>,
+    empty_next: Arc<AtomicBool>,
+}
+
+impl SourceFactory for GatedSilentFactory {
+    fn open(&self, item: &QueueItem) -> Result<Box<dyn FrameSource>, SourceError> {
+        let inner = pm_zones::SilentSourceFactory.open(item)?;
+        Ok(Box::new(GatedSilentSource {
+            inner,
+            gate: self.gate.clone(),
+            empty_next: self.empty_next.clone(),
+        }))
+    }
+
+    fn plan(
+        &self,
+        source: &dyn FrameSource,
+        caps: &OutputCaps,
+        output: &OutputId,
+    ) -> Result<Box<dyn Processor>, SourceError> {
+        pm_zones::SilentSourceFactory.plan(source, caps, output)
+    }
+}
+
+struct GatedSilentSource {
+    inner: Box<dyn FrameSource>,
+    gate: Arc<Gate>,
+    empty_next: Arc<AtomicBool>,
+}
+
+impl FrameSource for GatedSilentSource {
+    fn format(&self) -> AudioFormat {
+        self.inner.format()
+    }
+
+    fn duration_ms(&self) -> Option<u64> {
+        self.inner.duration_ms()
+    }
+
+    fn total_frames(&self) -> Option<u64> {
+        self.inner.total_frames()
+    }
+
+    fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
+        self.gate.take();
+        if self.empty_next.swap(false, Ordering::SeqCst) {
+            return Ok(Some(AudioBlock::pcm_i32(self.inner.format(), Vec::new())));
+        }
+        self.inner.next_block()
+    }
+
+    fn seek_ms(&mut self, ms: u64) -> Result<(), SourceError> {
+        self.inner.seek_ms(ms)
+    }
+
+    fn place_ms(&self) -> Option<u64> {
+        self.inner.place_ms()
+    }
+}
+
+async fn read_matching_sample(
+    w: &mut tokio::sync::watch::Receiver<pm_zones::ZoneState>,
+    zone: &Zone,
+) -> (pm_zones::ZoneState, pm_zones::ClockSample) {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let st = w.borrow_and_update().clone();
+            let s = zone.clock_sample();
+            let matches = ((st.transport == Transport::Playing) == s.playing)
+                && (st.now_playing.as_ref().is_some_and(|np| {
+                    np.item.id == s.item_id.unwrap_or(0) && np.position_ms == s.position_ms
+                }) || (st.now_playing.is_none() && s.item_id.is_none() && s.position_ms == 0));
+            if matches && !w.has_changed().unwrap_or(false) {
+                return (st, s);
+            }
+            if !w.has_changed().unwrap_or(false) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        }
+    })
+    .await
+    .expect("matching ZoneState and ClockSample within timeout")
+}
+
+#[tokio::test]
+async fn clock_zone_first_publish_after_stall_does_not_go_backward() {
+    let gate = Arc::new(Gate::default());
+    let empty_next = Arc::new(AtomicBool::new(false));
+    let factory = Arc::new(GatedSilentFactory {
+        gate: gate.clone(),
+        empty_next,
+    });
+    let zones = Zones::new(factory.clone());
+    let zone = zones.create_with("Party", Arc::new(pm_zones::ClockOutput::new()), factory);
+    let mut item = QueueItem::new("track:stall-publish");
+    item.duration_ms = Some(10_000);
+    zone.enqueue(vec![item], Insert::End);
+
+    let mut w = zone.watch();
+    zone.play();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        w.wait_for(|s| s.transport == Transport::Playing),
+    )
+    .await
+    .expect("clock zone starts playing")
+    .unwrap();
+    let (_st0, s0) = read_matching_sample(&mut w, &zone).await;
+    assert_eq!(s0.position_ms, 0);
+
+    // Stall BEFORE the first write, then allow one block so publish() fires immediately.
+    gate.blocked().await;
+    tokio::time::sleep(Duration::from_millis(320)).await;
+    gate.allow(1);
+    tokio::time::timeout(Duration::from_secs(3), w.changed())
+        .await
+        .expect("first publish after pre-write stall")
+        .unwrap();
+    let (_st1, s1) = read_matching_sample(&mut w, &zone).await;
+    let d_at1 = s1.at_ms.saturating_sub(s0.at_ms);
+    assert!(
+        s1.position_ms >= 280 && (s1.position_ms as i64 - d_at1 as i64).abs() <= 50,
+        "pre-write stall first publish followed wall clock: pos1={}, d_at1={d_at1}",
+        s1.position_ms
+    );
+
+    // Stall mid-track, then allow one block so publish() fires immediately without catch-up.
+    gate.blocked().await;
+    tokio::time::sleep(Duration::from_millis(320)).await;
+    gate.allow(1);
+    tokio::time::timeout(Duration::from_secs(3), w.changed())
+        .await
+        .expect("first publish after mid-track stall")
+        .unwrap();
+    let (_st2, s2) = read_matching_sample(&mut w, &zone).await;
+    let d_pos2 = s2.position_ms as i64 - s1.position_ms as i64;
+    let d_at2 = s2.at_ms as i64 - s1.at_ms as i64;
+    assert!(
+        s2.position_ms >= s1.position_ms + 280 && (d_pos2 - d_at2).abs() <= 50,
+        "mid-track stall first publish did not go backward: s1={}, s2={}, d_pos2={d_pos2}, d_at2={d_at2}",
+        s1.position_ms,
+        s2.position_ms
+    );
+
+    gate.allow(1_000);
+    zone.stop();
+    zone.wait_stopped().await;
+}
+
+#[tokio::test]
+async fn clock_zone_pause_right_after_stall_preserves_stalled_time() {
+    let gate = Arc::new(Gate::default());
+    let empty_next = Arc::new(AtomicBool::new(false));
+    let factory = Arc::new(GatedSilentFactory {
+        gate: gate.clone(),
+        empty_next: empty_next.clone(),
+    });
+    let zones = Zones::new(factory.clone());
+    let zone = zones.create_with("Party", Arc::new(pm_zones::ClockOutput::new()), factory);
+    let mut item = QueueItem::new("track:stall-pause");
+    item.duration_ms = Some(10_000);
+    zone.enqueue(vec![item], Insert::End);
+
+    let mut w = zone.watch();
+    zone.play();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        w.wait_for(|s| s.transport == Transport::Playing),
+    )
+    .await
+    .expect("clock zone starts playing")
+    .unwrap();
+    let (_st0, s0) = read_matching_sample(&mut w, &zone).await;
+
+    // Stall BEFORE the first write, then Pause before any block is written.
+    gate.blocked().await;
+    tokio::time::sleep(Duration::from_millis(320)).await;
+    zone.pause();
+    empty_next.store(true, Ordering::SeqCst);
+    gate.allow(1);
+    zone.wait_acked().await;
+    let p1 = zone.clock_sample();
+    assert!(!p1.playing);
+    let d_at1 = p1.at_ms.saturating_sub(s0.at_ms);
+    assert!(
+        p1.position_ms >= 280 && (p1.position_ms as i64 - d_at1 as i64).abs() <= 50,
+        "pause after pre-write stall kept stalled time: pos={}, d_at1={d_at1}",
+        p1.position_ms
+    );
+
+    // Resume, write two blocks, stall mid-track, then Pause before any catch-up write.
+    zone.play();
+    gate.allow(2);
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        w.wait_for(|s| s.transport == Transport::Playing),
+    )
+    .await
+    .expect("clock zone resumed")
+    .unwrap();
+    let (_st_res, s_res) = read_matching_sample(&mut w, &zone).await;
+    gate.blocked().await;
+    tokio::time::sleep(Duration::from_millis(320)).await;
+    zone.pause();
+    empty_next.store(true, Ordering::SeqCst);
+    gate.allow(1);
+    zone.wait_acked().await;
+    let p2 = zone.clock_sample();
+    assert!(!p2.playing);
+    let d_pos2 = p2.position_ms as i64 - s_res.position_ms as i64;
+    let d_at2 = p2.at_ms as i64 - s_res.at_ms as i64;
+    assert!(
+        p2.position_ms >= s_res.position_ms + 280 && (d_pos2 - d_at2).abs() <= 50,
+        "pause after mid-track stall kept stalled time: s_res={}, p2={}, d_pos2={d_pos2}, d_at2={d_at2}",
+        s_res.position_ms,
+        p2.position_ms
+    );
+
+    // Resuming continues from the preserved paused position.
+    zone.play();
+    gate.allow(1_000);
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        w.wait_for(|s| {
+            s.now_playing
+                .as_ref()
+                .is_some_and(|np| np.position_ms >= p2.position_ms + 30)
+        }),
+    )
+    .await
+    .expect("resumed from stalled pause position")
+    .unwrap();
+
+    zone.stop();
+    zone.wait_stopped().await;
+}
+
+#[tokio::test]
+async fn clock_zone_position_never_exceeds_song_length_after_stall() {
+    let gate = Arc::new(Gate::default());
+    let empty_next = Arc::new(AtomicBool::new(false));
+    let factory = Arc::new(GatedSilentFactory {
+        gate: gate.clone(),
+        empty_next: empty_next.clone(),
+    });
+    let zones = Zones::new(factory.clone());
+    let zone = zones.create_with("Party", Arc::new(pm_zones::ClockOutput::new()), factory);
+    let mut t1 = QueueItem::new("track:short-1");
+    t1.duration_ms = Some(200);
+    let mut t2 = QueueItem::new("track:short-2");
+    t2.duration_ms = Some(200);
+    let mut t3 = QueueItem::new("track:next");
+    t3.duration_ms = Some(10_000);
+    let ids = zone.enqueue(vec![t1, t2, t3], Insert::End);
+    let (id1, id2, id3) = (ids[0], ids[1], ids[2]);
+
+    let mut w = zone.watch();
+    zone.play();
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        w.wait_for(|s| s.transport == Transport::Playing),
+    )
+    .await
+    .expect("clock zone starts playing")
+    .unwrap();
+    gate.blocked().await;
+
+    // Stall longer than the entire 200 ms first track.
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    gate.allow(1);
+    tokio::time::timeout(Duration::from_secs(3), w.changed())
+        .await
+        .expect("publish after stall past song length")
+        .unwrap();
+    let (st1, s1) = read_matching_sample(&mut w, &zone).await;
+    assert_eq!(s1.item_id, Some(id1));
+    assert!(
+        s1.position_ms <= 200 && st1.now_playing.as_ref().unwrap().position_ms <= 200,
+        "playing position exceeded song length: sample={}, state={}",
+        s1.position_ms,
+        st1.now_playing.as_ref().unwrap().position_ms
+    );
+
+    // Pause there: paused position is also clamped to 200 ms.
+    gate.blocked().await;
+    zone.pause();
+    empty_next.store(true, Ordering::SeqCst);
+    gate.allow(1);
+    zone.wait_acked().await;
+    let p = zone.clock_sample();
+    assert!(!p.playing);
+    assert!(
+        p.position_ms <= 200,
+        "paused position exceeded song length: {}",
+        p.position_ms
+    );
+
+    // Resume into Track 2 (200 ms), stall past Track 2's length without pausing, then let
+    // Track 2 finish gaplessly into Track 3: Track 3 must start near 0 ms, not shifted by
+    // Track 2's stall overshoot.
+    zone.play();
+    gate.allow(2);
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        w.wait_for(|s| s.now_playing.as_ref().is_some_and(|np| np.item.id == id2)),
+    )
+    .await
+    .expect("transition to Track 2")
+    .unwrap();
+    gate.blocked().await;
+    tokio::time::sleep(Duration::from_millis(350)).await;
+    gate.allow(15);
+    tokio::time::timeout(
+        Duration::from_secs(3),
+        w.wait_for(|s| s.now_playing.as_ref().is_some_and(|np| np.item.id == id3)),
+    )
+    .await
+    .expect("gapless transition to Track 3")
+    .unwrap();
+    let (st3, s3) = read_matching_sample(&mut w, &zone).await;
+    assert_eq!(s3.item_id, Some(id3));
+    assert!(
+        s3.position_ms < 150 && st3.now_playing.as_ref().unwrap().position_ms < 150,
+        "Track 3 inherited Track 2 stall overshoot: sample={}, state={}",
+        s3.position_ms,
+        st3.now_playing.as_ref().unwrap().position_ms
+    );
+
+    gate.allow(1_000);
+    zone.stop();
+    zone.wait_stopped().await;
 }

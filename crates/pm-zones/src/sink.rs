@@ -407,6 +407,17 @@ pub trait AudioSink: Send {
     /// Frames written so far, for position reporting.
     fn frames_written(&self) -> u64;
 
+    /// Frames played so far, for position reporting. Defaults to
+    /// `frames_written().saturating_sub(buffer_level().queued_frames)`.
+    fn frames_played(&self) -> u64 {
+        self.frames_written()
+            .saturating_sub(self.buffer_level().queued_frames)
+    }
+
+    /// Playback is active now (track start, resume, or seek while playing): a wall-clock sink
+    /// anchors its clock if unset, or drops any lag left over from a previous track.
+    fn sync_clock(&mut self) {}
+
     /// The output's settings changed since this sink opened (a phone's DAC switched between
     /// bit-perfect and shared): the zone closes it at the next song and opens afresh, so the change
     /// applies there even when the format stays the same.

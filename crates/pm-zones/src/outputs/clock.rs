@@ -30,6 +30,42 @@ pub struct ClockOutput {
     id: OutputId,
     caps: OutputCaps,
     frames: Arc<AtomicU64>,
+    time: TimeSource,
+}
+
+#[derive(Clone)]
+struct TimeSource {
+    #[cfg(test)]
+    test: Option<Arc<tests::TestClock>>,
+}
+
+impl TimeSource {
+    fn system() -> Self {
+        Self {
+            #[cfg(test)]
+            test: None,
+        }
+    }
+
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        if let Some(c) = &self.test {
+            return c.now();
+        }
+        Instant::now()
+    }
+
+    fn sleep(&self, dur: Duration) {
+        if dur.is_zero() {
+            return;
+        }
+        #[cfg(test)]
+        if let Some(c) = &self.test {
+            c.sleep(dur);
+            return;
+        }
+        std::thread::sleep(dur);
+    }
 }
 
 impl Default for ClockOutput {
@@ -48,6 +84,7 @@ impl ClockOutput {
             id: OutputId::new("clock", id),
             caps: OutputCaps::unlimited(),
             frames: Arc::new(AtomicU64::new(0)),
+            time: TimeSource::system(),
         }
     }
 
@@ -81,6 +118,7 @@ impl Output for ClockOutput {
             written: 0,
             total: self.frames.clone(),
             clock: None,
+            time: self.time.clone(),
         }))
     }
 }
@@ -89,9 +127,25 @@ struct ClockSink {
     fmt: AudioFormat,
     written: u64,
     total: Arc<AtomicU64>,
-    /// Anchor `(start_instant, written_at_start)`, set on first write after open/flush and never
-    /// reset on OS jitter so scheduler stalls never lose song time.
+    /// Anchor `(start_instant, written_at_start)`, set when playback becomes active or on first
+    /// write after open/flush and never reset on OS jitter so scheduler stalls never lose song time.
     clock: Option<(Instant, u64)>,
+    time: TimeSource,
+}
+
+impl ClockSink {
+    fn elapsed_frames_at(&self, now: Instant, start: Instant) -> u64 {
+        let fps = u64::from(self.fmt.frames_per_second().max(1));
+        let elapsed = now.saturating_duration_since(start);
+        let frames = elapsed.as_nanos() * u128::from(fps) / 1_000_000_000;
+        u64::try_from(frames).unwrap_or(u64::MAX)
+    }
+
+    fn played_duration(&self, frames: u64) -> Duration {
+        let fps = u128::from(self.fmt.frames_per_second().max(1));
+        let nanos = u64::try_from(u128::from(frames) * 1_000_000_000 / fps).unwrap_or(u64::MAX);
+        Duration::from_nanos(nanos)
+    }
 }
 
 impl AudioSink for ClockSink {
@@ -106,16 +160,15 @@ impl AudioSink for ClockSink {
             return Ok(());
         }
         if self.clock.is_none() {
-            self.clock = Some((Instant::now(), self.written));
+            self.clock = Some((self.time.now(), self.written));
         }
         self.written += n;
         self.total.fetch_add(n, Ordering::Relaxed);
         if let Some((start, base)) = self.clock {
-            let fps = f64::from(self.fmt.frames_per_second().max(1));
-            let played = Duration::from_secs_f64((self.written - base) as f64 / fps);
-            let elapsed = start.elapsed();
+            let played = self.played_duration(self.written - base);
+            let elapsed = self.time.now().saturating_duration_since(start);
             if played > elapsed + AHEAD {
-                std::thread::sleep(played - elapsed - AHEAD);
+                self.time.sleep(played - elapsed - AHEAD);
             }
         }
         Ok(())
@@ -125,7 +178,7 @@ impl AudioSink for ClockSink {
         let fps_u64 = u64::from(self.fmt.frames_per_second().max(1));
         let queued_frames = match self.clock {
             Some((start, base)) => {
-                let elapsed_frames = (start.elapsed().as_secs_f64() * fps_u64 as f64).floor() as u64;
+                let elapsed_frames = self.elapsed_frames_at(self.time.now(), start);
                 self.written.saturating_sub(base).saturating_sub(elapsed_frames)
             }
             None => 0,
@@ -143,9 +196,9 @@ impl AudioSink for ClockSink {
 
     fn drain(&mut self) -> Result<(), SinkError> {
         if let Some((start, base)) = self.clock {
-            let fps = f64::from(self.fmt.frames_per_second().max(1));
-            let played = Duration::from_secs_f64((self.written - base) as f64 / fps);
-            std::thread::sleep(played.saturating_sub(start.elapsed()));
+            let played = self.played_duration(self.written - base);
+            let elapsed = self.time.now().saturating_duration_since(start);
+            self.time.sleep(played.saturating_sub(elapsed));
         }
         self.clock = None;
         Ok(())
@@ -153,6 +206,26 @@ impl AudioSink for ClockSink {
 
     fn frames_written(&self) -> u64 {
         self.written
+    }
+
+    fn frames_played(&self) -> u64 {
+        match self.clock {
+            Some((start, base)) => base.saturating_add(self.elapsed_frames_at(self.time.now(), start)),
+            None => self.written,
+        }
+    }
+
+    fn sync_clock(&mut self) {
+        let now = self.time.now();
+        match self.clock {
+            None => self.clock = Some((now, self.written)),
+            Some((start, base)) => {
+                let played = base.saturating_add(self.elapsed_frames_at(now, start));
+                if played > self.written {
+                    self.clock = Some((now, self.written));
+                }
+            }
+        }
     }
 }
 
@@ -284,6 +357,48 @@ impl Processor for SilentProc {
 mod tests {
     use super::*;
     use pm_model::Samples;
+    use std::sync::Mutex;
+
+    pub(super) struct TestClock {
+        origin: Instant,
+        elapsed: Mutex<Duration>,
+    }
+
+    impl TestClock {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                origin: Instant::now(),
+                elapsed: Mutex::new(Duration::ZERO),
+            })
+        }
+
+        pub(super) fn now(&self) -> Instant {
+            self.origin + *self.elapsed.lock().unwrap()
+        }
+
+        fn advance(&self, d: Duration) {
+            *self.elapsed.lock().unwrap() += d;
+        }
+
+        pub(super) fn sleep(&self, d: Duration) {
+            self.advance(d);
+        }
+
+        fn elapsed(&self) -> Duration {
+            *self.elapsed.lock().unwrap()
+        }
+    }
+
+    impl ClockOutput {
+        fn with_test_clock(clock: Arc<TestClock>) -> Self {
+            Self {
+                id: OutputId::new("clock", ""),
+                caps: OutputCaps::unlimited(),
+                frames: Arc::new(AtomicU64::new(0)),
+                time: TimeSource { test: Some(clock) },
+            }
+        }
+    }
 
     #[test]
     fn monotonic_clock_starts_nonzero_and_advances() {
@@ -296,7 +411,8 @@ mod tests {
 
     #[tokio::test]
     async fn clock_output_paces_within_20ms_ahead_and_keeps_anchor_across_stalls() {
-        let out = ClockOutput::new();
+        let clock = TestClock::new();
+        let out = ClockOutput::with_test_clock(clock.clone());
         assert_eq!(out.id(), OutputId::new("clock", ""));
         assert_eq!(ClockOutput::with_id("s1").id(), OutputId::new("clock", "s1"));
         assert!(out.caps().hw_volume.is_none());
@@ -306,48 +422,103 @@ mod tests {
         let fmt = AudioFormat::pcm(8_000, 16, 1);
         let mut sink = out.open(fmt).await.unwrap();
         assert_eq!(sink.buffer_level().queued_frames, 0);
+        assert_eq!(sink.frames_played(), 0);
 
+        // Stall BEFORE the first write once playback starts (`sync_clock`).
+        sink.sync_clock();
+        clock.advance(Duration::from_millis(100));
+        assert_eq!(
+            sink.frames_played(),
+            800,
+            "stall before first write advances played frames"
+        );
+        assert_eq!(sink.buffer_level().queued_frames, 0);
+
+        // Resync drops pre-write lag when starting a fresh track (`sync_clock` at track boundary).
+        sink.sync_clock();
+        assert_eq!(sink.frames_played(), 0);
+
+        let block = AudioBlock::pcm_i32(fmt, vec![0; 200]); // 25 ms at 8 kHz
+        let t0 = clock.elapsed();
+        for _ in 0..8 {
+            sink.write(&block).unwrap();
+        }
+        // 200 ms written with 20 ms lookahead -> exact 180 ms elapsed; 20 ms (160 frames) queued.
+        assert_eq!(clock.elapsed() - t0, Duration::from_millis(180));
+        let buf = sink.buffer_level();
+        assert_eq!(buf.queued_frames, 160);
+        assert_eq!(sink.frames_written(), 1_600);
+        assert_eq!(sink.frames_played(), 1_440);
+        assert_eq!(out.frames_total(), 1_600);
+
+        // Stall 200 ms (longer than AHEAD): even BEFORE any catch-up write, `frames_played()`
+        // tracks the wall clock instead of falling back to `written`.
+        clock.advance(Duration::from_millis(200));
+        assert_eq!(sink.buffer_level().queued_frames, 0);
+        assert_eq!(sink.frames_played(), 3_040);
+
+        // First catch-up write does not sleep and `frames_played()` does not go backward.
+        let before_catchup = clock.elapsed();
+        sink.write(&block).unwrap();
+        assert_eq!(clock.elapsed(), before_catchup);
+        assert_eq!(sink.frames_played(), 3_040);
+
+        // Remaining 9 blocks (250 ms total burst): catches up to 380 + 20 = 400 ms, then paces
+        // the remaining 50 ms so total elapsed is 430 ms (zero anchor slip).
+        for _ in 0..9 {
+            sink.write(&block).unwrap();
+        }
+        assert_eq!(clock.elapsed() - before_catchup, Duration::from_millis(50));
+        assert_eq!(clock.elapsed() - t0, Duration::from_millis(430));
+        assert_eq!(sink.frames_written(), 3_600);
+        assert_eq!(sink.frames_played(), 3_440);
+
+        // `sync_clock` while ahead preserves the lookahead buffer; when lagging, it drops lag.
+        sink.sync_clock();
+        assert_eq!(sink.frames_played(), 3_440);
+        clock.advance(Duration::from_millis(100));
+        assert_eq!(sink.frames_played(), 4_240);
+        sink.sync_clock();
+        assert_eq!(sink.frames_played(), 3_600);
+
+        sink.flush().unwrap();
+        assert_eq!(sink.buffer_level().queued_frames, 0);
+        assert_eq!(sink.frames_played(), 3_600);
+
+        // A block shorter than AHEAD (12.5 ms < 20 ms) returns immediately and reports nonzero queued frames.
+        let small = AudioBlock::pcm_i32(fmt, vec![0; 100]);
+        let before_small = clock.elapsed();
+        sink.write(&small).unwrap();
+        assert_eq!(clock.elapsed(), before_small);
+        assert_eq!(sink.buffer_level().queued_frames, 100);
+        sink.drain().unwrap();
+        assert_eq!(
+            clock.elapsed() - before_small,
+            Duration::from_millis(12) + Duration::from_micros(500)
+        );
+        assert_eq!(sink.buffer_level().queued_frames, 0);
+    }
+
+    #[tokio::test]
+    async fn clock_output_real_clock_paces_writes() {
+        let out = ClockOutput::new();
+        let fmt = AudioFormat::pcm(8_000, 16, 1);
+        let mut sink = out.open(fmt).await.unwrap();
         let block = AudioBlock::pcm_i32(fmt, vec![0; 200]); // 25 ms
         let t0 = Instant::now();
         for _ in 0..8 {
             sink.write(&block).unwrap();
         }
-        // 200 ms written with 20 ms lookahead -> ~180 ms elapsed; queued stays <= ~20 ms.
-        let elapsed = t0.elapsed();
-        assert!(elapsed >= Duration::from_millis(150), "elapsed={elapsed:?}");
-        assert!(elapsed < Duration::from_millis(400), "elapsed={elapsed:?}");
-        let buf = sink.buffer_level();
-        assert!(buf.queued_frames <= 200, "queued={}", buf.queued_frames);
+        // Lower bound only: 200 ms written with 20 ms lookahead paces at least ~150 ms.
+        assert!(
+            t0.elapsed() >= Duration::from_millis(150),
+            "elapsed={:?}",
+            t0.elapsed()
+        );
+        assert!(sink.buffer_level().queued_frames <= 200);
         assert_eq!(sink.frames_written(), 1_600);
         assert_eq!(out.frames_total(), 1_600);
-
-        // Simulate an OS scheduler stall longer than AHEAD: the next burst catches back up to
-        // wall time without resetting the anchor (unlike NullOutput::realtime).
-        std::thread::sleep(Duration::from_millis(200));
-        let before_catchup = Instant::now();
-        for _ in 0..10 {
-            sink.write(&block).unwrap();
-        }
-        let catchup_elapsed = before_catchup.elapsed();
-        assert!(
-            catchup_elapsed < Duration::from_millis(140),
-            "should catch up without re-anchoring: catchup={catchup_elapsed:?}, total={:?}",
-            t0.elapsed()
-        );
-        assert!(
-            t0.elapsed() < Duration::from_millis(540),
-            "total elapsed should not slip by the stall: {:?}",
-            t0.elapsed()
-        );
-
         sink.flush().unwrap();
-        assert_eq!(sink.buffer_level().queued_frames, 0);
-        // A block shorter than AHEAD (12.5 ms < 20 ms) returns immediately and reports nonzero queued frames.
-        let small = AudioBlock::pcm_i32(fmt, vec![0; 100]);
-        sink.write(&small).unwrap();
-        let after_small = sink.buffer_level().queued_frames;
-        assert!(after_small > 0 && after_small <= 100, "queued={after_small}");
-        sink.drain().unwrap();
         assert_eq!(sink.buffer_level().queued_frames, 0);
     }
 

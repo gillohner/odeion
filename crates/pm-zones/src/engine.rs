@@ -784,6 +784,9 @@ impl Engine {
             tracing::info!(zone = %self.id, "resume without seeking back ({e})");
             c.source.place_ms().unwrap_or(at)
         });
+        if let Some(s) = self.sink.as_mut() {
+            s.sync_clock();
+        }
         c.start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         self.transport = Transport::Playing;
         // Playing again: a "device gone" pause is over
@@ -879,6 +882,9 @@ impl Engine {
         if !self.open_or_pause(fmt, at) {
             return;
         }
+        if let Some(s) = self.sink.as_mut() {
+            s.sync_clock();
+        }
         let written = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         if let Some(c) = self.current.as_mut() {
             c.base_ms = match c.source.resume_ms(at) {
@@ -913,6 +919,9 @@ impl Engine {
         }
         if !self.open_or_pause(fmt, at.unwrap_or(0)) {
             return false;
+        }
+        if let Some(s) = self.sink.as_mut() {
+            s.sync_clock();
         }
         let written = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         if let (Some(c), Some(at)) = (self.current.as_mut(), at) {
@@ -968,6 +977,11 @@ impl Engine {
             // go on from another place, an earlier seek lost to a broken read, the clock follows then)
             let place = c.source.place_ms().filter(|_| c.paused_at_ms.is_none());
             c.base_ms = place.unwrap_or(before);
+            if c.paused_at_ms.is_none() {
+                if let Some(s) = self.sink.as_mut() {
+                    s.sync_clock();
+                }
+            }
             c.start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
             self.dirty = true;
             self.emit(ZoneEvent::Error {
@@ -978,6 +992,11 @@ impl Engine {
         c.base_ms = ms;
         // (a track sought to its end before its first block is no track without audio)
         c.gave_audio = true;
+        if self.transport == Transport::Playing {
+            if let Some(s) = self.sink.as_mut() {
+                s.sync_clock();
+            }
+        }
         c.start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         if c.paused_at_ms.is_some() {
             c.paused_at_ms = Some(ms);
@@ -1085,6 +1104,11 @@ impl Engine {
             return;
         };
         c.base_ms = before;
+        if c.paused_at_ms.is_none() {
+            if let Some(s) = self.sink.as_mut() {
+                s.sync_clock();
+            }
+        }
         c.start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         if c.paused_at_ms.is_some() {
             c.paused_at_ms = Some(before);
@@ -1371,6 +1395,11 @@ impl Engine {
             },
             None => None,
         };
+        if gone.is_none() {
+            if let Some(s) = self.sink.as_mut() {
+                s.sync_clock();
+            }
+        }
         let start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         // Where the item is now: the queue may have changed order while it opened
         let index = {
@@ -1890,6 +1919,9 @@ impl Engine {
         if rest.as_ref().is_some_and(|r| !self.make_room(r)) {
             return;
         }
+        if let Some(s) = self.sink.as_mut() {
+            s.sync_clock();
+        }
         let start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         if let Some(rest) = rest {
             if let Some(sink) = self.sink.as_mut() {
@@ -1950,9 +1982,17 @@ impl Engine {
         let Some(sink) = &self.sink else {
             return cur.base_ms;
         };
-        let written = sink.frames_written().saturating_sub(cur.start_frame);
-        let queued = sink.buffer_level().queued_frames;
-        cur.base_ms + frames_to_ms(cur.proc.output_format(), written.saturating_sub(queued))
+        let played = sink.frames_played().saturating_sub(cur.start_frame);
+        let pos = cur.base_ms + frames_to_ms(cur.proc.output_format(), played);
+        match cur
+            .source
+            .duration_ms()
+            .filter(|&d| d > 0)
+            .or_else(|| cur.item.duration_ms.filter(|&d| d > 0))
+        {
+            Some(d) => pos.min(d),
+            None => pos,
+        }
     }
 
     fn publish(&mut self) {
