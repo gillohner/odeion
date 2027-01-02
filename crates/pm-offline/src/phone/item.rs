@@ -396,19 +396,10 @@ fn service_cache_key(p: Option<&Phone>, svc: &str, sid: &str) -> Option<String> 
     }
 }
 
-/// Synchronous cache-only lookup for a TIDAL or Qobuz track (no network call).
-pub(crate) fn cached_service_track_now(svc: &str, sid: &str) -> Option<SvcTrackMeta> {
-    cached_service_track_now_for_opt(None, svc, sid)
-}
-
 /// Synchronous cache-only lookup scoped to `p` (isolating personal media server lineages).
 pub(crate) fn cached_service_track_now_for(p: &Phone, svc: &str, sid: &str) -> Option<SvcTrackMeta> {
-    cached_service_track_now_for_opt(Some(p), svc, sid)
-}
-
-fn cached_service_track_now_for_opt(p: Option<&Phone>, svc: &str, sid: &str) -> Option<SvcTrackMeta> {
     const TTL: std::time::Duration = std::time::Duration::from_secs(86_400);
-    let key = service_cache_key(p, svc, sid)?;
+    let key = service_cache_key(Some(p), svc, sid)?;
     match track_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         Some(CachedTrack::Ok(at, meta)) if at.elapsed() < TTL => Some(meta.clone()),
         _ => None,
@@ -906,14 +897,17 @@ pub(crate) async fn item(
 /// the phone (`track_id`).
 fn own_page(p: &Phone, kind: &str, id: &str) -> Option<Value> {
     let all = p.songs.list();
-    let (title, artist, year, album, mut songs) = match kind {
+    let (title, artist, artists, year, album, mut songs) = match kind {
         "song" => {
             let s = all.into_iter().find(|s| {
                 id == format!("lib-{}", s.id) || s.canonical.as_deref().map(page_id).as_deref() == Some(id)
             })?;
+            let artist_str = (!s.artists.is_empty()).then(|| s.artists.join(", "));
+            let artist_list: Vec<Value> = s.artists.iter().map(|name| json!({ "name": name })).collect();
             (
                 s.title.clone(),
-                s.artists.first().cloned(),
+                artist_str,
+                artist_list,
                 s.year,
                 s.album_id(),
                 vec![s],
@@ -928,7 +922,8 @@ fn own_page(p: &Phone, kind: &str, id: &str) -> Option<Value> {
                 first
                     .album_artist
                     .clone()
-                    .or_else(|| first.artists.first().cloned()),
+                    .or_else(|| (!first.artists.is_empty()).then(|| first.artists.join(", "))),
+                Vec::new(),
                 first.year,
                 Some(aid),
                 songs,
@@ -944,26 +939,34 @@ fn own_page(p: &Phone, kind: &str, id: &str) -> Option<Value> {
     let rows: Vec<Value> = songs
         .iter()
         .map(|s| {
+            let row_artists: Vec<Value> = s.artists.iter().map(|name| json!({ "name": name })).collect();
             json!({
                 "no": s.track_no,
                 "title": s.title,
-                "artist": s.artists.first(),
+                "artist": (!s.artists.is_empty()).then(|| s.artists.join(", ")),
+                "artists": row_artists,
                 "duration_ms": s.duration_ms.filter(|&d| d > 0),
                 "track_id": s.id,
                 "id": format!("lib-{}", s.id),
                 "image": image,
                 "album": s.album,
+                "album_id": s.album_id().map(|a| format!("lib-{a}")),
                 // What its heart bookmarks (and how the page knows it is bookmarked)
                 "page": s.canonical,
             })
         })
         .collect();
     let uri = (kind == "song").then(|| songs[0].canonical.clone()).flatten();
-    Some(json!({
+    let target = if kind == "song" {
+        json!({ "track_id": songs[0].id })
+    } else {
+        json!({ "uri": uri })
+    };
+    let mut page = json!({
         "kind": kind,
         "id": id,
         "uri": uri,
-        "target": { "uri": uri },
+        "target": target,
         "title": title,
         "artist": artist.map(|name| json!({ "name": name })),
         "year": year,
@@ -978,22 +981,25 @@ fn own_page(p: &Phone, kind: &str, id: &str) -> Option<Value> {
         "about": [],
         "section": "home",
         "suggested_tags": [],
-    }))
+    });
+    if !artists.is_empty() {
+        page["artists"] = json!(artists);
+    }
+    Some(page)
 }
 
 async fn global_song_page(p: &Arc<Phone>, id: &str) -> Option<Value> {
     let url = url_of_page("song", id)?;
-    let active = p.active_sources();
     let stored = super::visible_play_order(p, super::stored_play_order(p.store.as_ref()));
     let resolved = super::song_ids::resolve_global_song_sources(
         p,
         &url,
         &stored,
-        &active,
         true,
         std::time::Duration::from_secs(3),
     )
     .await?;
+    let active = p.active_sources();
 
     let win = resolved.winner().cloned();
     let also_on: Vec<Value> = resolved

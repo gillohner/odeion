@@ -22,6 +22,13 @@ impl FrameSource for Source {
         Source::duration_ms(self)
     }
 
+    fn total_frames(&self) -> Option<u64> {
+        match self {
+            Source::Dsd(d) => Some(d.total_frames()),
+            Source::Pcm(_) => None,
+        }
+    }
+
     fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
         Source::next_block(self).map_err(|e| SourceError::Decode(e.to_string()))
     }
@@ -68,6 +75,9 @@ impl FrameSource for FileSource {
     fn duration_ms(&self) -> Option<u64> {
         self.src.duration_ms()
     }
+    fn total_frames(&self) -> Option<u64> {
+        FrameSource::total_frames(&self.src)
+    }
     fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
         FrameSource::next_block(&mut self.src)
     }
@@ -108,6 +118,19 @@ impl Processor for Plan {
 
     fn finish(&mut self) -> Result<Option<AudioBlock>, SourceError> {
         Plan::finish(self).map_err(|e| SourceError::Decode(e.to_string()))
+    }
+
+    fn sought(&mut self) {
+        Plan::reset(self);
+    }
+
+    fn tail(&mut self) -> Option<&mut dyn std::any::Any> {
+        self.converts_dsd().then_some(self)
+    }
+
+    fn take_over(&mut self, tail: &mut dyn std::any::Any) -> bool {
+        tail.downcast_mut()
+            .is_some_and(|before| Plan::take_over(self, before))
     }
 }
 
@@ -256,6 +279,56 @@ mod tests {
             }
         }
         assert_eq!(gapless, [false, true]);
+    }
+
+    /// One recording cut into two DSD files plays as one on an output without DSD: the same
+    /// samples as the whole file, in one stream.
+    #[tokio::test]
+    async fn a_dsd_album_without_gaps_stays_without_gaps_as_pcm() {
+        use crate::dsd::write::{write_dff, write_dsf};
+        let dir = tempfile::tempdir().unwrap();
+        let fmt = AudioFormat::dsd(AudioFormat::DSD128_RATE, 2);
+        // (half a second, cut where no block and no output frame ends)
+        let dsd = crate::dsd_pcm::synth::sine(fmt.rate_hz, 440.0, 0.5, 352_800, 2);
+        let (a, b) = dsd.split_at(2 * 150_001);
+        let path = |n: &str| dir.path().join(n);
+        write_dsf(&path("whole.dsf"), fmt, &dsd, None).unwrap();
+        write_dsf(&path("a.dsf"), fmt, a, None).unwrap();
+        write_dff(&path("b.dff"), fmt, b, None).unwrap();
+        let cfg = PipelineConfig {
+            dither: false,
+            ..Default::default()
+        };
+        let mut played = Vec::new();
+        for (out, files) in [("1.wav", vec!["whole.dsf"]), ("2.wav", vec!["a.dsf", "b.dff"])] {
+            let zone = Zone::new(
+                ZoneId::new("t"),
+                "t",
+                Arc::new(WavFileOutput::new(path(out))),
+                Arc::new(LocalFiles::new(cfg.clone())),
+            );
+            let mut events = zone.subscribe();
+            let items = files.iter().map(|f| QueueItem::new(path(f).to_string_lossy()));
+            zone.enqueue(items.collect(), Insert::End);
+            zone.play();
+            assert_eq!(zone.wait_stopped().await.error, None);
+            let mut gapless = Vec::new();
+            while let Ok(e) = events.try_recv() {
+                if let ZoneEvent::TrackStarted {
+                    gapless: g,
+                    signal_path,
+                    ..
+                } = e
+                {
+                    assert!(signal_path.stages.iter().any(|s| s.name == "dsd_to_pcm"));
+                    gapless.push(g);
+                }
+            }
+            assert_eq!(gapless, [false, true][..files.len()]);
+            played.push(read_wav(&path(out)).unwrap());
+        }
+        assert_eq!(played[0].frames(), 88_200);
+        assert!(played[0] == played[1], "the cut is heard");
     }
 
     #[test]

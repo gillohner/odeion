@@ -11,20 +11,40 @@
   const aiSessionMap = () => (state.aiSessionsByZone || (state.aiSessionsByZone = new Map()));
   const aiUndoAvailable = (zid = state.zone) => aiUndoMap().has(zid);
 
+  const hideControl = (el, shouldHide, fallbacks, scope = main) => {
+    if (!el) return;
+    const active = document.activeElement;
+    const had = shouldHide && !!active && (active === el || el.contains(active)) && !el.closest('[inert]');
+    el.hidden = shouldHide;
+    if (!had) return;
+    for (const target of fallbacks) {
+      const to = typeof target === 'function' ? target() : $(target, scope);
+      if (to && !to.hidden && !to.disabled && to.getClientRects().length > 0 && !to.closest('[inert]')) {
+        to.focus({ preventScroll: true });
+        if (document.activeElement === to) return;
+      }
+    }
+    if (scope !== overlay && typeof focusPage === 'function') focusPage();
+  };
+
   const syncAiControls = () => {
     const show = aiReady();
-    const top = $('#askopen'); if (top) top.hidden = !show;
-    const h = $('#h-ask'); if (h) h.hidden = !show;
-    const q = $('#qask'); if (q) q.hidden = !show;
-    const qu = $('#qundo'); if (qu) qu.hidden = !aiUndoAvailable(state.zone);
-    const iSec = $('#ideas-ai'); if (iSec) iSec.hidden = !show;
-    $$('[data-untaggedai]').forEach((b) => { b.hidden = !show; });
+    hideControl($('#askopen'), !show, ['#search', '#me'], document);
+    hideControl($('#h-ask'), !show, ['#hedit']);
+    hideControl($('#qask'), !show, ['#qundo', ...(show ? ['#qtag'] : []), '#qtagundo', '#qsave', '#qclear', '#qshuffle', '#qradio', '#qmenu']);
+    hideControl($('#qundo'), !aiUndoAvailable(state.zone), ['#qask', '#qtag', '#qtagundo', '#qsave', '#qclear', '#qshuffle', '#qradio', '#qmenu']);
+    $$('[data-untaggedai]').forEach((b) => {
+      hideControl(b, !show, ['[data-untaggedman]', '[data-ideanotthis]'], b.closest('.ideas-item-card') || main);
+    });
     const hRev = $('#h-aireview');
     if (hRev && typeof mountAiReviewBanner === 'function') mountAiReviewBanner(hRev);
     if (typeof state.onAiControlsSync === 'function') state.onAiControlsSync();
+    const ideasFallback = () => $$('#ideas-body button', main).find((b) => !b.closest('#ideas-ai') && !b.hidden && !b.disabled && b.getClientRects().length > 0 && !b.closest('[inert]'));
+    hideControl($('#ideas-ai'), !show, [ideasFallback]);
   };
 
   const loadAiStatus = async () => {
+    const seq = (state.aiStatusSeq = (state.aiStatusSeq || 0) + 1);
     if (!offers('ai') || isOffline() || signedOut()) {
       state.aiStatus = null;
       syncAiControls();
@@ -32,10 +52,12 @@
     }
     try {
       const st = await api('GET', '/ai/status');
+      if (seq !== state.aiStatusSeq || signedOut() || isOffline()) return null;
       state.aiStatus = st;
       syncAiControls();
       return st;
     } catch {
+      if (seq !== state.aiStatusSeq) return null;
       state.aiStatus = null;
       syncAiControls();
       return null;
@@ -276,6 +298,7 @@
         }
         renderModes();
       }
+      if (typeof markBrowserQueue === 'function') markBrowserQueue();
       if (state.view === 'queue') render();
       return true;
     }
@@ -318,6 +341,7 @@
       sess.applied = false;
       sess.appliedHow = null;
       sess.queueNote = '';
+      sess.savedLink = null;
     }
     syncAiControls();
     if (!quiet && !askDialogVisible()) toast('Restored the previous queue');
@@ -337,7 +361,7 @@
     ord: k,
   }));
 
-  const applyAiPicks = async (zid, picks, how = 'replace') => {
+  const applyAiPicks = async (zid, picks, how = 'replace', { rethrow = false } = {}) => {
     const items = picksToQueueItems(picks);
     if (!items.length) return false;
     if (zid !== BROWSER && !needZone(zid, { play: how === 'replace' })) return false;
@@ -403,8 +427,9 @@
       }
       return note;
     } catch (e) {
-      if (how === 'replace') startFail(e.message, false, wait);
-      else toast(e.message, 'error');
+      if (how === 'replace') startFail(e.message, !!rethrow, wait);
+      else if (!rethrow) toast(e.message, 'error');
+      if (rethrow) throw e;
       return false;
     }
   };
@@ -422,8 +447,19 @@
     const zid = state.zone || BROWSER;
     const zObj = zid === BROWSER ? null : state.zones[zid];
     const zLabel = zid === BROWSER ? hereName() : ((zObj && zObj.name) || 'Zone');
-    const sess = aiSessionMap().get(zid) || { reach: 'me', history: [], last: null, lastPrompt: '', applied: false, appliedHow: null, queueNote: '' };
+    const sess = aiSessionMap().get(zid) || { reach: 'me', history: [], last: null, lastPrompt: '', applied: false, appliedHow: null, queueNote: '', savedLink: null, draftName: null };
     aiSessionMap().set(zid, sess);
+
+    const openerEl = document.activeElement && document.activeElement !== document.body ? document.activeElement : null;
+    const openerId = openerEl && openerEl.id ? openerEl.id : null;
+    const restoreOpener = () => {
+      const target = (openerEl && openerEl.isConnected ? openerEl : null)
+        || (openerId ? $(`#${CSS.escape(openerId)}`, main) || $(`#${CSS.escape(openerId)}`) : null)
+        || $('#askopen');
+      if (target && target.isConnected && !target.hidden && !target.disabled && shown(target) && !target.closest('[inert]')) {
+        target.focus({ preventScroll: true });
+      }
+    };
 
     const d = document.createElement('dialog');
     d.className = 'dialog wide ai-dialog';
@@ -441,7 +477,8 @@
     let running = false;
 
     const tr = { open: () => d.open, close: (fromBack) => done(fromBack) };
-    const done = (fromBack) => {
+    const done = (fromBack, { restore = true } = {}) => {
+      const hadFocus = d.contains(document.activeElement);
       if (running && askCtrl) {
         try { askCtrl.abort(); } catch { /* */ }
         api('POST', '/ai/stop').catch(() => {});
@@ -452,6 +489,7 @@
       d.remove();
       if (askDialogOpen === d) askDialogOpen = null;
       if (fromBack !== true) popTransient();
+      if (restore && (hadFocus || lostFocus())) restoreOpener();
     };
     transients.push(tr);
     pushTransient();
@@ -505,19 +543,32 @@
       return false;
     };
 
-    const keepResultFocus = (btn, targets, fn, ev) => {
+    const showErr = (msg) => {
+      errEl.hidden = false;
+      errEl.textContent = msg;
+      errEl.scrollIntoView({ block: 'nearest' });
+    };
+
+    const keepResultFocus = (btn, targets, fn) => {
       const had = document.activeElement === btn || resEl.contains(document.activeElement);
       const act = watchAct(had, btn);
-      return busy(btn, async () => {
+      errEl.hidden = true;
+      return (async () => {
         try {
           await fn(() => {
             paintResult();
             if (had && !act.acted() && lostFocus()) focusFirst(targets);
           });
+        } catch (er) {
+          if (d.isConnected && d.open) {
+            showErr((er && er.message) || 'That didn’t work; try again.');
+            return;
+          }
+          throw er;
         } finally {
           act.stop();
         }
-      }, ev);
+      })();
     };
 
     const paintResult = () => {
@@ -527,58 +578,77 @@
           ? `<div class="ai-actions"><button class="btn ghost sm" type="button" id="aiundo">Undo last queue change</button></div>`
           : '';
         const u = $('#aiundo', resEl);
-        if (u) u.onclick = (ev) => keepResultFocus(u, ['#aisubmit'], async (redraw) => { await undoAiQueue(zid); redraw(); }, ev);
+        if (u) u.onclick = () => keepResultFocus(u, ['#aisubmit'], async (redraw) => { await undoAiQueue(zid); redraw(); });
         return;
       }
       const hasExisting = !queueEmpty(zid);
-      const canSaveCol = (can('collections') || can('owner_music')) && offers('collections');
-      const canSaveSmart = (can('collections') || can('owner_music')) && offers('collections') && !!r.suggested_rules;
-      const waitingChoice = !sess.applied && hasExisting;
+      const hasPicks = Array.isArray(r.picks) && r.picks.length > 0;
+      const canSaveAny = (can('collections') || can('owner_music')) && offers('collections');
+      const canSaveCol = hasPicks && canSaveAny;
+      const canSaveSmart = canSaveAny && !!r.suggested_rules;
+      const waitingChoice = hasPicks && !sess.applied && hasExisting;
       const isQueueNote = /^(Queued|Playing|Added)\b/.test(sess.queueNote || '');
       const undoLabel = isQueueNote ? 'Undo' : 'Undo last queue change';
+      const sl = sess.savedLink && sess.savedLink.id ? sess.savedLink : null;
+      const openBtnHtml = sl ? `<button class="btn sm" type="button" id="${esc(sl.btnId)}">${icon('playlist')} Open collection</button>` : '';
       const undoBtnHtml = aiUndoAvailable(zid) ? `<button class="btn ghost sm" type="button" id="aiundo">${esc(undoLabel)}</button>` : '';
-      const queueStatus = sess.queueNote || undoBtnHtml
-        ? `<div class="ai-queue-status" role="status"><span class="muted small">${esc(sess.queueNote || '')}</span>${undoBtnHtml}</div>`
+      const queueStatus = sess.queueNote || openBtnHtml || undoBtnHtml
+        ? `<div class="ai-queue-status" role="status"><span class="muted small">${esc(sess.queueNote || '')}</span>${openBtnHtml || undoBtnHtml ? `<div class="ai-queue-acts">${openBtnHtml}${undoBtnHtml}</div>` : ''}</div>`
         : '';
+      const saveName = sess.draftName != null ? sess.draftName : (r.title_suggestion || '');
       resEl.innerHTML = (sess.lastPrompt ? `<p class="muted small ai-asked">You asked: “${esc(sess.lastPrompt)}”</p>` : '')
         + `<p class="ai-reply">${esc(r.reply)}</p>`
         + (waitingChoice ? `<div class="ai-actions" role="group" aria-label="How to queue these songs"><button class="btn primary" type="button" id="aiplaynow">${icon('play')} Play now</button><button class="btn" type="button" id="aiaddend">${icon('plus')} Add to end</button></div>` : '')
-        + `<div class="list ai-picks">${r.picks.map((p) => `<div class="list-row ai-pick-row">${aiCoverHtml(p.title, p.image)}<div class="grow"><div class="name">${esc(p.title)}</div><div class="sub">${esc(p.artist)}</div><div class="sub ai-pick-reason">${esc(p.reason)}</div></div><span class="muted small">${p.duration_ms ? fmt(p.duration_ms) : ''}</span></div>`).join('')}</div>`
+        + (hasPicks ? `<div class="list ai-picks">${r.picks.map((p) => `<div class="list-row ai-pick-row">${aiCoverHtml(p.title, p.image)}<div class="grow"><div class="name">${esc(p.title)}</div><div class="sub">${esc(p.artist)}</div><div class="sub ai-pick-reason">${esc(p.reason)}</div></div><span class="muted small">${p.duration_ms ? fmt(p.duration_ms) : ''}</span></div>`).join('')}</div>` : '')
         + queueStatus
-        + `<div class="ai-actions ai-save-row">`
-        + (canSaveCol ? `<input class="input sm" id="aisavename" value="${esc(r.title_suggestion || '')}" placeholder="Collection name" aria-label="Collection name"><button class="btn sm" type="button" id="aisavecol">${icon('playlist')} Save as collection</button>` : '')
-        + (canSaveSmart ? `<button class="btn sm" type="button" id="aisavesmart">${icon('tag')} Keep it fresh</button>` : '')
-        + `</div>`;
+        + (canSaveCol || canSaveSmart ? `<div class="ai-actions ai-save-row">`
+          + `<input class="input sm" id="aisavename" value="${esc(saveName)}" placeholder="Collection name" aria-label="Collection name">`
+          + (canSaveCol ? `<button class="btn sm" type="button" id="aisavecol">${icon('playlist')} Save as collection</button>` : '')
+          + (canSaveSmart ? `<button class="btn sm" type="button" id="aisavesmart">${icon('tag')} Keep it fresh</button>` : '')
+          + `</div>` : '');
+
+      const nameInp = $('#aisavename', resEl);
+      if (nameInp) nameInp.oninput = () => { sess.draftName = nameInp.value; };
 
       const pn = $('#aiplaynow', resEl);
-      if (pn) pn.onclick = (ev) => keepResultFocus(pn, ['#aiundo', '#aisavecol', '#aisubmit'], async (redraw) => {
-        const note = await applyAiPicks(zid, r.picks, 'replace');
+      if (pn) pn.onclick = () => keepResultFocus(pn, ['#aiundo', '#aisavecol', '#aisubmit'], async (redraw) => {
+        const note = await applyAiPicks(zid, r.picks, 'replace', { rethrow: true });
         if (note) {
           sess.applied = true;
           sess.appliedHow = 'replace';
           sess.queueNote = note;
+          sess.savedLink = null;
           redraw();
         }
-      }, ev);
+      });
       const ae = $('#aiaddend', resEl);
-      if (ae) ae.onclick = (ev) => keepResultFocus(ae, ['#aiundo', '#aisavecol', '#aisubmit'], async (redraw) => {
-        const note = await applyAiPicks(zid, r.picks, 'end');
+      if (ae) ae.onclick = () => keepResultFocus(ae, ['#aiundo', '#aisavecol', '#aisubmit'], async (redraw) => {
+        const note = await applyAiPicks(zid, r.picks, 'end', { rethrow: true });
         if (note) {
           sess.applied = true;
           sess.appliedHow = 'end';
           sess.queueNote = note;
+          sess.savedLink = null;
           redraw();
         }
-      }, ev);
+      });
+      const oc = sl && $(`#${sl.btnId}`, resEl);
+      if (oc) oc.onclick = () => {
+        const view = sl.view;
+        const targetId = sl.id;
+        done(undefined, { restore: false });
+        setView(view, targetId);
+      };
       const un = $('#aiundo', resEl);
-      if (un) un.onclick = (ev) => keepResultFocus(un, ['#aiplaynow', '#aisavecol', '#aisavesmart', '#aisubmit'], async (redraw) => {
+      if (un) un.onclick = () => keepResultFocus(un, ['#aiplaynow', '#aisavecol', '#aisavesmart', '#aisubmit'], async (redraw) => {
         if (await undoAiQueue(zid, true)) {
           sess.queueNote = 'Restored the previous queue.';
+          sess.savedLink = null;
           redraw();
         }
-      }, ev);
+      });
       const sc = $('#aisavecol', resEl);
-      if (sc) sc.onclick = (ev) => keepResultFocus(sc, ['#aisavecol', '#aisubmit'], async (redraw) => {
+      if (sc) sc.onclick = () => keepResultFocus(sc, ['#aisavecol', '#aisubmit'], async (redraw) => {
         const nameInp = $('#aisavename', resEl);
         const name = (nameInp && nameInp.value.trim()) || r.title_suggestion || 'AI Queue';
         const items = picksToQueueItems(r.picks);
@@ -587,32 +657,37 @@
           : { uris: items.map((it) => it.uri), name };
         const res = await api('POST', '/playlists/from-queue', body);
         if (res && res.playlist && res.playlist.summary) {
-          await collectionMade(res.playlist.summary);
+          const sum = res.playlist.summary;
+          await collectionMade(sum);
+          if (state.view === 'playlists') render();
           const skipped = Array.isArray(res.skipped) ? res.skipped.length : 0;
           const msg = skipped
-            ? `Saved “${res.playlist.summary.name}”; ${countOf(skipped, 'songs')} left out`
-            : `Saved private collection “${res.playlist.summary.name}”`;
-          if (askDialogVisible()) {
+            ? `Saved “${sum.name}”; ${countOf(skipped, 'songs')} left out`
+            : `Saved private collection “${sum.name}”`;
+          if (d.isConnected && d.open) {
             sess.queueNote = msg;
+            sess.savedLink = sum.id ? { view: 'playlist', id: sum.id, btnId: 'aiopencol' } : null;
             redraw();
           } else {
-            toast(msg);
+            toast(msg, '', sum.id ? { label: 'Open collection', run: () => setView('playlist', sum.id) } : null);
           }
         }
-      }, ev);
+      });
       const ss = $('#aisavesmart', resEl);
-      if (ss) ss.onclick = (ev) => keepResultFocus(ss, ['#aisavesmart', '#aisubmit'], async (redraw) => {
+      if (ss) ss.onclick = () => keepResultFocus(ss, ['#aisavesmart', '#aisubmit'], async (redraw) => {
         const nameInp = $('#aisavename', resEl);
         const name = (nameInp && nameInp.value.trim()) || r.title_suggestion || 'AI Smart Collection';
         const created = await api('POST', '/smart', { ...r.suggested_rules, name });
+        if (state.view === 'playlists') render();
         const msg = `Saved “${(created && created.name) || name}”. It stays up to date.`;
-        if (askDialogVisible()) {
+        if (d.isConnected && d.open) {
           sess.queueNote = msg;
+          sess.savedLink = created && created.id ? { view: 'smart', id: created.id, btnId: 'aiopensmart' } : null;
           redraw();
         } else {
-          toast(msg);
+          toast(msg, '', created && created.id ? { label: 'Open collection', run: () => setView('smart', created.id) } : null);
         }
-      }, ev);
+      });
     };
 
     paintResult();
@@ -635,8 +710,7 @@
       }
       api('POST', '/ai/stop').catch(() => {});
       setBusy(false);
-      errEl.hidden = false;
-      errEl.textContent = 'Stopped.';
+      showErr('Stopped.');
       if (hadStop) {
         // Avoid opening the phone soft keyboard when Stop is tapped by touch.
         const to = keyedLast || shellMode() !== 'phone' ? inp : submitBtn;
@@ -666,25 +740,31 @@
         sess.applied = false;
         sess.appliedHow = null;
         sess.queueNote = '';
+        sess.savedLink = null;
+        sess.draftName = res.title_suggestion || '';
         inp.value = '';
         inp.placeholder = 'e.g. fewer vocals';
         if (queueEmpty(zid)) {
           try {
-            const note = await applyAiPicks(zid, res.picks, 'replace');
+            const note = await applyAiPicks(zid, res.picks, 'replace', { rethrow: true });
             if (note) {
               sess.applied = true;
               sess.appliedHow = 'replace';
               sess.queueNote = note;
             }
           } catch (applyErr) {
-            toast((applyErr && applyErr.message) || 'Could not queue songs', 'error');
+            const msg = (applyErr && applyErr.message) || 'Could not queue songs';
+            if (d.isConnected && d.open) {
+              showErr(msg);
+            } else {
+              toast(msg, 'error');
+            }
           }
         }
         paintResult();
       } catch (er) {
         if (er && er.name === 'AbortError') return;
-        errEl.hidden = false;
-        errEl.textContent = (er && er.message) || 'Could not ask the AI server.';
+        showErr((er && er.message) || 'Could not ask the AI server.');
       } finally {
         setBusy(false);
         askCtrl = null;

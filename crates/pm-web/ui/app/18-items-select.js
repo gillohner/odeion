@@ -101,12 +101,13 @@
       // A song only known by its link: the resolver finds where it plays (with the mode asked for, and
       // where it was asked: next, at the end, or in place of the queue)
       const left = o.fromSelect ? slice.length - 1 : 0;
-      const discLeft = [
+      const ownDiscLeft = !o.discLeft;
+      const discLeft = o.discLeft || [
         ...(o.leftOut ? [o.leftOut] : []),
         ...(left ? [add ? countOf(left, 'songs') : `${countOf(left, 'songs')} that can’t join this queue`] : []),
       ];
-      const ok = await discoverPlay({ uri: discTarget.page, page: discTarget.page, title: discTarget.title, artist: discTarget.artist, image: discTarget.image }, null, anchorEl, { ...o, how, left, ...(add && discLeft.length ? { quiet: true } : {}) });
-      if (ok && discLeft.length && (add || !overtaken(o.ask))) {
+      const ok = await discoverPlay({ uri: discTarget.page, page: discTarget.page, title: discTarget.title, artist: discTarget.artist, image: discTarget.image }, null, anchorEl, { ...o, how, left, discLeft, ...(add && discLeft.length ? { quiet: true } : {}) });
+      if (ownDiscLeft && ok && discLeft.length && (add || !overtaken(o.ask))) {
         const msg = `${discLeft.join(', ')} left out`;
         toast(add ? `${how === 'next' ? 'Playing next' : 'Added to queue'} (${msg})` : msg);
       }
@@ -114,7 +115,7 @@
     }
     // (o.leftOut: what the caller left out before, said in the same toast as what was added)
     const leftParts = [
-      ...(o.leftOut ? [o.leftOut] : []),
+      ...(!o.discLeft && o.leftOut ? [o.leftOut] : []),
       ...(spOnly ? [`${countOf(spOnly, 'songs')} only on Spotify`] : []),
       ...(skipped ? [`${countOf(skipped, 'songs')} that can’t join this queue`] : []),
     ];
@@ -138,7 +139,12 @@
       const still = list.filter((t) => t.track_id == null || read.has(String(t.track_id)));
       const pressedGone = o.row && first === list[0] && still[0] !== first;
       if (!still.length || pressedGone) {
-        if (add || !overtaken(o.ask)) toast(pressedGone || slice.length === 1 ? 'This song isn’t in the library any more' : 'None of these songs is in the library any more', 'error');
+        // (when other songs were left out too, every reason is said: "None of these…" alone hid that some
+        // only play on Spotify or can't join this queue)
+        const gone = pressedGone ? 'This song isn’t in the library any more'
+          : leftParts.length ? `${add ? 'Nothing added' : 'Nothing to play'}: ${[...leftParts, `${countOf(list.length, 'songs')} no longer in the library`].join(', ')}`
+            : slice.length === 1 ? 'This song isn’t in the library any more' : 'None of these songs is in the library any more';
+        if (add || !overtaken(o.ask)) toast(gone, 'error');
         return false;
       }
       addedCount = still.length;
@@ -166,10 +172,16 @@
       }
     } catch (e) { if (add || !overtaken(o.ask)) toast(e.message, 'error'); return false; } finally { if (rw) rw.drop(); }
     const leftMsg = leftParts.length ? `${leftParts.join(', ')} left out` : '';
-    if (ok && leftMsg && (add || !overtaken(o.ask))) toast(add ? `${addedCount === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(addedCount, 'songs')} added`} (${leftMsg})` : leftMsg);
+    if (ok && leftParts.length) {
+      if (o.discLeft) o.discLeft.push(...leftParts);
+      else if (!o.quiet && (add || !overtaken(o.ask))) toast(add ? `${addedCount === 1 ? (how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(addedCount, 'songs')} added`} (${leftMsg})` : leftMsg);
+    }
     return ok;
   };
   const copyLink = (path) => copyWithToast(location.origin + path);
+  // Phone mode's page is served by the phone itself (127.0.0.1, and its /v1 only with the app's key):
+  // a link to one of its pages opens nowhere else, so menus there have no Copy link for it
+  const pageLinks = () => !phoneMode();
   // Your collections, read when none are known yet (`again`: read even so); a read that fails keeps
   // the list as it was and is remembered (state.playlistsFailed), so the picker can tell it apart
   // from having none
@@ -246,14 +258,25 @@
     const check = opts && opts.check && Object.keys(opts.check).length ? opts.check : null;
     const hasSet = new Set();
     let curList = [];
+    // (the name New collection makes with nothing typed: when you already have a collection of that
+    // name, the next free number, "Song 2", so a tap beside "Song · already in it" doesn't make a
+    // second "Song" that can't be told apart on Collections. A name holds 100 characters, as
+    // PLAYLIST_NAME_MAX in pm-pubky: a long title is cut so that its number still fits)
+    const freeName = () => {
+      if (newName === 'New collection') return newName;
+      const have = new Set(state.playlists.map((p) => String(p.name || '').trim().toLowerCase()));
+      let name = newName;
+      for (let n = 2; have.has(name.trim().toLowerCase()); n++) { const end = ` ${n}`; name = [...newName.trim()].slice(0, 100 - end.length).join('').trimEnd() + end; }
+      return name;
+    };
     const draw = () => {
       const q = $('#ppq', d).value.trim().toLowerCase();
       const list = [...state.playlists].sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0)).filter((p) => !q || p.name.toLowerCase().includes(q));
-      curList = list;
+      curList = list; const dflt = freeName();
       // (unread: New collection only once a name is typed; with nothing typed it would make one
       // named after the song, maybe beside one you already have)
-      $('#pplist', d).innerHTML = (unread() && !q ? '' : `<button class="list-row" data-ppnew>${icon('plus')}<div class="grow"><div class="name">New collection${q ? `: “${esc($('#ppq', d).value.trim())}”` : newName !== 'New collection' ? `: “${esc(newName)}”` : ''}</div></div></button>`) + list.map((p, k) => `<button class="list-row" data-ppi="${k}">${mosaic(p.covers, p.name, 'pl-thumb')}<div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}${hasSet.has(p.id) || (check && p.already_has) ? '<span data-pphas> · already in it</span>' : ''}</div></div></button>`).join('');
-      if ($('[data-ppnew]', d)) $('[data-ppnew]', d).onclick = () => { const name = $('#ppq', d).value.trim() || newName; done(undefined, () => makeNew(name)); };
+      $('#pplist', d).innerHTML = (unread() && !q ? '' : `<button class="list-row" data-ppnew>${icon('plus')}<div class="grow"><div class="name">New collection${q ? `: “${esc($('#ppq', d).value.trim())}”` : newName !== 'New collection' ? `: “${esc(dflt)}”` : ''}</div></div></button>`) + list.map((p, k) => `<button class="list-row" data-ppi="${k}">${mosaic(p.covers, p.name, 'pl-thumb')}<div class="grow"><div class="name">${esc(p.name)}</div><div class="sub">${plCount(p)}${hasSet.has(p.id) || (check && p.already_has) ? '<span data-pphas> · already in it</span>' : ''}</div></div></button>`).join('');
+      if ($('[data-ppnew]', d)) $('[data-ppnew]', d).onclick = () => { const name = $('#ppq', d).value.trim() || dflt; done(undefined, () => makeNew(name)); };
       $$('[data-ppi]', d).forEach((b) => b.onclick = () => { const pl = list[Number(b.dataset.ppi)]; done(undefined, () => add(pl)); });
     };
     const refreshHas = () => {
@@ -326,9 +349,10 @@
     const list = (rows || []).filter(Boolean); const inLib = (t) => t.track_id != null;
     const pid = (t) => (typeof t.id === 'number' ? trackPageId(t) : String(t.id || '')); // (a row of the library itself has its number)
     const at = (t) => (pid(t) && uriOf('song', pid(t))) || '';
-    const canon = (u) => { if (!u) return ''; if (/^(https?:\/\/|pubky:\/\/)/.test(u)) return u; const id = npPageId(u); return (id && uriOf('song', id)) || ''; };
+    const web = (u) => (u && /^(?:https?|pubky):\/\//.test(u) ? u : '');
+    const canon = (u) => { const w = web(u); if (w) return w; const id = u && npPageId(u); return (id && uriOf('song', id)) || ''; };
     // (a library song's address is its match, or in a collection what the collection has; not its `page`, which can be the node's own library:track:<n>)
-    const addr = (t) => (inLib(t) ? (/^https?:/.test(at(t)) ? at(t) : '') : canon(t.page) || canon(t.url) || at(t) || canon(t.uri)) || null;
+    const addr = (t) => (inLib(t) ? (/^https?:/.test(at(t)) ? at(t) : '') : web(t.page) || web(t.url) || itemWebUri(t, t.kind || 'song') || canon(t.url) || at(t)) || null;
     const allLib = list.every(inLib); const byId = (t) => inLib(t) && (allLib || !addr(t));
     const trackIds = list.filter(byId).map((t) => t.track_id);
     const rowUris = list.filter((t) => !byId(t)).map(addr).filter(Boolean);
@@ -348,17 +372,22 @@
     const d = await postPlaylistItems(pl.id, postColBody(col));
     const to = pl.name ? `“${pl.name}”` : 'collection';
     const head = !fromSelect && col.added === 1 && !col.skipped ? `Added to ${to}` : `${countOf(col.added, col.noun)} added to ${to}`;
-    toast(head + alreadyNote(d, col.added) + col.note);
+    toast(head + alreadyNote(d, col.added) + col.note, '', openCollectionAct(pl));
   };
-  const createCollectionWith = async (name, col, fromAnswer = false) => {
+  const createCollectionWith = async (name, col) => {
     const d = await api('POST', '/playlists', postColBody(col, { name }));
     await collectionMade(d && d.summary);
-    toast(`Created “${fromAnswer && d && d.summary && d.summary.name ? d.summary.name : name}”${col.note}`);
+    toast(`Created “${d && d.summary && d.summary.name ? d.summary.name : name}”${col.note}`, '', openCollectionAct(d && d.summary));
   };
   // Check whether a library track lacks a canonical identity, asking the node so a track removed
   // since it was cached (404) is reported as gone; other read failures stay silent, no answer in 15 s too:
   // then what is kept of the song counts.
+  const canReadLibraryTrack = () => can('library') && (offers('library') || phoneMode());
   const trackCheck = async (tid) => {
+    if (!canReadLibraryTrack()) {
+      const cached = state.trackCache.get('track:' + tid);
+      return { local: !!(cached && !trackHasId(cached)), gone: false };
+    }
     const cut = new AbortController(); const limit = setTimeout(() => cut.abort(), PL_READ_MS);
     const libGen = state.libGen || 0;
     try {
@@ -383,7 +412,8 @@
     const og = npOpenGen;
     const stale = () => gen !== navGen || signedOut() || accountForgotten || (npWasOpen && (npEl.hidden || npOpenGen !== og));
     const playlistsP = skipRead ? Promise.resolve() : readPlaylists();
-    const info = await trackCheck(tid);
+    // (and whether collections go to a homeserver, for stayNote: asked alongside, each read ends in 15 s)
+    const [info] = await Promise.all([trackCheck(tid), pubkyUser()]);
     if (stale()) return;
     if (info.gone) { toast('This song isn’t in the library any more', 'error'); return; }
     await playlistsP;
@@ -392,7 +422,7 @@
     const col = { trackIds: [tid], uris: [], note: stayNote(tracks) };
     const check = { has_track_id: tid, ...(uri && /^(?:https?|pubky):\/\//.test(uri) ? { has_uri: uri } : {}) };
     return playlistPicker((pl) => addToPlaylist(pl, tracks), title || 'New collection', async (name) => {
-      try { await createCollectionWith(name, col, true); } catch (e) { toast(e.message, 'error'); }
+      try { await createCollectionWith(name, col); } catch (e) { toast(e.message, 'error'); }
     }, { check });
   };
   // (a collection's links and posts can't be tagged; an album among them, a listener's, can)
@@ -456,6 +486,9 @@
     return b;
   };
   liveMenuAnchor = liveMore;
+  const colCheckFor = (col, single = null) => (single && colCheckOf(single))
+    || (col.trackIds.length === 1 && !col.uris.length ? { has_track_id: col.trackIds[0] }
+      : col.uris.length === 1 && !col.trackIds.length ? { has_uri: col.uris[0] } : null);
   const itemMenu = async (anchorEl, o) => {
     const gen = navGen; const pressed = anchorEl;
     const pick = takeMenuPick(pressed);
@@ -481,33 +514,46 @@
     const onThis = (kind, pid) => state.view === 'item' && state.viewArg && state.viewArg.kind === kind && (state.viewArg.id === pid);
     const addTo = async (pl) => { try { await addCollectionItems(pl, col); } catch (e) { toast(e.message, 'error'); } };
     // (a service's song can have neither a page nor an id here: nothing to tag, bookmark or keep in a collection; the rest of the menu stays)
-    const songUri = song ? song.page || (song.id ? uriOf('song', song.id) : null) : null;
+    const songUri = song ? itemWebUri(song, 'song') : null;
     const rawTarget = o.target && (o.target.uri || o.target.track_id != null || o.target.album_id != null || o.target.artist_id != null) ? o.target : null;
     const tagTarget = rawTarget || (song ? songTagTarget(song) : /^\/album\/lib-\d+$/.test(o.path || '') ? { album_id: Number(o.path.split('-').pop()) } : /^\/artist\/lib-\d+$/.test(o.path || '') ? { artist_id: Number(o.path.split('-').pop()) } : o.uri && ['song', 'album', 'artist', 'track'].includes(o.kind || '') ? { uri: o.uri } : null);
     const unmatchedSong = !!((!o.kind || o.kind === 'song') && !o.uri && song && song.track_id != null && (!song.id || /^lib-\d+$/.test(String(song.id))));
     const identifyRun = o.identify || (unmatchedSong ? () => identifySongTrack(song.track_id, song) : null);
+    // A library album with no MusicBrainz match: matched where its page's "Match" goes (its folder in
+    // Confirm matches, else its songs' Match songs page), from Tag…'s dialog when it needs a match (the
+    // dialog shows it only then), and from this menu when none of its songs is matched either (with one
+    // matched: Wrong match?…, which lists them all)
+    const matchAlbum = o.kind === 'album' && !o.uri && isOwner() && offers('library-admin') && trackIds.length && /^\/album\//.test(o.path || '')
+      ? { label: 'Match this album', tracks: () => trackIds } : null;
+    const albumUnmatched = !!matchAlbum && (o.songs || []).every((t) => !t.id || /^lib-\d+$/.test(String(t.id)));
     const liveBtn = () => liveMore(anchorEl);
     // A collection's ⋯ tags the songs in it; the collection itself is tagged by its page's + Tag… (which shares
     // it first). So this item and its dialog name the songs: before, both said "Tag…" and the dialog "Tag <collection>".
     const tagRows = !tagTarget && o.kind === 'playlist' ? canBeTagged(o.songs) : [];
     const tagCount = tagRows.length ? countOf(tagRows.length, rowsNoun(tagRows)) : '';
     const keepItemFocus = (fn) => keepMenuRowFocus(liveBtn(), { tid: song && song.track_id != null ? song.track_id : null }, fn);
-    const colCheck = song ? colCheckOf(song) : (col.trackIds.length === 1 ? { has_track_id: col.trackIds[0] } : col.uris.length === 1 ? { has_uri: col.uris[0] } : null);
+    const colCheck = colCheckFor(col, song);
+    const hasColCap = can('collections') || can('owner_music');
     const sourcesList = menuSourcesOf(song || (o.sources ? { ...o, sources: o.sources } : null));
+    const extraItem = (it) => (it.run ? { ...it, run: () => keepItemFocus(it.run) } : it);
     showMenu(anchorEl, [{ title: songTitle(o) },
+      // The row's own items (head: a collection row's Move up · Move down · Remove on a phone) right under its
+      // name, as a Queue row's are: in view without a scroll. Below the song's own items, a song with two
+      // artists put Remove from collection under the fold of a 360 px phone's sheet
+      ...(o.extra || []).filter((it) => it.head).map(extraItem),
       // (a collection with nothing that plays: nothing to queue, as its Play can't be pressed)
       ...(o.noPlay ? [] : [
         { label: 'Play next', icon: 'playnext', run: () => (o.playNone ? o.playNone('next', liveBtn()) : playSongs(o.songs || [], 0, 'next', o.plays_from, liveBtn(), o.fallback)) },
         { label: 'Add to queue', icon: 'plus', run: () => (o.playNone ? o.playNone('end', liveBtn()) : playSongs(o.songs || [], 0, 'end', o.plays_from, liveBtn(), o.fallback)) },
       ]),
-      ...(offers('collections') && col.added > 0 ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepItemFocus(() => {
-        if (song && song.track_id != null) return pickTrackCollection(song.track_id, song.title || o.title, { skipRead: true, uri: song.page || song.uri });
+      ...(hasColCap && offers('collections') && col.added > 0 ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepItemFocus(() => {
+        if (song && song.track_id != null) return pickTrackCollection(song.track_id, song.title || o.title, { skipRead: true, uri: songUri });
         return playlistPicker(addTo, o.title || 'New collection', async (name) => { try { await createCollectionWith(name, col); } catch (e) { toast(e.message, 'error'); } }, colCheck ? { check: colCheck } : {});
       }) }] : []),
-      ...(canTag() && (tagTarget || tagRows.length) ? [{ label: tagCount ? `Tag ${tagCount}…` : 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || tagRows, tagCount ? (o.title ? `${tagCount} in ${o.title}` : tagCount) : o.title || songTitle(o), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres' || state.view === 'tag')) render(); } })) }] : []),
+      ...(canTag() && (tagTarget || tagRows.length) ? [{ label: tagCount ? `Tag ${tagCount}…` : 'Tag…', icon: 'tag', own: true, run: () => keepItemFocus(() => openTagDialog(tagTarget || tagRows, tagCount ? (o.title ? `${tagCount} in ${o.title}` : tagCount) : o.title || songTitle(o), { match: matchAlbum, onDone: redrawAfterTag() })) }] : []),
       ...(o.dl ? dlItem(o.dl.kind, o.dl.id, o.title, o.dl.sub, o.dl.online, o.dl.songs) : song && song.track_id != null ? dlItem('track', song.track_id, song.title, song.artist) : []),
       ...(o.svcDl ? svcDlItems(o.svcDl, o.title) : song ? svcDlItems(svcRefOf(song.uri), song.title) : []),
-      ...(song && !pageHeart && (song.track_id != null || songUri || favRefsOf(song).length) && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'bookmark-fill' : 'bookmark', run: () => keepItemFocus(async () => { try { const meta = favMeta({ title: song.title || o.title, artist: song.artist || o.artistName, image: song.image, kind: 'track', site: serviceOfUrl(songUri || '') }); const ok = singleFav ? await removeFavourites(removeFavRefsOf(song), true, false, meta) : await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri || favRefsOf(song)[0].uri }, true, true, false, meta); if (ok) { if (['favourites', 'item', 'smart', 'tag'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : []),
+      ...(song && !pageHeart && (song.track_id != null || songUri || favRefsOf(song).length) && hasColCap && offers('bookmarks') ? [{ label: singleFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: singleFav ? 'bookmark-fill' : 'bookmark', run: () => keepItemFocus(async () => { try { const meta = favMeta({ title: song.title || o.title, artist: song.artist || o.artistName, image: song.image, kind: 'track', site: serviceOfUrl(songUri || '') }); const ok = singleFav ? await removeFavourites(removeFavRefsOf(song), true, false, meta) : await setFavourite(song.track_id != null ? { track_id: song.track_id } : { uri: songUri || favRefsOf(song)[0].uri }, true, true, false, meta); if (ok) { if (['favourites', 'item', 'smart', 'tag'].includes(state.view)) render(); else paintHearts(); } } catch (e) { toast(e.message, 'error'); } }) }] : []),
       // (as a song row's Start radio, trackMenu: the radio goes on for the zone whose queue the song
       // replaced, also when you switch zone while it is sent, and the toast then names that zone;
       // before, the zone switched to got the radio and the one playing the song had none)
@@ -537,20 +583,21 @@
       })(),
       ...(o.alsoHere && o.alsoHere.length ? [{ label: 'Also on…', icon: 'compass', run: () => { setTimeout(async () => { if (popPending) await popPending; const a = liveBtn(); showMenu(a.isConnected ? a : ($('#imore') || a), [{ title: 'Also on' }, ...o.alsoHere.map((x) => ({ label: x.label, svc: x.svc, run: () => o.switchTo(x.k) }))]); }, 0); } }] : []),
       ...(sourcesList.length >= 2 ? [{ label: 'Sources…', icon: 'zone', run: () => showSourcesSubmenu(liveBtn, song || o, sourcesList) }] : []),
-      ...(o.extra || []).filter((it) => !it.out).map((it) => (it.run ? { ...it, run: () => keepItemFocus(it.run) } : it)),
+      ...(o.extra || []).filter((it) => !it.out && !it.head).map(extraItem),
       // The owner's library: edit a song's info on the node (Your library › Node library); taking a song out is last
       ...(isOwner() && offers('library-admin') && song && song.track_id != null ? [{ label: 'Edit song info…', icon: 'notes', run: () => keepItemFocus(() => editTrackTags(song.track_id)) }] : []),
       ...(isOwner() && offers('library-admin') && /^\/album\/lib-\d+$/.test(o.path || '') ? [{ label: 'Rename album…', icon: 'disc', run: () => keepItemFocus(() => editAlbumTags(Number(o.path.split('-').pop()), o.title)) }] : []),
       ...(isOwner() && offers('library-admin') && identifyRun ? [{ label: 'Which song is this?…', icon: 'search', run: () => keepItemFocus(identifyRun) }] : []),
       // A library song's or album's match corrected: the Confirm matches view for its songs
-      ...(isOwner() && offers('library-admin') && !identifyRun && trackIds.length && /^\/(song|album)\//.test(o.path || '') ? [{ label: 'Wrong match?…', icon: 'search', run: () => setView('identify', { fix: trackIds.slice(0, 500) }) }] : []),
-      ...(o.path ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(o.path) }] : []),
+      ...(albumUnmatched ? [{ label: `${matchAlbum.label}…`, icon: 'search', run: () => setView('identify', { tracks: trackIds.slice(0, 500) }) }]
+        : isOwner() && offers('library-admin') && !identifyRun && trackIds.length && /^\/(song|album)\//.test(o.path || '') ? [{ label: 'Wrong match?…', icon: 'search', run: () => setView('identify', { fix: trackIds.slice(0, 500) }) }] : []),
+      ...(o.path && pageLinks() ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(o.path) }] : []),
       // Library files only: services' songs are not the user's files
       ...(state.pubkyUser && trackIds.length && !phoneMode() ? [{ label: trackIds.length === 1 ? 'Copy to my homeserver' : `Copy ${countOf(trackIds.length, 'songs')} to my homeserver`, icon: 'upload', run: () => keepItemFocus(() => startUpload({ track_ids: trackIds })) }] : []),
       // What takes it out ends the menu (Remove from library, a caller's out item: Delete collection…),
       // as Clear queue ends Queue's own ⋯
       ...(isOwner() && offers('library-admin') && song && song.track_id != null ? [{ label: 'Remove from library', icon: 'trash', run: () => keepItemFocus(() => removeFromLibrary(song.track_id, song.title)) }] : []),
-      ...(o.extra || []).filter((it) => it.out).map((it) => (it.run ? { ...it, run: () => keepItemFocus(it.run) } : it)),
+      ...(o.extra || []).filter((it) => it.out).map(extraItem),
     ], pick);
   };
   // One song row: title → song page, artist → artist page, album → album page, ⋯ = the item menu.
@@ -664,10 +711,10 @@
   // A hero's picture (item and person pages) lies over its monogram, so a picture that fails to load (removed) leaves the monogram, as on the tiles
   const heroImg = (src, round) => `<img src="${esc(imgSrc(src))}" alt="" style="width:100%;border-radius:${round ? '50%' : '12px'}" data-err="remove">`;
   const rowMono = (title, badged, round) => { const h = hue(title); return `<span class="thumb mono${badged ? ' badged' : ''}${round ? ' round' : ''}" aria-hidden="true" style="background:linear-gradient(135deg, hsl(${h} 38% 30%), hsl(${(h + 40) % 360} 42% 18%))">${esc(initials(title))}</span>`; };
-  // Where a song's title goes when a phone without a node has no page of it: its site. That is a song of a service it can't
-  // read (noPageHere), and one known by no service's link (MusicBrainz, as a node keeps a matched song) that isn't on the phone
-  const songSite = (t) => { const u = t && t.id ? uriOf('song', t.id) : null; return u && webUrl(u) && (noPageHere(u) || (phoneMode() && !offers('discover') && t.track_id == null && !t.pending && !svcLink(u) && !phoneFreeLink(u))) ? u : null; };
-  const songRows = (songs, opts = {}) => { const covered = opts.covers !== false && songs.some((t) => !t.card && t.image); return `<div class="list${opts.listClass ? ' ' + opts.listClass : ''}">${songs.map((t, k) => t.card ? cardRow(t, k, opts, covered) : `<div class="list-row clickable srow${opts.rowClass ? ' ' + opts.rowClass(t, k) : ''}${songNpKey(t) && songNpKey(t) === npUri() ? ' cur" aria-current="true' : ''}" data-srow="${k}"${songNpKey(t) ? ` data-np="${esc(songNpKey(t))}"` : ''}><span class="num muted small">${opts.numbers === 'index' ? k + 1 : (t.no ?? k + 1)}</span><button class="icon-btn" data-splay="${k}" title="Play from here" aria-label="${esc(rowWords.play(t.title))}">${icon('play')}</button>${opts.covers !== false && (t.image || covered) ? `<span class="thumbwrap">${rowMono(t.title, (opts.badge || !t.sources) && coverBadge(coverSvc(t)))}${t.image ? `<img class="thumb" src="${esc(imgSrc(t.image))}" alt="" loading="lazy" data-err="remove">` : ''}${t.sources && !opts.badge ? '' : coverBadge(coverSvc(t))}</span>` : ''}<div class="grow"><div class="name">${t.id ? `<a class="lnk" data-ssong="${k}" ${songSite(t) ? `href="${esc(songSite(t))}" target="_blank" rel="noopener" title="Opens in a new tab"${rowLinkTab()}` : sourceItemOf(t) ? `role="button"${rowLinkTab() || ' tabindex="0"'}` : `href="${esc(pathFor('item', { kind: 'song', id: t.id }))}"${rowLinkTab()}`}>${esc(songTitle(t))}</a>` : `<span class="ntext">${esc(songTitle(t))}</span>`}</div>${songSub(t, k, opts)}${opts.under ? opts.under(t, k) : ''}</div><span class="muted small">${t.duration_ms ? fmt(t.duration_ms) : ''}</span>${opts.extra ? opts.extra(t, k) : ''}${songHeart(t, k)}<button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-smore="${k}" title="More" aria-label="${esc(rowWords.more(t.title))}">${icon('more')}</button></div>`).join('')}</div>`; };
+  // Where a song's title goes when a phone without a node has no page of it: its site (reusing phoneWebOnly),
+  // plus non-library MusicBrainz/ISRC songs a collection already resolved as unplayable.
+  const songSite = (t) => { const u = t && t.id ? uriOf('song', t.id) : null; return u && webUrl(u) && phoneWebOnly(u, { inLib: t.track_id != null || !!t.pending, unavailable: !!t.unavailable && t.track_id == null && !t.pending, kind: 'song' }) ? u : null; };
+  const songRows = (songs, opts = {}) => { const covered = opts.covers === 'always' || (opts.covers !== false && songs.some((t) => !t.card && t.image)); return `<div class="list${opts.listClass ? ' ' + opts.listClass : ''}">${songs.map((t, k) => t.card ? cardRow(t, k, opts, covered) : `<div class="list-row clickable srow${opts.rowClass ? ' ' + opts.rowClass(t, k) : ''}${songNpKey(t) && songNpKey(t) === npUri() ? ' cur" aria-current="true' : ''}" data-srow="${k}"${songNpKey(t) ? ` data-np="${esc(songNpKey(t))}"` : ''}><span class="num muted small">${opts.numbers === 'index' ? k + 1 : (t.no ?? k + 1)}</span><button class="icon-btn" data-splay="${k}" title="Play from here" aria-label="${esc(rowWords.play(t.title))}">${icon('play')}</button>${opts.covers !== false && (t.image || covered) ? `<span class="thumbwrap">${rowMono(t.title, (opts.badge || !t.sources) && coverBadge(coverSvc(t)))}${t.image ? `<img class="thumb" src="${esc(imgSrc(t.image))}" alt="" loading="lazy" data-err="remove">` : ''}${t.sources && !opts.badge ? '' : coverBadge(coverSvc(t))}</span>` : ''}<div class="grow"><div class="name">${t.id ? `<a class="lnk" data-ssong="${k}" ${songSite(t) ? `href="${esc(songSite(t))}" target="_blank" rel="noopener" title="Opens in a new tab"${rowLinkTab()}` : sourceItemOf(t) ? `role="button"${rowLinkTab() || ' tabindex="0"'}` : `href="${esc(pathFor('item', { kind: 'song', id: t.id }))}"${rowLinkTab()}`}>${esc(songTitle(t))}</a>` : `<span class="ntext">${esc(songTitle(t))}</span>`}</div>${songSub(t, k, opts)}${opts.under ? opts.under(t, k) : ''}</div><span class="muted small">${t.duration_ms ? fmt(t.duration_ms) : ''}</span>${opts.extra ? opts.extra(t, k) : ''}${songHeart(t, k)}<button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-smore="${k}" title="More" aria-label="${esc(rowWords.more(t.title))}">${icon('more')}</button></div>`).join('')}</div>`; };
   // The list being selected from (while the bar is up): its page, its part of the page, each song's
   // key and the ticks. The same list drawn again where it stands (a playlist's sources answering, a
   // pin, the next search source, See all songs) takes Select over with the same songs ticked;
@@ -699,6 +746,12 @@
   let plShown = null; // (the playlist whose rows were drawn last, its songs' uris in their order)
   const plHeld = (id) => plHolds.has(id);
   const plHoldShow = () => { $$('#plsongs, #pllocal').forEach((x) => { x.inert = true; }); if (selBar) $$('button', selBar).forEach((b) => { b.disabled = true; }); };
+  const clearPlHold = (id) => { const h = plHolds.get(id); plHolds.delete(id); if (h && h.resolve) h.resolve(); };
+  const waitPlHold = (id, ms = 2000) => {
+    const h = plHolds.get(id);
+    if (!h || !h.done) return Promise.resolve();
+    return Promise.race([h.done, new Promise((r) => setTimeout(r, ms))]);
+  };
   // (the control that had focus in the list: the list going inert takes the focus away, the new
   // list gives it back. In a song's row, to that song's row wherever the new list has it (its uri,
   // or a local song's id, and which copy of it: a hold means the node may have another song at
@@ -742,7 +795,9 @@
   const plWrite = async (id, run, focus, tf) => {
     if (plHeld(id)) { if (tf) tf.stop(); return false; }
     // (`from`: the song pressed, whose row decides whether the song the focus goes on to is scrolled into sight)
-    const hold = { id, after: Infinity, focus: plFocusOf(document.activeElement) || (tf && tf.ok() ? { box: 'plsongs', sel: '[data-selstart]', i: 0, alt: PL_MORE, after: true, tf } : null) }; hold.from = hold.focus; plHolds.set(id, hold); plHoldShow();
+    let resolveHold = null;
+    const done = new Promise((r) => { resolveHold = r; });
+    const hold = { id, after: Infinity, focus: plFocusOf(document.activeElement) || (tf && tf.ok() ? { box: 'plsongs', sel: '[data-selstart]', i: 0, alt: PL_MORE, after: true, tf } : null), done, resolve: resolveHold }; hold.from = hold.focus; plHolds.set(id, hold); plHoldShow();
     const cut = new AbortController(); const limit = setTimeout(() => { cut.signal.why = new Error(`${phoneMode() ? 'This phone' : 'The node'} didn’t answer in time; the collection updates once it does`); cut.abort(); }, PL_HOLD_MS);
     let ok = false;
     try { await run(cut.signal); ok = true; if (focus) hold.focus = focus; } catch (e) { toast(e.message, 'error'); } finally { clearTimeout(limit); }
@@ -787,17 +842,26 @@
         .find(Boolean);
       if (to) { to.focus({ preventScroll: true }); return; }
       const h = $('.section-head h3', live);
-      if (can(h)) { h.tabIndex = -1; h.focus({ preventScroll: true }); return; }
+      if (can(h)) { focusPage(h); return; }
     }
     const ph = pageHeading();
-    if (can(ph)) { ph.tabIndex = -1; ph.focus({ preventScroll: true }); }
+    if (can(ph)) focusPage(ph);
   };
   const endSelect = (keepBusy = false, restore = false) => {
     if (!keepBusy) { selBusy.clear(); selSession += 1; }
     const was = selNow; const had = !!selBar;
     if (selBar) { selBar.ro.disconnect(); if (selBar.raf) cancelAnimationFrame(selBar.raf); window.removeEventListener('resize', selBar.onResize); if (window.visualViewport) { window.visualViewport.removeEventListener('resize', selBar.onResize); window.visualViewport.removeEventListener('scroll', selBar.onResize); } selBar.remove(); selBar = null; document.documentElement.style.removeProperty('--selbar'); document.documentElement.style.removeProperty('--selbar-bottom'); }
     $$('.selecting').forEach((b) => b.classList.remove('selecting')); $$('.selbox').forEach((c) => c.remove()); $$('[data-selstart]').forEach((b) => { b.setAttribute('aria-pressed', 'false'); });
+    if (!keepBusy && was && was.section && was.section.isConnected
+      && ($('.list-row.filtered[data-srow], .track.filtered[data-i]', was.section) || $('#filter', main)?.value.trim())) {
+      was.section.dispatchEvent(new Event('sel-filter'));
+    }
     if (had) placeConnbar();
+    if (!keepBusy && was && was.section && was.section.isConnected && document.activeElement
+      && was.section.contains(document.activeElement) && document.activeElement.matches('[data-selstart].selone')) {
+      document.activeElement.blur();
+      if (!restore) restore = true;
+    }
     if (restore && !signedOut() && !accountForgotten && lostFocus()) {
       if (typeof restore === 'function') restore();
       else if (was) focusSelReturn(was.section, was.where, was.page);
@@ -826,7 +890,8 @@
       const visCount = shown().length;
       const refocus = refocusBar || (selBar.contains(document.activeElement) ? document.activeElement.dataset.sel : null);
       const selNoun = rowsNoun(picked);
-      selBar.innerHTML = `<span class="selcount">${countOf(sel.size, selNoun)} selected</span><span class="selacts">${act('play', ' primary', 'play', 'Play')}${act('queue', '', 'plus', 'Add to queue', 'Queue')}${act('playlist', '', 'playlist', 'Add to collection…', 'Collection')}${canTag() ? act('tag', '', 'tag', 'Tag…') : ''}${aiReady() && canTag() ? act('tag-ai', '', 'ai', 'Tag these', 'Tag these') : ''}${opts.remove ? act('remove', ' danger', 'trash', 'Remove') : ''}</span><button class="btn sm ghost" data-sel="all" ${visCount ? '' : 'disabled'}>${visCount && sel.size === visCount ? 'None' : 'All'}</button><button class="icon-btn" data-sel="cancel" aria-label="Stop selecting">${icon('close')}</button>`;
+      const canCol = (can('collections') || can('owner_music')) && offers('collections');
+      selBar.innerHTML = `<span class="selcount">${countOf(sel.size, selNoun)} selected</span><span class="selacts">${act('play', ' primary', 'play', 'Play')}${act('queue', '', 'plus', 'Add to queue', 'Queue')}${canCol ? act('playlist', '', 'playlist', 'Add to collection…', 'Collection') : ''}${canTag() ? act('tag', '', 'tag', 'Tag…', 'Tag') : ''}${aiReady() && canTag() ? act('tag-ai', '', 'ai', 'Tag these', 'Tag these') : ''}${opts.remove ? act('remove', ' danger', 'trash', 'Remove') : ''}</span><button class="btn sm ghost" data-sel="all" ${visCount ? '' : 'disabled'}>${visCount && sel.size === visCount ? 'None' : 'All'}</button><button class="icon-btn" data-sel="cancel" aria-label="Stop selecting">${icon('close')}</button>`;
       const trackSelFocus = () => {
         const had = !!selBar && selBar.contains(document.activeElement);
         const gen = navGen; let acted = false; const ctl = new AbortController();
@@ -882,27 +947,62 @@
           return opts.play ? opts.play(pickedIdx, 'end', b, { ...playOpts, ev: e }) : playSongs(songsPicked, 0, 'end', opts.plays_from, b, opts.fallback, playOpts);
         });
         if (what === 'playlist') {
+          if (!canCol) return;
           return runSel('playlist', e, async (job) => {
-            const col = collectionItems(picked);
-            if (!col.added) { const n = rowsNoun(picked); toast(`Nothing here can be added to a collection: ${picked.length === 1 ? `this ${n.slice(0, -1)} has` : `these ${n} have`} no address yet`); return; }
+            if (!collectionItems(picked).added) { const n = rowsNoun(picked); toast(`Nothing here can be added to a collection: ${picked.length === 1 ? `this ${n.slice(0, -1)} has` : `these ${n} have`} no address yet`); return; }
             const gen = navGen;
-            await readPlaylists();
+            // (whether collections go to a homeserver too, asked alongside: the toast's stayNote says so only then)
+            await Promise.all([readPlaylists(), pubkyUser()]);
             if (gen !== navGen || !selOn() || selNow.page !== job.page || selNow.where !== job.where || signedOut() || accountForgotten) return;
+            const col = collectionItems(picked);
+            const colCheck = colCheckFor(col, picked.length === 1 ? picked[0] : null);
             const add = async (pl) => { try { await addCollectionItems(pl, col, true); closeSame(job); } catch (er) { toast(er.message, 'error'); } };
-            return playlistPicker(add, 'New collection', async (name) => { try { await createCollectionWith(name, col); closeSame(job); } catch (er) { toast(er.message, 'error'); } });
+            return playlistPicker(add, 'New collection', async (name) => { try { await createCollectionWith(name, col); closeSame(job); } catch (er) { toast(er.message, 'error'); } }, colCheck ? { check: colCheck } : {});
           }, false);
         }
         if (what === 'tag' || what === 'tag-ai') {
           if (!toTag.length) { toast('Nothing to tag: links and posts can’t be tagged'); return; }
+          const finishSelTag = async (job, onDone) => {
+            if (selBusy.get(job.what) === job) closeSame(job);
+            else if (selOn() && selNow.id === job.id && selNow.page === job.page && selNow.where === job.where) endSelect(false, !!(job.tf && job.tf.ok()));
+            const p = onDone(true);
+            if (!p) return;
+            await p;
+            if (!job.tf || !job.tf.ok() || signedOut() || accountForgotten) return;
+            // If keepPlace unhid a .selone Select button across an in-place redraw (e.g. a smart
+            // collection shrinking to 1 song), restore .selone and hand focus to the remaining row.
+            const sec = lostFocus() ? null : selFind(job.where);
+            const oneBtn = sec && document.activeElement && sec.contains(document.activeElement)
+              && document.activeElement.matches('[data-selstart]')
+              && $$('.srow:not(.filtered), .track:not(.filtered)', sec).length < 2 ? document.activeElement : null;
+            if (oneBtn) oneBtn.classList.add('selone');
+            if (oneBtn || lostFocus()) focusSelReturn(sec, job.where, job.page);
+          };
           if (what === 'tag-ai') {
             return runSel('tag-ai', e, async (job) => {
-              const didTag = await openTagProposalsDialog(toTag, { scope: 'selection', title: countOf(toTag.length, rowsNoun(toTag)) });
-              if (didTag) closeSame(job);
+              const view0 = state.view; const gen0 = navGen;
+              const onDone = redrawAfterTag(view0, gen0);
+              const didTag = await openTagProposalsDialog(toTag, {
+                scope: 'selection',
+                title: countOf(toTag.length, rowsNoun(toTag)),
+                onUndo: () => {
+                  if (gen0 === navGen && state.view === view0 && ['item', 'playlist', 'smart', 'tags', 'tag', 'genres'].includes(state.view)) return render();
+                },
+              });
+              if (didTag) await finishSelTag(job, onDone);
             }, false);
           }
           return runSel('tag', e, async (job) => {
-            const didTag = await openTagDialog(toTag, countOf(toTag.length, rowsNoun(toTag)));
-            if (didTag) closeSame(job);
+            const onDone = redrawAfterTag();
+            let pending = null;
+            let doneP = null;
+            const finishOnce = () => (doneP || (doneP = finishSelTag(job, onDone)));
+            const didTag = await openTagDialog(toTag, countOf(toTag.length, rowsNoun(toTag)), {
+              onPending: (p) => { pending = p; },
+              onDone: (ch) => { if (ch) finishOnce(); },
+            });
+            if (pending) await pending;
+            if (didTag || doneP) await finishOnce();
           }, false);
         }
         // (while the songs go, one by one, the bar waits and a redraw meanwhile ends Select rather
@@ -921,16 +1021,42 @@
     };
     // (a song's key: opts.keys, else its library id, page or address, so the same list drawn again
     // with its sources found still has the same keys)
-    const keys = songs.map((t, k) => (opts.keys && opts.keys[k]) ?? t.track_id ?? t.page ?? t.uri ?? t.id ?? t.title);
+    const keyOf = (t, k) => (opts.keys && opts.keys[k]) ?? t.track_id ?? t.page ?? t.uri ?? t.id ?? t.title;
+    const keys = songs.map(keyOf);
     let lastVis = new Set(shown());
+    const addBox = (row, ticks) => {
+      const k = Number(row.dataset.srow ?? row.dataset.i);
+      row.insertAdjacentHTML('afterbegin', `<label class="selbox" title="Select"><input type="checkbox" data-k="${k}" aria-label="Select ${esc(songs[k] ? songs[k].title : '')}"></label>`);
+      const c = $('.selbox input', row);
+      if (ticks && ticks.has(k) && !row.classList.contains('filtered')) { c.checked = true; sel.add(k); }
+      c.onclick = (ev) => ev.stopPropagation(); c.onchange = () => { if (c.checked) sel.add(k); else sel.delete(k); draw(); };
+    };
     // Select starts with nothing ticked (or with the ticks a redraw carries over)
     const start = (btn, ticks, refocusBar = null, keepBusy = false) => {
       endSelect(keepBusy); sel.clear(); lastVis = new Set(shown()); section.classList.add('selecting'); btn.classList.remove('selone'); btn.setAttribute('aria-pressed', 'true');
       selNow = { id: selSession, section, page: selPage(), where: selWhere(section), keys, sel };
       // (a carried tick on a row the filter hides is dropped: Remove would take it unseen)
-      $$('.srow[data-srow], .track[data-i]', section).forEach((row) => { const k = Number(row.dataset.srow ?? row.dataset.i); row.insertAdjacentHTML('afterbegin', `<label class="selbox" title="Select"><input type="checkbox" data-k="${k}" aria-label="Select ${esc(songs[k] ? songs[k].title : '')}"></label>`); const c = $('.selbox input', row); if (ticks && ticks.has(k) && !row.classList.contains('filtered')) { c.checked = true; sel.add(k); } c.onclick = (ev) => ev.stopPropagation(); c.onchange = () => { if (c.checked) sel.add(k); else sel.delete(k); draw(); }; });
+      $$('.srow[data-srow], .track[data-i]', section).forEach((row) => addBox(row, ticks));
       draw(refocusBar);
     };
+    // A list that grows as it scrolls, or whose rows a filter's matches replace (Songs), says so
+    // after it put rows in, with `songs` kept up to date: its new rows get their boxes while
+    // selecting, and each tick stays with its song, found by its key; a ticked song the
+    // filter's matches leave out is dropped, as a filter that hides rows does (sel-filter)
+    section.addEventListener('sel-rows', () => {
+      const ticked = new Set([...sel].map((k) => keys[k]));
+      keys.length = 0; songs.forEach((t, k) => { keys.push(keyOf(t, k)); });
+      lastVis = new Set(shown());
+      const b = $('[data-selstart]', head); if (!b) return;
+      if (!section.classList.contains('selecting')) { b.classList.toggle('selone', lastVis.size < 2); return; }
+      sel.clear(); const ticks = new Set(); keys.forEach((x, k) => { if (ticked.has(x)) ticks.add(k); });
+      $$('.srow[data-srow], .track[data-i]', section).forEach((row) => {
+        const c = $('.selbox input', row);
+        if (!c) { addBox(row, ticks); return; }
+        const k = Number(c.dataset.k); c.checked = ticks.has(k) && !row.classList.contains('filtered'); if (c.checked) sel.add(k);
+      });
+      draw();
+    });
     section.addEventListener('sel-filter', () => {
       const b = $('[data-selstart]', head); if (!b) return;
       const vis = new Set(shown());
@@ -1026,16 +1152,16 @@
     });
     fillCards(box);
     $$('[data-calbum]', box).forEach((a) => a.onclick = (e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); setView('item', { kind: 'album', id: 'lib-' + a.dataset.calbum }); });
-    // A card's ⋯: open it, copy its link, and the row's own moves (on phones the only way to them)
+    // A card's ⋯: the row's own moves (on phones the only way to them), open it, copy its link
     $$('[data-cmore]', box).forEach((b) => b.onclick = (e) => {
       e.stopPropagation(); const k = Number(b.dataset.cmore); const t = all[k]; const web = webUrl(t.page);
       const row = b.closest('.srow'); const title = (row && $('.name', row)?.textContent) || t.title;
       const isLibAlb = t.kind === 'album' && t.albumId != null;
       showMenu(b, [{ title },
+        ...(ctx.rowExtra ? ctx.rowExtra(k, b.closest('.srow')) : []),
         ...(isLibAlb ? [{ label: 'Go to album', icon: 'disc', run: () => setView('item', { kind: 'album', id: 'lib-' + t.albumId }) }] : web ? [{ label: 'Open', icon: 'external', run: () => window.open(web, '_blank', 'noopener') }] : []),
         ...(isLibAlb && canTag() && t.canTag ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => openTagDialog({ uri: t.page }, t.title) }] : []),
-        { label: 'Copy link', icon: 'copy', run: () => copyWithToast(t.page) },
-        ...(ctx.rowExtra ? ctx.rowExtra(k, b.closest('.srow')) : [])]);
+        { label: 'Copy link', icon: 'copy', run: () => copyWithToast(t.page) }]);
     });
     // A song's copies: the default first; picking one plays that copy from this row on (the default stays)
     $$('[data-sver]', box).forEach((b) => b.onclick = (e) => {
@@ -1052,11 +1178,11 @@
       e.stopPropagation(); e.preventDefault();
       const t = all[Number(b.dataset.sfav)]; if (!t) return;
       const refs = removeFavRefsOf(t);
-      const addr = [t.page, t.uri, t.id ? uriOf('song', t.id) : null].find((v) => v && /^(?:https?|pubky):\/\//.test(v)) || null;
+      const addr = itemWebUri(t, 'song');
       const ref = t.track_id != null ? { track_id: t.track_id } : (addr ? { uri: addr } : refs[0]);
       if (!refs.length && (!ref || (ref.uri == null && ref.track_id == null))) { toast('This song has no address to save yet'); return; }
       const on = !b.classList.contains('on');
-      const meta = favMeta({ title: t.title, artist: t.artist, image: t.image, kind: 'track', site: serviceOfUrl(t.page || '') });
+      const meta = favMeta({ title: t.title, artist: t.artist, image: t.image, kind: 'track', site: serviceOfUrl(addr || '') });
       try {
         if (on) {
           if (await setFavourite(ref, true, true, false, meta)) setHeart(b, true, t.title);

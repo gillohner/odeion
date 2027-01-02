@@ -25,3 +25,5 @@ pipeline plans the conversion and records a `PathStage` for it.
 
 - Outputs are simple and auditable; every conversion lives in `pm-audio::pipeline`.
 - 24-bit audio over a 32-bit device is a `pad` stage marked `Lossless`, never silent.
+- DSD for an output without DSD is a `dsd_to_pcm` stage marked `Lossy`, from `Dsd` to `PcmF64`
+  ([0003](0003-decoding-and-dsd.md), update of 2027-01-01).

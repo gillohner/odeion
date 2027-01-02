@@ -29,7 +29,9 @@
       artist: it.artist,
       album: it.album || (it.versions ? `${it.versions + 1} versions` : null),
       album_id: it.album_id || null,
-      id: idOf(it.page || it.uri),
+      // (a library song with no address on the web, `track:<id>`, is that library song: its page, and
+      // its ⋯ asks which song it is instead of offering Wrong match?…)
+      id: itemPageId(it.page || it.uri),
       page: it.page || it.uri,
       uri: libWins ? null : winUri,
       track_id: libWins ? libId : null,
@@ -109,6 +111,17 @@
       eventGroups: by(events, (it) => (sharedOf(it) ? 'Collections' : it.kind === 'concert' ? 'Concerts' : 'Links')),
     };
   };
+  const dedupeTagCounts = (list) => {
+    const counts = new Map();
+    for (const entry of (list || [])) {
+      const raw = Array.isArray(entry) ? entry[0] : entry;
+      const c = Array.isArray(entry) ? (Number(entry[1]) || 0) : 0;
+      const l = cleanTag(raw);
+      if (!l) continue;
+      counts.set(l, Math.max(counts.get(l) || 0, c));
+    }
+    return [...counts.entries()];
+  };
   const homeBody = (sec, name, full) => {
     // (the reason is the Pinakes client's own words, a request URL or an HTTP body, the same on
     // every row when Pubky is down: it is the line's tooltip, so each row is one line with Try again;
@@ -120,16 +133,26 @@
     if (sec.needs === 'location') return `<div class="card small">${esc(sec.note)} <span class="row" style="gap:6px;display:inline-flex"><input class="input" data-city placeholder="Your city" style="width:180px"><button class="btn sm primary" data-city-save>Save</button></span></div>`;
     if (sec.needs === 'contact') return `<p class="muted small">${esc(sec.note)}</p>`;
     const partialLine = (s) => (s.partial ? '<p class="muted small hfail">Some of this could not be loaded. <button class="btn sm again" type="button" data-hretry>Try again</button></p>' : '');
-    if (name === 'tags') return (sec.tags.length ? `<div class="chips">${sec.tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-open="${esc(l)}"`, title: `${l}: ${c} ${c === 1 ? 'person' : 'people'}` })).join('')}</div>` : `<p class="muted small">${esc(sec.note || '')}</p>`) + partialLine(sec);
+    if (name === 'tags') {
+      const tags = dedupeTagCounts(sec.tags);
+      return (tags.length ? `<div class="chips">${tags.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-open="${esc(l)}"`, title: `${l}: ${c} ${c === 1 ? 'person' : 'people'}` })).join('')}</div>` : `<p class="muted small">${esc(sec.note || '')}</p>`) + partialLine(sec);
+    }
     const cols = sec.collections || [];
     const people = sec.people || [];
     if (!sec.items.length && !cols.length && !people.length) return `<p class="muted small">${esc(sec.note || 'Nothing yet.')}</p>${partialLine(sec)}`;
     const { songs, tileGroups, eventGroups } = homeParts(sec, full);
-    const colHtml = cols.length ? `<div class="grid hcols">${cols.slice(0, full ? 60 : 8).map((c, k) => {
+    const colTiles = cols.slice(0, full ? 60 : 8).map((c, k) => {
       const sub = c.reason || `${countOf(c.items, 'songs')}${c.user ? ` · ${authorName(c.user)}` : ''}`;
       const subHtml = c.reason ? esc(c.reason) : `${esc(countOf(c.items, 'songs'))}${c.user ? ` · ${authorKey(c.user)}` : ''}`;
-      return `<div class="tile" data-hcol="${k}" tabindex="0" role="button" aria-label="${esc([c.name, sub].filter(Boolean).join(', '))}">${mosaic(c.covers || [], c.name)}<div class="t">${esc(c.name)}</div><div class="a">${subHtml}</div></div>`;
-    }).join('')}</div>` : '';
+      const play = c.user && c.id && (phoneMode() || can('library')) ? `<span class="tile-play" data-hcolplay="${k}" role="button" tabindex="0" title="Play" aria-label="Play ${esc(c.name || 'this collection')}">${icon('play')}</span>` : '';
+      const art = mosaic(c.covers || [], c.name).replace(' aria-hidden="true"', '').replace(/<\/div>$/, () => `${play}</div>`);
+      return `<div class="tile" data-hcol="${k}" tabindex="0" role="button" aria-label="${esc([c.name, sub].filter(Boolean).join(', '))}">${art}<div class="t">${esc(c.name)}</div><div class="a">${subHtml}</div></div>`;
+    }).join('');
+    // On a whole page (a tag page, a See all) the collections people share go into the same grid as the collection tiles
+    // Pinakes knows, under Collections, so they flow on side by side: two grids put one tile on a row of its own at any
+    // width. (A Home row keeps them apart from its album tiles: its kinds are not named)
+    const colsInto = full && colTiles ? tileGroups.findIndex(([n]) => n === 'Collections') : -1;
+    const colHtml = colTiles && colsInto < 0 ? `<div class="grid hcols">${colTiles}</div>` : '';
     const peopleHtml = people.length ? `<div class="list hpeople">${people.slice(0, full ? 60 : 8).map((p) => {
       const chips = (p.tags || []).slice(0, 3).map((l) => tagChip(l, { attrs: `data-tag-open="${esc(l)}"`, title: `#${l}` })).join('');
       const followLabel = `${p.following ? 'Following' : 'Follow'} ${p.name}`;
@@ -139,7 +162,7 @@
     }).join('')}</div>` : '';
     const groups = [
       ['Songs', songs.length ? songRows(songs.slice(0, full ? 60 : 6).map(asRow), { numbers: 'index', ...(name === 'tag' ? { badge: true } : {}), under: reasonLine }) : ''],
-      ...tileGroups.map(([n, list], g) => [n, `<div data-hgrid="${g}">${itemTileGrid(list.map(asTile), 'album')}</div>`]),
+      ...tileGroups.map(([n, list], g) => [n, `<div data-hgrid="${g}">${itemTileGrid(list.map(asTile), 'album').replace(/<\/div>$/, () => `${g === colsInto ? colTiles : ''}</div>`)}</div>`]),
       ['Collections', colHtml],
       ['People', peopleHtml],
       ...eventGroups.map(([n, list], g) => [n, `<div class="list" data-hevents="${g}">${list.map((it, k) => `<div class="list-row clickable" data-hopen="${k}" tabindex="0" role="${sharedOf(it) ? 'button' : 'link'}"><div class="grow"><div class="name">${esc(itemName(it))}</div><div class="sub">${esc([it.reason, it.description, it.site].filter(Boolean).join(' · '))}</div></div>${sharedOf(it) ? icon('chevron', 'ic right') : (webUrl(it.page || it.uri) ? icon('external') : '')}</div>`).join('')}</div>`]),
@@ -169,7 +192,7 @@
   // (no page of its own here: its site. One known only by its link, as every bookmark on a phone without a node, has a page when
   // the link is a song's; a link of a service that phone can't read, Spotify's or YouTube's, opens there)
   const webOnly = (it) => {
-    const u = it.page || it.uri;
+    const u = libraryItemUri(it) || it.page || it.uri;
     const inLib = !!(it.in_library || (it.plays_from && it.plays_from.service === 'library'));
     return ['podcast', 'playlist', 'Collection', 'concert'].includes(it.kind)
       || (it.kind === 'other' && (discoverLinkKind(u) === 'other' || noPageHere(u)))
@@ -209,7 +232,16 @@
     $$('[data-hgrid] [data-tileplay]', el).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const it = tileOf(b, Number(b.dataset.tileplay)); if (!it) return undefined; return phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b); });
     $$('[data-hcol]', el).forEach((b) => {
       const open = () => { const c = cols[Number(b.dataset.hcol)]; if (c) setView('shared', { user: c.user, id: c.id }); };
-      b.onclick = open; keyAct(b, open);
+      b.onclick = (e) => { if (!e.target.closest('[data-hcolplay]')) open(); };
+      keyAct(b, open);
+    });
+    $$('[data-hcolplay]', el).forEach((b) => {
+      b.onclick = (e) => {
+        e.stopPropagation();
+        const c = cols[Number(b.dataset.hcolplay)];
+        if (c) return playSharedCollection({ user: c.user, id: c.id }, { title: c.name }, b);
+      };
+      keyAct(b);
     });
     $$('[data-hperson]', el).forEach((b) => {
       const open = (e) => { if (e && e.target.closest('[data-tag-open],[data-hfollow]')) return; if (e) e.stopPropagation(); setView('person', b.dataset.hperson); };
@@ -611,6 +643,7 @@
       if (['trending-songs', 'new', 'following'].includes(name)) {
         sc = { ...sc, items: (sc.items || []).filter((it) => !isKnownOrBookmarkedTrack(it)) };
       }
+      if (name === 'tags') sc = { ...sc, tags: dedupeTagCounts(sc.tags) };
       const empty = !sc.needs && !sc.partial && !(sc.items || []).length && !(sc.tags || []).length && !(sc.collections || []).length && !(sc.people || []).length;
       if (empty && !(name.startsWith('trending') && win !== '7d')) {
         homeCount('f:ex:' + name, 1);
@@ -697,6 +730,22 @@
       if (rw) rw.drop();
     }
   };
+  // Someone's shared collections, on their page and their Shared by list, as the tiles a tag page and Following show:
+  // one look for a shared collection everywhere, and ▶ plays one in a tap (that answer has no covers: its monogram)
+  const sharedColTiles = (list, user, attr) => `<div class="grid hcols">${list.map((p) => {
+    const sub = [plCount(p), p.description].filter(Boolean).join(' · ');
+    const play = user && p.id && (phoneMode() || can('library')) ? `<span class="tile-play" data-shtplay role="button" tabindex="0" title="Play" aria-label="Play ${esc(p.name || 'this collection')}">${icon('play')}</span>` : '';
+    const art = mosaic(p.covers || [], p.name).replace(' aria-hidden="true"', '').replace(/<\/div>$/, () => `${play}</div>`);
+    return `<div class="tile" ${attr}="${esc(p.id)}" tabindex="0" role="button" aria-label="${esc([p.name, sub].filter(Boolean).join(', '))}">${art}<div class="t">${esc(p.name)}</div><div class="a">${esc(sub)}</div></div>`;
+  }).join('')}</div>`;
+  const bindSharedColTiles = (scope, user, attr) => $$(`[${attr}]`, scope).forEach((t) => {
+    const ref = { user, id: t.getAttribute(attr) };
+    const open = () => setView('shared', ref);
+    t.onclick = (e) => { if (!e.target.closest('[data-shtplay]')) open(); };
+    keyAct(t, open);
+    const b = $('[data-shtplay]', t);
+    if (b) { b.onclick = (e) => { e.stopPropagation(); return playSharedCollection(ref, { title: $('.t', t).textContent }, b); }; keyAct(b); }
+  });
   // `o.shuffle` (a page's Play or Shuffle): what is found loads with that mode, as the page's songs would;
   // `o.how` ('next', 'end'): where it goes, else in place of the queue. On a node zone the finding takes
   // the zone's turn first, so what it loads keeps its place among the zone's other changes (and its zone)
@@ -735,12 +784,16 @@
             return false;
           }
           const missing = plan.track_ids.length - tracks.length;
-          const leftMsg = missing > 0 ? `${countOf(missing, 'songs')} no longer in the library left out` : '';
-          const callOpt = add && leftMsg ? { ...o, quiet: true } : o;
+          const missPart = missing > 0 ? `${countOf(missing, 'songs')} no longer in the library` : '';
+          const leftMsg = missPart ? `${missPart} left out` : '';
+          const callOpt = add && (leftMsg || o.quiet) ? { ...o, quiet: true } : o;
           if (rw && !stale()) rw.keep();
           const ok = await playTracks(tracks, replace, at, callOpt);
-          if (ok && leftMsg && tell()) {
-            toast(add ? `${tracks.length === 1 ? (o.how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(tracks.length, 'songs')} added`} (${leftMsg})` : leftMsg);
+          if (ok && missPart) {
+            if (o.discLeft) o.discLeft.push(missPart);
+            else if (!o.quiet && tell()) {
+              toast(add ? `${tracks.length === 1 ? (o.how === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(tracks.length, 'songs')} added`} (${leftMsg})` : leftMsg);
+            }
           }
           return ok;
         } catch (e) {
@@ -763,7 +816,7 @@
       // zone in use changed while they went in, it names the one that plays them, as Start radio does
       // (before, "Playing from TIDAL" with the new speaker on show, though the old one played)
       if (pf && plan.items.length) {
-        const says = (replace || at === 'now') && !ytLeftOut(plan.items, o); const n = toast.said;
+        const says = (replace || at === 'now') && !o.quiet && !(o.discLeft && o.discLeft.length) && !o.left && !o.leftOut && !ytLeftOut(plan.items, o); const n = toast.said;
         const to = onBrowser(o) ? BROWSER : zoneOf(o); // (where playSourceItems sends them; This browser's start, at once, never sees a change)
         if (rw && !stale()) rw.keep();
         const ok = await playSourceItems(plan.items, replace, at, o);
@@ -800,7 +853,7 @@
     return out;
   };
   const bindDiscoverRows = (items, root = main) => {
-    const itemUriOf = (it) => (/^(?:https?|pubky):\/\//.test(it.uri || '') ? it.uri : (it.page || it.uri));
+    const itemUriOf = (it) => libraryItemUri(it) || (/^(?:https?|pubky):\/\//.test(it.uri || '') ? it.uri : (it.page || it.uri));
     const openRow = (row) => {
       const it = items[Number(row.dataset.ditem)]; if (!it) return;
       const shared = sharedOf(it); if (shared) return setView('shared', shared);
@@ -809,10 +862,12 @@
     };
     const openMore = (b) => {
       const it = items[Number(b.dataset.dmore)]; if (!it) return;
-      const addUri = (state.favUris && ((it.uri && state.favUris.has(it.uri) && it.uri) || (it.page && state.favUris.has(it.page) && it.page))) || it.uri || it.page || null;
+      const colUri = itemWebUri(it, it.kind || 'song');
+      const addUri = (state.favUris && ((it.uri && state.favUris.has(it.uri) && it.uri) || (it.page && state.favUris.has(it.page) && it.page))) || colUri || it.uri || it.page || null;
       const favRef = addUri ? { uri: addUri } : (it.in_library && it.in_library.id != null ? { track_id: it.in_library.id } : null);
       const isRowFav = isItemFaved(it);
-      const canCol = offers('collections') && ((it.in_library && it.in_library.id != null) || /^(?:https?|pubky):\/\//.test(it.uri || it.page || ''));
+      const hasColCap = can('collections') || can('owner_music');
+      const canCol = hasColCap && offers('collections') && ((it.in_library && it.in_library.id != null) || !!colUri);
       const tagTarget = songTagTarget(it) || (it.in_library && it.in_library.id != null ? { track_id: it.in_library.id } : it.uri ? { uri: it.uri } : null);
       const also = (it.also_on || []).filter((v) => v.uri); const music = ['track', 'album', 'artist'].includes(it.kind);
       const sourcesList = menuSourcesOf(it, also);
@@ -829,19 +884,19 @@
         ...((libWins && it.in_library) || (localPhone && phoneMode()) || (!phoneMode() && (it.playable || also.length || music)) ? [{ label: 'Play next', icon: 'playnext', run: add('next') }, { label: 'Add to queue', icon: 'plus', run: add('end') }] : []),
         ...(openSharedHere ? [{ label: 'Open shared collection', icon: 'playlist', run: () => setView('shared', openSharedHere) }] : []),
         ...((openSharedHere ? it.kind === 'other' && !phoneMode() : !rowWebLink(it)) ? [{ label: 'Details, tags and notes', icon: 'compass', run: () => setView('discover-item', { uri: itemUri, kind: it.kind }) }] : []),
-        ...(canTag() && tagTarget ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepMenuRowFocus(b, {}, () => openTagDialog(tagTarget, itemName(it), { onDone: (changed) => { if (changed && (state.view === 'item' || state.view === 'genres' || state.view === 'tag')) render(); } })) }] : []),
+        ...(canTag() && tagTarget ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepMenuRowFocus(b, {}, () => openTagDialog(tagTarget, itemName(it), { onDone: redrawAfterTag() })) }] : []),
         ...(it.in_library ? [{ label: 'Play from library', icon: 'play', run: () => playTracks([it.in_library], true) }, { label: 'Open album', icon: 'disc', run: () => it.in_library.album && it.in_library.album.id ? setView('album', Number(it.in_library.album.id)) : toast('No album for this song') }] : []),
         ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => {
-          if (it.in_library && it.in_library.id != null) return pickTrackCollection(it.in_library.id, itemName(it), { uri: it.uri || it.page });
-          return uriMenu(b, [it.uri || it.page], itemName(it), null, colCheckOf(it));
+          if (it.in_library && it.in_library.id != null) return pickTrackCollection(it.in_library.id, itemName(it), { uri: colUri || it.uri || it.page });
+          return uriMenu(b, [colUri], itemName(it), null, colCheckOf(it));
         }) }] : []),
-        ...(offers('bookmarks') && favRef ? [{ label: isRowFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isRowFav ? 'bookmark-fill' : 'bookmark', run: () => keepMenuRowFocus(b, {}, async () => {
+        ...(hasColCap && offers('bookmarks') && favRef ? [{ label: isRowFav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: isRowFav ? 'bookmark-fill' : 'bookmark', run: () => keepMenuRowFocus(b, {}, async () => {
           try { if (await (isRowFav ? removeFavourites(removeFavRefsOf(it), true, false, favMeta(it)) : setFavourite(favRef, true, true, false, favMeta(it)))) render(); } catch (er) { toast(er.message, 'error'); }
         }) }] : []),
         ...(sourcesList.length >= 2 ? [{ label: 'Sources…', icon: 'zone', run: () => showSourcesSubmenu(() => b, it, sourcesList) }] : []),
-        ...(it.playable && (openSharedHere || !rowWebLink(it)) ? [{ label: it.plays_from && it.plays_from.service === 'library' && !siteLabel ? 'Play' : `Play on ${siteLabel || 'service'}`, icon: 'zone', run: () => (phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b)) }] : []),
+        ...(it.playable && !(it.in_library && pf && pf.service === 'library') && (openSharedHere || !rowWebLink(it)) ? [{ label: pf ? (pf.service === 'library' ? 'Play' : `Play on ${pf.label || SERVICE_NAMES[pf.service] || siteLabel || 'service'}`) : `Play on ${siteLabel || 'service'}`, icon: 'zone', run: () => (phoneMode() ? playItemPage(it, b) : discoverPlay(it, null, b)) }] : []),
         ...also.map((v) => ({ label: `Play on ${v.source.toUpperCase()}`, icon: 'zone', run: () => discoverPlay(it, v, b) })),
-        ...(it.uri && music ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(pathFor('discover-item', { uri: itemUri, kind: it.kind })) }] : []),
+        ...(it.uri && music && pageLinks() ? [{ label: 'Copy link', icon: 'copy', run: () => copyLink(pathFor('discover-item', { uri: itemUri, kind: it.kind })) }] : []),
         ...(!openSharedHere && (webUrl(it.uri) || webUrl(it.page)) ? [{ label: `Open ${siteLabel ? 'in ' + siteLabel : 'link'}`, icon: 'external', run: () => openWeb(webUrl(it.uri) || it.page) }] : []),
       ]);
     };
@@ -885,9 +940,9 @@
     if (noSongs && !isOwner()) return `Once the node’s owner adds music, press the bookmark on a song, album or artist to keep it here${kept ? ', on your own homeserver' : ''}.`;
     return `Press the bookmark on a song, album or artist to keep it here${kept ? ', on your own homeserver' : ''}.`;
   };
-  // (phone mode: none. Its /v1/info doesn't count the phone's songs and it has no Add music, which
-  // sent a tap to Home)
-  const favWayOn = () => (phoneMode() ? undefined : hasSongs() ? { view: 'tracks', label: 'Open Songs' } : isOwner() ? { view: 'add-music', label: 'Add music' } : undefined);
+  // (phone mode: Search music, where it finds songs. Its /v1/info doesn't count the phone's songs and
+  // it has no Add music, which sent a tap to Home; the button presses Search as the tabs do, searchTab)
+  const favWayOn = () => (phoneMode() ? (offers('search') ? { view: 'search', label: 'Search music' } : undefined) : hasSongs() ? { view: 'tracks', label: 'Open Songs' } : isOwner() ? { view: 'add-music', label: 'Add music' } : undefined);
   // Songs' and Albums' heads carry the owner's Add music; on a page whose empty state has the same
   // button (no music at all) the head leaves it out (one Add music on the page). Albums with songs but
   // no album tags keeps it: its empty state offers Open Songs
@@ -911,8 +966,10 @@
     const dp = $('#densepick', main);
     if (dp) dp.onchange = () => { try { if (dp.checked) localStorage.setItem('pm.dense', '1'); else localStorage.removeItem('pm.dense'); } catch { /* no storage */ } applyShell(); };
   };
-  // The library's sections as a row of chips above the page title
-  const LIB_TOP = [['library', 'My music'], ['albums', 'Albums'], ['artists', 'Artists'], ['tracks', 'Songs'], ['favourites', 'Bookmarks'], ['genres', 'Genres'], ['radio', 'Radio'], ['downloads', 'Downloads']];
+  // The library's sections as a row of chips above the page title. The first opens Your library
+  // (its own tabs: My music, Node library, Import), so it is named as that page: "My music" here too
+  // showed the same word chosen twice, one row above the other.
+  const LIB_TOP = [['library', 'Your library'], ['albums', 'Albums'], ['artists', 'Artists'], ['tracks', 'Songs'], ['favourites', 'Bookmarks'], ['genres', 'Genres'], ['radio', 'Radio'], ['downloads', 'Downloads']];
   const libNav = () => {
     if (isOffline() || !LIB_TOP.some(([k]) => k === state.view)) return '';
     const off = new Set((state.sources || []).filter((x) => x.enabled === false).map((x) => x.id));
@@ -1104,18 +1161,29 @@
   // waits for the latest and answers with it.
   const favMetaCache = new Map();
   const favEntryUrisCache = new Map();
+  const favAlbumMbids = new Map();
+  const favArtistMbids = new Map();
   const favRefKey = (ref) => (!ref ? '' : ref.track_id != null ? `track:${ref.track_id}` : ref.album_id != null ? `album:${ref.album_id}` : ref.artist_id != null ? `artist:${ref.artist_id}` : ref.uri ? String(ref.uri) : '');
   const trackFavRefs = (t, fallbackTid = null) => {
-    const cached = t && t.id != null ? favEntryUrisCache.get(`track:${t.id}`) : fallbackTid != null ? favEntryUrisCache.get(`track:${fallbackTid}`) : null;
-    return entryUriRefs(t && Array.isArray(t.entry_uris) && t.entry_uris.length > 1 ? t : cached ? { entry_uris: cached } : null);
+    const tid = t && t.id != null ? t.id : fallbackTid;
+    const uris = t && Array.isArray(t.entry_uris) && t.entry_uris.length
+      ? t.entry_uris
+      : (tid != null ? favEntryUrisCache.get(`track:${tid}`) : null);
+    if (!Array.isArray(uris) || !uris.length) return null;
+    if (uris.length === 1 && tid != null && uris[0] === `track:${tid}`) return null;
+    return uris.map((u) => (/^track:(\d+)$/.test(u) ? { track_id: Number(u.slice(6)) } : { uri: u }));
   };
   const rememberFavMeta = (ref, meta) => { const k = favRefKey(ref); if (k && meta && meta.title) favMetaCache.set(k, meta); };
   const cacheFavouritesMeta = (f) => {
     if (!f) return;
     favEntryUrisCache.clear();
+    favAlbumMbids.clear();
+    favArtistMbids.clear();
+    state.favAlbumIds = new Set((f.albums || []).filter((a) => a && a.id != null).map((a) => Number(a.id)).filter(Number.isFinite));
+    state.favArtistIds = new Set((f.artists || []).filter((a) => a && a.id != null).map((a) => Number(a.id)).filter(Number.isFinite));
     if (f.groups && typeof f.groups === 'object') {
       for (const [k, uris] of Object.entries(f.groups)) {
-        if (/^track:\d+$/.test(k) && Array.isArray(uris) && uris.length > 1) favEntryUrisCache.set(k, uris);
+        if (/^track:\d+$/.test(k) && Array.isArray(uris) && uris.length > 0) favEntryUrisCache.set(k, uris);
       }
     }
     for (const t of (f.tracks || [])) {
@@ -1126,10 +1194,16 @@
       }
     }
     for (const a of (f.albums || [])) {
-      if (a && a.id != null) rememberFavMeta({ album_id: a.id }, favMeta({ title: a.title, artist: a.album_artist || '', image: `/v1/library/albums/${a.id}/cover`, kind: 'album' }));
+      if (a && a.id != null) {
+        if (a.release_mbid) favAlbumMbids.set(Number(a.id), a.release_mbid);
+        rememberFavMeta({ album_id: a.id }, favMeta({ title: a.title, artist: a.album_artist || '', image: `/v1/library/albums/${a.id}/cover`, kind: 'album' }));
+      }
     }
     for (const ar of (f.artists || [])) {
-      if (ar && ar.id != null) rememberFavMeta({ artist_id: ar.id }, favMeta({ title: ar.name, kind: 'artist' }));
+      if (ar && ar.id != null) {
+        if (ar.mbid) favArtistMbids.set(Number(ar.id), ar.mbid);
+        rememberFavMeta({ artist_id: ar.id }, favMeta({ title: ar.name, kind: 'artist' }));
+      }
     }
   };
   const loadFavourites = (opts = {}) => {
@@ -1178,11 +1252,14 @@
     const p = favLoad = Promise.resolve({ uris: [], albums: [], tracks: [], artists: [], other: [] }); p.done = true;
     favMetaCache.clear();
     favEntryUrisCache.clear();
+    favAlbumMbids.clear();
+    favArtistMbids.clear();
     if (state.savedCanonOf) state.savedCanonOf.clear();
-    state.favUris = new Set(); paintHearts();
+    state.favUris = new Set(); state.favAlbumIds = new Set(); state.favArtistIds = new Set(); state.favOtherItems = null; paintHearts();
   };
-  const putFavourite = async (ref, meta) => {
-    const body = phoneMode() && meta && meta.title ? { ...ref, ...meta } : ref;
+  const putFavourite = async (ref, meta, opts = {}) => {
+    const base = opts && opts.verbatim && ref && ref.uri ? { ...ref, verbatim: true } : ref;
+    const body = phoneMode() && meta && meta.title ? { ...base, ...meta } : base;
     const r = await api('PUT', '/favourites', body);
     if (ref && ref.uri && r && r.uri && r.uri !== ref.uri) {
       if (!state.savedCanonOf) state.savedCanonOf = new Map();
@@ -1213,10 +1290,12 @@
     if (signedOut() || accountForgotten || !lostFocus()) return;
     const pick = (q) => {
       const el = $$(q, document).find((x) => x.getClientRects().length > 0 && !x.closest('[hidden]') && getComputedStyle(x).visibility !== 'hidden');
-      if (el) { el.focus({ preventScroll: true }); return true; }
+      if (el) { if (el.matches(UNTAGGED)) keyable(el); el.focus({ preventScroll: true }); return true; }
       return false;
     };
     if (state.view === 'favourites') {
+      if (opts && opts.cardAlbumId != null && pick(`#main #favalbums [data-album="${CSS.escape(String(opts.cardAlbumId))}"]`)) return;
+      if (opts && opts.cardArtistId != null && pick(`#main #favartists [data-artist="${CSS.escape(String(opts.cardArtistId))}"]`)) return;
       for (const it of items) {
         if (it.tid != null && (pick(`#main #favsongs .track[data-tid="${CSS.escape(String(it.tid))}"] [data-act="more"]`) || pick(`#main #favsongs .track[data-tid="${CSS.escape(String(it.tid))}"] [data-act="fav"]`))) return;
         for (const r of (it.refs || [])) {
@@ -1224,7 +1303,7 @@
           if (r.album_id != null && pick(`#main #favalbums [data-album="${CSS.escape(String(r.album_id))}"]`)) return;
           if (r.artist_id != null && pick(`#main #favartists [data-artist="${CSS.escape(String(r.artist_id))}"]`)) return;
           if (r.uri) {
-            const row = $$('#favother [data-ditem]', main).find((el) => el.dataset.uri === r.uri);
+            const row = $$('#favother [data-ditem]', main).find((el) => el.dataset.uri === r.uri || (Array.isArray(state.favOtherItems?.[Number(el.dataset.ditem)]?.entry_uris) && state.favOtherItems[Number(el.dataset.ditem)].entry_uris.includes(r.uri)));
             const btn = row && ($('[data-dmore]', row) || $('[data-dplay]', row));
             if (btn && btn.getClientRects().length > 0) { btn.focus({ preventScroll: true }); return; }
           }
@@ -1235,8 +1314,16 @@
     const np = $('#nowplaying');
     if (np && !np.hidden && pick('#nowplaying #npfav')) return;
     if (state.view === 'item' && opts && opts.openerId === 'ifav' && pick('#main #ifav')) return;
-    if (state.view === 'source-item' && pick('#main #aheart')) return;
+    if (state.view === 'source-item' && opts && opts.openerId === 'aheart' && pick('#main #aheart')) return;
     if (opts && opts.opener && opts.opener.isConnected && !opts.opener.disabled && shown(opts.opener)) { opts.opener.focus({ preventScroll: true }); return; }
+    if (state.view === 'albums') {
+      const aid = opts && opts.cardAlbumId != null ? opts.cardAlbumId : items.flatMap((it) => it.refs || []).find((r) => r.album_id != null)?.album_id;
+      if (aid != null && pick(`#main #albumgrid [data-album="${CSS.escape(String(aid))}"]`)) return;
+    }
+    if (state.view === 'artists') {
+      const arid = opts && opts.cardArtistId != null ? opts.cardArtistId : items.flatMap((it) => it.refs || []).find((r) => r.artist_id != null)?.artist_id;
+      if (arid != null && pick(`#main #artistlist [data-artist="${CSS.escape(String(arid))}"]`)) return;
+    }
     for (const it of items) {
       const tid = it.tid ?? (it.refs || []).find((r) => r.track_id != null)?.track_id;
       if (tid != null && (pick(`#main [data-tid="${CSS.escape(String(tid))}"] [data-sfav]`) || pick(`#main [data-tid="${CSS.escape(String(tid))}"] [data-act="fav"]`) || pick(`#main [data-tid="${CSS.escape(String(tid))}"] [data-smore]`) || pick(`#main [data-tid="${CSS.escape(String(tid))}"] [data-act="more"]`))) return;
@@ -1245,11 +1332,13 @@
       }
     }
     if (state.view === 'item' && pick('#main #ifav')) return;
+    if (state.view === 'source-item' && pick('#main #aheart')) return;
     focusPage();
   };
   const isRetryableFavErr = (e) => !e || !e.status || e.status >= 500 || e.status === 429 || e.status === 408;
   const restoreBookmarks = async (undoItems, opts = {}, again = true) => {
     if (!undoItems || !undoItems.length || signedOut() || accountForgotten) return false;
+    const shouldRefreshFavView = () => ['favourites', 'item', 'smart', 'tag'].includes(state.view) || (state.view === 'albums' && listPref('albums').fav);
     const kbUndo = keyedLast && focusLeft();
     const act = watchAct(kbUndo);
     try {
@@ -1292,7 +1381,7 @@
           const ref = missing[rIdx];
           const useMeta = (item && item.meta) || favMetaCache.get(favRefKey(ref)) || null;
           try {
-            const r = await putFavourite(ref, useMeta);
+            const r = await putFavourite(ref, useMeta, { verbatim: true });
             itemRestored++;
             if (r && r.pending) pending = true;
           } catch (e) {
@@ -1306,7 +1395,7 @@
                 : [{ ...item, refs: missing.slice(rIdx) }, ...undoItems.slice(idx + 1)];
               if (restoredItems.length || itemRestored > 0) {
                 await loadFavourites().catch(() => {});
-                if (['favourites', 'item', 'smart', 'tag'].includes(state.view) && !signedOut() && !accountForgotten) await render();
+                if (shouldRefreshFavView() && !signedOut() && !accountForgotten) await render();
               }
               const who = item && item.name ? `“${item.name}” ` : '';
               const rb = toast(`Couldn’t put ${who}back in Bookmarks: ${e.message || 'node unreachable'}`, 'error', {
@@ -1325,7 +1414,7 @@
 
       if (restoredItems.length || alreadyNames.length) {
         await loadFavourites().catch(() => {});
-        if (['favourites', 'item', 'smart', 'tag'].includes(state.view) && !signedOut() && !accountForgotten) {
+        if (shouldRefreshFavView() && !signedOut() && !accountForgotten) {
           await render();
           if (state.view === 'favourites' && state.favOther && undoItems.some((it) => (it.refs || []).some((r) => r.uri && !/^track:\d+$/.test(r.uri)))) {
             await Promise.race([state.favOther.catch(() => {}), new Promise((r) => setTimeout(r, 2000))]);
@@ -1375,7 +1464,35 @@
   // A listener's go to their own homeserver: the first one asks them to connect it.
   // True once changed; false when they chose not to connect (nothing was changed): callers
   // toggle or redraw only on true.
-  const setFavourite = async (ref, on, again = true, quiet = false, meta = null) => {
+  const favIdsUpdate = (ref, on) => {
+    if (!ref) return;
+    const k = favRefKey(ref);
+    if (k) { if (on) state.favUris.add(k); else state.favUris.delete(k); }
+    if (!on && ref.uri) {
+      for (const [tk, uris] of favEntryUrisCache.entries()) {
+        if (uris.includes(ref.uri) && !uris.some((u) => state.favUris.has(u))) state.favUris.delete(tk);
+      }
+    }
+    if (ref.album_id != null) {
+      if (!state.favAlbumIds) state.favAlbumIds = new Set();
+      if (on) state.favAlbumIds.add(Number(ref.album_id)); else state.favAlbumIds.delete(Number(ref.album_id));
+      if (!on) {
+        const al = Array.isArray(state.albums) ? state.albums.find((a) => a && Number(a.id) === Number(ref.album_id)) : null;
+        const mbid = (al && al.release_mbid) || favAlbumMbids.get(Number(ref.album_id));
+        if (mbid) state.favUris.delete(`https://musicbrainz.org/release/${mbid}`);
+      }
+    }
+    if (ref.artist_id != null) {
+      if (!state.favArtistIds) state.favArtistIds = new Set();
+      if (on) state.favArtistIds.add(Number(ref.artist_id)); else state.favArtistIds.delete(Number(ref.artist_id));
+      if (!on) {
+        const ar = Array.isArray(state.artists) ? state.artists.find((a) => a && Number(a.id) === Number(ref.artist_id)) : null;
+        const mbid = (ar && ar.mbid) || favArtistMbids.get(Number(ref.artist_id));
+        if (mbid) state.favUris.delete(`https://musicbrainz.org/artist/${mbid}`);
+      }
+    }
+  };
+  const setFavourite = async (ref, on, again = true, quiet = false, meta = null, undoOpts = null) => {
     let note = '';
     rememberFavMeta(ref, meta);
     const opener = !on && !quiet && document.activeElement && document.activeElement !== document.body && document.activeElement.isConnected ? document.activeElement : null;
@@ -1392,39 +1509,39 @@
       }
     } catch (e) {
       if (!(again && e.status === 409 && e.body && e.body.needs_connect)) throw e;
-      if (await homeserverDialog(!!e.body.lost)) return setFavourite(ref, on, false, quiet, meta);
+      if (await homeserverDialog(!!e.body.lost)) return setFavourite(ref, on, false, quiet, meta, undoOpts);
       return false;
     }
     if (!quiet) {
       if (on) {
-        const k = favRefKey(ref); if (k) state.favUris.add(k);
+        favIdsUpdate(ref, true);
         await loadFavourites().catch(() => {});
         toast('Added to Bookmarks' + note);
       } else {
-        const k = favRefKey(ref); if (k) state.favUris.delete(k);
+        favIdsUpdate(ref, false);
         paintHearts();
         await refreshFavouritesQuiet();
         const useMeta = meta || favMetaCache.get(favRefKey(ref)) || null;
         bookmarkUndoToast(
           [{ refs: [ref], meta: useMeta, name: (useMeta && useMeta.title) || '', tid: ref.track_id ?? null }],
           'Removed from Bookmarks',
-          { opener, openerId: opener && opener.id ? opener.id : null, fromView: state.view },
+          { opener, openerId: opener && opener.id ? opener.id : null, fromView: state.view, ...(undoOpts || {}) },
         );
       }
     }
     return true;
   };
-  const removeFavourites = async (refs, again = true, quiet = false, meta = null) => {
+  const removeFavourites = async (refs, again = true, quiet = false, meta = null, undoOpts = null) => {
     const uniq = []; const seen = new Set();
     for (const r of (refs || [])) {
-      if (!r || (r.track_id == null && !r.uri)) continue;
-      const k = r.track_id != null ? `track:${r.track_id}` : `uri:${r.uri}`;
+      const k = favRefKey(r);
+      if (!k) continue;
       if (!seen.has(k)) { seen.add(k); uniq.push(r); }
     }
     if (!uniq.length) return false;
     const faved = uniq.filter((r) => isRefFaved(r));
     const targets = faved.length ? faved : [uniq[0]];
-    if (targets.length === 1) return setFavourite(targets[0], false, again, quiet, meta);
+    if (targets.length === 1) return setFavourite(targets[0], false, again, quiet, meta, undoOpts);
     for (const r of targets) rememberFavMeta(r, meta);
     const opener = !quiet && document.activeElement && document.activeElement !== document.body && document.activeElement.isConnected ? document.activeElement : null;
     let ok = 0; let failed = 0; let firstErr = null; let pending = false;
@@ -1437,7 +1554,7 @@
         if (r && r.pending) pending = true;
       } catch (e) {
         if (again && e.status === 409 && e.body && e.body.needs_connect && ok === 0 && failed === 0) {
-          if (await homeserverDialog(!!e.body.lost)) return removeFavourites(refs, false, quiet, meta);
+          if (await homeserverDialog(!!e.body.lost)) return removeFavourites(refs, false, quiet, meta, undoOpts);
           return false;
         }
         failed++;
@@ -1446,9 +1563,7 @@
     }
     if (ok === 0 && firstErr) throw firstErr;
     if (!quiet) {
-      for (const r of removed) {
-        const k = favRefKey(r); if (k) state.favUris.delete(k);
-      }
+      for (const r of removed) favIdsUpdate(r, false);
       paintHearts();
       await refreshFavouritesQuiet();
       const useMeta = meta || targets.map((r) => favMetaCache.get(favRefKey(r))).find(Boolean) || null;
@@ -1462,13 +1577,13 @@
         bookmarkUndoToast(
           undoItems,
           `Removed ${ok} of ${targets.length} entries from Bookmarks (${failed} failed${firstErr && firstErr.message ? `: ${firstErr.message}` : ''})`,
-          { kind: 'error', opener, openerId: opener && opener.id ? opener.id : null, fromView: state.view },
+          { kind: 'error', opener, openerId: opener && opener.id ? opener.id : null, fromView: state.view, ...(undoOpts || {}) },
         );
       } else {
         bookmarkUndoToast(
           undoItems,
           `Removed from Bookmarks${pending ? ' (on this node until your homeserver answers)' : ''}`,
-          { opener, openerId: opener && opener.id ? opener.id : null, fromView: state.view },
+          { opener, openerId: opener && opener.id ? opener.id : null, fromView: state.view, ...(undoOpts || {}) },
         );
       }
     }
@@ -1631,7 +1746,7 @@
   // A hearted album MusicBrainz doesn't know yet is kept on this node as album:<id>
   // An album's heart: kept on the node (album:<id>), or on its release or its release group (the
   // album page and Discover heart the group)
-  const albumFav = (a) => !!(state.favUris && (state.favUris.has(`album:${a.id}`) || (a.release_mbid && state.favUris.has(`https://musicbrainz.org/release/${a.release_mbid}`)) || (a.release_group_mbid && state.favUris.has(`https://musicbrainz.org/release-group/${a.release_group_mbid}`))));
+  const albumFav = (a) => !!((state.favAlbumIds && state.favAlbumIds.has(Number(a.id))) || (state.favUris && (state.favUris.has(`album:${a.id}`) || (a.release_mbid && state.favUris.has(`https://musicbrainz.org/release/${a.release_mbid}`)) || (a.release_group_mbid && state.favUris.has(`https://musicbrainz.org/release-group/${a.release_group_mbid}`)))));
   const NAME_ORDER = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
   const sortList = (kind, list, how) => {
     // (one collator for every comparison: localeCompare with options makes one per call, which was

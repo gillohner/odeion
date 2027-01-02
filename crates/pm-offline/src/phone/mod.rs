@@ -72,6 +72,7 @@ pub const CAPABILITIES: &[&str] = &[
     "lyrics",
     "suggested-tags",
     "ai",
+    "collection-undo",
 ];
 
 pub(crate) fn err(status: StatusCode, msg: &str) -> Response {
@@ -241,6 +242,9 @@ pub struct Phone {
     pub(crate) youtube_update_lock: tokio::sync::Mutex<()>,
     youtube_ops: std::sync::Mutex<Vec<(u64, pm_sources::youtube::Cancel)>>,
     youtube_op_seq: std::sync::atomic::AtomicU64,
+    pub(crate) collection_restore_ops: pm_pubky::collections_util::RestoreOpCache<Value>,
+    /// Per-instance cached Home/Discover responses (`/v1/home/{section}`).
+    pub(crate) home_cache: std::sync::Mutex<home::KeptCache>,
 }
 
 pub(crate) struct YoutubeOpGuard<'a> {
@@ -503,6 +507,8 @@ impl Phone {
             youtube_update_lock: Default::default(),
             youtube_ops: Default::default(),
             youtube_op_seq: Default::default(),
+            collection_restore_ops: Default::default(),
+            home_cache: Default::default(),
         });
         if p.songs.needs_repair() {
             // Songs kept before their length could be read (they showed 0:00): worked out beside
@@ -557,7 +563,7 @@ impl Phone {
         if g.base != next {
             g.epoch = g.epoch.saturating_add(1);
             g.base = next;
-            home::clear_cache();
+            home::clear_cache_for(self);
         }
     }
 
@@ -686,7 +692,7 @@ impl Phone {
     pub(crate) fn set_source_enabled(&self, id: &str, enabled: bool) -> Result<(), pm_sources::SourceError> {
         if id == pm_sources::youtube::SOURCE_ID {
             youtube::set_enabled(self, enabled)?;
-            home::clear_cache();
+            home::clear_cache_for(self);
             return Ok(());
         }
         if !PHONE_SOURCES.contains(&id) {
@@ -716,7 +722,7 @@ impl Phone {
         if !enabled && id == pm_sources::plex::SOURCE_ID {
             self.plex_pins.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
-        home::clear_cache();
+        home::clear_cache_for(self);
         Ok(())
     }
 
@@ -1177,6 +1183,14 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/collections/{id}/visibility", put(collections::visibility))
         .route("/v1/playlists/{id}/items", post(collections::add_items))
         .route("/v1/collections/{id}/items", post(collections::add_items))
+        .route(
+            "/v1/playlists/{id}/items/restore",
+            post(collections::restore_items),
+        )
+        .route(
+            "/v1/collections/{id}/items/restore",
+            post(collections::restore_items),
+        )
         .route(
             "/v1/playlists/{id}/items/{index}",
             delete(collections::remove_item),
@@ -1666,7 +1680,7 @@ async fn put_play_order(State(p): State<Arc<Phone>>, Json(body): Json<SetPlayOrd
     if let Err(e) = p.store.put(PLAY_ORDER_KEY, Some(&json_val)) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
     }
-    home::clear_cache();
+    home::clear_cache_for(&p);
     Json(play_order_json(&p, order)).into_response()
 }
 

@@ -820,14 +820,20 @@ async function runCase(browser, cfg) {
   await page.waitForSelector('[data-htag-plus="song"]');
   await page.waitForSelector('[data-htag-plus="link"]');
   await page.click('[data-htag-plus="song"]');
-  await page.click('[data-htag-plus="link"]');
-  const listsOk = await until(() => page.evaluate(() => {
+  const sInfo = await until(() => page.evaluate(() => {
     const sInp = document.querySelector('input[data-htag-add="song"]');
-    const lInp = document.querySelector('input[data-htag-add="link"]');
-    const sList = sInp && sInp.getAttribute('list') && [...document.querySelectorAll(`#${sInp.getAttribute('list')} option`)].map((o) => o.value);
-    const lList = lInp && lInp.getAttribute('list') && [...document.querySelectorAll(`#${lInp.getAttribute('list')} option`)].map((o) => o.value);
-    return sList && lList && sList.length && lList.length ? { sId: sInp.getAttribute('list'), lId: lInp.getAttribute('list'), sList, lList } : null;
+    const sId = sInp && sInp.getAttribute('list');
+    const sList = sId && [...document.querySelectorAll(`#${sId} option`)].map((o) => o.value);
+    return sList && sList.length ? { sId, sList } : null;
   }), 20000);
+  await page.click('[data-htag-plus="link"]');
+  const lInfo = await until(() => page.evaluate(() => {
+    const lInp = document.querySelector('input[data-htag-add="link"]');
+    const lId = lInp && lInp.getAttribute('list');
+    const lList = lId && [...document.querySelectorAll(`#${lId} option`)].map((o) => o.value);
+    return lList && lList.length ? { lId, lList } : null;
+  }), 20000);
+  const listsOk = sInfo && lInfo ? { ...sInfo, ...lInfo } : null;
   check(listsOk && listsOk.sId !== listsOk.lId && !listsOk.sList.includes('ambient') && listsOk.sList.includes('late-night') && listsOk.lList.includes('ambient') && !listsOk.lList.includes('late-night'), `${cfg.label}: song and link tag boxes keep separate typing datalists (${JSON.stringify(listsOk)})`);
   await page.unroute(/\/v1\/tags(\?.*)?$/, dualTagsRoute);
 

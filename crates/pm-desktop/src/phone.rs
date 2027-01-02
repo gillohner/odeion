@@ -77,7 +77,7 @@ async fn running_or_started<F, Fut>(
     opening: &tokio::sync::Mutex<()>,
     pubky: &str,
     start: F,
-) -> Result<(String, std::sync::Weak<pm_offline::phone::Phone>), String>
+) -> Result<(String, std::sync::Weak<pm_offline::phone::Phone>, bool), String>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<Running, String>>,
@@ -93,11 +93,11 @@ where
             }
         }
         if let Some(r) = r.as_ref() {
-            return Ok((r.origin.clone(), r.phone.clone()));
+            return Ok((r.origin.clone(), r.phone.clone(), false));
         }
     }
     let new = start().await?;
-    let got = (new.origin.clone(), new.phone.clone());
+    let got = (new.origin.clone(), new.phone.clone(), true);
     // (Nothing else starts one meanwhile; were one there, it ends rather than run on unseen)
     if let Some(old) = slot.lock().unwrap_or_else(|e| e.into_inner()).replace(new) {
         old.stop();
@@ -120,8 +120,12 @@ pub fn store_left_in(config_dir: &std::path::Path, pubky: Option<&str>) -> Resul
     let cleaned = pubky
         .map(bare)
         .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric()));
+    let path = config_dir.join("phone-account.json");
+    if cleaned.is_some() && !ensure_readable_or_missing(&path)? {
+        return Err("kept phone account file cannot be read".into());
+    }
     let saved = cleaned.map(|p| Saved { pubky: p.to_string() });
-    store_saved(&config_dir.join("phone-account.json"), saved.as_ref())
+    store_saved(&path, saved.as_ref())
 }
 
 pub fn store_left(app: &AppHandle, pubky: Option<&str>) -> Result<(), String> {
@@ -182,13 +186,22 @@ pub fn load_saved(path: &std::path::Path) -> Option<Saved> {
         })
 }
 
+fn ensure_readable_or_missing(path: &std::path::Path) -> Result<bool, String> {
+    match std::fs::read(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+        Err(e) => {
+            tracing::warn!(?path, "cannot read kept phone file: {e}");
+            Ok(false)
+        }
+    }
+}
+
 fn store_saved(path: &std::path::Path, s: Option<&Saved>) -> Result<(), String> {
     match s {
         Some(s) => {
-            if let Some(d) = path.parent() {
-                std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(path, serde_json::to_vec(s).map_err(|e| e.to_string())?)
+            let bytes = serde_json::to_vec(s).map_err(|e| e.to_string())?;
+            crate::settings::write_atomic_0600(path, &bytes)
                 .map_err(|e| format!("Can't remember phone mode: {e}"))
         }
         None => match std::fs::remove_file(path) {
@@ -200,17 +213,8 @@ fn store_saved(path: &std::path::Path, s: Option<&Saved>) -> Result<(), String> 
 
 /// Writes the Pubky session's secret (it works like a password) readable by the app alone.
 fn keep_session_secret(dir: &std::path::Path, secret: &str) -> Result<(), String> {
-    use std::io::Write;
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    let mut f = o.open(dir.join("pubky-session")).map_err(|e| e.to_string())?;
-    f.write_all(secret.as_bytes()).map_err(|e| e.to_string())
+    crate::settings::write_atomic_0600(&dir.join("pubky-session"), secret.as_bytes())
+        .map_err(|e| e.to_string())
 }
 
 /// Whether phone mode already holds a saved homeserver session for `pubky` on this device.
@@ -241,14 +245,14 @@ pub fn load_session_secret(app: &AppHandle, pubky: &str) -> Option<String> {
     load_session_secret_in(&base, pubky)
 }
 
-/// The key of the phone page at `origin`, if that is the running backend's.
-pub fn key_for(origin: &str) -> Option<String> {
+/// The key and account of the phone page at `origin`, if that is the running backend's.
+pub fn running_for(origin: &str) -> Option<(String, String)> {
     RUNNING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .as_ref()
         .filter(|r| r.origin == origin)
-        .map(|r| r.key.clone())
+        .map(|r| (r.key.clone(), r.pubky.clone()))
 }
 
 /// The phone page's origin while phone mode runs.
@@ -330,7 +334,13 @@ pub async fn open_account(app: &AppHandle, state: &AppState, pubky: &str) -> Res
     };
     let path = saved_path(app).ok_or("no folder for the app's settings")?;
     store_saved(&path, Some(&saved))?;
-    open(app, state, &saved, false).await
+    match open(app, state, &saved, false).await {
+        Ok(res) => Ok(res),
+        Err(e) => {
+            let _ = store_saved(&path, None);
+            Err(e)
+        }
+    }
 }
 
 /// Opens phone mode for the session [`keep_session`] kept.
@@ -417,7 +427,7 @@ async fn open(
     #[cfg(target_os = "android")]
     crate::android::tls_ready().await;
     // The running backend is this person's and still serves; else a new one (the old one ends)
-    let (origin, phone) = running_or_started(&RUNNING, &OPENING, &saved.pubky, || async {
+    let (origin, phone, started_new) = running_or_started(&RUNNING, &OPENING, &saved.pubky, || async {
         let phone = pm_offline::phone::Phone::open(pm_offline::phone::Config {
             dir: dir(app, &saved.pubky)?,
             cache: cache_dir(app, &saved.pubky)?,
@@ -483,6 +493,9 @@ async fn open(
         })
     })
     .await?;
+    if started_new {
+        state.token_sync.bump();
+    }
     // Sign-ins set aside (they couldn't be read): said before its page, until seen
     if let Some(p) = phone.upgrade() {
         if seen {
@@ -490,9 +503,11 @@ async fn open(
                 tracing::warn!("phone mode: {e}");
             }
         } else if let Some(notice) = p.set_aside_notice() {
+            state.store_left_phone(app, Some(saved.pubky.clone()));
             return Ok(Some(notice));
         }
     }
+    state.store_left_phone(app, Some(saved.pubky.clone()));
     // The navigation guard and the media controls know the local server by this
     state.set_local_origin(Some(origin.clone()));
     #[cfg(target_os = "android")]
@@ -534,12 +549,12 @@ pub fn phone_leave(
     }
     state.set_local_origin(None);
     state.set_left_phone(pubky);
+    state.token_sync.bump();
+    #[cfg(any(desktop, target_os = "android"))]
+    crate::native::leave_page(crate::native::Page::Phone);
     #[cfg(target_os = "android")]
-    let _ = crate::native::native_stop();
-    app.get_webview_window(crate::MAIN)
-        .ok_or("the window is gone")?
-        .navigate(crate::connect_page())
-        .map_err(|e| e.to_string())
+    let _ = crate::native::stop_player();
+    crate::navigate_window(&app, &state, crate::connect_page())
 }
 
 #[cfg(test)]
@@ -584,7 +599,9 @@ mod tests {
             running_or_started(&slot, &opening, "a", start),
         );
         assert_eq!(started.load(std::sync::atomic::Ordering::SeqCst), 1, "one server");
-        assert_eq!(one.unwrap().0, two.unwrap().0, "one origin for the page");
+        let (one, two) = (one.unwrap(), two.unwrap());
+        assert_eq!(one.0, two.0, "one origin for the page");
+        assert!(one.2 ^ two.2, "only the starter reports started_new=true");
         let running = slot.lock().unwrap().take().unwrap();
         assert!(!running.task.is_finished());
         running.stop();

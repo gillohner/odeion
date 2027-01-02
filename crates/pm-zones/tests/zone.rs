@@ -1202,6 +1202,172 @@ async fn a_next_item_slow_to_open_does_not_hold_the_zone() {
     wait_for(|| r.hang.waiting.load(Ordering::SeqCst) == 0).await;
 }
 
+/// A chain that is always one block behind, as a filter is, and hands that block to the next
+/// track's chain or plays it at the end.
+struct OneBehind(Identity, Option<AudioBlock>);
+
+impl Processor for OneBehind {
+    fn source_format(&self) -> AudioFormat {
+        self.0.source_format()
+    }
+    fn output_format(&self) -> AudioFormat {
+        self.0.output_format()
+    }
+    fn signal_path(&self) -> &SignalPath {
+        self.0.signal_path()
+    }
+    fn process(&mut self, block: AudioBlock) -> Result<AudioBlock, SourceError> {
+        let none = AudioBlock::pcm_i32(block.format, Vec::new());
+        Ok(self.1.replace(block).unwrap_or(none))
+    }
+    fn finish(&mut self) -> Result<Option<AudioBlock>, SourceError> {
+        // (played by this chain and not by the next one: marked)
+        Ok(self
+            .1
+            .take()
+            .map(|b| AudioBlock::pcm_i32(b.format, vec![-1; b.frames()])))
+    }
+    fn sought(&mut self) {
+        self.1 = None;
+    }
+    fn tail(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(&mut self.1)
+    }
+    fn take_over(&mut self, tail: &mut dyn std::any::Any) -> bool {
+        self.1 = tail
+            .downcast_mut::<Option<AudioBlock>>()
+            .expect("the same chain")
+            .take();
+        true
+    }
+}
+
+struct Behind(Factory);
+
+impl SourceFactory for Behind {
+    fn open(&self, item: &QueueItem) -> Result<Box<dyn FrameSource>, SourceError> {
+        self.0.open(item)
+    }
+    fn plan(
+        &self,
+        src: &dyn FrameSource,
+        caps: &OutputCaps,
+        output: &OutputId,
+    ) -> Result<Box<dyn Processor>, SourceError> {
+        let path = self.0.plan(src, caps, output)?.signal_path().clone();
+        Ok(Box::new(OneBehind(Identity(src.format(), path), None)))
+    }
+}
+
+fn behind(tracks: &[(&str, u32, u64)]) -> (Zone, Arc<Gate>, Arc<Recorder>) {
+    let gate = Arc::new(Gate::default());
+    let tracks = tracks
+        .iter()
+        .map(|(u, rate, n)| (u.to_string(), (AudioFormat::pcm(*rate, 16, 1), *n)));
+    let factory = Factory {
+        tracks: tracks.collect(),
+        gate: gate.clone(),
+        hang: Arc::default(),
+    };
+    let rec = Arc::new(Recorder::default());
+    let output = RecOutput {
+        caps: OutputCaps {
+            pcm_rates: vec![RATE, 2 * RATE],
+            ..OutputCaps::unlimited()
+        },
+        rec: rec.clone(),
+    };
+    let zone = Zone::new(
+        ZoneId::new("t"),
+        "Test",
+        Arc::new(output),
+        Arc::new(Behind(factory)),
+    );
+    (zone, gate, rec)
+}
+
+/// What a chain still holds when the song is sought is from before the seek: it is not heard
+/// after it.
+#[tokio::test]
+async fn a_seek_drops_what_the_chain_holds() {
+    let (zone, gate, rec) = behind(&[("a", RATE, 1000)]);
+    zone.enqueue(vec![QueueItem::new("a")], Insert::End);
+    zone.play();
+    gate.allow(3);
+    wait_for(|| rec.samples.lock().unwrap().len() == 200).await;
+    // The seek is handled after the block under way (300..400), which then is the one held
+    gate.blocked().await;
+    zone.seek_ms(60);
+    gate.allow(1000);
+    assert_eq!(zone.wait_stopped().await.error, None);
+    let mut want = frames(0, 300);
+    want.extend(frames(600, 900));
+    want.extend([-1; 100]);
+    assert_eq!(*rec.samples.lock().unwrap(), want);
+}
+
+/// At the end of a track its chain's rest goes to the next track's chain, when that plays into
+/// the same stream; into another one, and at the end of the queue, the chain plays it itself.
+#[tokio::test]
+async fn the_next_track_takes_over_what_the_chain_holds() {
+    let (zone, gate, rec) = behind(&[("a", RATE, 200), ("b", RATE, 200), ("c", 2 * RATE, 200)]);
+    gate.allow(1000);
+    let items = ["a", "b", "c"].map(QueueItem::new);
+    zone.enqueue(items.to_vec(), Insert::End);
+    zone.play();
+    assert_eq!(zone.wait_stopped().await.error, None);
+    let mut want = frames(0, 200);
+    want.extend(frames(0, 100));
+    want.extend([-1; 100]);
+    want.extend(frames(0, 100));
+    want.extend([-1; 100]);
+    assert_eq!(*rec.samples.lock().unwrap(), want);
+}
+
+/// The output's settings change at the join of two such tracks, or its stream is too full for the
+/// next: that one opens afresh and has nothing to do with the end of the one before, which is then
+/// played where it belongs.
+#[tokio::test]
+async fn a_chain_ends_by_itself_when_the_next_track_opens_afresh() {
+    for full in [false, true] {
+        let (zone, gate, rec) = behind(&[("a", RATE, 200), ("b", RATE, 200)]);
+        *rec.room.lock().unwrap() = full.then_some(200);
+        zone.enqueue(vec![QueueItem::new("a"), QueueItem::new("b")], Insert::End);
+        zone.play();
+        gate.allow(1);
+        gate.blocked().await;
+        rec.reopen.store(!full, Ordering::SeqCst);
+        gate.allow(1000);
+        assert_eq!(zone.wait_stopped().await.error, None);
+        let mut want = frames(0, 100);
+        want.extend([-1; 100]);
+        want.extend(frames(0, 100));
+        want.extend([-1; 100]);
+        assert_eq!(*rec.samples.lock().unwrap(), want, "full: {full}");
+        assert_eq!(*rec.opens.lock().unwrap(), 2);
+    }
+}
+
+/// A seek the stream turns out not to follow: it goes on from where it was, and so does its chain,
+/// with nothing of the song lost; a stream opened again plays what the chain held only once.
+#[tokio::test]
+async fn a_seek_that_fails_loses_nothing_the_chain_holds() {
+    for uri in ["a-later-noseek", "a-later-brokenseek"] {
+        let (zone, gate, rec) = behind(&[(uri, RATE, 1000)]);
+        zone.enqueue(vec![QueueItem::new(uri)], Insert::End);
+        zone.play();
+        gate.allow(3);
+        wait_for(|| rec.samples.lock().unwrap().len() == 200).await;
+        gate.blocked().await;
+        zone.seek_ms(70);
+        gate.allow(1000);
+        assert_eq!(zone.wait_stopped().await.error, None);
+        let mut want = frames(0, 900);
+        want.extend([-1; 100]);
+        assert_eq!(*rec.samples.lock().unwrap(), want, "{uri}");
+    }
+}
+
 #[tokio::test]
 async fn pause_resume_seek_positions() {
     let mut r = rig(&[("a", RATE, 1000)]);

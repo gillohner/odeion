@@ -15,8 +15,10 @@ fs.mkdirSync(shots, { recursive: true });
 // A song with no match yet (Songs shows its Match chip), and the node's answer without a contact
 const unmatched = { ...fx.track, canonical: null, canonical_uri: undefined, mbid: undefined };
 const needsContact = (t) => ({ track: t, suggestions: [], needs_contact: true, found: [] });
-// Wrong match? for an album's song (the shapes of tools/ui-wrong-match.js)
-const song = { no: 1, title: 'Song 1', artist: 'Band', artist_id: 'lib-31', duration_ms: 201000, uri: null, track_id: 101, id: 'lib-101', page: 'lib-101' };
+// Wrong match? for an album's song (the shapes of tools/ui-wrong-match.js). The song has a match, so
+// its id is its MusicBrainz one, as the node gives it (item.rs track_page_id): an album none of whose
+// songs is matched offers Match this album… instead (tools/ui-album-match-way-on.js)
+const song = { no: 1, title: 'Song 1', artist: 'Band', artist_id: 'lib-31', duration_ms: 201000, uri: null, track_id: 101, id: 'mb-00000000-0000-4000-8000-000000000001', page: 'lib-101' };
 const album = { kind: 'album', id: 'lib-7', target: { album_id: 7 }, title: 'Album', artist: { name: 'Band', id: 'lib-31' }, album: null, year: 2001, songs: [song], uri: null, source: 'library', source_id: '7', plays_from: { service: 'library', label: 'Your library' }, connect: [], reading: false, pending: false, albums: [], versions: [], also_on: [], open_on: [], related: [], concerts: [], about_pending: false, section: 'library', image: null, tags: [], about: [], about_text: null, image_credit: null };
 const fixTrack = { id: 101, title: 'Song 1', artists: [{ id: 31, name: 'Band' }], track_no: 1, disc_no: null, duration_ms: 201000, file: { path: '/music/Band/Album/01 Song 1.flac' } };
 const fixPage = { albums: [{ key: '/music/Band/Album', album: 'Album', artist: 'Band', release: null, ready: 0, conflicts: 0, songs: [{ track: fixTrack, options: [], status: 'current', pick: null, current: { recording_mbid: '00000000-0000-4000-8000-000000000001', release_mbid: null, source: 'auto', score: 0.95, auto: true, from_tags: false } }] }], next_after: null, songs: 1, total_albums: 1, offset: 0, next: null };

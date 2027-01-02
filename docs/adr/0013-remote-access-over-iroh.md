@@ -60,9 +60,13 @@ same token the LAN uses.**
   controller that has it dials by key (iroh's pkarr lookup finds the current addresses; no port is
   opened), then signs in to the node with Pubky Ring through the tunnel for its own credential.
 - **The app (Tauri).**
-  - When the record has an `iroh` id and `api_url` does not answer, or the owner chooses "away from
-    home", the app starts a local proxy on `127.0.0.1:<random>`. Each TCP connection to it becomes one
-    iroh stream to the node.
+  - When the record has an `iroh` id and `api_url` has not answered after 0.25 s, the app dials the
+    node by its key as well. The address keeps precedence until 1.2 s, then whichever answers first is
+    used (since 2027-01-01; before, the tunnel was tried only after the address had failed).
+  - The app shows the node at a local address, `127.0.0.1:<port>`. Each TCP connection to it becomes
+    one iroh stream to the node. The port is kept per node and person and asked for again at the next
+    start, so the webview still has the page's files; the app holds it for its whole run, and when
+    something else has it, takes a free one.
   - The webview loads `http://127.0.0.1:<port>`, so the web UI needs no change. The token reaches the
     page the same way as on the LAN.
   - Android is the same Rust code. The connect page shows "Remote · direct" or "Remote · relayed"

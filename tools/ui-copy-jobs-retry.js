@@ -529,6 +529,28 @@ async function runWidth(browser, width) {
     await page.waitForSelector('.ctrow[data-cpath="/music"]', { timeout: 15000 });
     await page.click('.ctrow[data-cpath="/music"] [data-ccaret]');
     await page.waitForSelector('[data-cmore="/music"]', { timeout: 15000 });
+    if (phone) {
+      // 4a. A phone's folder rows and their caret are 44 px targets; a tap beside the chevron opens or
+      // closes the folder (it used to be a 20 px caret, so the tap ticked the folder), and the caret spot
+      // of a folder with no folders inside ticks it like the rest of its row
+      const sizes = await page.evaluate(() => [...document.querySelectorAll('#ctree .ctrow')].slice(0, 3).map((r) => { const c = r.querySelector('[data-ccaret]').getBoundingClientRect(); return { row: r.getBoundingClientRect().height, cw: c.width, ch: c.height }; }));
+      check(sizes.length === 3 && sizes.every((s) => s.row >= 44 && s.cw >= 44 && s.ch >= 44), `${tag} Tree rows and carets are 44 px on a phone (${JSON.stringify(sizes)})`);
+      // (16 px left of the chevron's centre: off a 20 px caret, on a 44 px one)
+      const edge = async (row, dx = -16) => { const b = await page.locator(`.ctrow[data-cpath="${row}"] [data-ccaret]`).boundingBox(); return { x: b.x + b.width / 2 + dx, y: b.y + b.height / 2 }; };
+      let at = await edge('/music');
+      await page.touchscreen.tap(at.x, at.y);
+      check(await until(async () => (await page.getAttribute('.ctrow[data-cpath="/music"]', 'aria-expanded')) === 'false', 3000) && (await page.getAttribute('.ctrow[data-cpath="/music"]', 'aria-checked')) === 'false', `${tag} Tree: a tap 16 px left of the chevron closes the folder and ticks nothing`);
+      at = await edge('/music');
+      await page.touchscreen.tap(at.x, at.y);
+      check(await until(async () => (await page.getAttribute('.ctrow[data-cpath="/music"]', 'aria-expanded')) === 'true', 3000), `${tag} Tree: the same tap opens it again`);
+      await page.waitForSelector('[data-cmore="/music"]', { timeout: 15000 });
+      at = await edge('/music/A001', 0);
+      await page.touchscreen.tap(at.x, at.y);
+      check(await until(async () => (await page.getAttribute('.ctrow[data-cpath="/music/A001"]', 'aria-checked')) === 'true', 3000), `${tag} Tree: a tap on the caret spot of a folder with no folders inside ticks it`);
+      await page.touchscreen.tap(at.x, at.y);
+      check(await until(async () => (await page.getAttribute('.ctrow[data-cpath="/music/A001"]', 'aria-checked')) === 'false', 3000), `${tag} Tree: a second tap there unticks it`);
+      await page.screenshot({ path: path.join(SHOTS, `${tag}-copy-tree.png`) });
+    }
     await page.locator('[data-cmore="/music"]').focus();
     await page.keyboard.press('Enter');
     await page.waitForSelector('[data-cretry="/music"]', { timeout: 15000 });

@@ -3,7 +3,9 @@
 // opening a page. The song, artist and album pages stay in the row's ⋯ (Go to song page). Desktop and a
 // tablet's touch screen keep the names as links. Nor are the names Tab stops on a phone, in any song
 // list (tabCase). With two artists credited the ⋯ has one Go to per artist ("Go to Sefa", "Go to
-// Dr. Peacock"), as the row's names no longer open them (menuArtists); desktop keeps one Go to artist.
+// Dr. Peacock") at every width (menuArtists): on a phone the row's names no longer open them, and on a
+// desktop the ⋯ names the same two artists as the row's links (before: Go to artist, the first one only,
+// or Search “Sefa, Dr. Peacock”).
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-phone-song-rows.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -92,12 +94,15 @@ async function linkCase(browser, width, touch) {
     await tapAt(page, row.locator('.title [data-act="song"]'), touch);
     await page.waitForFunction(() => location.pathname.startsWith('/song/')).catch(() => {});
     check(path0(page).startsWith('/song/'), `${label} Songs: the song's name still opens its page (${path0(page)})`);
-    // (the names are links here: ⋯ keeps its one Go to artist)
+    // (the names are links here, one per artist: ⋯ names the same two, as on a phone)
     await fx.go(page, '/tracks'); await row.waitFor();
     await row.locator('[data-act="more"]').click();
     await page.locator(MENU).getByText('Go to song page', { exact: true }).waitFor({ timeout: 3000 }).catch(() => {});
     const arts = await menuArtists(page);
-    check(arts.join('|') === 'Go to artist', `${label} Songs: ⋯ has one Go to artist (${arts.join(' | ')})`);
+    check(arts.join('|') === 'Go to Sefa|Go to Dr. Peacock', `${label} Songs: ⋯ has one Go to per artist, as the row's links (${arts.join(' | ')})`);
+    await page.locator(MENU).getByText('Go to Dr. Peacock', { exact: true }).click().catch(() => {});
+    await page.waitForFunction(() => location.pathname.startsWith('/artist/'), null, { timeout: 4000 }).catch(() => {});
+    check(path0(page) === '/artist/lib-22', `${label} Songs: Go to Dr. Peacock opens the second artist (${path0(page)})`);
     check(state.errors.length === 0, `${label} Songs: no page errors`);
   } finally { await context.close(); }
 }
@@ -137,18 +142,16 @@ async function tabCase(browser, width, { touch = true } = {}) {
     const pl = await tabs(page, `#plsongs ${SROW_NAMES}`);
     check(split && pl.length >= 3 && pl.every((n) => n === want), `${label} collection: its row's ${pl.length} names, read-in artists too, have tabIndex ${want} (${pl})`);
     check(await credits.count() === 2, `${label} collection: two artist links`);
-    // its ⋯: one Go to per artist on a phone; desktop keeps its one row (the names are links there)
+    // its ⋯: one Go to per artist at every width (on a desktop the same two as the row's links)
     await page.locator('#plsongs .srow').first().locator('[data-smore]').click();
     await page.locator(MENU).getByText('Add to queue', { exact: true }).waitFor({ timeout: 3000 }).catch(() => {});
     const arts = await menuArtists(page);
-    check(phone ? arts.join('|') === 'Go to Sefa|Go to Dr. Peacock' : arts.length === 1, `${label} collection: ⋯ has ${phone ? 'one Go to per artist' : 'one artist row'} (${arts.join(' | ')})`);
-    if (phone) {
-      await page.locator(MENU).getByText('Go to Dr. Peacock', { exact: true }).click().catch(() => {});
-      await page.waitForFunction(() => location.pathname.startsWith('/artist/')).catch(() => {});
-      check(path0(page) === '/artist/lib-22', `${label} collection: Go to Dr. Peacock opens the second artist (${path0(page)})`);
-      await fx.go(page, '/playlist/c1');
-      await page.waitForFunction(() => document.querySelectorAll('#plsongs .srow [data-artist-credit]').length === 2, null, { timeout: 4000 }).catch(() => {});
-    } else await page.keyboard.press('Escape');
+    check(arts.join('|') === 'Go to Sefa|Go to Dr. Peacock', `${label} collection: ⋯ has one Go to per artist (${arts.join(' | ')})`);
+    await page.locator(MENU).getByText('Go to Dr. Peacock', { exact: true }).click().catch(() => {});
+    await page.waitForFunction(() => location.pathname.startsWith('/artist/'), null, { timeout: 4000 }).catch(() => {});
+    check(path0(page) === '/artist/lib-22', `${label} collection: Go to Dr. Peacock opens the second artist (${path0(page)})`);
+    await fx.go(page, '/playlist/c1');
+    await page.waitForFunction(() => document.querySelectorAll('#plsongs .srow [data-artist-credit]').length === 2, null, { timeout: 4000 }).catch(() => {});
     if (phone) { // (the artists too follow a change of layout)
       await page.setViewportSize({ width: 1280, height: 900 }); await page.waitForFunction(() => document.documentElement.dataset.shell !== 'phone');
       const wide = await tabs(page, `#plsongs ${SROW_NAMES}`);

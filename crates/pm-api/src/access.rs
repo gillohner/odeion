@@ -583,6 +583,7 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Get, "/zones/{id}/queue"),
             (Post, "/zones/{id}/queue"),
             (Delete, "/zones/{id}/queue"),
+            (Post, "/zones/{id}/queue/undo"),
             (Delete, "/zones/{id}/queue/{item}"),
             (Put, "/zones/{id}/queue/{item}"),
             (Post, "/zones/{id}/transport"),
@@ -609,6 +610,7 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Put, "/collections/{id}"),
             (Delete, "/collections/{id}"),
             (Post, "/collections/{id}/items"),
+            (Post, "/collections/{id}/items/restore"),
             (Delete, "/collections/{id}/items/{index}"),
             (Post, "/collections/{id}/play"),
             (Get, "/playlists"),
@@ -623,6 +625,7 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Put, "/playlists/{id}"),
             (Delete, "/playlists/{id}"),
             (Post, "/playlists/{id}/items"),
+            (Post, "/playlists/{id}/items/restore"),
             (Delete, "/playlists/{id}/items/{index}"),
             (Post, "/playlists/{id}/play"),
             (Post, "/shared/{user}/playlists/{id}/copy"),
@@ -1537,8 +1540,10 @@ mod tests {
                                         | "/home/tag"
                                         | "/collections/{id}/suggestions"
                                         | "/collections/{id}/suggestions/dismiss"
+                                        | "/collections/{id}/items/restore"
                                         | "/playlists/{id}/suggestions"
                                         | "/playlists/{id}/suggestions/dismiss"
+                                        | "/playlists/{id}/items/restore"
                                 );
                                 let opened_ai = matches!(
                                     (verb, *route),

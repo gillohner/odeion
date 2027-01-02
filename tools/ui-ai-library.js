@@ -216,7 +216,9 @@ function sampleReviewBody(dismissed = false, notThis = []) {
 
 function installLibraryRoutes(page, opts = {}) {
   const smartCreates = [];
+  const savedSmarts = [];
   const colCreates = [];
+  const savedCols = [];
   const dismissCalls = [];
   const notThisCalls = [];
   const askCalls = [];
@@ -229,6 +231,9 @@ function installLibraryRoutes(page, opts = {}) {
   const enabled = opts.enabled !== false;
   const configured = opts.configured !== false;
   const holdAsk = opts.holdAsk || null;
+  let holdReview = opts.holdReview || null;
+  let holdSmart = opts.holdSmart || null;
+  let holdCol = opts.holdCol || null;
 
   return page.route('**/*', async (route) => {
     const req = route.request();
@@ -262,6 +267,7 @@ function installLibraryRoutes(page, opts = {}) {
     }
     if (url.pathname === '/v1/ai/library-review' && m === 'GET') {
       reviewCalls.push(url.search || '');
+      if (holdReview && holdReview.wait) await holdReview.wait;
       const body = opts.reviewBody ? opts.reviewBody(dismissed, notThisList) : sampleReviewBody(dismissed, notThisList);
       return route.fulfill({
         status: 200,
@@ -392,23 +398,35 @@ function installLibraryRoutes(page, opts = {}) {
       if (holdAsk && holdAsk.release) holdAsk.release();
       return route.fulfill({ status: 200, contentType: 'application/json', body: '{"stopped":true}' });
     }
+    if (url.pathname === '/v1/smart' && m === 'GET') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(savedSmarts) });
+    }
     if (url.pathname === '/v1/smart' && m === 'POST') {
       const body = JSON.parse(req.postData() || '{}');
+      if (holdSmart && holdSmart.wait) await holdSmart.wait;
       smartCreates.push(body);
+      const created = { id: `s-${smartCreates.length}`, name: body.name || 'Smart', ...body };
+      savedSmarts.push(created);
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ id: `s-${smartCreates.length}`, name: body.name || 'Smart', ...body }),
+        body: JSON.stringify(created),
       });
+    }
+    if (url.pathname === '/v1/playlists' && m === 'GET') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(savedCols) });
     }
     if (url.pathname === '/v1/playlists/from-queue' && m === 'POST') {
       const body = JSON.parse(req.postData() || '{}');
+      if (holdCol && holdCol.wait) await holdCol.wait;
       colCreates.push(body);
+      const summary = { id: `c-${colCreates.length}`, name: body.name || 'Collection', count: (body.uris || []).length };
+      savedCols.push(summary);
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          playlist: { summary: { id: `c-${colCreates.length}`, name: body.name || 'Collection', count: (body.uris || []).length } },
+          playlist: { summary },
           skipped: [],
         }),
       });
@@ -473,6 +491,9 @@ function installLibraryRoutes(page, opts = {}) {
     tagUndoCalls,
     isDismissed: () => dismissed,
     notThisList: () => [...notThisList],
+    setHoldReview: (h) => { holdReview = h; },
+    setHoldSmart: (h) => { holdSmart = h; },
+    setHoldCol: (h) => { holdCol = h; },
   }));
 }
 
@@ -572,6 +593,20 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       await p.locator('.ideas-album-row [data-ideanotthis]').click();
       await p.locator('.ideas-album-row').waitFor({ state: 'detached' });
       check(tr.notThisCalls.some((k) => k.startsWith('missing_album:')), `[${width}] non-AI: Not this hides incomplete album`);
+      let releaseSmartHold;
+      tr.setHoldSmart({ wait: new Promise((res) => { releaseSmartHold = res; }) });
+      await p.locator('[data-groupsmart="2"]').click();
+      await p.evaluate(() => { history.pushState(null, '', '/collections'); dispatchEvent(new PopStateEvent('popstate')); });
+      await p.locator('#smartnew').waitFor({ state: 'visible' });
+      releaseSmartHold();
+      tr.setHoldSmart(null);
+      await p.locator('#toast .toast-act').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+      await p.locator('[data-smart="s-4"]').waitFor({ state: 'visible', timeout: 4000 }).catch(() => {});
+      const ideasToCol = await p.evaluate(() => ({
+        hasTile: !!document.querySelector('[data-smart="s-4"]'),
+        act: document.querySelector('#toast .toast-act')?.textContent?.trim() || null,
+      }));
+      check(ideasToCol.hasTile && ideasToCol.act === 'Open collection', `[${width}] non-AI: navigating to Collections while saving smart idea updates Collections and keeps Open collection (${JSON.stringify(ideasToCol)})`);
       await fx.go(p, '/collections');
       await p.locator('#plideas').click();
       await p.locator('[data-ideagroup="0"]').waitFor({ state: 'visible' });
@@ -703,6 +738,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
 
       // Save AI smart collection
       await p.locator('[data-aicol="0"]').click();
+      await p.locator('.toast').filter({ hasText: 'Dub, 1975 to 1985' }).waitFor({ timeout: 5000 });
       check(tr.smartCreates.length === 1 && tr.smartCreates[0].name === 'Dub, 1975 to 1985' && tr.smartCreates[0].limit === 1000, `${tag} Save AI smart collection`);
 
       // Open PR 2 Tag proposals dialog from AI tag group -> Publish -> Undo
@@ -719,6 +755,46 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       await p.locator('#ideas-tag-undo').click();
       await p.locator('#ideas-tag-undo').waitFor({ state: 'hidden' });
       check(tr.tagUndoCalls.length === 1, `${tag} Undo last tags works from /ideas`);
+
+      // [data-untaggedai] Publish & Undo redraw /ideas in place without flashing loading skeleton or losing scroll
+      await p.evaluate(() => {
+        const b = document.querySelector('[data-untaggedai="0"]');
+        if (b) b.scrollIntoView({ block: 'center', behavior: 'instant' });
+      });
+      const scrollBeforeUntagged = await p.evaluate(() => document.querySelector('#main')?.scrollTop || 0);
+      const revBeforeApply = tr.reviewCalls.length;
+      const holdApplyRev = fx.held();
+      tr.setHoldReview(holdApplyRev);
+      await p.locator('[data-untaggedai="0"]').click();
+      await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+      const applyRevReq = p.waitForRequest((r) => r.method() === 'GET' && new URL(r.url()).pathname === '/v1/ai/library-review', { timeout: 10000 });
+      await p.locator('.aitag-dialog #aitagpub').click();
+      await applyRevReq;
+      const midApply = await p.evaluate(() => ({
+        checking: /Checking your library/.test(document.querySelector('#ideas-body')?.textContent || ''),
+        top: document.querySelector('#main')?.scrollTop || 0,
+      }));
+      holdApplyRev.go();
+      tr.setHoldReview(null);
+      await p.locator('#ideas-tag-undo').waitFor({ state: 'visible' });
+      const afterApplyTop = await p.evaluate(() => document.querySelector('#main')?.scrollTop || 0);
+      check(!midApply.checking && tr.reviewCalls.length > revBeforeApply && afterApplyTop >= Math.max(0, scrollBeforeUntagged - 4), `${tag} [data-untaggedai] Publish redraws /ideas in place without loading flash and keeps scroll (${JSON.stringify({ midApply, afterApplyTop, scrollBeforeUntagged })})`);
+
+      const revBeforeUndo = tr.reviewCalls.length;
+      const holdUndoRev = fx.held();
+      tr.setHoldReview(holdUndoRev);
+      const undoRevReq = p.waitForRequest((r) => r.method() === 'GET' && new URL(r.url()).pathname === '/v1/ai/library-review', { timeout: 10000 });
+      await p.locator('#toast .toast-act').click();
+      await undoRevReq;
+      const midUndo = await p.evaluate(() => ({
+        checking: /Checking your library/.test(document.querySelector('#ideas-body')?.textContent || ''),
+      }));
+      holdUndoRev.go();
+      tr.setHoldReview(null);
+      await p.locator('#ideas-tag-undo').waitFor({ state: 'hidden' });
+      await p.locator('[data-untaggedai="0"]').waitFor({ state: 'visible' });
+      const afterUndoTop = await p.evaluate(() => document.querySelector('#main')?.scrollTop || 0);
+      check(!midUndo.checking && tr.reviewCalls.length > revBeforeUndo && afterUndoTop >= Math.max(0, scrollBeforeUntagged - 4), `${tag} [data-untaggedai] Undo redraws /ideas in place without loading flash and keeps scroll (${JSON.stringify({ midUndo, afterUndoTop, scrollBeforeUntagged })})`);
 
       // Not this on AI missing music hides it cleanly
       await p.locator('[data-aimiss="0"] [data-ideanotthis]').click();
@@ -835,6 +911,17 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
           untagged_groups: base.untagged_groups.map((u) => ({ ...u, tracks: [{ uri: fx.SONG, track_id: 1, title: REAL_TRACKS[0].title, artist: 'Augustus Pablo' }] })),
         };
       };
+      let tagList = [];
+      await p.route('**/v1/tags**', (route) => {
+        const u = new URL(route.request().url());
+        if (u.pathname === '/v1/tags' && route.request().method() === 'GET') return route.fulfill({ json: { uri: fx.SONG, tags: tagList, homeserver: { connected: true, lost: false, stale: false, pending: 0 } } });
+        if (u.pathname === '/v1/tags/bulk' && route.request().method() === 'PUT') return route.fulfill({ json: { added: 1, skipped: 0, errors: [] } });
+        if (u.pathname === '/v1/tags' && route.request().method() === 'PUT') {
+          tagList = [{ id: 't-dub', uri: fx.SONG, label: 'dub', created_at: 1, synced_at: 1 }];
+          return route.fulfill({ json: { uri: fx.SONG, label: 'dub', tagged: true, synced: true } });
+        }
+        return route.fallback();
+      });
       await p.route('**/v1/ai/**', async (route) => {
         const url = new URL(route.request().url());
         if (url.pathname === '/v1/ai/library-review') {
@@ -1020,6 +1107,17 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
       await p.waitForTimeout(50);
       check(await p.evaluate(() => document.activeElement?.id === 'ideas-ai-run'), '360px /ideas dismissing last AI card overall moves focus to #ideas-ai-run');
 
+      // Failed in-place redraw after [data-untaggedman] Tag… moves focus to #ideas-retry instead of body
+      await p.locator('[data-untaggedman="0"]').focus();
+      await p.keyboard.press('Enter');
+      await p.locator('.tagdialog #tdinput').waitFor({ state: 'visible' });
+      await p.fill('.tagdialog #tdinput', 'dub');
+      reviewStatus = 500;
+      await p.locator('.tagdialog #tdadd').click();
+      await p.locator('.tagdialog').waitFor({ state: 'detached' });
+      await p.locator('#ideas-retry').waitFor({ state: 'visible' });
+      check(await p.evaluate(() => document.activeElement?.id === 'ideas-retry'), '360px /ideas failed in-place redraw moves focus to #ideas-retry');
+
       check(errors.length === 0, `360px /ideas zero page errors (${errors.join('; ')})`);
       await run.context.close();
     }
@@ -1064,6 +1162,200 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
         }));
       });
       check(fineBefore.length === 4 && fineBefore.every((x) => x.before === 'none' && x.h >= 43.5), `360px fine-pointer Layout > Phone /ideas keeps 44px controls without ::before (${JSON.stringify(fineBefore)})`);
+      await run.context.close();
+    }
+
+    // 6. Save collection / smart collection from /ideas offers a 1-tap "Open collection" toast action
+    //    for [data-groupsmart], [data-groupsave], and [data-aicol], and omits it when no id is returned.
+    for (const width of [1280, 360]) {
+      const mobile = width <= 430;
+      const run = await fx.create(browser, width, {
+        mobile,
+        tracks: REAL_TRACKS,
+        fixtures: {
+          '/info': {
+            body: {
+              name: 'Fixture node',
+              offline: false,
+              capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'home', 'ai'],
+              library: { tracks: LIB_COUNTS.tracks, albums: LIB_COUNTS.albums, artists: LIB_COUNTS.artists, files: LIB_COUNTS.tracks, missing_files: 0 },
+            },
+          },
+          '/ai/status': {
+            body: {
+              available: true,
+              enabled: true,
+              configured: true,
+              provider: 'openai_compatible',
+              model: 'library-model',
+              running: false,
+              disclosure: 'Sends summary.',
+            },
+          },
+          '/smart/s-1': { body: { id: 's-1', name: '#dub', tags: ['dub'], reach: 'me', match: 'any', items: 4 } },
+          '/smart/s-1/tracks': {
+            body: {
+              playlist: { id: 's-1', name: '#dub', tags: ['dub'], reach: 'me', match: 'any', items: 4 },
+              items: [REAL_TRACKS[0]].map(toRef),
+              matched: 1,
+              partial: false,
+            },
+          },
+          '/smart/s-2': { body: { id: 's-2', name: 'Dub, 1975 to 1985', rules: [{ field: 'genre', op: 'is', value: 'Dub' }], reach: 'me', matches: 'all', items: 15 } },
+          '/smart/s-2/tracks': {
+            body: {
+              playlist: { id: 's-2', name: 'Dub, 1975 to 1985', rules: [{ field: 'genre', op: 'is', value: 'Dub' }], reach: 'me', matches: 'all', items: 15 },
+              items: [REAL_TRACKS[0]].map(toRef),
+              matched: 1,
+              partial: false,
+            },
+          },
+          '/playlists/c-1': {
+            body: {
+              summary: { id: 'c-1', name: 'Late evening picks', items: 2, tracks_only: true, visibility: 'private', synced: false },
+              playlist: { id: 'c-1', name: 'Late evening picks', items: [{ uri: REAL_TRACKS[0].canonical_uri }, { uri: REAL_TRACKS[1].canonical_uri }] },
+              tracks: [REAL_TRACKS[0], REAL_TRACKS[1]],
+              entries: [{ kind: 'track', uri: REAL_TRACKS[0].canonical_uri }, { kind: 'track', uri: REAL_TRACKS[1].canonical_uri }],
+              local_tracks: [],
+            },
+          },
+          '/playlists/c-1/play-from': { body: fx.pf2 },
+          ...fx.twoSongs,
+        },
+      });
+      const p = run.page;
+      if (mobile) await p.setViewportSize({ width: 360, height: 740 });
+      const errors = []; p.on('pageerror', (e) => errors.push(e.message));
+      let omitSmartId = false;
+      const tr6 = await installLibraryRoutes(p, { enabled: true, configured: true });
+      await p.route('**/*', async (route) => {
+        const req = route.request();
+        const url = new URL(req.url());
+        const m = req.method();
+        if (!url.pathname.startsWith('/v1/')) return route.fallback();
+        if (url.pathname === '/v1/ai/library-review' && m === 'GET') {
+          const base = sampleReviewBody(false, []);
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              ...base,
+              groups: [
+                base.groups[0],
+                {
+                  kind: 'manual',
+                  title: 'Late evening picks',
+                  reason: 'Selected songs',
+                  count: 2,
+                  dismiss_key: 'manual:late evening picks',
+                  tracks: [REAL_TRACKS[0], REAL_TRACKS[1]].map(toRef),
+                },
+              ],
+            }),
+          });
+        }
+        if (url.pathname === '/v1/ai/library-review/ask' && m === 'POST') {
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              reply: 'Found 1 smart collection.',
+              collections: [
+                {
+                  title: 'Dub, 1975 to 1985',
+                  reason: 'Stays up to date',
+                  matched_count: 15,
+                  image: '/v1/library/albums/1/cover',
+                  dismiss_key: 'ai_col:dub, 1975 to 1985',
+                  rules: { rules: [{ field: 'genre', op: 'is', value: 'Dub' }], matches: 'all', reach: 'me', limit: 1000 },
+                },
+              ],
+              tag_groups: [],
+              missing_music: [],
+              dropped_count: 0,
+            }),
+          });
+        }
+        if (url.pathname === '/v1/smart' && m === 'POST' && omitSmartId) {
+          const body = JSON.parse(req.postData() || '{}');
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ name: body.name || 'Smart', ...body }) });
+        }
+        return route.fallback();
+      });
+
+      await fx.go(p, '/ideas');
+      await p.locator('[data-groupsmart="0"]').waitFor({ state: 'visible' });
+
+      // 6a. [data-groupsmart] -> Open collection -> /smart/s-1
+      await p.locator('[data-groupsmart="0"]').click();
+      const act1 = p.locator('#toast .toast-act');
+      const seen1 = await act1.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false);
+      check(seen1 && (await act1.textContent()).trim() === 'Open collection', `[${width}] [data-groupsmart] shows Open collection toast action`);
+      if (seen1) {
+        await act1.click();
+        await p.waitForFunction(() => location.pathname === '/smart/s-1', null, { timeout: 5000 });
+        check(new URL(p.url()).pathname === '/smart/s-1', `[${width}] [data-groupsmart] Open collection navigates to /smart/s-1`);
+        await fx.go(p, '/ideas');
+        await p.locator('[data-groupsave="1"]').waitFor({ state: 'visible' });
+      }
+
+      // 6b. [data-groupsave] -> Open collection -> /playlist/c-1
+      await p.locator('[data-groupsave="1"]').click();
+      const act2 = p.locator('#toast .toast-act');
+      const seen2 = await act2.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false);
+      check(seen2 && (await act2.textContent()).trim() === 'Open collection', `[${width}] [data-groupsave] shows Open collection toast action`);
+      if (seen2) {
+        await act2.click();
+        await p.waitForFunction(() => location.pathname === '/playlist/c-1', null, { timeout: 5000 });
+        check(new URL(p.url()).pathname === '/playlist/c-1', `[${width}] [data-groupsave] Open collection navigates to /playlist/c-1`);
+        await fx.go(p, '/ideas');
+        await p.locator('[data-groupsave="1"]').waitFor({ state: 'visible' });
+      }
+
+      // 6b-2. Navigating to /collections while [data-groupsave] saves refreshes /collections and keeps Open collection
+      let releaseColHold;
+      tr6.setHoldCol({ wait: new Promise((res) => { releaseColHold = res; }) });
+      await p.locator('[data-groupsave="1"]').click();
+      await p.evaluate(() => { history.pushState(null, '', '/collections'); dispatchEvent(new PopStateEvent('popstate')); });
+      await p.locator('#smartnew').waitFor({ state: 'visible' });
+      releaseColHold();
+      tr6.setHoldCol(null);
+      await p.locator('#toast .toast-act').waitFor({ state: 'visible', timeout: 5000 }).catch(() => {});
+      await p.locator('[data-pl="c-2"]').waitFor({ state: 'visible', timeout: 4000 }).catch(() => {});
+      const saveColToCol = await p.evaluate(() => ({
+        hasTile: !!document.querySelector('[data-pl="c-2"]'),
+        act: document.querySelector('#toast .toast-act')?.textContent?.trim() || null,
+      }));
+      check(saveColToCol.hasTile && saveColToCol.act === 'Open collection', `[${width}] [data-groupsave] navigating to Collections while saving updates Collections and keeps Open collection (${JSON.stringify(saveColToCol)})`);
+      await fx.go(p, '/ideas');
+      await p.locator('#ideas-ai-run').waitFor({ state: 'visible' });
+
+      // 6c. [data-aicol] -> Open collection -> /smart/s-2
+      await p.locator('#ideas-ai-run').click();
+      await p.locator('[data-aicol="0"]').waitFor({ state: 'visible' });
+      await p.locator('[data-aicol="0"]').click();
+      const act3 = p.locator('#toast .toast-act');
+      const seen3 = await act3.waitFor({ state: 'visible', timeout: 3000 }).then(() => true, () => false);
+      check(seen3 && (await act3.textContent()).trim() === 'Open collection', `[${width}] [data-aicol] shows Open collection toast action`);
+      if (seen3) {
+        if (WRITE_SHOTS) {
+          await p.screenshot({ path: path.join(SHOTS, `ideas-open-collection-toast-${width}.png`), fullPage: false });
+        }
+        await act3.click();
+        await p.waitForFunction(() => location.pathname === '/smart/s-2', null, { timeout: 5000 });
+        check(new URL(p.url()).pathname === '/smart/s-2', `[${width}] [data-aicol] Open collection navigates to /smart/s-2`);
+        await fx.go(p, '/ideas');
+        await p.locator('[data-groupsmart="0"]').waitFor({ state: 'visible' });
+      }
+
+      // 6d. No Open collection button when /smart returns no id
+      omitSmartId = true;
+      await p.locator('[data-groupsmart="0"]').click();
+      await p.locator('#toast').filter({ hasText: 'Saved “#dub”' }).waitFor({ state: 'visible', timeout: 5000 });
+      check(await p.locator('#toast .toast-act').count() === 0, `[${width}] omits Open collection action when /smart returns no id`);
+
+      await noOverflow(p, `${width}px /ideas Open collection`);
+      check(errors.length === 0, `[${width}] section 6 zero page errors (${errors.join('; ')})`);
       await run.context.close();
     }
   } finally {

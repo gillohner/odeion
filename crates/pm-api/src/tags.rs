@@ -6,6 +6,7 @@
 
 use crate::accounts::{Caller, Role};
 use crate::bookmarks::canonical_for;
+use crate::song_identity::SavedSongs;
 use crate::state::NodeState;
 use crate::types::*;
 use crate::{ApiError, ApiResult};
@@ -15,6 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use pm_library::{Library, TagRow};
 use pm_model::MusicUri;
+use pm_pubky::song_identity::{address_rank, once_per_label};
 use pubky_social_specs::PubkySocialTag;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -59,12 +61,30 @@ fn target(r: &TagRef) -> ItemRef {
         album_id: r.album_id,
         artist_id: r.artist_id,
         at: None,
+        verbatim: false,
     }
 }
 
+#[derive(serde::Deserialize)]
+pub(crate) struct Exact {
+    exact: Option<u8>,
+}
+
+/// The owner's tags on `url`, wherever the song's tags are kept.
+fn rows_on(lib: &Library, url: &str) -> Result<Vec<TagRow>, ApiError> {
+    let mut rows = lib.list_tags(None)?;
+    let song = crate::song_identity::addresses_of(lib, url, rows.iter().map(|t| t.uri.as_str()));
+    rows.retain(|t| song.has(&t.uri));
+    Ok(rows)
+}
+
+/// All the owner's tags, or those on `uri`, where each label is one row.
 fn rows_for(lib: &Library, owner_z32: Option<&str>, uri: Option<&str>) -> Result<Vec<TagEntry>, ApiError> {
-    Ok(lib
-        .list_tags(uri)?
+    let rows = match uri {
+        Some(url) => once_per_label(rows_on(lib, url)?, |t| &t.label, |t| address_rank(&t.uri).0),
+        None => lib.list_tags(None)?,
+    };
+    Ok(rows
         .into_iter()
         .map(|t: TagRow| {
             let stays = !is_bulk_editable_uri(lib, owner_z32, &t.uri);
@@ -130,13 +150,24 @@ pub(crate) fn stored_label<'a>(have: impl Iterator<Item = &'a str>, asked: &str)
     pm_pubky::tags_util::stored_label(have, asked).map_err(ApiError::bad_request)
 }
 
-/// The labels a rename or merge into `to` takes the place of.
-pub(crate) fn source_labels<'a>(
-    have: impl Iterator<Item = &'a str>,
+/// Match `asked` against `primary`, then `fallback`, else fall back to the normalized plain label.
+pub(crate) fn stored_label_with_fallback<'a>(
+    primary: impl Iterator<Item = &'a str>,
+    fallback: impl Iterator<Item = &'a str>,
+    asked: &str,
+) -> Result<String, ApiError> {
+    pm_pubky::tags_util::stored_label_with_fallback(primary, fallback, asked).map_err(ApiError::bad_request)
+}
+
+/// Like `pm_pubky::tags_util::source_labels`, checking `primary` then `fallback` per spelling tier.
+pub(crate) fn source_labels_with_fallback<'a>(
+    primary: impl Iterator<Item = &'a str>,
+    fallback: impl Iterator<Item = &'a str>,
     sources: &[String],
     to: &str,
 ) -> Result<HashSet<String>, ApiError> {
-    pm_pubky::tags_util::source_labels(have, sources, to).map_err(ApiError::bad_request)
+    pm_pubky::tags_util::source_labels_with_fallback(primary, fallback, sources, to)
+        .map_err(ApiError::bad_request)
 }
 
 fn listener(c: &Caller) -> Option<&str> {
@@ -418,7 +449,7 @@ async fn put_resolved(s: Arc<NodeState>, c: Caller, r: TagRef) -> Result<Respons
             store_pending(&lib, &p)?;
             drop(lib);
             record_picker_feedback(&s, None, &format!("track:{id}"), &label);
-            crate::home::invalidate_caller(&s, None, &["similar-people", "yours"]);
+            crate::home::invalidate_caller(&s, None, &["similar-people", "yours", "tag"]);
             s.notify_library();
             return Ok(Json(TagChanged {
                 uri: format!("track:{id}"),
@@ -486,13 +517,17 @@ async fn put_resolved(s: Arc<NodeState>, c: Caller, r: TagRef) -> Result<Respons
     let (url, label) = {
         let lib = s.library.lock().expect("library poisoned");
         let (tag, id) = make_tag_url(&url, &normal_label(&label)?)?;
-        lib.add_tag(&id, &tag.uri, &tag.label, tag.created_at)?;
+        // (kept under another address of the same song already: that tag stays the one)
+        let there = rows_on(&lib, &tag.uri)?;
+        if !there.iter().any(|t| t.label == tag.label && t.uri != tag.uri) {
+            lib.add_tag(&id, &tag.uri, &tag.label, tag.created_at)?;
+        }
         change_genres_off(&lib, |off| {
             off.items.remove(&format!("{} {}", tag.uri, tag.label));
         })?;
         (tag.uri, tag.label)
     };
-    crate::home::invalidate_caller(&s, None, &["similar-people", "yours"]);
+    crate::home::invalidate_caller(&s, None, &["similar-people", "yours", "tag"]);
     record_picker_feedback(&s, None, &url, &label);
     if let Some(tid) = r.track_id {
         crate::suggested_tags::mark_wanted_track_id(&s, tid, "", "tag");
@@ -627,7 +662,7 @@ async fn tag_tracks(
         }
     }
     if out.tagged + out.waiting_match > 0 {
-        crate::home::invalidate_caller(s, None, &["similar-people", "yours"]);
+        crate::home::invalidate_caller(s, None, &["similar-people", "yours", "tag"]);
         s.notify_library();
     }
     Ok(Json(out).into_response())
@@ -635,11 +670,14 @@ async fn tag_tracks(
 
 /// `DELETE /v1/tags?...&label=` (one item, or all items with `label` when no target is given).
 /// The owner's tombstones go to the homeserver with the next sync, the older folders included.
+/// `exact=1`: only at the address asked with, not at the song's others (a tag moved between two).
 pub(crate) async fn delete(
     State(s): State<Arc<NodeState>>,
     Extension(c): Extension<Caller>,
     Query(r): Query<TagRef>,
+    Query(x): Query<Exact>,
 ) -> Result<Response, ApiError> {
+    let exact = x.exact.is_some_and(|n| n != 0);
     let asked = r.label.clone().unwrap_or_default();
     if asked.trim().trim_start_matches('#').is_empty() {
         return Err(ApiError::bad_request("label is required"));
@@ -652,7 +690,7 @@ pub(crate) async fn delete(
         } else {
             None
         };
-        return crate::personal_tags::delete(&s, key, target_uri.as_deref(), &asked).await;
+        return crate::personal_tags::delete(&s, key, target_uri.as_deref(), &asked, exact).await;
     }
     let (uri, label, removed, kept) = {
         let lib = s.library.lock().expect("library poisoned");
@@ -664,14 +702,14 @@ pub(crate) async fn delete(
                 .iter()
                 .filter(|t| is_bulk_editable_uri(&lib, owner.as_deref(), &t.uri))
                 .collect();
-            let label = stored_label(
+            let label = stored_label_with_fallback(
                 editable
                     .iter()
                     .map(|t| t.label.as_str())
                     .chain(waits.values().flatten().map(|(l, _)| l.as_str())),
+                all.iter().map(|t| t.label.as_str()),
                 &asked,
-            )
-            .or_else(|_| stored_label(all.iter().map(|t| t.label.as_str()), &asked))?;
+            )?;
             let kept = all
                 .iter()
                 .filter(|t| t.label == label && !is_bulk_editable_uri(&lib, owner.as_deref(), &t.uri))
@@ -696,16 +734,24 @@ pub(crate) async fn delete(
             (format!("track:{id}"), label, None, 0)
         } else {
             let url = target_url(&lib, &target(&r))?;
-            let have = lib.list_tags(Some(&url))?;
+            let have = if exact {
+                lib.list_tags(Some(&url))?
+            } else {
+                rows_on(&lib, &url)?
+            };
             let label = stored_label(have.iter().map(|t| t.label.as_str()), &asked)?;
-            lib.remove_tag(&url, &label)?;
+            let mut from: HashSet<&str> = HashSet::from([url.as_str()]);
+            from.extend(have.iter().filter(|t| t.label == label).map(|t| t.uri.as_str()));
+            for uri in &from {
+                lib.remove_tag(uri, &label)?;
+            }
             change_genres_off(&lib, |off| {
-                off.items.insert(format!("{url} {label}"));
+                off.items.extend(from.iter().map(|uri| format!("{uri} {label}")));
             })?;
             (url, label, None, 0)
         }
     };
-    crate::home::invalidate_caller(&s, None, &["similar-people", "yours"]);
+    crate::home::invalidate_caller(&s, None, &["similar-people", "yours", "tag"]);
     s.notify_library();
     Ok(Json(TagChanged {
         uri,
@@ -783,6 +829,7 @@ pub(crate) async fn batch_apply(
                         album_id: None,
                         artist_id: None,
                         at: None,
+                        verbatim: false,
                     },
                 )?;
                 out.push((url, label));
@@ -791,13 +838,19 @@ pub(crate) async fn batch_apply(
         };
 
         let existing_rows = crate::personal_tags::all_tags(s, key).await?;
-        let mut have: HashSet<(String, String)> = existing_rows
-            .into_iter()
-            .map(|t| {
-                let l = pm_pubky::tags_util::normal_label(&t.label).unwrap_or(t.label);
-                (t.uri, l)
-            })
-            .collect();
+        let mut have: HashSet<(String, String)> = {
+            let lib = s.library.lock().expect("library poisoned");
+            let saved = SavedSongs::read(&lib, existing_rows.iter().map(|t| t.uri.as_str()));
+            let mut have = HashSet::new();
+            for url in resolved.iter().map(|(u, _)| u).collect::<HashSet<_>>() {
+                let song = saved.addresses_of(&lib, url);
+                have.extend(existing_rows.iter().filter(|t| song.has(&t.uri)).map(|t| {
+                    let l = pm_pubky::tags_util::normal_label(&t.label).unwrap_or_else(|_| t.label.clone());
+                    (url.clone(), l)
+                }));
+            }
+            have
+        };
 
         for (url, label) in resolved {
             if !have.insert((url.clone(), label.clone())) {
@@ -846,6 +899,8 @@ pub(crate) async fn batch_apply(
         let resolved = {
             let lib = s.library.lock().expect("library poisoned");
             let waits = pending(&lib);
+            let tags = lib.list_tags(None)?;
+            let saved = SavedSongs::read(&lib, tags.iter().map(|t| t.uri.as_str()));
             let mut out = Vec::with_capacity(normalized.len());
             let mut seen: HashSet<(Option<i64>, Option<String>, String)> = HashSet::new();
             for (uri_opt, track_id_opt, label) in normalized {
@@ -864,7 +919,8 @@ pub(crate) async fn batch_apply(
                     (None, Some(id), exists)
                 } else {
                     let url = target_url(&lib, &target(&r))?;
-                    let exists = lib.list_tags(Some(&url))?.into_iter().any(|t| t.label == label);
+                    let song = saved.addresses_of(&lib, &url);
+                    let exists = tags.iter().any(|t| t.label == label && song.has(&t.uri));
                     (Some(url), None, exists)
                 };
                 let dedup_key = if canon_uri.is_some() {
@@ -968,7 +1024,8 @@ pub(crate) async fn batch_undo(
             label: Some(label),
             include_pending: None,
         };
-        match delete(State(s.clone()), Extension(c.clone()), Query(query)).await {
+        let all = Query(Exact { exact: None });
+        match delete(State(s.clone()), Extension(c.clone()), Query(query), all).await {
             Ok(resp) if resp.status().is_success() => {
                 removed += 1;
             }
@@ -1044,11 +1101,12 @@ fn owner_rename_or_merge(s: &NodeState, sources: &[String], to: &str) -> ApiResu
             .filter(|t| is_bulk_editable_uri(&lib, owner.as_deref(), &t.uri))
             .collect();
         let mut waits = pending(&lib);
-        let from = source_labels(
+        let from = source_labels_with_fallback(
             editable
                 .iter()
                 .map(|t| t.label.as_str())
                 .chain(waits.values().flatten().map(|(l, _)| l.as_str())),
+            all.iter().map(|t| t.label.as_str()),
             sources,
             &to_label,
         )?;
@@ -1089,7 +1147,7 @@ fn owner_rename_or_merge(s: &NodeState, sources: &[String], to: &str) -> ApiResu
         change_genres_off(&lib, |off| off.labels.extend(from))?;
     }
     if out.updated > 0 {
-        crate::home::invalidate_caller(s, None, &["similar-people", "yours"]);
+        crate::home::invalidate_caller(s, None, &["similar-people", "yours", "tag"]);
         s.notify_library();
     }
     Ok(Json(out))
@@ -1382,13 +1440,17 @@ pub(crate) async fn suggestions(
             let mut owner_applied: HashSet<String> = HashSet::new();
             let mut owner_tags_by_uri: HashMap<String, Vec<String>> = HashMap::new();
             if listener_c.is_none() {
-                for row in lib.list_tags(None)? {
+                let rows = lib.list_tags(None)?;
+                let song = canonical_url.as_deref().map(|u| {
+                    crate::song_identity::addresses_of(&lib, u, rows.iter().map(|t| t.uri.as_str()))
+                });
+                for row in rows {
                     *owner_counts.entry(row.label.clone()).or_default() += 1;
                     owner_tags_by_uri
                         .entry(row.uri.clone())
                         .or_default()
                         .push(row.label.clone());
-                    if canonical_url.as_deref() == Some(row.uri.as_str()) {
+                    if song.as_ref().is_some_and(|a| a.has(&row.uri)) {
                         owner_applied.insert(row.label);
                     }
                 }
@@ -1432,13 +1494,17 @@ pub(crate) async fn suggestions(
 
     let (mine_counts, applied, tags_by_uri) = if let Some(key) = listener_key.as_deref() {
         let entries = crate::personal_tags::all_tags(&s, key).await?;
+        let song = ctx.canonical_url.as_deref().map(|u| {
+            let lib = s.library.lock().expect("library poisoned");
+            crate::song_identity::addresses_of(&lib, u, entries.iter().map(|t| t.uri.as_str()))
+        });
         let mut counts: HashMap<String, usize> = HashMap::new();
         let mut app: HashSet<String> = HashSet::new();
         let mut by_u: HashMap<String, Vec<String>> = HashMap::new();
         for e in entries {
             *counts.entry(e.label.clone()).or_default() += 1;
             by_u.entry(e.uri.clone()).or_default().push(e.label.clone());
-            if ctx.canonical_url.as_deref() == Some(e.uri.as_str()) {
+            if song.as_ref().is_some_and(|a| a.has(&e.uri)) {
                 app.insert(e.label);
             }
         }
@@ -2055,6 +2121,49 @@ mod ranking_tests {
             after_json["ranked"][0]["label"].as_str(),
             Some("dub"),
             "unmatched sibling track in collection must contribute track:{{id}} signal: {after_json}"
+        );
+    }
+
+    #[tokio::test]
+    async fn bulk_delete_counts_kept_legacy_label_on_stays_post_when_no_editable_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let other_key = "bdcw5rdyfxswnpnxnmepn5com3xm83rfazphcfp9zkxxqsow6ycy";
+        let post_id = pm_pubky::ids::timestamp_id(1_792_551_002_000_000);
+        let stays_post = format!("pubky://{other_key}/pub/social/v1/posts/{post_id}");
+        let ed_uri = "https://musicbrainz.org/recording/44444444-4444-4444-8444-444444444444";
+        {
+            let lib = s.library.lock().unwrap();
+            lib.add_tag("t-stay", &stays_post, "#chill", 10).unwrap();
+            lib.add_tag("t-ed", ed_uri, "chill", 11).unwrap();
+        }
+        let owner = Caller {
+            role: Role::Owner,
+            key: None,
+        };
+        let q: TagRef = serde_json::from_value(json!({"label": "#chill"})).unwrap();
+        let resp = delete(
+            State(s.clone()),
+            Extension(owner),
+            Query(q),
+            Query(Exact { exact: None }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["removed"], 0, "{body}");
+        assert_eq!(body["kept"], 1, "{body}");
+        assert_eq!(body["label"], "#chill", "{body}");
+        assert!(
+            !s.library
+                .lock()
+                .unwrap()
+                .list_tags(Some(ed_uri))
+                .unwrap()
+                .is_empty(),
+            "editable normalized `chill` tag must not be deleted when deleting `#chill`"
         );
     }
 }

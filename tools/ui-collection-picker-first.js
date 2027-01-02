@@ -9,6 +9,9 @@
 //   * typing a name: the row says that name, and New collection makes it with that name;
 //   * one collection: "Find a collection", New collection: “<song title>”, the collection listed,
 //     and a tap on New collection makes one with that name;
+//   * a collection already named after the song: New collection says and makes "<title> 2" (the
+//     next free number), so a second tap doesn't make two collections of one name; a long title is
+//     cut so that the number fits in the 100 characters of a name; a typed name is made as typed;
 //   * the selection bar's Add to collection… (no one title to take): a plain New collection;
 // at 360 and 412 px (phone shell, in the Android app) and 1280 px. Real candidate assets on the
 // fixture origin (ui-fixture.js).
@@ -93,9 +96,54 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         await page.waitForTimeout(400);
         check(JSON.stringify(posts(state, n0)) === JSON.stringify([fx.track.title]), `${at} one collection: New collection makes the one it said (${JSON.stringify(posts(state, n0))})`);
 
+        // 3b. a collection already named after the song: New collection says and makes the next free
+        // number, never a second collection of the same name (names compared without case)
+        for (const [have, want] of [[[fx.track.title], `${fx.track.title} 2`], [[fx.track.title.toUpperCase(), `${fx.track.title.toLowerCase()} 2`], `${fx.track.title} 3`]]) {
+          state.collections = have.map((name, k) => ({ ...fx.summary, id: `same${k}`, name }));
+          p = await openPicker(page, phone);
+          check(p.row === `New collection: “${want}”` && p.listed === have.length, `${at} ${JSON.stringify(have)} already there: New collection says “${want}” ("${p.row}", ${p.listed} listed)`);
+          if (have.length === 1) await page.screenshot({ path: path.join(SHOTS, `picker-same-name-${width}.png`) });
+          n0 = state.hits.length;
+          await tap('dialog[open] [data-ppnew]');
+          await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+          await page.waitForTimeout(400);
+          check(JSON.stringify(posts(state, n0)) === JSON.stringify([want]), `${at} ${JSON.stringify(have)} already there: New collection makes “${want}” (${JSON.stringify(posts(state, n0))})`);
+        }
+        // (a name holds 100 characters: a long title is cut so that the number fits, counted as the
+        // node counts, 𝄞 as one; otherwise the node refuses the name and the tap makes nothing)
+        const long = [...`𝄞 ${'Long title '.repeat(12)}`].slice(0, 100).join(''); const cut = (n) => [...long].slice(0, n).join('');
+        for (const [title, have, want] of [[long, [long], `${cut(98)} 2`], [long, [long, ...[2, 3, 4, 5, 6, 7, 8, 9].map((n) => `${cut(98)} ${n}`)], `${cut(97)} 10`], [cut(98), [cut(98)], `${cut(98)} 2`]]) {
+          const what = `${at} a title of ${[...title].length} characters, ${have.length} there`;
+          state.tracks = [{ ...fx.track, title }, fx.track2];
+          state.collections = have.map((name, k) => ({ ...fx.summary, id: `long${k}`, name }));
+          p = await openPicker(page, phone);
+          const sent = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname.endsWith('/playlists'));
+          await tap('dialog[open] [data-ppnew]');
+          const { name } = (await sent).postDataJSON();
+          check([...want].length <= 100 && name === want && p.row === `New collection: “${want}”`, `${what}: New collection says and makes one of ${[...want].length} ending in "${want.slice(-6)}" (${[...name].length}, "${name.slice(-6)}")`);
+          await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        }
+        state.tracks = [fx.track, fx.track2];
+        // (a name typed is made as typed, even one you have: you asked for it)
+        state.collections = [{ ...fx.summary, id: 'same0', name: fx.track.title }];
+        await openPicker(page, phone);
+        await page.locator('dialog[open] #ppq').fill(fx.track.title);
+        const typedSame = await page.evaluate(() => document.querySelector('dialog[open] [data-ppnew]').textContent.trim());
+        check(typedSame === `New collection: “${fx.track.title}”`, `${at} the same name typed: the row says it as typed ("${typedSame}")`);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
         // 4. the selection bar (songs picked on an album page): its default is the generic name, the
-        // row stays a plain New collection (not New collection: “New collection”)
+        // row stays a plain New collection (not New collection: “New collection”), and picking 1 song
+        // marks collections that already hold it ("· already in it")
         state.collections = [fx.summary];
+        await page.route('**/v1/playlists?*', (r) => {
+          const u = new URL(r.request().url());
+          if (u.searchParams.get('has_track_id') === '1') {
+            return r.fulfill({ json: [{ ...fx.summary, already_has: true }] });
+          }
+          return r.fallback();
+        });
         await fx.go(page, '/album/lib-7'); await page.waitForSelector('#isongs [data-selstart]');
         await tap('#isongs [data-selstart]');
         await page.locator('#isongs .selbox input').first().check();
@@ -103,8 +151,70 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         await page.waitForSelector('dialog[open] #pplist [data-ppnew]');
         const bar = await page.evaluate(() => document.querySelector('dialog[open] [data-ppnew]').textContent.trim());
         check(bar === 'New collection', `${at} selection bar: a plain New collection ("${bar}")`);
+        const hasMark = await page.waitForSelector('dialog[open] [data-ppi="0"] [data-pphas]', { timeout: 2500 }).then(() => true, () => false);
+        check(hasMark, `${at} selection bar (1 song): marks collection already holding the song`);
+        await page.unroute('**/v1/playlists?*');
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        if (width === 1280) {
+          // Selecting 1 raw-scheme streaming song on a Tag page sends canonical https:// has_uri
+          let sawHasUri = null;
+          state.fixtures['/home/tag'] = {
+            body: {
+              section: 'tag',
+              items: [
+                { kind: 'track', title: 'Scheme One', artist: 'Orbital', uri: 'tidal:track:9922', page: 'tidal:track:9922', playable: 'tidal:track:9922' },
+                { kind: 'track', title: 'Scheme Two', artist: 'Orbital', uri: 'tidal:track:9923', page: 'tidal:track:9923', playable: 'tidal:track:9923' },
+              ],
+              tags: [],
+            },
+          };
+          await page.route('**/v1/playlists?*', (r) => {
+            const u = new URL(r.request().url());
+            sawHasUri = u.searchParams.get('has_uri');
+            if (sawHasUri === 'https://tidal.com/track/9922') {
+              return r.fulfill({ json: [{ ...fx.summary, already_has: true }] });
+            }
+            return r.fallback();
+          });
+          await fx.go(page, '/tag/dub');
+          await page.waitForSelector('#hsongs [data-selstart]');
+          await tap('#hsongs [data-selstart]');
+          await page.locator('#hsongs .selbox input').first().check();
+          await tap('.selbar [data-sel="playlist"]');
+          await page.waitForSelector('dialog[open] #pplist [data-ppnew]');
+          const schemeMark = await page.waitForSelector('dialog[open] [data-ppi="0"] [data-pphas]', { timeout: 2500 }).then(() => true, () => false);
+          check(sawHasUri === 'https://tidal.com/track/9922' && schemeMark, `${at} selection bar (1 raw-scheme song): sends canonical has_uri and marks already-in collection (${sawHasUri})`);
+          await page.unroute('**/v1/playlists?*');
+          await page.keyboard.press('Escape');
+          await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
+          // Selecting 1 raw-scheme song with an explicit https:// entry_uris prefers the explicit web URL in POST /playlists/{id}/items
+          let sentExplicit = null;
+          state.fixtures['/home/tag'] = {
+            body: {
+              section: 'tag',
+              items: [
+                { kind: 'track', title: 'Explicit Entry One', artist: 'Orbital', uri: 'tidal:track:9922', page: 'tidal:track:9922', entry_uris: ['https://tidal.com/browse/track/9922'], playable: 'tidal:track:9922' },
+                { kind: 'track', title: 'Explicit Entry Two', artist: 'Orbital', uri: 'tidal:track:9923', page: 'tidal:track:9923', playable: 'tidal:track:9923' },
+              ],
+              tags: [],
+            },
+          };
+          await page.route('**/v1/playlists/c1/items', (r) => {
+            sentExplicit = r.request().postDataJSON();
+            return r.fulfill({ json: { summary: { ...fx.summary, items: 3 }, added: 1, already: 0 } });
+          });
+          await fx.go(page, '/tag/dub2');
+          await page.waitForSelector('#hsongs [data-selstart]');
+          await tap('#hsongs [data-selstart]');
+          await page.locator('#hsongs .selbox input').first().check();
+          await tap('.selbar [data-sel="playlist"]');
+          await page.waitForSelector('dialog[open] [data-ppi="0"]');
+          await says(page, 'added to “Music and notes”', () => tap('dialog[open] [data-ppi="0"]'));
+          check(!!sentExplicit && Array.isArray(sentExplicit.uris) && sentExplicit.uris[0] === 'https://tidal.com/browse/track/9922', `${at} selection bar (1 raw-scheme song with explicit entry_uris): sends explicit web URL (${JSON.stringify(sentExplicit)})`);
+          await page.unroute('**/v1/playlists/c1/items');
+        }
 
         // 5. adding to an existing collection updates state.playlists (count + recent order)
         const cOlder = { ...fx.summary, id: 'c1', name: 'Older mix', items: 2, updated_at: 100 };
@@ -636,6 +746,49 @@ const posts = (state, n0) => state.hits.slice(n0).filter((h) => h.m === 'POST' &
         check(!state.errors.length, `${cfg.label}: no page errors (${state.errors.join(' | ')})`);
       } catch (e) {
         check(false, `${cfg.label}: ${e.message.split('\n')[0]}`);
+      } finally { await context.close(); }
+    }
+
+    // 17. Listener without `collections` capability hides Add to collection… in Select toolbar and itemMenu
+    {
+      const { context, page, state } = await fx.create(browser, 1280, {
+        role: 'listener',
+        tracks: [fx.track, { ...fx.track, id: 2, title: 'Second Song' }],
+        searchHits: [
+          { kind: 'song', id: 'lib-1', track_id: 1, title: fx.track.title, subtitle: 'Sefa', keys: ['track:1'] },
+          { kind: 'song', id: 'lib-2', track_id: 2, title: 'Second Song', subtitle: 'Sefa', keys: ['track:2'] },
+        ],
+        fixtures: {
+          '/me': { body: { role: 'listener', key: 'b'.repeat(52), zones: null, can: ['session', 'library', 'zone_list', 'zone_use', 'own'] } },
+          '/item/album/lib-8': {
+            body: {
+              ...fx.itemPage('album', 'lib-8', [fx.track]),
+              songs: [
+                { no: 1, title: fx.track.title, artist: 'Sefa', duration_ms: 240000, track_id: 1, id: 'lib-1', versions: [] },
+                { no: 2, title: 'Second Song', artist: 'Sefa', duration_ms: 240000, track_id: 2, id: 'lib-2', versions: [] },
+              ],
+            },
+          },
+        },
+      });
+      try {
+        await fx.go(page, '/album/lib-8');
+        await page.waitForSelector('#isongs [data-selstart]');
+        await page.click('#isongs [data-selstart]');
+        await page.waitForSelector('.selbar');
+        const hasSelPlaylist = await page.locator('.selbar [data-sel="playlist"]').count();
+        check(hasSelPlaylist === 0, `1280 listener without collections: Select hides Add to collection… (count=${hasSelPlaylist})`);
+        await page.click('.selbar [data-sel="cancel"]');
+        await fx.go(page, '/search?q=Sefa');
+        await page.waitForSelector('#sresults [data-smore="0"]');
+        await page.click('#sresults [data-smore="0"]');
+        await page.waitForSelector('.popover.menu:not([hidden])');
+        const itemLabels = await page.locator('.popover.menu:not([hidden]) .pop-item').allInnerTexts();
+        check(!itemLabels.some((l) => /Add to collection|Bookmarks/i.test(l)), `1280 listener without collections: itemMenu hides Add to collection… and Bookmarks (${JSON.stringify(itemLabels)})`);
+        await page.keyboard.press('Escape');
+        check(!state.errors.length, `1280 listener without collections: no page errors (${state.errors.join(' | ')})`);
+      } catch (e) {
+        check(false, `1280 listener without collections: ${e.message.split('\n')[0]}`);
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }

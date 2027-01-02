@@ -84,6 +84,11 @@ libc = "0.2"
 rquickjs = { version = "0.15", default-features = false, features = ["bindgen"], optional = true }
 
 [dev-dependencies]
+# A clock the tests move themselves (which way to the node counts when)
+tokio = { version = "1", features = ["test-util"] }
+# src/media_feed.rs, Android's, tested on every host
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 sha2 = "0.10"
 
 [features]

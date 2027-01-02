@@ -600,6 +600,601 @@ pub(crate) fn filter_owned_or_bookmarked_songs(
     });
 }
 
+fn tag_page_empty_note(labels: &[String]) -> String {
+    match labels {
+        [one] => format!("Nothing is tagged #{one} yet."),
+        _ => "Nothing carries all of these tags yet.".into(),
+    }
+}
+
+fn norm_tag_match_url(uri: &str) -> String {
+    let trimmed = uri.trim();
+    if let Ok(mu) = pm_model::MusicUri::parse(trimmed) {
+        return mu.to_url();
+    }
+    pm_pubky::smart_rules::norm_url(trimmed)
+}
+
+fn item_match_urls(lib: &pm_library::Library, it: &DiscoverItem) -> HashSet<String> {
+    let mut urls = HashSet::new();
+    let mut push = |raw: &str| {
+        let norm = norm_tag_match_url(raw);
+        if !norm.is_empty() {
+            urls.insert(norm);
+        }
+    };
+    push(&it.uri);
+    if let Some(p) = &it.page {
+        push(p);
+    }
+    for u in &it.entry_uris {
+        push(u);
+    }
+    for v in &it.also_on {
+        push(&v.url);
+    }
+    let cached = crate::song_identity::cached_link_identity(lib, &it.uri);
+    if let Some(mbid) = cached.mbid {
+        push(&format!("https://musicbrainz.org/recording/{mbid}"));
+    }
+    if let Some(isrc) = cached.isrc {
+        push(&format!("https://musicbrainz.org/isrc/{isrc}"));
+    }
+    urls
+}
+
+#[derive(Default)]
+struct OwnTagGroup {
+    tags: Vec<(String, i64)>,
+    extra_uris: Vec<String>,
+}
+
+impl OwnTagGroup {
+    fn record(&mut self, label: &str, created_at: i64) {
+        let lbl = label.trim().to_lowercase();
+        if lbl.is_empty() {
+            return;
+        }
+        if let Some(prev) = self.tags.iter_mut().find(|(l, _)| l == &lbl) {
+            prev.1 = prev.1.max(created_at);
+        } else {
+            self.tags.push((lbl, created_at));
+        }
+    }
+
+    fn sort_and_match(&self, labels: &[String]) -> Option<(i64, Vec<String>)> {
+        if !labels.iter().all(|w| self.tags.iter().any(|(l, _)| l == w)) {
+            return None;
+        }
+        let last_at = self
+            .tags
+            .iter()
+            .filter(|(l, _)| labels.contains(l))
+            .map(|(_, at)| *at)
+            .max()
+            .unwrap_or(0);
+        let mut sorted = self.tags.clone();
+        sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        Some((last_at, sorted.into_iter().map(|(l, _)| l).collect()))
+    }
+}
+
+fn classify_non_library_tag_uri(raw: &str) -> Option<(&'static str, Option<String>, String)> {
+    let trimmed = raw.trim();
+    if let Ok(mu) = pm_model::MusicUri::parse(trimmed) {
+        let url = mu.to_url();
+        return match mu {
+            pm_model::MusicUri::Recording { .. } | pm_model::MusicUri::Isrc { .. } => {
+                Some(("track", None, url))
+            }
+            pm_model::MusicUri::Release { .. } | pm_model::MusicUri::ReleaseGroup { .. } => {
+                Some(("album", None, url))
+            }
+            pm_model::MusicUri::Artist { .. } => Some(("artist", None, url)),
+            pm_model::MusicUri::Service(link) => {
+                let kind = match link.kind {
+                    pm_model::ServiceLinkKind::Track => "track",
+                    pm_model::ServiceLinkKind::Album => "album",
+                    pm_model::ServiceLinkKind::Artist => "artist",
+                    pm_model::ServiceLinkKind::Unknown => return None,
+                };
+                let site = crate::discover::service_title(&link.service.label().to_ascii_lowercase());
+                Some((kind, Some(site), url))
+            }
+        };
+    }
+    let (svc, kind, _) = pm_sources::pages::service_link(trimmed)?;
+    if !matches!(kind, "track" | "album" | "artist") {
+        return None;
+    }
+    Some((
+        kind,
+        Some(crate::discover::service_title(svc)),
+        pm_pubky::smart_rules::norm_url(trimmed),
+    ))
+}
+
+struct OwnTagCtx<'a> {
+    lib: &'a pm_library::Library,
+    acc: &'a crate::discover::ServiceAccess,
+    order: &'a [String],
+    who: &'a crate::accounts::Who,
+    now: i64,
+}
+
+struct RestTagItem {
+    ids: HashSet<i64>,
+    urls: HashSet<String>,
+    item: DiscoverItem,
+}
+
+fn apply_resolved_play_sources(
+    it: &mut DiscoverItem,
+    acc: &crate::discover::ServiceAccess,
+    order: &[String],
+) {
+    let res = crate::discover::resolve_with_order(acc, order, it, None);
+    if let Some(pf) = res.plays_from {
+        if pf.service != "library" {
+            it.playable = pf
+                .url
+                .as_deref()
+                .and_then(crate::discover::playable_uri)
+                .or_else(|| it.playable.clone());
+        }
+        it.plays_from = Some(pf);
+    }
+    it.connect = res.connect;
+    it.sources = crate::discover::build_sources_from_item(acc, order, it);
+    if let Some(pf) = &it.plays_from {
+        if pf.service != "library" {
+            if let Some(u) = &it.playable {
+                for s in &mut it.sources {
+                    if s.service == pf.service && s.url == pf.url && s.stream_uri.is_none() {
+                        s.stream_uri = Some(u.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn own_library_song_item(
+    ctx: &OwnTagCtx<'_>,
+    tid: i64,
+    t: pm_model::Track,
+    extra_uris: Vec<String>,
+    tags: Vec<String>,
+) -> DiscoverItem {
+    let mut it = DiscoverItem {
+        entry_uris: extra_uris,
+        tags,
+        ..crate::discover::library_song_item(tid, t)
+    };
+    if !it.entry_uris.is_empty() {
+        apply_resolved_play_sources(&mut it, ctx.acc, ctx.order);
+    }
+    it
+}
+
+fn merge_own_into_pinakes(
+    dst: &mut DiscoverItem,
+    src: DiscoverItem,
+    acc: &crate::discover::ServiceAccess,
+    order: &[String],
+) {
+    for lbl in &src.tags {
+        if !dst.tags.contains(lbl) {
+            dst.tags.push(lbl.clone());
+        }
+    }
+    let mut added_uri = false;
+    for u in src.entry_uris {
+        if !u.is_empty() && !dst.entry_uris.contains(&u) {
+            dst.entry_uris.push(u);
+            added_uri = true;
+        }
+    }
+    if dst.title.is_none() {
+        dst.title = src.title;
+    }
+    if dst.artist.is_none() {
+        dst.artist = src.artist;
+    }
+    if dst.album.is_none() {
+        dst.album = src.album;
+    }
+    if dst.album_id.is_none() {
+        dst.album_id = src.album_id;
+    }
+    if dst.image.is_none() {
+        dst.image = src.image;
+    }
+    if dst.site.is_none() {
+        dst.site = src.site;
+    }
+    if added_uri || dst.plays_from.is_none() {
+        apply_resolved_play_sources(dst, acc, order);
+    }
+    for s in &src.sources {
+        if let Some(ms) = s.duration_ms {
+            for ds in &mut dst.sources {
+                if ds.service == s.service && ds.url == s.url && ds.duration_ms.is_none() {
+                    ds.duration_ms = Some(ms);
+                }
+            }
+        }
+    }
+}
+
+fn non_library_identity_key(lib: &pm_library::Library, norm_url: &str) -> String {
+    let cached = crate::song_identity::cached_link_identity(lib, norm_url);
+    let parsed = pm_model::MusicUri::parse(norm_url).ok();
+    if let Some(mbid) = norm_url
+        .strip_prefix("https://musicbrainz.org/recording/")
+        .map(|s| s.trim_end_matches('/').to_ascii_lowercase())
+        .filter(|s| pm_model::Mbid::parse(s).is_ok())
+        .or_else(|| {
+            parsed
+                .as_ref()
+                .and_then(|m| m.mbid().map(|id| id.to_string().to_lowercase()))
+        })
+        .or_else(|| (!cached.ambiguous).then_some(cached.mbid).flatten())
+    {
+        return format!("mbid:{mbid}");
+    }
+    if let Some(isrc) = norm_url
+        .strip_prefix("https://musicbrainz.org/isrc/")
+        .and_then(|i| pm_pubky::song_identity::validated_isrc(i.trim_end_matches('/')))
+        .or_else(|| match parsed {
+            Some(pm_model::MusicUri::Isrc { isrc }) => Some(isrc.to_string()),
+            _ => None,
+        })
+        .or(cached.isrc)
+    {
+        if !crate::song_identity::is_multi_recording_isrc(lib, &isrc) {
+            return format!("isrc:{isrc}");
+        }
+    }
+    format!("url:{norm_url}")
+}
+
+fn own_non_library_item(
+    ctx: &OwnTagCtx<'_>,
+    norm_url: String,
+    extra_uris: Vec<String>,
+    kind: &'static str,
+    site: Option<String>,
+    tags: Vec<String>,
+) -> DiscoverItem {
+    let mut entry_uris = vec![norm_url.clone()];
+    for u in extra_uris
+        .into_iter()
+        .chain(crate::song_identity::cached_service_urls_for(ctx.lib, &norm_url))
+    {
+        if !u.is_empty() && !entry_uris.contains(&u) {
+            entry_uris.push(u);
+        }
+    }
+    let lookup_meta = |u: &str| {
+        let cached = crate::song_identity::cached_link_identity(ctx.lib, u);
+        if let Some(m) = cached.meta {
+            return Some((m.title, m.artist, m.album, m.album_id, m.image, m.duration_ms));
+        }
+        crate::discover::local_cached_describe_for(ctx.lib, ctx.who, u, ctx.now, false)
+            .map(|d| (d.title, d.artist, d.album, d.album_id, d.image, None))
+    };
+    let mut title = None;
+    let mut artist = None;
+    let mut album = None;
+    let mut album_id = None;
+    let mut image = None;
+    let mut duration_ms = None;
+    for candidate in &entry_uris {
+        if let Some((t, ar, al, aid, im, dur)) = lookup_meta(candidate) {
+            if title.is_none() {
+                title = t.filter(|s| !s.trim().is_empty());
+            }
+            artist = artist.or_else(|| ar.filter(|s| !s.trim().is_empty()));
+            album = album.or_else(|| al.filter(|s| !s.trim().is_empty()));
+            album_id = album_id.or(aid);
+            image = image.or(im);
+            duration_ms = duration_ms.or(dur);
+        }
+    }
+    let playable = (kind == "track")
+        .then(|| crate::discover::playable_uri(&norm_url))
+        .flatten();
+    let mut it = DiscoverItem {
+        uri: norm_url.clone(),
+        title,
+        artist,
+        album,
+        album_id,
+        image,
+        kind: kind.into(),
+        site,
+        playable,
+        page: Some(norm_url),
+        entry_uris,
+        tags,
+        ..Default::default()
+    };
+    apply_resolved_play_sources(&mut it, ctx.acc, ctx.order);
+    if let Some(ms) = duration_ms {
+        for s in &mut it.sources {
+            if s.duration_ms.is_none() {
+                s.duration_ms = Some(ms);
+            }
+        }
+    }
+    it
+}
+
+async fn tag_page_local_fallback(
+    s: &Arc<NodeState>,
+    caller: &crate::accounts::Caller,
+    tag_labels: &[String],
+    limit: usize,
+    suggested: Option<bool>,
+) -> Vec<DiscoverItem> {
+    let own = own_tagged(s, caller, tag_labels, limit, Vec::new()).await;
+    let mut items = if suggested == Some(false) {
+        own
+    } else {
+        crate::discover::append_suggested_discover_items(s, own, tag_labels.to_vec(), limit).await
+    };
+    name_placeholders(s, &mut items).await;
+    items
+}
+
+/// A tag page's `items` with the caller's own tagged items (library songs, streaming songs/items,
+/// and pending unmatched songs for the owner) carrying all `labels` put first, the last tagged
+/// first, at most `limit` in all. Where Pinakes lists one of them too, its row (with the item's
+/// other sources and merged own `tags`) takes that place.
+async fn own_tagged(
+    s: &Arc<NodeState>,
+    caller: &crate::accounts::Caller,
+    labels: &[String],
+    limit: usize,
+    items: Vec<DiscoverItem>,
+) -> Vec<DiscoverItem> {
+    own_tagged_with(s, caller, labels, limit, items, None).await
+}
+
+async fn own_tagged_with(
+    s: &Arc<NodeState>,
+    caller: &crate::accounts::Caller,
+    labels: &[String],
+    limit: usize,
+    items: Vec<DiscoverItem>,
+    prefetched_listener: Option<Vec<crate::TagEntry>>,
+) -> Vec<DiscoverItem> {
+    if labels.is_empty() || limit == 0 || caller.role == crate::accounts::Role::Guest {
+        return items;
+    }
+    let is_owner = caller.role == crate::accounts::Role::Owner;
+    let listener_rows = if is_owner {
+        Vec::new()
+    } else {
+        let Some(key) = caller.key.as_deref() else {
+            return items;
+        };
+        let entries = match prefetched_listener {
+            Some(entries) => entries,
+            None => match crate::personal_tags::all_tags(s, key).await {
+                Ok(entries) => entries,
+                Err(_) => crate::personal_tags::cached_state(s, key)
+                    .map(|(entries, _)| entries)
+                    .unwrap_or_default(),
+            },
+        };
+        if entries.is_empty() {
+            return items;
+        }
+        entries
+            .into_iter()
+            .map(|e| (e.uri, e.label, e.created_at))
+            .collect()
+    };
+    let acc = service_access(s);
+    let who = crate::accounts::asking();
+    let order = {
+        let lib = s.library.lock().expect("library poisoned");
+        crate::play_from::global_order(&lib)
+    };
+    let now = pm_library::db::now_unix();
+    let st = s.clone();
+    let labels = labels.to_vec();
+    tokio::task::spawn_blocking(move || {
+        let lib = st.library.lock().expect("library poisoned");
+        let ctx = OwnTagCtx {
+            lib: &lib,
+            acc: &acc,
+            order: &order,
+            who: &who,
+            now,
+        };
+        let raw_rows: Vec<(String, String, i64)> = if is_owner {
+            lib.list_tags(None)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| (r.uri, r.label, r.created_at))
+                .collect()
+        } else {
+            listener_rows
+        };
+
+        let mut by_track: HashMap<i64, OwnTagGroup> = HashMap::new();
+        let mut by_uri: HashMap<String, (&'static str, Option<String>, OwnTagGroup)> = HashMap::new();
+
+        for (raw_uri, label, created_at) in raw_rows {
+            let trimmed = raw_uri.trim();
+            let tid = pm_model::MusicUri::parse(trimmed)
+                .ok()
+                .and_then(|m| {
+                    lib.tracks_by_canonical(&m)
+                        .ok()
+                        .and_then(|ts| ts.into_iter().next())
+                        .and_then(|t| t.id.map(|i| i.0))
+                })
+                .or_else(|| {
+                    crate::song_identity::matching_library_tracks(&lib, trimmed, None)
+                        .into_iter()
+                        .next()
+                        .and_then(|t| t.id.map(|i| i.0))
+                });
+            if let Some(tid) = tid {
+                let grp = by_track.entry(tid).or_default();
+                grp.record(&label, created_at);
+                if trimmed.starts_with("http") {
+                    let norm = norm_tag_match_url(trimmed);
+                    if !grp.extra_uris.contains(&norm) {
+                        grp.extra_uris.push(norm);
+                    }
+                }
+            } else if let Some((kind, site, norm_url)) = classify_non_library_tag_uri(trimmed) {
+                let ent = by_uri
+                    .entry(norm_url)
+                    .or_insert_with(|| (kind, site, OwnTagGroup::default()));
+                ent.2.record(&label, created_at);
+            }
+        }
+        if is_owner {
+            for (tid, list) in crate::tags::all_pending(&lib) {
+                let grp = by_track.entry(tid).or_default();
+                for (label, created_at) in list {
+                    grp.record(&label, created_at);
+                }
+            }
+        }
+
+        let mut by_identity: HashMap<String, (String, &'static str, Option<String>, OwnTagGroup)> =
+            HashMap::new();
+        for (norm_url, (kind, site, grp)) in by_uri {
+            let id_key = non_library_identity_key(&lib, &norm_url);
+            match by_identity.entry(id_key) {
+                std::collections::hash_map::Entry::Vacant(v) => {
+                    v.insert((norm_url, kind, site, grp));
+                }
+                std::collections::hash_map::Entry::Occupied(mut o) => {
+                    let cur = o.get_mut();
+                    let new_max = grp.tags.iter().map(|(_, at)| *at).max().unwrap_or(0);
+                    let old_max = cur.3.tags.iter().map(|(_, at)| *at).max().unwrap_or(0);
+                    if new_max > old_max {
+                        let prev_url = std::mem::replace(&mut cur.0, norm_url);
+                        cur.1 = kind;
+                        if site.is_some() {
+                            cur.2 = site;
+                        }
+                        if !cur.3.extra_uris.contains(&prev_url) {
+                            cur.3.extra_uris.push(prev_url);
+                        }
+                    } else if !cur.3.extra_uris.contains(&norm_url) {
+                        cur.3.extra_uris.push(norm_url);
+                    }
+                    for (lbl, at) in grp.tags {
+                        cur.3.record(&lbl, at);
+                    }
+                    for u in grp.extra_uris {
+                        if !cur.3.extra_uris.contains(&u) {
+                            cur.3.extra_uris.push(u);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut ranked: Vec<(i64, String, DiscoverItem)> = Vec::new();
+        for (tid, grp) in by_track {
+            let Some((last_at, tags)) = grp.sort_and_match(&labels) else {
+                continue;
+            };
+            let Ok(Some(t)) = lib.get_track(pm_model::TrackId(tid)) else {
+                continue;
+            };
+            let it = own_library_song_item(&ctx, tid, t, grp.extra_uris, tags);
+            ranked.push((last_at, format!("0:{tid:020}"), it));
+        }
+        for (_, (norm_url, kind, site, grp)) in by_identity {
+            let Some((last_at, tags)) = grp.sort_and_match(&labels) else {
+                continue;
+            };
+            let it = own_non_library_item(&ctx, norm_url.clone(), grp.extra_uris, kind, site, tags);
+            ranked.push((last_at, format!("1:{norm_url}"), it));
+        }
+        if ranked.is_empty() {
+            return items;
+        }
+        ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+        let mut rest: Vec<Option<RestTagItem>> = items
+            .into_iter()
+            .map(|item| {
+                let ids = crate::discover::existing_track_ids_for_items(&lib, std::slice::from_ref(&item));
+                let urls = item_match_urls(&lib, &item);
+                Some(RestTagItem { ids, urls, item })
+            })
+            .collect();
+        let mut out: Vec<RestTagItem> = Vec::new();
+        for (_, _, mine) in ranked {
+            if out.len() >= limit {
+                break;
+            }
+            let tid = mine.in_library.as_ref().and_then(|t| t.id).map(|i| i.0);
+            let mine_urls = item_match_urls(&lib, &mine);
+            let matches_item = |it: &RestTagItem| {
+                tid.is_some_and(|t| it.ids.contains(&t)) || mine_urls.iter().any(|u| it.urls.contains(u))
+            };
+            if let Some(existing) = out.iter_mut().find(|it| matches_item(it)) {
+                merge_own_into_pinakes(&mut existing.item, mine, &acc, &order);
+                continue;
+            }
+            let listed = rest
+                .iter_mut()
+                .find(|r| r.as_ref().is_some_and(matches_item))
+                .and_then(Option::take);
+            let mut chosen = if let Some(mut matched) = listed {
+                merge_own_into_pinakes(&mut matched.item, mine, &acc, &order);
+                matched
+            } else {
+                RestTagItem {
+                    ids: tid.into_iter().collect(),
+                    urls: mine_urls,
+                    item: mine,
+                }
+            };
+            if let Some(t) = tid {
+                chosen.ids.insert(t);
+            }
+            out.push(chosen);
+        }
+        let mut final_items: Vec<DiscoverItem> = out.into_iter().map(|r| r.item).collect();
+        final_items.extend(rest.into_iter().flatten().map(|r| r.item));
+        final_items.truncate(limit);
+        final_items
+    })
+    .await
+    .unwrap_or_default()
+}
+
+fn contact_needed_section(caller: &crate::accounts::Caller) -> HomeSection {
+    let is_listener = caller.role == crate::accounts::Role::Listener
+        || matches!(
+            crate::accounts::asking(),
+            crate::accounts::Who::Listener(_) | crate::accounts::Who::ListenerOnNode(_)
+        );
+    HomeSection {
+        needs: Some("contact".into()),
+        note: Some(if is_listener {
+            crate::profiles::OWNER_MUST_SET_CONTACT.into()
+        } else {
+            "Set the upstream contact in Settings to see what Pubky knows.".into()
+        }),
+        ..Default::default()
+    }
+}
+
 async fn build_for(
     s: &Arc<NodeState>,
     caller: &crate::accounts::Caller,
@@ -607,6 +1202,14 @@ async fn build_for(
     q: &HomeQuery,
 ) -> HomeSection {
     let limit = q.limit.unwrap_or(12).clamp(1, 60);
+    let tag_labels: Vec<String> = q
+        .labels
+        .as_deref()
+        .unwrap_or("")
+        .split(',')
+        .map(|l| l.trim().trim_start_matches('#').to_lowercase())
+        .filter(|l| !l.is_empty())
+        .collect();
     if name == "tag" && s.discovery().is_none() {
         let lib_lock = s.library.clone();
         let suggested_on = tokio::task::spawn_blocking(move || {
@@ -615,45 +1218,28 @@ async fn build_for(
         })
         .await
         .unwrap_or(false);
+        let mut own = own_tagged(s, caller, &tag_labels, limit, Vec::new()).await;
         if q.suggested == Some(false) || !suggested_on {
-            return HomeSection {
-                needs: Some("contact".into()),
-                note: Some("Set the upstream contact in Settings to see what Pubky knows.".into()),
-                ..Default::default()
-            };
+            if !own.is_empty() {
+                name_placeholders(s, &mut own).await;
+                return HomeSection {
+                    items: own,
+                    ..Default::default()
+                };
+            }
+            return contact_needed_section(caller);
         }
-        let labels: Vec<String> = q
-            .labels
-            .as_deref()
-            .unwrap_or("")
-            .split(',')
-            .map(|l| l.trim().trim_start_matches('#').to_lowercase())
-            .filter(|l| !l.is_empty())
-            .collect();
-        let items = crate::discover::append_suggested_discover_items(s, Vec::new(), labels, limit).await;
+        let mut items =
+            crate::discover::append_suggested_discover_items(s, own, tag_labels.clone(), limit).await;
+        name_placeholders(s, &mut items).await;
         return HomeSection {
-            note: items
-                .is_empty()
-                .then(|| "Nothing carries all of these tags yet.".into()),
+            note: items.is_empty().then(|| tag_page_empty_note(&tag_labels)),
             items,
             ..Default::default()
         };
     }
     let Some(d) = s.discovery() else {
-        let is_listener = caller.role == crate::accounts::Role::Listener
-            || matches!(
-                crate::accounts::asking(),
-                crate::accounts::Who::Listener(_) | crate::accounts::Who::ListenerOnNode(_)
-            );
-        return HomeSection {
-            needs: Some("contact".into()),
-            note: Some(if is_listener {
-                crate::profiles::OWNER_MUST_SET_CONTACT.into()
-            } else {
-                "Set the upstream contact in Settings to see what Pubky knows.".into()
-            }),
-            ..Default::default()
-        };
+        return contact_needed_section(caller);
     };
     let me = caller_key(s, caller);
     if name == "following" {
@@ -785,13 +1371,28 @@ async fn build_for(
             )
         }
     };
+    let empty_line = if name == "tag" {
+        tag_page_empty_note(&tag_labels)
+    } else {
+        empty_line.to_string()
+    };
     let page = match d.pinakes().search(&query).await {
         Ok(p) => p,
         Err(e) => {
+            if name == "tag" {
+                let items = tag_page_local_fallback(s, caller, &tag_labels, limit, q.suggested).await;
+                if !items.is_empty() {
+                    return HomeSection {
+                        items,
+                        partial: true,
+                        ..Default::default()
+                    };
+                }
+            }
             return HomeSection {
                 error: Some(clean_pinakes_err("pinakes home search", &e)),
                 ..Default::default()
-            }
+            };
         }
     };
     let tags: Vec<(String, i64)> = page
@@ -852,42 +1453,55 @@ async fn build_for(
         let lib = s.library.lock().expect("library poisoned");
         merge_same_with(Some(&lib), Some(&acc), &order, &cards_by_uri, listed)
     };
-    name_placeholders(s, &mut items).await;
+    if name != "tag" {
+        name_placeholders(s, &mut items).await;
+    }
     if matches!(name, "trending-songs" | "new") {
         filter_owned_or_bookmarked_songs(s, caller, &mut items);
         items.truncate(limit);
     }
+    let mut listener_entries: Option<Vec<crate::TagEntry>> = None;
     if name == "tag" {
         items.truncate(limit);
         if caller.role == crate::accounts::Role::Listener {
             if let Some(key) = caller.key.as_deref() {
-                if let Ok(entries) = crate::personal_tags::all_tags(s, key).await {
-                    let mut by_uri: HashMap<String, Vec<String>> = HashMap::new();
-                    for e in entries {
-                        let nu = pm_pubky::smart_rules::norm_url(&e.uri);
-                        let lbl = e.label.trim().to_lowercase();
-                        if !lbl.is_empty() {
-                            by_uri.entry(nu).or_default().push(lbl);
+                match crate::personal_tags::all_tags(s, key).await {
+                    Ok(entries) => {
+                        let mut by_uri: HashMap<String, Vec<String>> = HashMap::new();
+                        for e in &entries {
+                            let nu = pm_pubky::smart_rules::norm_url(&e.uri);
+                            let lbl = e.label.trim().to_lowercase();
+                            if !lbl.is_empty() {
+                                by_uri.entry(nu).or_default().push(lbl);
+                            }
                         }
-                    }
-                    for it in &mut items {
-                        let mut tags_here = Vec::new();
-                        let mut seen_u = HashSet::new();
-                        for u in
-                            std::iter::once(it.uri.as_str()).chain(it.entry_uris.iter().map(String::as_str))
-                        {
-                            let nu = pm_pubky::smart_rules::norm_url(u);
-                            if seen_u.insert(nu.clone()) {
-                                if let Some(lbls) = by_uri.get(&nu) {
-                                    for lbl in lbls {
-                                        if !tags_here.contains(lbl) {
-                                            tags_here.push(lbl.clone());
+                        for it in &mut items {
+                            let mut tags_here = Vec::new();
+                            let mut seen_u = HashSet::new();
+                            for u in std::iter::once(it.uri.as_str())
+                                .chain(it.entry_uris.iter().map(String::as_str))
+                            {
+                                let nu = pm_pubky::smart_rules::norm_url(u);
+                                if seen_u.insert(nu.clone()) {
+                                    if let Some(lbls) = by_uri.get(&nu) {
+                                        for lbl in lbls {
+                                            if !tags_here.contains(lbl) {
+                                                tags_here.push(lbl.clone());
+                                            }
                                         }
                                     }
                                 }
                             }
+                            it.tags = tags_here;
                         }
-                        it.tags = tags_here;
+                        listener_entries = Some(entries);
+                    }
+                    Err(_) => {
+                        listener_entries = Some(
+                            crate::personal_tags::cached_state(s, key)
+                                .map(|(entries, _)| entries)
+                                .unwrap_or_default(),
+                        );
                     }
                 }
             }
@@ -913,16 +1527,6 @@ async fn build_for(
             }
         }
     }
-    let identity_pending = if name == "tag" {
-        let sched_uris: Vec<String> = items
-            .iter()
-            .flat_map(|it| std::iter::once(it.uri.clone()).chain(it.entry_uris.iter().cloned()))
-            .filter(|u| u.starts_with("http"))
-            .collect();
-        crate::song_identity::schedule_missing(s, sched_uris, false)
-    } else {
-        false
-    };
     let author_lookup_failed = crate::discover::resolve_playlist_authors(
         s,
         items.iter_mut().map(|it| (None, it)).collect(),
@@ -935,19 +1539,25 @@ async fn build_for(
                 && it.kind == "playlist"
                 && crate::discover::post_author_of(None, it).is_some()
         });
-    if name == "tag" && q.suggested != Some(false) {
-        let labels: Vec<String> = q
-            .labels
-            .as_deref()
-            .unwrap_or("")
-            .split(',')
-            .map(|l| l.trim().trim_start_matches('#').to_lowercase())
-            .filter(|l| !l.is_empty())
+    if name == "tag" {
+        items = own_tagged_with(s, caller, &tag_labels, limit, items, listener_entries).await;
+        name_placeholders(s, &mut items).await;
+    }
+    let identity_pending = if name == "tag" {
+        let sched_uris: Vec<String> = items
+            .iter()
+            .flat_map(|it| std::iter::once(it.uri.clone()).chain(it.entry_uris.iter().cloned()))
+            .filter(|u| u.starts_with("http"))
             .collect();
-        items = crate::discover::append_suggested_discover_items(s, items, labels, limit).await;
+        crate::song_identity::schedule_missing(s, sched_uris, false)
+    } else {
+        false
+    };
+    if name == "tag" && q.suggested != Some(false) {
+        items = crate::discover::append_suggested_discover_items(s, items, tag_labels, limit).await;
     }
     HomeSection {
-        note: items.is_empty().then(|| empty_line.to_string()),
+        note: items.is_empty().then_some(empty_line),
         items,
         tags: if name == "tag" { tags } else { Vec::new() },
         identity_pending,
@@ -1350,9 +1960,14 @@ async fn name_placeholders(s: &Arc<NodeState>, items: &mut [DiscoverItem]) {
                 asked += 1;
                 crate::discover::mb_recording(s, &page).await
             }
-            // Another link of the same song that plays here can name it (a TIDAL track)
+            // Another link of the same song that plays here (or its page link) can name it
             None => {
-                if let Some(url) = it.plays_from.as_ref().and_then(|p| p.url.clone()) {
+                if let Some(url) = it
+                    .plays_from
+                    .as_ref()
+                    .and_then(|p| p.url.clone())
+                    .or_else(|| it.page.clone())
+                {
                     asked += 1;
                     if let Some(named) = crate::discover::describe_from_provider(s, &url).await {
                         it.title = named.title;

@@ -432,6 +432,7 @@ fn version(kind: &str, v: &Value) -> Option<Version> {
         label,
         url: page_url(kind, &id),
         uri: (kind == "track").then(|| track_uri(&id)),
+        ..Default::default()
     })
 }
 

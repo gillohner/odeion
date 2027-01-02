@@ -17,6 +17,7 @@ use crate::personal::{
     backend, is_lost, mark_lost, needs_connect, person_lock, request_started, require_access, save_setting,
     PersonalError, PersonalHomeserver,
 };
+use crate::song_identity::{cached_link_meta, link_key, parse_service_track, CachedLinkMeta};
 use crate::state::NodeState;
 use crate::types::*;
 use crate::{ApiError, ApiResult};
@@ -149,9 +150,8 @@ pub(crate) fn has_played(s: &NodeState, key: &str) -> bool {
 
 pub(crate) type LastPlayedMaps = (Vec<LocalPlay>, HashMap<i64, i64>, HashMap<String, i64>);
 
-pub(crate) fn last_played_maps(s: &NodeState, key: &str) -> Result<LastPlayedMaps, ApiError> {
-    let lib = s.library.lock().expect("library poisoned");
-    let plays = load_play_history(&lib, key)?;
+pub(crate) async fn last_played_maps(s: &Arc<NodeState>, key: &str) -> Result<LastPlayedMaps, ApiError> {
+    let plays = named_plays(s, key, NAMES_FOR).await?;
     let mut by_track: HashMap<i64, i64> = HashMap::new();
     let mut by_uri: HashMap<String, i64> = HashMap::new();
     for p in &plays {
@@ -167,6 +167,111 @@ pub(crate) fn last_played_maps(s: &NodeState, key: &str) -> Result<LastPlayedMap
             .or_insert(p.played_at);
     }
     Ok((plays, by_track, by_uri))
+}
+
+/// The names a play carries, when it has a title.
+fn play_name(p: &LocalPlay) -> Option<CachedLinkMeta> {
+    let title = p
+        .title
+        .clone()
+        .filter(|t| !t.trim().is_empty() && !crate::discover::only_the_site(&p.uri, Some(t)))?;
+    Some(CachedLinkMeta {
+        title: Some(title),
+        artist: p.artist.clone(),
+        album: p.album.clone(),
+        album_id: None,
+        image: p.image.clone(),
+        duration_ms: p.duration_ms,
+    })
+}
+
+/// The names the asking listener played a link with, from their own history (no one else's).
+pub(crate) fn name_of(s: &NodeState, url: &str) -> Option<CachedLinkMeta> {
+    let key = crate::accounts::asking().by()?;
+    let link = link_key(url);
+    let lib = s.library.lock().expect("library poisoned");
+    let plays = load_play_history(&lib, &key).ok()?;
+    plays
+        .iter()
+        .filter(|p| link_key(&p.uri) == link)
+        .find_map(play_name)
+}
+
+/// How long Home waits for the names of plays kept without one.
+const NAMES_FOR: Duration = Duration::from_secs(2);
+/// How many songs are asked for at a time, and how long one isn't asked for again.
+const NAMES_AT_ONCE: usize = 20;
+const NAME_AGAIN: Duration = Duration::from_secs(600);
+
+/// Which of `links` to ask for now: none asked for by this person a moment ago.
+fn names_to_ask(links: Vec<String>) -> Vec<String> {
+    static ASKED: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Instant>>> =
+        std::sync::OnceLock::new();
+    let who = crate::accounts::asking().tag();
+    let mut asked = ASKED
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    asked.retain(|_, at| at.elapsed() < NAME_AGAIN);
+    links
+        .into_iter()
+        .filter(|l| !asked.contains_key(&format!("{who}|{l}")))
+        .take(NAMES_AT_ONCE)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .inspect(|l| {
+            asked.insert(format!("{who}|{l}"), Instant::now());
+        })
+        .collect()
+}
+
+/// Gives plays kept without a name ("Untitled") the one known by now; answers the links of those
+/// still without.
+fn fill_names(lib: &Library, plays: &mut [LocalPlay]) -> Vec<String> {
+    let mut left: Vec<String> = Vec::new();
+    for p in plays.iter_mut().filter(|p| p.track_id.is_none()) {
+        if play_name(p).is_some() {
+            continue;
+        }
+        p.title = None;
+        let link = link_key(&p.uri);
+        match cached_link_meta(lib, &link).filter(|m| m.title.is_some()) {
+            Some(m) => {
+                p.title = m.title;
+                p.artist = p.artist.take().or(m.artist);
+                p.album = p.album.take().or(m.album);
+                p.image = p.image.take().or(m.image);
+                p.duration_ms = p.duration_ms.or(m.duration_ms);
+            }
+            None if parse_service_track(&link).is_some() && !left.contains(&link) => left.push(link),
+            None => {}
+        }
+    }
+    left
+}
+
+/// A listener's plays, each with its name. The ones nobody knows yet are asked for (with their own
+/// sign-ins), waited for `wait` long and there for the next look.
+async fn named_plays(s: &Arc<NodeState>, key: &str, wait: Duration) -> Result<Vec<LocalPlay>, ApiError> {
+    let (mut plays, left) = {
+        let lib = s.library.lock().expect("library poisoned");
+        let mut plays = load_play_history(&lib, key)?;
+        let left = fill_names(&lib, &mut plays);
+        (plays, left)
+    };
+    let ask = names_to_ask(left);
+    if ask.is_empty() {
+        return Ok(plays);
+    }
+    let s2 = s.clone();
+    let asked = crate::accounts::spawn_asking(async move {
+        crate::discover::describe_uris(&s2, &ask).await;
+    });
+    if !wait.is_zero() {
+        let _ = tokio::time::timeout(wait, asked).await;
+        fill_names(&s.library.lock().expect("library poisoned"), &mut plays);
+    }
+    Ok(plays)
 }
 
 fn synthetic_track(p: &LocalPlay) -> Track {
@@ -239,9 +344,13 @@ pub(crate) fn to_play_entry(lib: &Library, p: &LocalPlay) -> PlayEntry {
     }
 }
 
-pub(crate) fn history_entries(s: &NodeState, key: &str, limit: usize) -> Result<Vec<PlayEntry>, ApiError> {
+pub(crate) async fn history_entries(
+    s: &Arc<NodeState>,
+    key: &str,
+    limit: usize,
+) -> Result<Vec<PlayEntry>, ApiError> {
+    let plays = named_plays(s, key, NAMES_FOR).await?;
     let lib = s.library.lock().expect("library poisoned");
-    let plays = load_play_history(&lib, key)?;
     Ok(plays
         .into_iter()
         .take(limit)
@@ -1126,8 +1235,8 @@ pub(crate) async fn list(s: &Arc<NodeState>, key: &str, q: ListenPage) -> ApiRes
     sync_listens(s, key, started, b.as_ref(), &mut copy).await?;
 
     let limit = q.limit.unwrap_or(50).clamp(1, 500) as usize;
+    let plays = named_plays(s, key, Duration::ZERO).await?;
     let lib = s.library.lock().expect("library poisoned");
-    let plays = load_play_history(&lib, key)?;
 
     let mut out: Vec<ListenEntry> = copy
         .items
@@ -1168,8 +1277,8 @@ pub(crate) async fn get_stats(
     };
     sync_listens(s, key, started, b.as_ref(), &mut copy).await?;
 
+    let plays = named_plays(s, key, Duration::ZERO).await?;
     let lib = s.library.lock().expect("library poisoned");
-    let plays = load_play_history(&lib, key)?;
     let since_us = since.unwrap_or(i64::MIN);
     let since_s = since.map(|t| t.div_euclid(1_000_000));
 

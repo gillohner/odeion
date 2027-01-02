@@ -364,9 +364,22 @@ const ZONES = [{
       await page.locator('dialog.dialog button', { hasText: 'Share & tag' }).click();
       await page.locator('dialog.dialog #tdinput').waitFor();
       failNextTagPut409 = true;
+      await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
       await page.locator('dialog.dialog [data-tsugg="ambient"]').click();
-      await page.locator('#toast.error').waitFor();
-      check((await page.locator('#toast.error').innerText()).includes('public'), `${at}: PUT /tags 409 displays clear conflict message`);
+      await page.locator('dialog[open].tagdialog #tdmsg[role="alert"]').waitFor();
+      const tag409 = await page.evaluate(() => {
+        const d = document.querySelector('dialog[open].tagdialog');
+        const m = d?.querySelector('#tdmsg[role="alert"]');
+        const r = m ? m.getBoundingClientRect() : null;
+        const cs = m ? getComputedStyle(m) : null;
+        return {
+          open: !!d,
+          msg: m?.textContent?.trim() || '',
+          visible: !!(r && r.width > 0 && r.height > 0 && cs && cs.visibility !== 'hidden' && cs.display !== 'none'),
+          toastErr: !!document.querySelector('#toast.show.error'),
+        };
+      });
+      check(tag409.open && tag409.visible && tag409.msg.includes('public') && !tag409.toastErr, `${at}: PUT /tags 409 displays clear conflict message inside dialog (${JSON.stringify(tag409)})`);
       await page.locator('dialog.dialog [data-tsugg="ambient"]').click();
       await page.locator('dialog.dialog #tdclose').click();
       await page.locator('#pltags [data-pltag-open="ambient"]').waitFor();
@@ -384,7 +397,7 @@ const ZONES = [{
       await fx.go(page, `/shared/${KEY}/${SHARED_ID}`);
       await page.locator('#shfollow').waitFor();
       await page.locator('#shcopy').waitFor();
-      check((await page.locator('#shcopy').innerText()).trim() === 'Duplicate', `${at}: Duplicate button shown`);
+      check((await page.locator('#shcopy').isVisible()) && (await page.locator('#shcopy').getAttribute('aria-label')) === 'Duplicate', `${at}: Duplicate button shown`); // (on a phone, its icon with that name)
       await page.locator('#shfollow').click();
       await page.locator('#shfollow[aria-pressed="true"]').waitFor();
       check(followed === true && bookmarkPutPayloads.some((p) => p.uri === SHARED_LINK), `${at}: Follow bookmarks the exact shared pubky:// post`);
@@ -569,7 +582,8 @@ const ZONES = [{
       const mixText = await page.locator('dialog.dialog p').innerText();
       check(/^Deletes the public tag #mixedtag from 1 item[;.]/.test(mixText) && /; 1 item on posts not in your collections stay\.$/.test(mixText), `${at}: Remove dialog counts removable (1) vs stays (1) (${mixText})`);
       await page.locator('dialog.dialog button', { hasText: 'Remove' }).click();
-      await page.locator('#toast').waitFor();
+      // (#toast is always on the page, empty and see-through: wait for its words, not for the box)
+      await page.waitForFunction(() => /item\)/.test(document.querySelector('#toast.show')?.textContent || ''), null, { timeout: 10000 }).catch(() => {});
       const delToast = await page.locator('#toast').innerText();
       check(/\(1 item\).*1 item left/.test(delToast), `${at}: Remove toast numbers match dialog (${delToast})`);
       await page.locator('[data-ytrow="postonly"] [data-ytdel="postonly"]').click();
@@ -652,10 +666,10 @@ const ZONES = [{
       await page.locator('#plmore').click();
       await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Delete collection' }).click();
       await page.locator('dialog.dialog button', { hasText: 'Delete' }).click();
-      await page.locator('#toast', { hasText: /Collection deleted; its public copy goes/ }).waitFor();
+      await page.locator('#toast', { hasText: /^Deleted “Midnight Ambient”; its public copy goes on the next sync/ }).waitFor();
       const delKeptOk = await page.evaluate(() => {
         const t = document.getElementById('toast');
-        return !!t && /Collection deleted; its public copy goes/.test(t.textContent || '') && !t.classList.contains('error');
+        return !!t && /^Deleted “Midnight Ambient”; its public copy goes on the next sync/.test(t.textContent || '') && !t.classList.contains('error');
       });
       check(delKeptOk, `${at}: Delete with x-public-kept says so, not as an error`);
       await context.unroute('**/v1/playlists/c1');
@@ -1069,6 +1083,7 @@ const ZONES = [{
       await page.locator('.popover.menu:not([hidden]) button', { hasText: 'From the queue' }).click();
       const what = await page.waitForFunction(() => (document.querySelector('dialog[open]') ? 'dialog' : document.querySelector('#zonepop:not([hidden]) [data-zone="kitchen"]') ? 'speakers' : null)).then((h) => h.jsonValue());
       check(what === 'speakers' && saves.length === 0, `From the queue… with the speaker gone opens the speakers, no name dialog (${what})`);
+      await page.waitForFunction(() => /isn’t available right now/.test(document.querySelector('#toast.show')?.textContent || ''), null, { timeout: 10000 }).catch(() => {});
       check(/isn’t available right now/.test(await page.locator('#toast').innerText()), 'From the queue… with the speaker gone says so');
       check(qState.errors.length === 0, `From the queue…, speaker gone: no page errors (${JSON.stringify(qState.errors)})`);
       await context.close();
@@ -1325,7 +1340,7 @@ const ZONES = [{
       dState.fixtures['/playlists/c1'] = dupDetail([it1, it2, it1], [fx.track, fx.track2, fx.track]);
       dState.fixtures['/playlists/c1/play-from'] = dupPf([it1, it2, it1]);
       ws.send(JSON.stringify({ type: 'library_changed' }));
-      await page.locator('#plsongs [data-smore="2"]').waitFor({ timeout: 10000 });
+      await page.waitForFunction(() => document.querySelectorAll('#plsongs .srow').length === 3 && !document.querySelector('#plsongs .skeleton') && !!document.querySelector('#plsongs [data-smore="2"]'), null, { timeout: 10000 });
       const plHoldPhone = fx.held();
       dState.delay = (v, m) => (v === '/playlists' && m === 'GET' && dState.holdList ? plHoldPhone.wait : 0);
       dState.holdList = true; g0 = gets0();
@@ -1358,7 +1373,7 @@ const ZONES = [{
       dState.fixtures['/playlists/c1'] = dupDetail([it1], [fx.track], { local: [fx.track] });
       dState.fixtures['/playlists/c1/play-from'] = dupPf([it1]);
       ws.send(JSON.stringify({ type: 'library_changed' }));
-      await page.locator('#pllocal [data-smore="0"]').waitFor({ timeout: 10000 });
+      await page.waitForFunction((wantNp) => !!document.querySelector('#pllocal [data-smore="0"]') && document.querySelectorAll('#plsongs .srow').length === 1 && document.querySelector('#plsongs .srow')?.dataset.np === wantNp && !document.querySelector('#plsongs .skeleton'), 'track:1', { timeout: 10000 });
       dState.holdList = true; g0 = gets0();
       await page.evaluate(() => { window.oldSongsMore = document.querySelector('#plsongs [data-smore="0"]'); });
       await page.locator('#plsongs [data-smore="0"]').click();
@@ -1366,19 +1381,26 @@ const ZONES = [{
       dState.fixtures['/playlists/c1'] = dupDetail([it2], [fx.track2], { local: [fx.track] });
       dState.fixtures['/playlists/c1/play-from'] = dupPf([it2]);
       ws.send(JSON.stringify({ type: 'library_changed' }));
-      await page.waitForFunction(() => !window.oldSongsMore.isConnected && !!document.querySelector('#plsongs [data-smore="0"]'), null, { timeout: 10000 });
+      await page.waitForFunction((wantNp) => !window.oldSongsMore.isConnected && document.querySelector('#plsongs .srow')?.dataset.np === wantNp && !!document.querySelector('#plsongs [data-smore="0"]'), 'track:2', { timeout: 10000 });
+      const listDone2 = page.waitForResponse((r) => new URL(r.url()).pathname === '/v1/playlists' && r.request().method() === 'GET');
       plHold2.go();
-      await page.waitForTimeout(200);
+      await listDone2;
+      await page.waitForTimeout(150);
       const jumpedSection = await page.evaluate(() => {
         const m = document.querySelector('.popover.menu:not([hidden])');
-        if (!m) return { open: false };
-        const loc = document.querySelector('#pllocal [data-smore="0"]')?.getBoundingClientRect();
-        return { open: true, nearLocal: !!loc && Math.abs(m.getBoundingClientRect().right - loc.right) <= 8 };
+        const locBtn = document.querySelector('#pllocal [data-smore="0"]');
+        const locExp = locBtn?.getAttribute('aria-expanded') || null;
+        if (!m) return { open: false, locExp, nearLocal: false };
+        const mr = m.getBoundingClientRect();
+        const loc = locBtn?.getBoundingClientRect();
+        const nearLocal = !!loc && Math.abs(mr.right - loc.right) <= 8 && mr.top <= loc.bottom + 20 && mr.bottom >= loc.top - 20;
+        return { open: true, locExp, nearLocal };
       });
-      check(!jumpedSection.nearLocal, `liveMore does not leave #plsongs for #pllocal when the song leaves #plsongs (${JSON.stringify(jumpedSection)})`);
+      check(!jumpedSection.open && !jumpedSection.nearLocal && jumpedSection.locExp !== 'true', `liveMore does not leave #plsongs for #pllocal when the song leaves #plsongs (${JSON.stringify(jumpedSection)})`);
       if (jumpedSection.open) { await page.keyboard.press('Escape'); await page.waitForFunction(() => !!document.querySelector('.popover.menu')?.hidden); }
 
       // 3) #plmore redrawn while itemMenu reads /playlists opens at new #plmore with new page's options
+      await page.waitForFunction(() => !document.querySelector('#plsongs .skeleton'), null, { timeout: 10000 });
       const plHold3 = fx.held();
       dState.delay = (v, m) => (v === '/playlists' && m === 'GET' && dState.holdList ? plHold3.wait : 0);
       dState.holdList = true; g0 = gets0();
@@ -1524,6 +1546,7 @@ const ZONES = [{
       await page.locator('.popover.menu:not([hidden]) button', { hasText: 'From the queue' }).click();
       await page.locator('dialog.dialog button', { hasText: 'Create' }).click();
       await page.waitForFunction(() => location.pathname === '/playlist/qskip');
+      await page.waitForFunction(() => /Saved “Queue skip”/.test(document.querySelector('#toast.show')?.textContent || ''), null, { timeout: 10000 }).catch(() => {});
       const skipToast = await page.locator('#toast').innerText();
       check(/Saved “Queue skip”; 2 songs left out: not matched to a song yet$/.test(skipToast.trim()), `From the queue… uses unified left-out unmatched wording (${skipToast})`);
 

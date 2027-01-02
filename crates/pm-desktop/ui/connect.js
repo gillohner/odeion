@@ -79,6 +79,8 @@
   function backToStart() {
     signing++;
     asking = false;
+    usedRingOpen = false;
+    usedPassport = false;
     invoke('clear_sign_in').catch(() => {});
     connectView();
     $('ring').focus();
@@ -439,6 +441,8 @@
     $('use-kept').onclick = async () => {
       clearErr();
       if ($('use-kept').disabled) return;
+      usedRingOpen = false;
+      usedPassport = false;
       $('use-kept').disabled = true;
       $('back-phone').disabled = true;
       $('ring').disabled = true;

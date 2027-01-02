@@ -409,7 +409,8 @@
       ['#roonfiles', '#roongo', '#roonout'].forEach((q) => { $(q).onkeydown = heldKey; });
   };
   // The chosen tab's content, as the tab panel the tabs control
-  const libPanel = (tab, html) => `<div id="libpanel" role="tabpanel" aria-labelledby="libtab-${tab}">${html}</div>`;
+  // (a listener's page has no tabs: then the panel is a plain box, not a tab panel named by a tab that isn't there)
+  const libPanel = (tab, html) => (isOwner() ? `<div id="libpanel" role="tabpanel" aria-labelledby="libtab-${tab}">${html}</div>` : `<div id="libpanel">${html}</div>`);
   // "Saved · 2 min ago": where saving to the homeserver stands, in a few words
   const savedWords = (sv, pk) => (!sv ? ''
     : pk && pk.sync && pk.sync.running ? `<span class="spin"></span> ${esc(pk.sync.step || 'Saving')}…`

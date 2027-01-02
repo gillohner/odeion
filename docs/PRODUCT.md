@@ -67,8 +67,14 @@ behaves on screen is in [DESIGN.md](DESIGN.md); what works today is in the
 - **Audio files never go into a public folder.** Copies on the homeserver are under `/priv/`.
 - **Identification settles by itself when the evidence is clear**, and asks only about real conflicts.
   Automatic matches are not written into files until the owner confirms them.
-- **Library lookups go to MusicBrainz or its mirror, never through Pinakes.** Pinakes knows only what people
+- **Identifying files goes to MusicBrainz or its mirror, never through Pinakes.** Pinakes knows only what people
   referenced, and all nodes would share one allowance there.
+- **Where else a library song is may be asked of Pinakes, by its MusicBrainz ID or ISRC only** (owner,
+  2027-01-01). Never file names, paths, private collections or who asks; in batches, with the answers kept;
+  nothing while Pinakes isn't in use.
+- **One way to know a song, for every screen:** an exact link, one MusicBrainz recording, or an ISRC that names
+  one recording. Never title and artist, and never a link Pinakes only calls probable: that one is shown as
+  probable and joins nothing.
 - **MusicBrainz is asked at most once a second**, through one gate per process, with a contact address.
 - **Long jobs run on the node, in the background.** They show progress, survive a restart and can be stopped.
 

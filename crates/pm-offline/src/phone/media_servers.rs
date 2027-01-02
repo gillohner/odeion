@@ -173,7 +173,7 @@ pub(crate) fn on_network_change_with_identity(p: &Phone, net: &NetworkIdentity) 
         }
     }
     if cleared_any {
-        super::home::clear_cache();
+        super::home::clear_cache_for(p);
     }
 }
 
@@ -469,7 +469,7 @@ pub(crate) fn on_vault_account_change(p: &Phone, svc: &str, kept: bool) {
     } else {
         let _ = p.store.put(&lineage_key(svc), None);
     }
-    super::home::clear_cache();
+    super::home::clear_cache_for(p);
 }
 
 fn upstream_err(label: &str, msg: impl std::fmt::Display) -> SourceError {
@@ -682,7 +682,7 @@ fn save_json(
     if is_plain_http_for_phone(p, url) {
         let _ = record_network_trust(p, service);
     }
-    super::home::clear_cache();
+    super::home::clear_cache_for(p);
     Ok(())
 }
 
@@ -709,7 +709,7 @@ pub(crate) async fn trust_network(State(p): State<Arc<Phone>>, Path(source): Pat
         Ok(b) => b,
         Err(e) => return source_err(e),
     };
-    super::home::clear_cache();
+    super::home::clear_cache_for(&p);
     let row = match source.as_str() {
         "subsonic" => subsonic_source_row(&p),
         "jellyfin" => jellyfin_source_row(&p),

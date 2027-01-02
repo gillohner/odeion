@@ -11,6 +11,7 @@ const STATIC = path.join(REPO, 'crates/pm-web/static');
 const FLAC_BUF = fs.readFileSync(path.join(REPO, 'crates/pm-library/tests/fixtures/ietf-60-mono-audio.flac'));
 const WD_PORT = process.argv.includes('--port') ? Number(process.argv[process.argv.indexOf('--port') + 1]) : 4444;
 const USE_PW = process.argv.includes('--playwright');
+const SELF_TEST = process.argv.includes('--self-test');
 
 function buildTinyWav() {
   const sr = 8000; const samples = 4000; const dataLen = samples * 2;
@@ -114,7 +115,64 @@ async function probePage(runEval, origin) {
   return res;
 }
 
+function isSessionStartTimeout(err) {
+  const m = String((err && err.message) || err || '');
+  return /^POST \/session -> 500:/.test(m)
+    && /session not created/i.test(m)
+    && /timed out/i.test(m);
+}
+
+async function openSafariSession(callWd = wd, wait = (ms) => new Promise((r) => setTimeout(r, ms))) {
+  const body = { capabilities: { alwaysMatch: { browserName: 'safari' } } };
+  try {
+    return await callWd('POST', '/session', body);
+  } catch (e) {
+    if (!isSessionStartTimeout(e)) throw e;
+    console.error('safaridriver timed out starting Safari; retrying POST /session once');
+    await wait(1000);
+    return await callWd('POST', '/session', body);
+  }
+}
+
+async function runSelfTest() {
+  const assert = require('node:assert/strict');
+  const attempt = async (errors) => {
+    let calls = 0;
+    const fakeWd = async (method, endpoint) => {
+      assert.equal(method, 'POST');
+      assert.equal(endpoint, '/session');
+      calls += 1;
+      if (calls <= errors.length) throw new Error(errors[calls - 1]);
+      return { sessionId: 'sid-1' };
+    };
+    try {
+      const res = await openSafariSession(fakeWd, async () => {});
+      return { ok: true, res, calls };
+    } catch (e) {
+      return { ok: false, err: e.message, calls };
+    }
+  };
+  const timeoutErr = 'POST /session -> 500: {"value":{"error":"session not created","message":"Could not create a session: The Safari instance timed out while starting."}}';
+  const r1 = await attempt([timeoutErr]);
+  assert.equal(r1.ok, true, `one timeout must retry once: ${JSON.stringify(r1)}`);
+  assert.equal(r1.calls, 2);
+  const r2 = await attempt([timeoutErr, timeoutErr]);
+  assert.equal(r2.ok, false, 'a second timeout must fail');
+  assert.equal(r2.calls, 2);
+  const r3 = await attempt(['POST /session -> 500: {"value":{"error":"session not created","message":"Safari Technology Preview is not enabled"}}']);
+  assert.equal(r3.ok, false, 'non-timeout session error must not retry');
+  assert.equal(r3.calls, 1);
+  const r4 = await attempt(['POST /session -> 400: {"value":{"error":"invalid argument","message":"timed out"}}']);
+  assert.equal(r4.ok, false, 'non-500 error must not retry');
+  assert.equal(r4.calls, 1);
+  console.log('safari-format-probe self-test: ok');
+}
+
 (async () => {
+  if (SELF_TEST) {
+    await runSelfTest();
+    return;
+  }
   const { server, rangeHits } = startMediaServer();
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const origin = `http://127.0.0.1:${server.address().port}`;
@@ -130,7 +188,7 @@ async function probePage(runEval, origin) {
         report = await probePage((fn, arg) => page.evaluate(fn, arg), origin);
       } finally { await browser.close(); }
     } else {
-      const session = await wd('POST', '/session', { capabilities: { alwaysMatch: { browserName: 'safari' } } });
+      const session = await openSafariSession();
       const sid = session.sessionId;
       try {
         await wd('POST', `/session/${sid}/url`, { url: origin + '/' });

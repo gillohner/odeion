@@ -51,6 +51,7 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       ];
       let writeLog = [];
       let failNextRename = false;
+      let failNextPut = null;
       const suggestions = {
         mine: [{ label: 'late-night', origin: 'mine', count: 3, by: [] }],
         following: [{ label: 'hypnotic', origin: 'following', count: 2, by: ['abc123def456'] }],
@@ -129,6 +130,11 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
           return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: wantUri, tags: out, homeserver: null }) });
         }
         if (m === 'PUT') {
+          if (failNextPut) {
+            const msg = failNextPut;
+            failNextPut = null;
+            return route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: msg }) });
+          }
           const body = JSON.parse(route.request().postData() || '{}');
           const label = String(body.label || '').toLowerCase();
           const wantUri = body.track_id ? fx.SONG : body.album_id ? 'album:7' : body.artist_id ? 'artist:11' : body.uri;
@@ -300,6 +306,22 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await putTapNorm.release();
       await page.waitForSelector('.tagdialog [data-tdopen="deep-house"]');
 
+      // Failed suggestion-chip PUT /tags inside open .tagdialog reports inside #tdmsg (role="alert"), not behind the modal backdrop
+      failNextPut = 'homeserver rejected tag';
+      await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+      await page.focus('.tagdialog [data-tsugg="Hypnotic"], .tagdialog [data-tsugg]');
+      const errSugg = await page.evaluate(() => document.activeElement?.dataset?.tsugg || '');
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(() => /homeserver rejected tag/.test(document.querySelector('.tagdialog #tdmsg')?.textContent || ''), null, { timeout: 2000 }).catch(() => {});
+      const dlgErr = await page.evaluate(() => ({
+        msg: document.querySelector('.tagdialog #tdmsg')?.textContent?.trim() || '',
+        role: document.querySelector('.tagdialog #tdmsg')?.getAttribute('role') || '',
+        toast: document.querySelector('#toast')?.textContent?.trim() || '',
+        focusedSugg: document.activeElement?.dataset?.tsugg || '',
+      }));
+      check(/homeserver rejected tag/.test(dlgErr.msg) && dlgErr.role === 'alert' && !dlgErr.toast && dlgErr.focusedSugg === errSugg,
+        `${at}: failed suggestion-chip tap shows error inside #tdmsg instead of hidden toast (${JSON.stringify(dlgErr)})`);
+
       await page.click('#tdclose');
 
       // Album page #imore -> Tag…
@@ -347,6 +369,22 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       check(writeLog.some((w) => w.op === 'rename' && w.from === 'acid' && w.to === 'acid-2') && /homeserver|write failed/i.test(await page.textContent('#toast')), `${at}: a rename the node refuses says so (${await page.textContent('#toast')})`);
       await page.waitForSelector('[data-ytrow="acid"]');
       check(await page.$('[data-ytrow="acid-2"]') === null, `${at}: …and the old tag is still there`);
+      // Blank/#-only input in Rename dialog shows inline validation inside the modal dialog (not behind backdrop)
+      await page.click('[data-ytrename="acid"]');
+      await page.waitForSelector('dialog .input');
+      await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+      await page.fill('dialog .input', '###');
+      await page.click('dialog .btn.primary');
+      await page.waitForTimeout(150);
+      const blankRename = await page.evaluate(() => ({
+        open: !!document.querySelector('dialog[open] .input'),
+        msg: document.querySelector('dialog[open] p.muted[role="alert"]')?.textContent?.trim() || '',
+        toast: document.querySelector('#toast')?.textContent?.trim() || '',
+      }));
+      check(blankRename.open && /Enter a tag\./.test(blankRename.msg) && /All items with this tag get the new tag before the old tag is removed\./.test(blankRename.msg) && !blankRename.toast, `${at}: #-only Rename shows Enter a tag while keeping explanation inside modal dialog (${JSON.stringify(blankRename)})`);
+      await page.keyboard.press('Escape');
+      await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+
       // The same rename when the node takes it
       const rename = async (from, to) => { await page.click(`[data-ytrename="${from}"]`); await page.waitForSelector('dialog .input'); await page.fill('dialog .input', to); await page.click('dialog .btn.primary'); };
       await rename('acid', '#Acid-2');
@@ -741,19 +779,25 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       const extraTag = { id: 't9', uri: fx.SONG, label: 'zonal', created_at: 20, synced: true, pending: false };
       let phase = 'stale'; // 'stale' -> 'done' | 'fail' -> 'done'
       let polls = 0;
+      const deletedTags = new Set();
       let pollGate = null; let onPollStart = null;
       const { context, page, state } = await fx.create(browser, 1280, { role: 'listener', tracks: [fx.track], fixtures: { '/me': { body: { role: 'listener', key: 'b'.repeat(52), zones: null } } } });
       await page.route(/\/v1\/tags(\?|$)/, async (r) => {
         const u = new URL(r.request().url());
+        if (r.request().method() === 'DELETE') {
+          const lbl = String(u.searchParams.get('label') || '').toLowerCase();
+          if (lbl) deletedTags.add(lbl);
+          return r.fulfill({ json: { label: lbl, removed: 1, kept: 0 } });
+        }
         if (r.request().method() !== 'GET' || u.searchParams.get('include_pending') !== '1') return r.fallback();
         polls++;
         if (onPollStart) { const cb = onPollStart; onPollStart = null; cb(); }
         if (pollGate) await pollGate;
         if (phase === 'fail') return r.fulfill({ status: 502, json: { error: 'homeserver busy' } });
         const synced = phase === 'done' || phase === 'ro';
-        const tags = phase === 'ro'
+        const tags = (phase === 'ro'
           ? [...baseTags.map((t) => (t.label === 'ambient' ? { ...t, read_only: true } : t)), extraTag]
-          : synced ? [...baseTags, extraTag] : phase === 'more' ? [...baseTags, { ...extraTag, id: 't8', label: 'news' }] : baseTags;
+          : synced ? [...baseTags, extraTag] : phase === 'more' ? [...baseTags, { ...extraTag, id: 't8', label: 'news' }] : baseTags).filter((t) => !deletedTags.has(t.label));
         return r.fulfill({ json: { tags, homeserver: { connected: true, lost: false, pending: synced ? 0 : 1, stale: !synced } } });
       });
 
@@ -874,16 +918,47 @@ const outputs = [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', caps: { hw
       await waitUntil(() => !!roMergeBody, 5000);
       check(!!roMergeBody && roMergeBody.sources.join(',') === 'chill,deep', `Your tags: Merge sends only editable checked tags (${JSON.stringify(roMergeBody)})`);
       await page.unroute('**/v1/tags/merge');
+      // Removing the only tag matching an active #filter focuses #filter instead of h2
+      phase = 'done';
+      await fx.go(page, '/tags');
+      await page.waitForSelector('#filter', { timeout: 8000 });
+      await page.fill('#filter', 'trance');
+      await page.waitForFunction(() => document.querySelectorAll('#yourtags [data-ytrow]').length === 1, null, { timeout: 4000 });
+      await page.click('[data-ytdel="trance"]');
+      await page.waitForSelector('dialog[open] .btn.danger');
+      await page.click('dialog[open] .btn.danger');
+      await page.waitForFunction(() => /No matching tags/.test(document.querySelector('#yourtags')?.textContent || ''), null, { timeout: 5000 });
+      const focusAfterFilteredDel = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
+      check(focusAfterFilteredDel === 'filter', `Your tags: deleting last tag matching #filter restores focus to #filter (${focusAfterFilteredDel})`);
+
+      // Deleting the 7th tag while filtered (filter disappears on 6 remaining tags) focuses a remaining tag's Remove button
+      await page.fill('#filter', '');
+      await page.waitForFunction(() => document.querySelectorAll('#yourtags [data-ytrow]').length === 8, null, { timeout: 4000 });
+      await page.click('[data-ytdel="techno"]');
+      await page.waitForSelector('dialog[open] .btn.danger');
+      await page.click('dialog[open] .btn.danger');
+      await page.waitForFunction(() => !document.querySelector('[data-ytrow="techno"]'), null, { timeout: 5000 });
+      await page.waitForSelector('#filter');
+      await page.fill('#filter', 'electro');
+      await page.waitForFunction(() => document.querySelectorAll('#yourtags [data-ytrow]').length === 1, null, { timeout: 4000 });
+      await page.click('[data-ytdel="electro"]');
+      await page.waitForSelector('dialog[open] .btn.danger');
+      await page.click('dialog[open] .btn.danger');
+      await page.waitForFunction(() => !document.querySelector('#filter') && document.querySelectorAll('#yourtags [data-ytrow]').length === 6, null, { timeout: 5000 });
+      const focusAfterFilterGone = await page.evaluate(() => document.activeElement?.dataset?.ytdel || document.activeElement?.tagName || '');
+      check(!!focusAfterFilterGone && focusAfterFilterGone !== 'H2' && focusAfterFilterGone !== 'BODY', `Your tags: deleting 7th tag while filtered focuses remaining Remove button (${focusAfterFilterGone})`);
+
       phase = 'stale';
       await fx.go(page, '/tags');
       await page.waitForSelector('#ytagain', { timeout: 8000 });
       const pollsAtLeave = polls;
       await page.click('[data-back]');
       await page.waitForFunction(() => location.pathname === '/genres', null, { timeout: 5000 });
-      await page.waitForFunction(() => /^Genres/.test(document.querySelector('#main .page-head h2')?.textContent || '') && !document.querySelector('#main .sk-grid, #main .navskel'), null, { timeout: 8000 });
+      await page.waitForFunction(() => /^Genres/.test(document.querySelector('#main .page-head h2')?.textContent || '') && !!document.querySelector('#main #mytags') && !document.querySelector('#main .sk-grid, #main .navskel'), null, { timeout: 8000 });
+      const pollsAfterGenres = polls;
       await page.evaluate(() => { document.querySelector('#main .page-head h2').dataset.same = '1'; });
       await sleep(3400);
-      check(polls === pollsAtLeave && await page.evaluate(() => document.querySelector('#main .page-head h2')?.dataset.same === '1'), `Your tags: after leaving, nothing is read and Genres is not drawn again (${pollsAtLeave}->${polls})`);
+      check(pollsAfterGenres === pollsAtLeave + 1 && polls === pollsAfterGenres && await page.evaluate(() => document.querySelector('#main .page-head h2')?.dataset.same === '1'), `Your tags: after leaving, Genres reads tags once and nothing reads or draws again (${pollsAtLeave}->${pollsAfterGenres}->${polls})`);
       check(!state.errors.length, `Your tags: no page errors (${state.errors.join('; ') || 'none'})`);
       await context.close();
     }

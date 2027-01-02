@@ -14,13 +14,14 @@ use crate::personal::{
     PersonalHomeserver,
 };
 use crate::state::NodeState;
-use crate::tags::{make_tag, make_tag_url, normal_label, stored_label};
+use crate::tags::{make_tag, make_tag_url, normal_label, stored_label, stored_label_with_fallback};
 use crate::types::*;
 use crate::{ApiError, ApiResult};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use pm_model::MusicUri;
+use pm_pubky::song_identity::{address_rank, once_per_label, SongAddresses};
 use pm_pubky::v1;
 use pubky_social_specs::traits::HasIdPath;
 use serde::{Deserialize, Serialize};
@@ -167,7 +168,7 @@ fn save_guarded(
         });
     lib.set_setting(&setting_key, &serialized)?;
     if !same_tags {
-        crate::home::invalidate_caller(s, Some(key), &["similar-people", "yours"]);
+        crate::home::invalidate_caller(s, Some(key), &["similar-people", "yours", "tag"]);
     }
     Ok(())
 }
@@ -185,9 +186,21 @@ pub(crate) fn behind(s: &NodeState, key: &str) -> Result<bool, ApiError> {
     Ok(load(s, key)?.unread)
 }
 
+/// Every address the listener's own tags on the song behind `uri` can be kept under.
+fn addresses_of(s: &NodeState, c: &Copy, uri: &str) -> SongAddresses {
+    let lib = s.library.lock().expect("library poisoned");
+    crate::song_identity::addresses_of(&lib, uri, c.shown().map(|t| t.uri.as_str()))
+}
+
+/// All their tags, or those on `filter_uri`, wherever the song's tags are kept and each label once.
 fn tag_entries(s: &NodeState, key: &str, c: &Copy, filter_uri: Option<&str>) -> Vec<TagEntry> {
-    c.shown()
-        .filter(|t| filter_uri.is_none_or(|u| t.uri == u))
+    let mut rows: Vec<&PersonalTag> = c.shown().collect();
+    if let Some(u) = filter_uri {
+        let song = addresses_of(s, c, u);
+        rows.retain(|t| song.has(&t.uri));
+        rows = once_per_label(rows, |t| &t.label, |t| address_rank(&t.uri).0);
+    }
+    rows.into_iter()
         .map(|t| TagEntry {
             uri: t.uri.clone(),
             label: t.label.clone(),
@@ -1007,7 +1020,11 @@ pub(crate) async fn put(s: &Arc<NodeState>, key: &str, url: &str, label: &str) -
     let (tag, id) = make_tag_url(url, &normal_label(label)?)?;
     let age = pm_library::db::now_unix() - c.read_at;
     // (only from a copy just read: another app may have taken it off since)
-    if (0..FRESH_SECS).contains(&age) && c.shown().any(|t| t.id == id && !t.pending) {
+    let fresh = (0..FRESH_SECS).contains(&age);
+    // Kept under another address of the same song already: that tag stays the one
+    let song = addresses_of(s, &c, &tag.uri);
+    let there = |t: &PersonalTag| t.label == tag.label && song.has(&t.uri) && (t.id != id || !t.pending);
+    if fresh && c.shown().any(there) {
         return Ok(changed(&tag.uri, &tag.label, true));
     }
     let path = pubky_social_specs::PubkySocialTag::create_path(&id);
@@ -1062,6 +1079,7 @@ pub(crate) async fn delete(
     key: &str,
     target_uri: Option<&str>,
     label: &str,
+    exact: bool,
 ) -> Result<Response, ApiError> {
     let started = request_started(s);
     let b = backend(s);
@@ -1084,13 +1102,23 @@ pub(crate) async fn delete(
         }
         c = now;
     }
-    let here = |t: &PersonalTag| match target_uri {
-        Some(u) => t.uri == u,
+    let song = target_uri.map(|u| {
+        if exact {
+            SongAddresses::only(u)
+        } else {
+            addresses_of(s, &c, u)
+        }
+    });
+    let here = |t: &PersonalTag| match &song {
+        Some(a) => a.has(&t.uri),
         None => is_bulk_editable_uri(s, key, &t.uri),
     };
     let label = if target_uri.is_none() {
-        stored_label(c.shown().filter(|t| here(t)).map(|t| t.label.as_str()), label)
-            .or_else(|_| stored_label(c.shown().map(|t| t.label.as_str()), label))?
+        stored_label_with_fallback(
+            c.shown().filter(|t| here(t)).map(|t| t.label.as_str()),
+            c.shown().map(|t| t.label.as_str()),
+            label,
+        )?
     } else {
         stored_label(c.shown().filter(|t| here(t)).map(|t| t.label.as_str()), label)?
     };
@@ -1270,10 +1298,11 @@ pub(crate) async fn rename_or_merge(
     if let Some(e) = not_whole(&c) {
         return Err(e);
     }
-    let from = crate::tags::source_labels(
+    let from = crate::tags::source_labels_with_fallback(
         c.shown()
             .filter(|t| is_bulk_editable_uri(s, key, &t.uri))
             .map(|t| t.label.as_str()),
+        c.shown().map(|t| t.label.as_str()),
         sources,
         &to_label,
     )?;
@@ -1825,6 +1854,156 @@ mod tests {
         s.set_personal_homeserver(store.clone());
         let token = crate::accounts::mint(&s, &"b".repeat(52)).unwrap();
         (dir, s, store, token, songs)
+    }
+
+    /// Gil, 2027-01-01: "Tags don't show directly after adding locally". A tag added from a service's
+    /// link is saved under the song's MusicBrainz recording or ISRC; the page asks with the link. The
+    /// same for the node's owner and for a listener, each with their own tags.
+    #[tokio::test]
+    async fn a_tag_just_added_is_on_the_link_it_was_added_from_for_owner_and_listener() {
+        use crate::song_identity::{save_isrc_recordings, save_link_identity_with, CachedLinkMeta};
+        let (_dir, s, store, listener, _) = listener_with(0).await;
+        let (r1, r2) = (
+            "11111111-1111-4111-8111-111111111101",
+            "11111111-1111-4111-8111-111111111102",
+        );
+        let (one, remix, several) = ("GBSIN0000001", "GBREM0000002", "GBAMB0000003");
+        let (tidal, qobuz) = ("https://tidal.com/track/101", "https://open.qobuz.com/track/201");
+        {
+            let lib = s.library.lock().unwrap();
+            let meta = CachedLinkMeta {
+                title: Some("Dawn Song".into()),
+                ..Default::default()
+            };
+            let know = |u: &str, i: Option<&str>| {
+                save_link_identity_with(&lib, u, i, None, Some(&meta), false, i.is_none())
+            };
+            know(tidal, Some(one));
+            know(qobuz, Some(one));
+            know("https://tidal.com/track/102", Some(remix));
+            know("https://tidal.com/track/103", None);
+            know("https://tidal.com/track/202", Some("GBEXM0000067"));
+            know("https://tidal.com/track/301", Some(several));
+            let two = Some("GBTWO0000004");
+            know("https://tidal.com/track/403", two);
+            for (u, m) in [
+                (
+                    "https://tidal.com/track/401",
+                    "11111111-1111-4111-8111-111111111103",
+                ),
+                (
+                    "https://open.qobuz.com/track/402",
+                    "11111111-1111-4111-8111-111111111104",
+                ),
+            ] {
+                save_link_identity_with(&lib, u, two, Some(m), Some(&meta), false, false);
+            }
+            save_isrc_recordings(&lib, one, &[r1.into()]);
+            save_isrc_recordings(&lib, remix, &[r2.into()]);
+            save_isrc_recordings(&lib, several, &[r1.into(), r2.into()]);
+            save_isrc_recordings(&lib, "GBEXM0000067", &[]);
+        }
+        let rec1 = format!("https://musicbrainz.org/recording/{r1}");
+        let rec2 = format!("https://musicbrainz.org/recording/{r2}");
+        let app = crate::router(s.clone());
+        let enc = |u: &str| url::form_urlencoded::byte_serialize(u.as_bytes()).collect::<String>();
+        for token in ["owner-secret", listener.as_str()] {
+            let on = async |uri: &str| {
+                let at = format!("/v1/tags?uri={}", enc(uri));
+                let (st, v) = call_as(&app, "GET", &at, Some(token), None).await;
+                assert_eq!(st, StatusCode::OK, "{v}");
+                let tags = v["tags"].as_array().unwrap();
+                let mut l: Vec<String> = tags.iter().map(|t| t["label"].as_str().unwrap().into()).collect();
+                l.sort();
+                l
+            };
+            let tag = async |uri: &str, label: &str| {
+                let body = serde_json::json!({ "uri": uri, "label": label });
+                let (st, v) = call_as(&app, "PUT", "/v1/tags", Some(token), Some(body)).await;
+                assert_eq!(st, StatusCode::OK, "{v}");
+                v["uri"].as_str().unwrap().to_string()
+            };
+            let untag = async |uri: &str, label: &str| {
+                let at = format!("/v1/tags?uri={}&label={label}", enc(uri));
+                let (st, v) = call_as(&app, "DELETE", &at, Some(token), None).await;
+                assert_eq!(st, StatusCode::OK, "{v}");
+            };
+            let kept = async |label: &str| {
+                let (_, v) = call_as(&app, "GET", "/v1/tags", Some(token), None).await;
+                let tags = v["tags"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|t| t["label"] == label);
+                tags.map(|t| t["uri"].as_str().unwrap().to_string())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(tag(tidal, "dawn").await, rec1, "{token}");
+            for uri in [tidal, qobuz, &rec1] {
+                assert_eq!(on(uri).await, ["dawn"], "{token} {uri}");
+            }
+            // The same label twice, and a tag from before songs had one address, are one tag
+            tag(qobuz, "Dawn").await;
+            assert_eq!(kept("dawn").await, std::slice::from_ref(&rec1), "{token}");
+            if token == "owner-secret" {
+                let lib = s.library.lock().unwrap();
+                let (t, id) = make_tag_url(tidal, "old").unwrap();
+                lib.add_tag(&id, &t.uri, &t.label, t.created_at).unwrap();
+            } else {
+                put_there(&store, tidal, "old");
+                let mut c = load(&s, &"b".repeat(52)).unwrap();
+                c.read_at = 0; // (the next read asks the homeserver)
+                let json = serde_json::to_string(&c).unwrap();
+                let lib = s.library.lock().unwrap();
+                lib.set_setting(&copy_key(&"b".repeat(52)), &json).unwrap();
+            }
+            assert_eq!(on(&rec1).await, ["dawn", "old"], "{token}");
+            tag(&rec1, "old").await;
+            assert_eq!(kept("old").await, [tidal], "{token}");
+            // Removed right after adding, and from the other address: gone everywhere
+            untag(tidal, "dawn").await;
+            untag(&rec1, "old").await;
+            for uri in [tidal, qobuz, &rec1] {
+                assert!(on(uri).await.is_empty(), "{token} {uri}");
+            }
+            // The remix never has the original's tag
+            tag("https://tidal.com/track/102", "club").await;
+            assert_eq!(on("https://tidal.com/track/102").await, ["club"], "{token}");
+            assert!(on(tidal).await.is_empty(), "{token}");
+            // An ISRC only, and neither
+            let at = tag("https://tidal.com/track/202", "late").await;
+            assert_eq!(at, "https://musicbrainz.org/isrc/GBEXM0000067", "{token}");
+            assert_eq!(on("https://tidal.com/track/202").await, ["late"], "{token}");
+            tag("https://tidal.com/track/103", "bare").await;
+            assert_eq!(on("https://tidal.com/track/103").await, ["bare"], "{token}");
+            // An ISRC of two recordings: on the link it was added from and on neither recording
+            tag("https://tidal.com/track/301", "mixed").await;
+            assert_eq!(on("https://tidal.com/track/301").await, ["mixed"], "{token}");
+            assert!(on(&rec1).await.is_empty(), "{token}");
+            assert_eq!(on(&rec2).await, ["club"], "{token}");
+            // An ISRC of two songs that only their links tell (MusicBrainz was never asked): the same
+            tag("https://tidal.com/track/403", "unsure").await;
+            assert_eq!(
+                kept("unsure").await,
+                ["https://musicbrainz.org/isrc/GBTWO0000004"],
+                "{token}"
+            );
+            for of_two in ["https://tidal.com/track/401", "https://open.qobuz.com/track/402"] {
+                assert!(on(of_two).await.is_empty(), "{token} {of_two}");
+            }
+            // Moved from the link to the recording: off the link only, and the recording keeps it
+            tag(&rec2, "moved").await;
+            if token == "owner-secret" {
+                let lib = s.library.lock().unwrap();
+                let (t, id) = make_tag_url("https://tidal.com/track/102", "moved").unwrap();
+                lib.add_tag(&id, &t.uri, &t.label, t.created_at).unwrap();
+            }
+            let at = enc("https://tidal.com/track/102");
+            let at = format!("/v1/tags?uri={at}&label=moved&exact=1");
+            let (st, v) = call_as(&app, "DELETE", &at, Some(token), None).await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+            assert_eq!(kept("moved").await, std::slice::from_ref(&rec2), "{token}");
+        }
     }
 
     /// The labels on the stand-in homeserver, by song.
@@ -3437,6 +3616,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn listener_bulk_delete_counts_kept_legacy_label_on_stays_post_when_no_editable_match() {
+        let (_dir, s, store, token, _songs) = listener_with(0).await;
+        let key = "b".repeat(52);
+        let app = crate::router(s.clone());
+        const AUTHOR_C: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let col_uri = format!(
+            "pubky://{AUTHOR_C}/pub/social/v1/posts/{}",
+            pm_pubky::ids::timestamp_id(1_792_551_002_000_000)
+        );
+        crate::personal::mark_collection_marks(&s, &key, std::slice::from_ref(&col_uri), &[]).unwrap();
+        let (st, _) = call_as(
+            &app,
+            "PUT",
+            "/v1/bookmarks",
+            Some(&token),
+            Some(serde_json::json!({"uri": col_uri})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (tag, _id, path) = v1::music_tag(&col_uri, "#chill", 1_792_551_010_000_000).unwrap();
+        let ed_uri = "https://musicbrainz.org/recording/44444444-4444-4444-8444-444444444444";
+        let (ed_tag, _ed_id, ed_path) = v1::music_tag(ed_uri, "chill", 1_792_551_011_000_000).unwrap();
+        {
+            let mut files = store.files.lock().unwrap();
+            files.insert(format!("{key}:{path}"), serde_json::to_vec(&tag).unwrap());
+            files.insert(format!("{key}:{ed_path}"), serde_json::to_vec(&ed_tag).unwrap());
+        }
+
+        // Pull `#chill` while the collection is bookmarked, then remove the bookmark so the tag becomes `stays: true`.
+        let (st, list_before) = call_as(&app, "GET", "/v1/tags", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK, "{list_before}");
+        let (st, _) = call_as(
+            &app,
+            "DELETE",
+            &format!(
+                "/v1/bookmarks?uri={}",
+                url::form_urlencoded::byte_serialize(col_uri.as_bytes()).collect::<String>()
+            ),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st, del) = call_as(&app, "DELETE", "/v1/tags?label=%23chill", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK, "{del}");
+        assert_eq!(del["removed"], serde_json::json!(0), "{del}");
+        assert_eq!(del["kept"], serde_json::json!(1), "{del}");
+        assert_eq!(del["label"], serde_json::json!("#chill"), "{del}");
+        let (st, list_after) = call_as(&app, "GET", "/v1/tags", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert!(
+            list_after["tags"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["uri"] == ed_uri && t["label"] == "chill"),
+            "editable normalized `chill` tag must remain after deleting `#chill`: {list_after}"
+        );
+    }
+
+    #[tokio::test]
     async fn listener_waiting_tag_no_answer_and_public_here_keeps_waiting() {
         let (_dir, s, store, _tok, _songs) = listener_with(0).await;
         let key = "pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy";
@@ -3954,5 +4195,185 @@ mod tests {
             "Yes on HS must write waiting tag: {:?}",
             labels_there(&store)
         );
+    }
+
+    /// A listener with a stale `read_at` whose homeserver fails to list syncs at most once per
+    /// `/v1/home/tag` request, rather than once when decorating Pinakes rows and again in `own_tagged`.
+    #[tokio::test]
+    async fn tag_page_stale_listener_homeserver_syncs_at_most_once() {
+        let _home_lock = crate::tests::HOME_TEST_LOCK.lock().await;
+        struct ClearHome;
+        impl Drop for ClearHome {
+            fn drop(&mut self) {
+                crate::home::invalidate_all();
+            }
+        }
+        let _clear_home = ClearHome;
+        crate::home::invalidate_all();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock = axum::Router::new().route(
+            "/v1/search",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "items": [],
+                    "facets": { "tags": [] }
+                }))
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let pubky = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), Some("owner-secret"), pubky).await;
+        s.set_contact("test@example.org").unwrap();
+        let listener_key = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        {
+            let lib = s.library.lock().unwrap();
+            lib.set_setting(
+                "people",
+                &serde_json::json!({
+                    "people": [
+                        {"key": listener_key, "access": "music", "music_enabled": true, "added_at": 1}
+                    ]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            lib.set_setting(
+                &format!("person.{listener_key}.tags"),
+                &serde_json::json!({
+                    "items": [
+                        {"id": "la1", "uri": "https://tidal.com/track/771122", "label": "chill", "created_at": 1, "pending": false}
+                    ],
+                    "pending_deletes": [],
+                    "not_music": [],
+                    "skipped_posts": {},
+                    "rechecked_collections": true,
+                    "rechecked_skipped": true,
+                    "read_at": 0,
+                    "unread": false
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let store = Arc::new(MockTagHomeserver::default());
+        store.no_listing.store(true, std::sync::atomic::Ordering::SeqCst);
+        s.set_personal_homeserver(store.clone());
+
+        let l_tok = crate::accounts::mint(&s, listener_key).unwrap();
+        let app = crate::router(s.clone());
+        let (st, pg) = tokio::time::timeout(
+            Duration::from_secs(5),
+            call_as(
+                &app,
+                "GET",
+                "/v1/home/tag?labels=chill&limit=60&suggested=false",
+                Some(&l_tok),
+                None,
+            ),
+        )
+        .await
+        .expect("call_as timed out in 5s");
+        assert_eq!(st, StatusCode::OK, "{pg}");
+        let listed = store.listed_dirs.lock().unwrap().clone();
+        assert_eq!(
+            listed.len(),
+            1,
+            "stale listener homeserver must be synchronized at most once per tag-page request: {listed:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn listener_rename_and_merge_legacy_hash_on_non_collection_leaves_normalized_editable_untouched() {
+        let (_dir, s, store, token, _songs) = listener_with(0).await;
+        let key = "b".repeat(52);
+        let app = crate::router(s.clone());
+        const AUTHOR_C: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        let stays_post = format!(
+            "pubky://{AUTHOR_C}/pub/social/v1/posts/{}",
+            pm_pubky::ids::timestamp_id(1_792_551_002_000_000)
+        );
+        crate::personal::mark_collection_marks(&s, &key, std::slice::from_ref(&stays_post), &[]).unwrap();
+        let (st, _) = call_as(
+            &app,
+            "PUT",
+            "/v1/bookmarks",
+            Some(&token),
+            Some(serde_json::json!({"uri": stays_post})),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let editable_uri = "https://tidal.com/track/771122";
+        let (t_stays, _, path_stays) = v1::music_tag(&stays_post, "#chill", 1_792_551_010_000_000).unwrap();
+        let (t_edit, _, path_edit) = v1::music_tag(editable_uri, "chill", 1_792_551_011_000_000).unwrap();
+        {
+            let mut f = store.files.lock().unwrap();
+            f.insert(
+                format!("{key}:{path_stays}"),
+                serde_json::to_vec(&t_stays).unwrap(),
+            );
+            f.insert(format!("{key}:{path_edit}"), serde_json::to_vec(&t_edit).unwrap());
+        }
+
+        // Pull `#chill` while bookmarked, then remove the bookmark so `stays_post` becomes `stays: true`.
+        let (st, _) = call_as(&app, "GET", "/v1/tags", Some(&token), None).await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, _) = call_as(
+            &app,
+            "DELETE",
+            &format!(
+                "/v1/bookmarks?uri={}",
+                url::form_urlencoded::byte_serialize(stays_post.as_bytes()).collect::<String>()
+            ),
+            Some(&token),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+
+        let (st_ren, ren) = call_as(
+            &app,
+            "POST",
+            "/v1/tags/rename",
+            Some(&token),
+            Some(serde_json::json!({ "from": "#chill", "to": "ambient" })),
+        )
+        .await;
+        assert_eq!(st_ren, StatusCode::OK, "{ren}");
+        assert_eq!(
+            ren["updated"], 0,
+            "legacy #chill only on non-collection post must not rename editable chill: {ren}"
+        );
+
+        let (st_merge, merge) = call_as(
+            &app,
+            "POST",
+            "/v1/tags/merge",
+            Some(&token),
+            Some(serde_json::json!({ "sources": ["#chill"], "to": "ambient" })),
+        )
+        .await;
+        assert_eq!(st_merge, StatusCode::OK, "{merge}");
+        assert_eq!(
+            merge["updated"], 0,
+            "legacy #chill only on non-collection post must not merge editable chill: {merge}"
+        );
+
+        let (_, listed) = call_as(&app, "GET", "/v1/tags", Some(&token), None).await;
+        let tags: Vec<(&str, &str)> = listed["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| (t["uri"].as_str().unwrap(), t["label"].as_str().unwrap()))
+            .collect();
+        assert!(tags.contains(&(editable_uri, "chill")), "{listed}");
+        assert!(tags.contains(&(stays_post.as_str(), "#chill")), "{listed}");
     }
 }

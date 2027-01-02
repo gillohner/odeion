@@ -266,15 +266,18 @@ async fn hold_install_for_ring(
     flow: &std::sync::Mutex<crate::update_flow::Flow>,
     mut now_fn: impl FnMut() -> u64,
     version: &str,
-    allowing: bool,
+    after: crate::update_flow::AfterRing,
     mut ring_active: impl FnMut() -> bool,
-    step_dur: std::time::Duration,
-    limit: std::time::Duration,
+    (step_dur, limit): (std::time::Duration, std::time::Duration),
+    on_hold: impl FnOnce(&crate::update_flow::Status),
 ) -> bool {
     if ring_active() {
-        flow.lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .begin_ring_hold(version);
+        let held = {
+            let mut g = flow.lock().unwrap_or_else(|e| e.into_inner());
+            g.begin_ring_hold(version);
+            g.status(now_fn())
+        };
+        on_hold(&held);
         if !wait_while(&mut ring_active, step_dur, limit).await {
             let now = now_fn();
             flow.lock()
@@ -284,11 +287,11 @@ async fn hold_install_for_ring(
         }
         flow.lock()
             .unwrap_or_else(|e| e.into_inner())
-            .finish_ring_hold(allowing, version)
+            .finish_ring_hold(after, version)
     } else {
         flow.lock()
             .unwrap_or_else(|e| e.into_inner())
-            .enter_install_prompt(allowing, version)
+            .enter_install_prompt(after, version)
     }
 }
 
@@ -296,7 +299,7 @@ async fn hold_install_for_ring(
 mod apk {
     use crate::android::Updater;
     use crate::update_apk::{self, Offer, MAX_APK, MAX_FEED};
-    use crate::update_flow::{event_script, Answer, Flow, Later, Next, Status};
+    use crate::update_flow::{event_script, AfterRing, Answer, Flow, Later, Next, Status};
     use anyhow::Context;
     use std::io::Write;
     use std::path::PathBuf;
@@ -430,20 +433,28 @@ mod apk {
         ok
     }
 
-    async fn wait_ring_for_install(app: &AppHandle, version: &str, allowing: bool) -> bool {
-        let was = state();
+    async fn wait_ring_for_install(app: &AppHandle, version: &str, after: AfterRing) -> bool {
+        let mut last = state();
         let ok = super::hold_install_for_ring(
             &FLOW,
             now,
             version,
-            allowing,
+            after,
             || crate::ring_wait::return_key().is_some(),
-            Duration::from_millis(500),
-            crate::ring_wait::DEADLINE + Duration::from_secs(30),
+            (
+                Duration::from_millis(500),
+                crate::ring_wait::DEADLINE + Duration::from_secs(30),
+            ),
+            |st| {
+                if *st != last {
+                    last = st.clone();
+                    emit(app, st);
+                }
+            },
         )
         .await;
         let is = state();
-        if is != was {
+        if is != last {
             emit(app, &is);
         }
         ok
@@ -453,7 +464,7 @@ mod apk {
     /// here: a page must not cost a whole download for each time the person says no to it.
     async fn page_install(app: AppHandle, phone: Arc<Updater>, version: String) {
         if !phone.may_install().await {
-            if !wait_ring_for_install(&app, &version, true).await {
+            if !wait_ring_for_install(&app, &version, AfterRing::Allowing).await {
                 return;
             }
             if !phone.allow().await {
@@ -588,6 +599,12 @@ mod apk {
 
     /// The install that has begun, to its end.
     async fn install(app: AppHandle, version: String, by_dialog: bool) {
+        if !wait_ring_for_install(&app, &version, AfterRing::Downloading).await {
+            let why = crate::update_flow::RING_HOLD_WHY;
+            tracing::warn!("updates: not installed: {why}");
+            tell(&app, by_dialog, &format!("Odeion was not updated: {why}.")).await;
+            return;
+        }
         let (phone, offer, file) = match fetch_newest(&app, &version, by_dialog).await {
             Ok(Some(got)) => got,
             Ok(None) => return,
@@ -598,8 +615,8 @@ mod apk {
                 return tell(&app, by_dialog, why).await;
             }
         };
-        if !wait_ring_for_install(&app, &offer.version, false).await {
-            let why = "finish signing in with Pubky Ring first";
+        if !wait_ring_for_install(&app, &offer.version, AfterRing::Installing).await {
+            let why = crate::update_flow::RING_HOLD_WHY;
             tracing::warn!("updates: not installed: {why}");
             tell(&app, by_dialog, &format!("Odeion was not updated: {why}.")).await;
             return;
@@ -901,21 +918,77 @@ mod tests {
             );
             assert_eq!(g.page_install(t + 1, true).as_deref(), Ok("0.3.0-11"));
         }
+        let mut held_on_timeout = None;
         let proceeded = hold_install_for_ring(
             &flow,
             || t + 100,
             "0.3.0-11",
-            false,
+            crate::update_flow::AfterRing::Installing,
             || true,
-            std::time::Duration::from_millis(5),
-            std::time::Duration::from_millis(25),
+            (
+                std::time::Duration::from_millis(5),
+                std::time::Duration::from_millis(25),
+            ),
+            |st| held_on_timeout = Some(st.clone()),
         )
         .await;
         assert!(!proceeded);
+        assert_eq!(
+            held_on_timeout,
+            Some(Status::Available {
+                version: "0.3.0-11".into()
+            }),
+            "held state is emitted immediately when entering Ring hold"
+        );
         assert!(matches!(
             flow.lock().unwrap().status(t + 100),
             Status::NoInstall { .. }
         ));
+
+        // Hold install before download (repeat updates where may_install is already true):
+        // holds in Available, emits Available immediately, and resumes to Downloading.
+        let flow = std::sync::Mutex::new(Flow::new());
+        {
+            let mut g = flow.lock().unwrap();
+            assert!(g.begin_by_itself(t));
+            g.checked(t, Some((11, "0.3.0-11")));
+            g.answered(t, 11, crate::update_flow::Answer::Later);
+            assert_eq!(g.page_install(t + 1, true).as_deref(), Ok("0.3.0-11"));
+        }
+        let mut dl_polls = 0usize;
+        let dl_held = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let dl_held_cb = dl_held.clone();
+        let proceeded = hold_install_for_ring(
+            &flow,
+            || t + 10,
+            "0.3.0-11",
+            crate::update_flow::AfterRing::Downloading,
+            || {
+                dl_polls += 1;
+                if dl_polls == 2 {
+                    assert_eq!(
+                        *dl_held.lock().unwrap(),
+                        Some(Status::Available {
+                            version: "0.3.0-11".into()
+                        })
+                    );
+                }
+                dl_polls < 3
+            },
+            (
+                std::time::Duration::from_millis(5),
+                std::time::Duration::from_millis(100),
+            ),
+            |st| *dl_held_cb.lock().unwrap() = Some(st.clone()),
+        )
+        .await;
+        assert!(proceeded);
+        assert_eq!(
+            flow.lock().unwrap().status(t + 10),
+            Status::Downloading {
+                version: "0.3.0-11".into()
+            }
+        );
 
         // Hold install for Ring: while waiting, duplicate page_install/page_check/resume_ask are blocked;
         // when Ring clears, status moves to Installing and installer proceeds.
@@ -928,14 +1001,23 @@ mod tests {
             assert_eq!(g.page_install(t + 1, true).as_deref(), Ok("0.3.0-11"));
         }
         let mut ring_polls = 0usize;
+        let held_state = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let held_state_cb = held_state.clone();
         let proceeded = hold_install_for_ring(
             &flow,
             || t + 20,
             "0.3.0-11",
-            false,
+            crate::update_flow::AfterRing::Installing,
             || {
                 ring_polls += 1;
                 if ring_polls == 2 {
+                    assert_eq!(
+                        *held_state.lock().unwrap(),
+                        Some(Status::Available {
+                            version: "0.3.0-11".into()
+                        }),
+                        "Settings is notified before wait_while sleeps"
+                    );
                     let mut g = flow.lock().unwrap();
                     assert_eq!(
                         g.status(t + 2),
@@ -944,17 +1026,24 @@ mod tests {
                         },
                         "Downloading spinner is not held while waiting for Ring"
                     );
-                    assert!(
-                        g.page_install(t + 2, true).is_err(),
-                        "duplicate install blocked while held"
+                    assert_eq!(
+                        g.page_install(t + 2, true),
+                        Err(Status::NoInstall {
+                            version: "0.3.0-11".into(),
+                            why: "finish signing in with Pubky Ring first".into(),
+                        }),
+                        "duplicate install while held returns explicit Ring message"
                     );
                     assert!(g.page_check(t + 2).is_err(), "page check blocked while held");
                     assert!(!g.begin_by_itself(t + 2), "background check blocked while held");
                 }
                 ring_polls < 3
             },
-            std::time::Duration::from_millis(5),
-            std::time::Duration::from_millis(100),
+            (
+                std::time::Duration::from_millis(5),
+                std::time::Duration::from_millis(100),
+            ),
+            |st| *held_state_cb.lock().unwrap() = Some(st.clone()),
         )
         .await;
         assert!(proceeded);

@@ -228,6 +228,90 @@ pub(crate) async fn source_search(
     }
 }
 
+fn hit_of_merged_song(
+    p: &Phone,
+    l: &super::data::Local,
+    m: super::suggested::MergedPhoneSong,
+    shown: &str,
+    user_matched: bool,
+    play_order: &[String],
+    active: super::ActiveSources,
+) -> Option<SearchHit> {
+    let resolved = m.song.is_none().then(|| {
+        super::song_ids::resolve_song_cached(
+            p,
+            super::song_ids::LocalSnapshot::Ready(l),
+            &m.identity(),
+            play_order,
+            active,
+        )
+    });
+    // Its address is no title: a song that only a suggested tag brings waits until its name is
+    // known, one the person tagged stays and says so.
+    if m.song.is_none() && resolved.as_ref().is_none_or(|r| r.meta.title.is_none()) && !user_matched {
+        return None;
+    }
+    let keys: Vec<String> = m
+        .keys
+        .into_iter()
+        .filter(|k| k.starts_with("mb:") || k.starts_with("isrc:"))
+        .collect();
+    let (tagged, suggested) = if user_matched {
+        (Some(shown.to_string()), None)
+    } else {
+        (None, Some(shown.to_string()))
+    };
+    Some(if let Some(s) = m.song {
+        SearchHit {
+            kind: "song".into(),
+            title: s.title.clone(),
+            subtitle: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
+            image: s
+                .album_id()
+                .filter(|_| s.cover.is_some())
+                .map(|a| format!("/v1/library/albums/{a}/cover")),
+            id: format!("lib-{}", s.id),
+            track_id: Some(s.id),
+            album: s.album.clone(),
+            duration_ms: s.duration_ms.filter(|&d| d > 0),
+            year: s.year,
+            keys,
+            tagged,
+            suggested,
+            ..Default::default()
+        }
+    } else {
+        let res = resolved.expect("checked m.song.is_none()");
+        let win = res.winner();
+        let uri = win.and_then(|w| w.stream_uri.clone());
+        let page_uri = win.and_then(|w| w.url.clone()).unwrap_or(m.primary_uri);
+        let site = win.map(|w| w.label.clone()).or(res.fallback_site);
+        let title = res
+            .meta
+            .title
+            .unwrap_or_else(|| match pm_sources::pages::site_of(&page_uri) {
+                Some(site) => format!("Untitled on {site}"),
+                None => "Untitled".into(),
+            });
+        SearchHit {
+            kind: "song".into(),
+            title,
+            subtitle: res.meta.artist,
+            image: res.meta.image,
+            id: pm_sources::pages::page_id(&page_uri),
+            uri,
+            page: Some(page_uri),
+            album: res.meta.album,
+            duration_ms: res.meta.duration_ms,
+            keys,
+            site,
+            tagged,
+            suggested,
+            ..Default::default()
+        }
+    })
+}
+
 /// One source's line.
 /// The phone's own songs as library hits (they play from the phone: `track_id`).
 fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: bool) -> Vec<SearchHit> {
@@ -244,91 +328,71 @@ fn library_tagged(p: &Phone, labels: &[String], limit: u32, include_suggested: b
         .collect::<Vec<_>>()
         .join(" ");
     let sugg_on = include_suggested && super::suggested::enabled(&l);
+    let play_order = super::visible_play_order(p, super::stored_play_order(p.store.as_ref()));
+    let active = p.active_sources();
     let cap = limit as usize;
-    let mut user_hits = Vec::new();
-    let mut sugg_hits = Vec::new();
+
+    let mut tag_times: std::collections::HashMap<(String, String), i64> = std::collections::HashMap::new();
+    for t in l.tags.values() {
+        let lbl = pm_pubky::smart_rules::norm_tag(&t.label);
+        if !want.contains(&lbl) {
+            continue;
+        }
+        let key_uri = pm_model::ids::parse_pinakes_uri(&t.uri).unwrap_or_else(|| t.uri.trim().to_string());
+        tag_times
+            .entry((key_uri, lbl))
+            .and_modify(|at| *at = (*at).max(t.created_at))
+            .or_insert(t.created_at);
+    }
+
+    let mut user_cands = Vec::new();
+    let mut sugg_cands = Vec::new();
     // `merged_songs` puts local files first, then deduplicated external links, preserving duplicate
     // local files as distinct playable `lib-` hits while joining matching URI/MBID/ISRC copies.
-    // Keep people's tags ahead of suggested-only matches so suggested local files cannot push
-    // a user-tagged link past `limit`.
-    for m in super::suggested::merged_songs(p, &l) {
-        if user_hits.len() >= cap {
-            break;
-        }
-        let user_matched = want.iter().all(|w| m.user_tags.contains(w));
-        let sugg_matched = sugg_on
-            && !user_matched
-            && sugg_hits.len() < cap
+    // Keep people's tags ahead of suggested-only matches and order user-tagged songs by latest
+    // matching tag timestamp so newly tagged local or streaming songs are never cut off at `limit`.
+    for (orig_idx, m) in super::suggested::merged_songs(p, &l).into_iter().enumerate() {
+        if want.iter().all(|w| m.user_tags.contains(w)) {
+            let song_track_uri = m.song.as_ref().map(|s| format!("track:{}", s.id));
+            let tagged_at = want
+                .iter()
+                .filter_map(|w| {
+                    std::iter::once(m.primary_uri.as_str())
+                        .chain(m.entry_uris.iter().map(String::as_str))
+                        .chain(song_track_uri.as_deref())
+                        .filter_map(|u| tag_times.get(&(u.to_string(), w.clone())).copied())
+                        .max()
+                })
+                .max()
+                .unwrap_or(0);
+            user_cands.push((tagged_at, orig_idx, m));
+        } else if sugg_on
             && want
                 .iter()
-                .all(|w| m.user_tags.contains(w) || m.suggested_tags.iter().any(|st| st == w));
-        if !user_matched && !sugg_matched {
-            continue;
-        }
-        let name = if m.song.is_none() { m.kept_name(p) } else { None };
-        // Its address is no title: a song that only a suggested tag brings waits until its name is
-        // known, one the person tagged stays and says so
-        if m.song.is_none() && name.is_none() && !user_matched {
-            continue;
-        }
-        let keys: Vec<String> = m
-            .keys
-            .into_iter()
-            .filter(|k| k.starts_with("mb:") || k.starts_with("isrc:"))
-            .collect();
-        let (tagged, suggested) = if user_matched {
-            (Some(shown.clone()), None)
-        } else {
-            (None, Some(shown.clone()))
-        };
-        let hit = if let Some(s) = m.song {
-            SearchHit {
-                kind: "song".into(),
-                title: s.title.clone(),
-                subtitle: (!s.artists.is_empty()).then(|| s.artists.join(", ")),
-                image: s
-                    .album_id()
-                    .filter(|_| s.cover.is_some())
-                    .map(|a| format!("/v1/library/albums/{a}/cover")),
-                id: format!("lib-{}", s.id),
-                track_id: Some(s.id),
-                album: s.album.clone(),
-                duration_ms: s.duration_ms,
-                year: s.year,
-                keys,
-                tagged,
-                suggested,
-                ..Default::default()
-            }
-        } else {
-            let (title, subtitle, image) = name.unwrap_or_else(|| {
-                let untitled = match pm_sources::pages::site_of(&m.primary_uri) {
-                    Some(site) => format!("Untitled on {site}"),
-                    None => "Untitled".into(),
-                };
-                (untitled, None, None)
-            });
-            SearchHit {
-                kind: "song".into(),
-                title,
-                subtitle,
-                image,
-                id: pm_sources::pages::page_id(&m.primary_uri),
-                page: Some(m.primary_uri),
-                keys,
-                tagged,
-                suggested,
-                ..Default::default()
-            }
-        };
-        if user_matched {
-            user_hits.push(hit);
-        } else {
-            sugg_hits.push(hit);
+                .all(|w| m.user_tags.contains(w) || m.suggested_tags.iter().any(|st| st == w))
+        {
+            sugg_cands.push(m);
         }
     }
-    user_hits.extend(sugg_hits.into_iter().take(cap.saturating_sub(user_hits.len())));
-    user_hits
+
+    user_cands.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    user_cands.truncate(cap);
+
+    let mut hits: Vec<SearchHit> = user_cands
+        .into_iter()
+        .filter_map(|(_, _, m)| hit_of_merged_song(p, &l, m, &shown, true, &play_order, active))
+        .collect();
+    if hits.len() < cap {
+        for m in sugg_cands {
+            if hits.len() >= cap {
+                break;
+            }
+            if let Some(hit) = hit_of_merged_song(p, &l, m, &shown, false, &play_order, active) {
+                hits.push(hit);
+            }
+        }
+    }
+    hits
 }
 
 fn library(p: &Phone, q: &str, limit: u32) -> Vec<SearchHit> {
@@ -416,6 +480,11 @@ async fn answer(
                     }
                 }
             }
+            let local_res = (!hits.is_empty()).then(|| super::data::load(&p));
+            let local_snap = local_res
+                .as_ref()
+                .map(super::song_ids::LocalSnapshot::from_result)
+                .unwrap_or(super::song_ids::LocalSnapshot::Unreadable);
             (
                 "ok",
                 None,
@@ -423,21 +492,14 @@ async fn answer(
                     .filter_map(|h| {
                         let mut sh = hit_of(h, pm_sources::pages::page_id)?;
                         if let Some(page) = sh.page.as_deref() {
-                            if let Some(cached) = p.isrc_cache.entry(page) {
-                                if let Some(i) = cached.isrc {
-                                    let k = format!("isrc:{i}");
-                                    if !sh.keys.contains(&k) {
-                                        sh.keys.push(k);
-                                    }
-                                }
-                                if let Some(m) = cached.mbid {
-                                    let isrc_opt = sh.keys.iter().find_map(|k| k.strip_prefix("isrc:"));
-                                    if !isrc_opt.is_some_and(|i| p.isrc_cache.is_multi_recording(i)) {
-                                        let k = format!("mb:{m}");
-                                        if !sh.keys.contains(&k) {
-                                            sh.keys.push(k);
-                                        }
-                                    }
+                            let keys = super::song_ids::keys_for_uri(&p, local_snap, page, None);
+                            for k in keys
+                                .to_strings()
+                                .into_iter()
+                                .filter(|k| k.starts_with("isrc:") || k.starts_with("mb:"))
+                            {
+                                if !sh.keys.contains(&k) {
+                                    sh.keys.push(k);
                                 }
                             }
                         }
@@ -506,7 +568,26 @@ pub(crate) async fn search(State(p): State<Arc<Phone>>, Query(q): Query<Params>)
 
 #[cfg(test)]
 mod tests {
-    use super::tag_labels;
+    use super::{library_tagged, tag_labels};
+    use crate::phone::{data, songs, Config, Phone, TidalConf};
+    use pm_pubky::tags_util::make_tag_url;
+
+    fn test_phone(dir: &std::path::Path) -> std::sync::Arc<Phone> {
+        Phone::new(Config {
+            dir: dir.join("data"),
+            cache: dir.join("cache"),
+            version: "0".into(),
+            pubky: None,
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap()
+    }
 
     #[test]
     fn tag_words_count_in_any_case() {
@@ -515,5 +596,102 @@ mod tests {
             ["chill", "90s", "dub"]
         );
         assert!(tag_labels("Tag: tags:x", None).is_empty());
+    }
+
+    #[test]
+    fn phone_library_tag_search_sorts_by_tagged_time_and_includes_newer_hits() {
+        let dir = tempfile::tempdir().unwrap();
+        let music_dir = dir.path().join("data/music");
+        std::fs::create_dir_all(&music_dir).unwrap();
+        let mut local_songs = Vec::new();
+        let mut uris = Vec::new();
+        for i in 1..=22_u32 {
+            let mbid = format!("00000000-0000-4000-8000-{i:012}");
+            let canon = format!("https://musicbrainz.org/recording/{mbid}");
+            uris.push(canon.clone());
+            local_songs.push(songs::Song {
+                id: i as i64,
+                file: format!("{i:04}.flac"),
+                title: format!("Local Track {i:02}"),
+                artists: vec!["Act".into()],
+                album: Some("LP".into()),
+                album_artist: None,
+                year: Some(2024),
+                track_no: Some(i),
+                disc_no: Some(1),
+                duration_ms: Some(180_000),
+                container: "flac".into(),
+                format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                bytes: 1000,
+                cover: None,
+                canonical: Some(canon),
+            });
+        }
+        std::fs::write(
+            music_dir.join("songs.json"),
+            serde_json::to_vec(&local_songs).unwrap(),
+        )
+        .unwrap();
+        let p = test_phone(dir.path());
+
+        let tidal_url = "https://tidal.com/track/999";
+        p.isrc_cache.save_link(
+            tidal_url,
+            None,
+            None,
+            Some(&crate::phone::song_ids::CachedLinkMeta {
+                title: Some("Newest Stream Song".into()),
+                artist: Some("Stream Act".into()),
+                album: None,
+                album_id: None,
+                image: None,
+                duration_ms: Some(200_000),
+            }),
+        );
+
+        data::change(&p, |l| {
+            for (idx, u) in uris.iter().enumerate() {
+                let (tag, id) = make_tag_url(u, "chill").unwrap();
+                let created_at = (idx as i64 + 1) * 100;
+                l.tags.insert(
+                    id,
+                    data::StoredTag {
+                        uri: tag.uri,
+                        label: tag.label,
+                        created_at,
+                        synced: false,
+                        path: None,
+                    },
+                );
+            }
+            let (tag, id) = make_tag_url(tidal_url, "chill").unwrap();
+            l.tags.insert(
+                id,
+                data::StoredTag {
+                    uri: tag.uri,
+                    label: tag.label,
+                    created_at: 99_999,
+                    synced: false,
+                    path: None,
+                },
+            );
+        })
+        .unwrap();
+
+        let hits = library_tagged(&p, &["chill".into()], 20, true);
+        assert_eq!(hits.len(), 20);
+        assert_eq!(
+            hits[0].title, "Newest Stream Song",
+            "newest tagged streaming song must sort first instead of being dropped past cap: {hits:#?}"
+        );
+        assert_eq!(
+            hits[1].title, "Local Track 22",
+            "newest tagged local song (#22) must appear second, ahead of older #01..#20"
+        );
+        assert!(
+            hits.iter()
+                .all(|h| h.title != "Local Track 01" && h.title != "Local Track 02"),
+            "oldest two tagged songs should fall outside limit 20"
+        );
     }
 }

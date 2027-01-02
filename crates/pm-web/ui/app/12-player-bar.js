@@ -9,12 +9,13 @@
     const fmtLine = np.signal_path ? fmtFormat(np.source_format) + ' → ' + fmtFormat(np.output_format) : '';
     return `<div class="path${cls ? ' ' + cls : ''}">
       <div class="path-head"><span class="qdot" style="width:10px;height:10px;border-radius:50%;background:${h ? Q_COLOUR[h] : 'var(--muted)'}"></span>${h ? LABEL[h] : playedBy()}<span class="muted" style="font-weight:400;margin-left:auto">${esc(fmtLine)}</span></div>
-      ${np.signal_path ? np.signal_path.stages.map((st) => `<div class="path-row"><span class="pd" style="background:${Q_COLOUR[st.quality]}"></span><span class="pn">${esc(st.name)}</span><span class="pf">${esc(fmtFormat(st.in_format))} → ${esc(fmtFormat(st.out_format))}</span>${st.note ? `<span class="pnote">${esc(st.note)}</span>` : ''}</div>`).join('') : ''}
+      ${np.signal_path ? np.signal_path.stages.map((st) => `<div class="path-row"><span class="pd" style="background:${Q_COLOUR[st.quality]}"></span><span class="pn">${esc(st.name.replace(/_/g, ' '))}</span><span class="pf">${esc(fmtFormat(st.in_format))} → ${esc(fmtFormat(st.out_format))}</span>${st.note ? `<span class="pnote">${esc(st.note)}</span>` : ''}</div>`).join('') : ''}
     </div>`;
   };
   // Stages that are DSP, not conversion: the pill says "DSP" when the path has one
   const DSP_STAGES = ['eq', 'convolution', 'crossfeed', 'loudness', 'headroom', 'volume'];
   const dspOn = (np) => !!(np && np.signal_path && np.signal_path.stages.some((s) => DSP_STAGES.includes(s.name)));
+  const hasStage = (np, name) => !!(np.signal_path && np.signal_path.stages.some((s) => s.name === name));
   // "24/96", "DSD64": bits and rate of a format, the short way
   const rateBits = (f) => (!f ? '' : f.kind === 'dsd' ? `DSD${Math.round(f.rate_hz / 44100)}` : `${f.bits}/${kHz(f.rate_hz)}`);
   // The pill's words (owner, 2026-10-29): what arrives, what the zone plays, and the verdict:
@@ -22,8 +23,10 @@
   const pathSummary = (np) => {
     const f = np.format; const sf = np.source_format; const of = np.output_format;
     const h = np.signal_path ? headline(np.signal_path) : null;
-    const arrive = f ? (f.lossless || !f.codec ? `${f.codec || ''} ${rateBits(sf)}`.trim() : `${f.codec}${f.bitrate_kbps ? ` ${f.bitrate_kbps} kbps` : ''}`) : rateBits(sf);
-    const out = of ? rateBits(of) : '';
+    // (DSD names its own format, and PCM is worth a word where it was DSD: "DSD128 → 24/176.4 PCM · Lossy")
+    const dsd = !!sf && sf.kind === 'dsd';
+    const arrive = dsd ? rateBits(sf) : f ? (f.lossless || !f.codec ? `${f.codec || ''} ${rateBits(sf)}`.trim() : `${f.codec}${f.bitrate_kbps ? ` ${f.bitrate_kbps} kbps` : ''}`) : rateBits(sf);
+    const out = of ? rateBits(of) + (!dsd || of.kind === 'dsd' ? '' : hasStage(np, 'dop') ? ' DoP' : ' PCM') : '';
     return [arrive + (out ? ` → ${out}` : ''), h ? LABEL[h] : ''].filter(Boolean).join(' · ');
   };
   // What is arriving, as people say it (STEWARD-UX-PLAYER-SOURCES §2): "FLAC 44.1/16 · TIDAL",
@@ -40,7 +43,7 @@
     const tier = f.tier ? ` ${f.tier.charAt(0).toUpperCase()}${f.tier.slice(1)}` : '';
     // (in the app's own player, "stream", a library song comes from the node's or the phone's library, not a file here)
     const from = f.preview ? 'preview' : svc === 'library' ? (f.service === 'stream' ? 'your library' : 'local file') : svc === 'stream' ? 'stream' : svc === 'download' ? 'downloaded' : `${SERVICE_NAMES[svc] || srcName(svc)}${tier}`;
-    const conv = sf && of && sf.kind !== 'dsd' && of.kind !== 'dsd' ? (of.rate_hz !== sf.rate_hz ? ` → ${kHz(of.rate_hz)} kHz` : f.lossless && of.bits < sf.bits ? ` → ${of.bits} bit` : '') : '';
+    const conv = hasStage(np, 'dsd_to_pcm') && of ? ` → ${kHz(of.rate_hz)}/${of.bits} PCM` : sf && of && sf.kind !== 'dsd' && of.kind !== 'dsd' ? (of.rate_hz !== sf.rate_hz ? ` → ${kHz(of.rate_hz)} kHz` : f.lossless && of.bits < sf.bits ? ` → ${of.bits} bit` : '') : '';
     return `${what}${conv} · ${from}`;
   };
   // Why the node converts, from the signal path's own notes (resample, requantize, DSD to PCM)
@@ -64,10 +67,11 @@
     if (Array.isArray(credits) && credits.length) return credits.filter((a) => a && a.name).map((a) => ({ name: a.name, id: a.id != null && /^\d+$/.test(String(a.id)) && libPages ? 'lib-' + a.id : null, join: a.join_phrase ?? a.joinphrase ?? ', ' }));
     return it.artist ? [{ name: it.artist, id: it.artist_id && !/[,;&/]/.test(it.artist) && libId(it.artist_id) ? it.artist_id : null, join: '' }] : [];
   };
-  // A song's ⋯ on a phone, where its row's names take no taps or Tab (rowLinkTab): one Go to per
-  // credited artist when there are two or more ("Go to Sefa", "Go to Dr. Peacock"); else null and
-  // the menu's one Go to artist
-  const goArtists = (credits) => (shellMode() === 'phone' && credits && credits.length > 1 ? credits.map((a) => (a.id
+  // A song's ⋯: one Go to per credited artist when there are two or more ("Go to Sefa", "Go to
+  // Dr. Peacock"), at every width, as the row's names are one link per artist (and take no taps on a
+  // phone, rowLinkTab); else null and the menu's one Go to artist. (Before, a desktop ⋯ went to the
+  // first artist only, or searched the joined "Sefa, Dr. Peacock".)
+  const goArtists = (credits) => (credits && credits.length > 1 ? credits.map((a) => (a.id
     ? { label: `Go to ${a.name}`, icon: 'artist', run: () => setView('item', { kind: 'artist', id: a.id }) }
     : { label: `Search “${a.name}”`, icon: 'artist', run: () => { search.value = a.name; runSearch(); } })) : null);
   // (`tab`: a song row's names on a phone are not Tab stops, rowLinkTab)
@@ -410,7 +414,7 @@
     return found.length === 1 ? found[0] : null;
   };
   // (`pressBefore`: the press as it stood just before this click, for a picker's pick below)
-  document.addEventListener('click', (e) => { if (!e.target.closest) return; state.pressBefore = state.startAnchor; const b = e.target.closest('[data-act="play"], [data-splay], [data-tileplay], [data-dplay], [data-aplay], [data-vplay], [data-mplay], #iplay, #ishuffle, #aplay, #ashuffle, #plplay, #plshuffle, #favplay, #favshuffle, #gplay, #gshuffle, #smplay, #smshuffle, #shplay, #hshufmine, [data-plplay], [data-fplay], [data-sticky-play], #shuffle, #allshuffle, [data-splaytop], [data-st-play], #toggle, [data-npt="toggle"]'); if (b) state.startAnchor = { el: b, at: Date.now(), key: pressKey(b) }; else if (e.target.closest('button, a, input, select, summary, label, [role="button"], [role="menuitem"], .clickable')) state.startAnchor = null; }, true);
+  document.addEventListener('click', (e) => { if (!e.target.closest) return; state.pressBefore = state.startAnchor; const b = e.target.closest('[data-act="play"], [data-splay], [data-tileplay], [data-dplay], [data-aplay], [data-vplay], [data-mplay], #iplay, #ishuffle, #aplay, #ashuffle, #plplay, #plshuffle, #favplay, #favshuffle, #tagplay, #tagshuffle, #gplay, #gshuffle, #smplay, #smshuffle, #shplay, #hshufmine, [data-plplay], [data-fplay], [data-hcolplay], [data-shtplay], [data-sticky-play], #shuffle, #allshuffle, [data-splaytop], [data-st-play], #toggle, [data-npt="toggle"]'); if (b) state.startAnchor = { el: b, at: Date.now(), key: pressKey(b) }; else if (e.target.closest('button, a, input, select, summary, label, [role="button"], [role="menuitem"], .clickable')) state.startAnchor = null; }, true);
   // A picker a Play opens to finish it (the 30 s preview of a song not on your services): its pick
   // goes on with that Play's press, so the Play pressed spins while the music starts, as with no
   // picker (the pick's own click took the press away). Wrap the picker's run with it as the picker
@@ -654,9 +658,11 @@
   let npTagWait = null;
   const clearNpTagWait = () => { if (!npTagWait) return; const w = npTagWait; npTagWait = null; if (w.stopAct) w.stopAct(); };
   const stopIfUnused = (stopAct) => { if (stopAct && (!npTagWait || npTagWait.stopAct !== stopAct)) stopAct(); };
-  const TAG_WANT_SEL = /^#(nptagadd|nptagbtn|nptagretry)$|\[data-(nptagrm|np-tag|tsugg|hsconnect)/;
+  const TAG_WANT_SEL = /^#(nptagadd|nptagbtn|nptagai|nptagretry)$|\[data-(nptagrm|np-tag|tsugg|hsconnect)/;
   const npTagJobs = new Map();
   const npFormSaving = (song) => { for (const j of npTagJobs.values()) if (j.song === song && j.form) return true; return false; };
+  // (after a tap on a phone not the field: that would bring the keyboard up over the player, as in the Tag dialog)
+  const npBesideField = () => (shellMode() !== 'phone' || keyedLast ? $('#nptagadd', overlay) : $('[data-np-tag]', overlay) || $('#nptagbtn', overlay));
   const fillNpPubky = async (it, gen = npGen, opts = {}) => {
     const tagGen = ++npTagGen;
     const live = () => gen === npGen && tagGen === npTagGen;
@@ -689,7 +695,15 @@
       const tip = fav ? 'Remove from Bookmarks' : 'Add to Bookmarks';
       const had = document.activeElement && document.activeElement.id === 'npfav';
       h.innerHTML = `<button class="icon-btn np-heart ${fav ? 'on' : ''}" id="npfav" aria-pressed="${fav}" aria-label="${esc(heartWords(fav, it.title))}" title="${tip}">${icon(fav ? 'bookmark-fill' : 'bookmark')}</button>`;
-      $('#npfav', overlay).onclick = async () => { const want = !fav; try { if (await setFavourite(ref(), want, true, false, favMeta({ title: it.title, artist: it.artist, image: it.image, kind: 'track', site: serviceOfUrl(pageUri || '') }))) { fav = want; drawHeart(); } } catch (e) { toast(e.message, 'error'); } };
+      $('#npfav', overlay).onclick = async () => {
+        const want = !fav;
+        const meta = favMeta({ title: it.title, artist: it.artist, image: it.image, kind: 'track', site: serviceOfUrl(pageUri || '') });
+        try {
+          const refs = !want && tid != null ? trackFavRefs(t, Number(tid)) : null;
+          const ok = refs ? await removeFavourites(refs, true, false, meta) : await setFavourite(ref(), want, true, false, meta);
+          if (ok) { fav = refs ? favNow() : want; drawHeart(); }
+        } catch (e) { toast(e.message, 'error'); }
+      };
       if (had) $('#npfav', overlay).focus({ preventScroll: true });
       npRestore();
     };
@@ -723,7 +737,7 @@
     const wait = npTagWait && npTagWait.song === song && Date.now() - npTagWait.at <= 3000 ? npTagWait : null;
     if (npTagWait) { if (wait) npTagWait = null; else clearNpTagWait(); }
     // (the suggestions on screen stay until the new ones come, filtered against tags already on the song)
-    const sugWas = !tagsErr && npTagSug && npTagSug.song === song ? tagSuggestionsHtml(newTagsOnly(npTagSug.sug, tags.map((x) => x.label))) : '';
+    const sugWas = !tagsErr && npTagSug && npTagSug.song === song ? tagSuggestionsHtml(newTagsOnly(npTagSug.sug, tags.filter((x) => !tagAdding(x)).map((x) => x.label))) : '';
     const curTa = $('#nptagadd', box);
     const act = document.activeElement;
     const waitFocus = wait && !(wait.acted && wait.acted()) ? wait.focus : null;
@@ -731,7 +745,8 @@
       || (!act || !box.contains(act) ? null
         : act === curTa ? { kind: 'input', sel: [curTa.selectionStart, curTa.selectionEnd, curTa.selectionDirection || 'none'] }
           : act.id === 'nptagbtn' ? { kind: 'btn' }
-            : act.id === 'nptagretry' ? { kind: 'retry' }
+            : act.id === 'nptagai' ? { kind: 'ai' }
+              : act.id === 'nptagretry' ? { kind: 'retry' }
               : act.dataset.nptagrm ? { kind: 'rm', label: act.dataset.nptagrm, idx: Math.max(0, $$('[data-nptagrm]', box).indexOf(act)) }
                 : act.dataset.tsugg ? { kind: 'sugg', label: act.dataset.tsugg, idx: Math.max(0, $$('[data-tsugg]', box).indexOf(act)) }
                   : act.dataset.npTag ? { kind: 'open', label: act.dataset.npTag } : null);
@@ -758,7 +773,7 @@
       : target && needsMatch
         ? `<p class="muted small">This song needs a MusicBrainz match before you can tag it.</p>${npExtraChips ? `<div class="np-tags">${npExtraChips}</div>` : ''}`
         : target
-          ? `${hsNote}<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, del: `data-nptagrm="${esc(x.label)}"`, attrs: `data-np-tag="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}${npExtraChips}<form class="np-tagform" id="nptagform"><input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" enterkeyhint="done" autocomplete="off" aria-label="Add a tag to this song"${savingHere ? ' readonly aria-busy="true"' : ''}><button class="btn sm${savingHere ? ' is-busy is-spinning' : ''}" type="submit" id="nptagbtn"${savingHere ? ' aria-disabled="true" aria-busy="true"' : ''}>Add</button><button class="btn sm ghost" type="button" id="nptagai"${aiReady() ? '' : ' hidden'}>${icon('ai')} Tag these</button></form></div>${tagsErr ? `<p class="muted small warn-text">Couldn’t read your tags: ${esc(tagsErr.message)} <button type="button" class="btn sm ghost again" id="nptagretry">Try again</button></p>` : ''}${tagNoticeHtml()}<div class="np-tagsugg" id="nptagsugg">${sugWas}</div>`
+          ? `${hsNote}<div class="np-tags"><span class="eyebrow">Tags</span>${tags.map((x) => `${tagChip(x.label, { own: true, del: tagAdding(x) ? null : `data-nptagrm="${esc(x.label)}"`, attrs: `data-np-${tagAdding(x) ? 'adding' : 'tag'}="${esc(x.label)}"`, title: `Your tag · open ${x.label}` })}${x.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : ''}`).join('')}${npExtraChips}<form class="np-tagform" id="nptagform"><input class="input taginput" id="nptagadd" placeholder="Add a tag…" maxlength="20" enterkeyhint="done" autocomplete="off" aria-label="Add a tag to this song"${savingHere ? ' readonly aria-busy="true"' : ''}><button class="btn sm${savingHere ? ' is-busy is-spinning' : ''}" type="submit" id="nptagbtn"${savingHere ? ' aria-disabled="true" aria-busy="true"' : ''}>Add</button><button class="btn sm ghost" type="button" id="nptagai"${aiReady() ? '' : ' hidden'}>${icon('ai')} Tag these</button></form></div>${tagsErr ? `<p class="muted small warn-text">Couldn’t read your tags: ${esc(tagsErr.message)} <button type="button" class="btn sm ghost again" id="nptagretry">Try again</button></p>` : ''}${tagNoticeHtml()}<div class="np-tagsugg" id="nptagsugg">${sugWas}</div>`
           : t ? '<p class="muted small">Pick which song this is (⋯ › Which song is this?…) to tag it and keep it in collections.</p>'
             : `<p class="muted">Nothing to tag here: ${it.stream || np2Stream(it) ? 'this is a live stream' : 'this song has no page yet'}.</p>`);
     const npsm = $('[data-npsugg-more]', box);
@@ -788,8 +803,8 @@
       openTagProposalsDialog([{ ...it, ...target, title: itemName(it) }], {
         scope: 'now-playing',
         title: itemName(it),
-        onApplied: () => { if (npTagSong === song) fillNpPubky(it, npGen); },
-        onUndo: () => { if (npTagSong === song) fillNpPubky(it, npGen); },
+        onApplied: () => { if (npTagSong === song) return fillNpPubky(it, npGen); },
+        onUndo: () => { if (npTagSong === song) return fillNpPubky(it, npGen); },
       });
     };
     const rt = $('#nptagretry', box);
@@ -805,7 +820,7 @@
     }
     const npSelf = (sel) => (ev) => (npTagSong === song && ev.target?.closest ? ev.target.closest(`#nppubky ${sel}`) : null);
     const pb = $('#nppage', box); if (pb) pb.onclick = () => setView('item', { kind: 'song', id: songPage });
-    $$('[data-np-tag]', box).forEach((x) => x.onclick = () => setView('tag', x.dataset.npTag));
+    $$('[data-np-tag], [data-np-adding]', box).forEach((x) => x.onclick = () => setView('tag', x.dataset.npTag || x.dataset.npAdding));
     $$('[data-nptagrm]', box).forEach((b, idx) => {
       b.onkeydown = noRepeat;
       b.onclick = (e) => {
@@ -841,10 +856,22 @@
       };
     });
     reapplyBusyJobs(box, npTagJobs, (j) => j.song === song);
+    // The chip of a tag at the tap, before the node has it; gives back how to take it out when it is refused
+    const showNpAdd = (label) => {
+      const wrap = $('#nppubky .np-tags', overlay); const was = wrap && $(`[data-np-tag="${CSS.escape(label)}"]`, wrap);
+      const takeOut = () => { const c = $(`[data-np-adding="${CSS.escape(label)}"]`, overlay); if (c) c.remove(); if (was) was.hidden = false; };
+      if (!wrap || (was && was.closest('.own'))) return takeOut;
+      const made = document.createElement('div'); made.innerHTML = tagChip(label, { own: true, attrs: `data-np-adding="${esc(label)}"`, title: `Your tag · open ${label}` });
+      if (was) was.hidden = true;
+      const chip = made.firstChild; chip.onclick = () => setView('tag', label);
+      ($$('.ptag.own, .tag-wait', wrap).pop() || $('.eyebrow', wrap)).after(chip);
+      return takeOut;
+    };
     const saveNpTag = async (label, nextOpts) => {
       const clean = cleanTag(label);
       if (!clean || !target) return;
-      await api('PUT', '/tags', { ...target, label: clean });
+      const saved = api('PUT', '/tags', { ...target, label: clean }); const takeOut = showNpAdd(clean);
+      try { await saved; } catch (e) { takeOut(); throw e; }
       markTagNoticeSeen();
       invalidateTagCaches();
       const job = npTagJobs.get(`${song}|${clean}`);
@@ -854,8 +881,7 @@
       if (dr && dr.song === song && cleanTag(dr.value) === clean) state.npTagDraft = null;
       if (npTagSong === song) await fillNpPubky(it, npGen, nextOpts || {});
     };
-    // (after a tap on a phone not the field: that would bring the keyboard up over the player, as in the Tag dialog)
-    const besideField = () => (shellMode() !== 'phone' || keyedLast ? $('#nptagadd', overlay) : $('[data-np-tag]', overlay) || $('#nptagbtn', overlay));
+    const besideField = npBesideField;
     const sugBox = $('#nptagsugg', box);
     if (sugBox && !tagsErr) {
       const pickSug = (lbl, btn, ev) => {
@@ -895,7 +921,7 @@
         const onEl = sugBox.contains(document.activeElement) ? document.activeElement : null;
         const on = onEl ? onEl.dataset.tsugg : null;
         const onIdx = on != null ? Math.max(0, $$('[data-tsugg]', sugBox).indexOf(onEl)) : -1;
-        sugBox.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, tags.map((x) => x.label))); bindNpSugg();
+        sugBox.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, tags.filter((x) => !tagAdding(x)).map((x) => x.label))); bindNpSugg();
         if (on != null) {
           const rest = $$('[data-tsugg]', sugBox);
           const to = tagSuggsOf(sugBox, on)[0] || (onIdx >= 0 && rest.length ? rest[Math.min(onIdx, rest.length - 1)] : rest[0]) || besideField();
@@ -911,9 +937,12 @@
       ta.oninput = () => { state.npTagDraft = { song, value: ta.value }; };
       if (wait && state.npWant && state.npWant.gen === gen && !state.npWant.kept && TAG_WANT_SEL.test(state.npWant.focus || '')) state.npWant.focus = null;
       npRestore();
-      if (state.npWant && state.npWant.gen === gen && state.npWant.focus === '#nptagretry' && Date.now() - state.npWant.at <= 3000 && !$('#nptagretry', box) && !tagsErr && lostFocus()) {
+      if (state.npWant && state.npWant.gen === gen && Date.now() - state.npWant.at <= 3000 && lostFocus()
+        && ((state.npWant.focus === '#nptagretry' && !$('#nptagretry', box) && !tagsErr)
+          || (state.npWant.focus === '#nptagai' && !$('#nptagai:not([hidden])', box)))) {
+        const wasAi = state.npWant.focus === '#nptagai';
         state.npWant.focus = null;
-        const to = $('[data-np-tag]', box) || besideField();
+        const to = wasAi ? besideField() : ($('[data-np-tag]', box) || besideField());
         if (to) to.focus({ preventScroll: true });
       }
       if (focusInfo && (lostFocus() || box.contains(document.activeElement))) {
@@ -932,7 +961,9 @@
                 ? $(`[data-np-tag="${escVal(focusInfo.label)}"]`, box) || $('[data-np-tag]', box) || besideField()
                 : focusInfo.kind === 'retry'
                   ? $('#nptagretry', box) || $('[data-np-tag]', box) || besideField()
-                  : $('#nptagbtn', box) || besideField();
+                  : focusInfo.kind === 'ai'
+                    ? $('#nptagai:not([hidden])', box) || besideField()
+                    : $('#nptagbtn', box) || besideField();
           if (to) to.focus({ preventScroll: true });
         }
       }

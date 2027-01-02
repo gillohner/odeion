@@ -5095,3 +5095,179 @@ async fn me_owner_shared_duplicate_and_connect_leave_isolation() {
             && !owner_dump.contains("Olga Mix")
     );
 }
+
+#[tokio::test]
+async fn listener_collection_restore_writes_public_once_and_skips_when_already_present() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fake, ann, _bo) = node(dir.path());
+    fake.connected.lock().unwrap().insert(ANN.to_string());
+    let app = router(s);
+
+    let (st, made) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/collections",
+        Some(serde_json::json!({
+            "name": "Listener Restore",
+            "uris": [SONG_A, SONG_B, SONG_C],
+            "public": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{made}");
+    let id = made["summary"]["id"].as_str().unwrap().to_string();
+
+    // Remove SONG_C (idx 2) and SONG_A (idx 0)
+    assert_eq!(
+        call(
+            &app,
+            &ann,
+            "DELETE",
+            &format!("/v1/collections/{id}/items/2"),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(
+            &app,
+            &ann,
+            "DELETE",
+            &format!("/v1/collections/{id}/items/0"),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    fake.calls.lock().unwrap().clear();
+    let pin_a = serde_json::json!({ "service": "tidal", "uri": "https://tidal.com/track/91" });
+    let (st, restored) = call(
+        &app,
+        &ann,
+        "POST",
+        &format!("/v1/collections/{id}/items/restore"),
+        Some(serde_json::json!({
+            "op_id": "listener-op-1",
+            "items": [
+                { "index": 2, "uri": SONG_C, "after_copies": 0 },
+                { "index": 0, "uri": SONG_A, "source": pin_a, "after_copies": 0 }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{restored}");
+    assert_eq!(restored["restored"], 2, "{restored}");
+    let uris: Vec<&str> = restored["playlist"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| it["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(uris, vec![SONG_A, SONG_B, SONG_C]);
+    assert_eq!(restored["playlist"]["items"][0]["source"], pin_a);
+
+    // Public collection must be written ONCE (one /priv/ write + one /pub/ write, not 2x).
+    let pub_writes: Vec<String> = fake
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.contains(" write ") && c.contains("/pub/social/v1/posts/"))
+        .cloned()
+        .collect();
+    assert_eq!(pub_writes.len(), 1, "expected 1 public write: {pub_writes:?}");
+
+    // Another restore with a new op_id when already present must NOT write to homeserver at all.
+    fake.calls.lock().unwrap().clear();
+    let (st2, noop) = call(
+        &app,
+        &ann,
+        "POST",
+        &format!("/v1/collections/{id}/items/restore"),
+        Some(serde_json::json!({
+            "op_id": "listener-op-2",
+            "items": [
+                { "index": 0, "uri": SONG_A, "after_copies": 0 }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::OK, "{noop}");
+    assert_eq!(noop["restored"], 0);
+    assert_eq!(noop["already_present"], 1);
+    let any_writes: Vec<String> = fake
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.contains(" write "))
+        .cloned()
+        .collect();
+    assert!(
+        any_writes.is_empty(),
+        "no-op restore must not write: {any_writes:?}"
+    );
+
+    // Restoring an item after an offline make-private (unshare queued) clears `unshare` and keeps it live.
+    fake.down.store(true, Ordering::SeqCst);
+    assert_eq!(
+        call(
+            &app,
+            &ann,
+            "DELETE",
+            &format!("/v1/collections/{id}/items/0"),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(
+            &app,
+            &ann,
+            "PUT",
+            &format!("/v1/collections/{id}/visibility"),
+            Some(serde_json::json!({ "public": false })),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    fake.down.store(false, Ordering::SeqCst);
+    fake.calls.lock().unwrap().clear();
+    let (st3, after_unshare) = call(
+        &app,
+        &ann,
+        "POST",
+        &format!("/v1/collections/{id}/items/restore"),
+        Some(serde_json::json!({
+            "op_id": "listener-op-unshare",
+            "items": [{ "index": 0, "uri": SONG_A, "after_copies": 0 }]
+        })),
+    )
+    .await;
+    assert_eq!(st3, StatusCode::OK, "{after_unshare}");
+    assert_eq!(after_unshare["restored"], 1, "{after_unshare}");
+    assert_eq!(after_unshare["playlist"]["items"].as_array().unwrap().len(), 3);
+    let pub_writes_after: Vec<String> = fake
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.contains(" write ") && c.contains("/pub/social/v1/posts/"))
+        .cloned()
+        .collect();
+    assert!(
+        pub_writes_after.is_empty(),
+        "after unshare is requested the collection stays private rather than re-publishing stale /pub/: {pub_writes_after:?}"
+    );
+    let (_st_get, got) = call(&app, &ann, "GET", &format!("/v1/collections/{id}"), None).await;
+    assert_eq!(got["summary"]["visibility"], "private");
+    assert_eq!(got["playlist"]["items"].as_array().unwrap().len(), 3);
+}

@@ -5,9 +5,12 @@
 // this node only keeps its hidden Songs card without a button to reach. When the library gets its
 // first songs while the page is open, Add music turns into Open Songs. Phone mode (the app without a
 // node) has no Add music and doesn't count the phone's songs in /v1/info: an empty collection and
-// empty Bookmarks there have no button (Bookmarks' Add music used to send a tap to Home).
+// empty Bookmarks there have Search music, which opens Search as the tabs do (Bookmarks' Add music
+// used to send a tap to Home); without search, no button.
+// On a 360 x 740 phone the box's button is above the mini player on the first screen (it had 56 px of air above
+// and below, as on a computer, and went under it).
 // Real UI in Chromium against fixtures (no node), 1280, 1024 and 768 px, a 412 px phone, and phone
-// mode at 360 and 412 px.
+// mode at 360 and 412 px (also with the Android app's pmDesktop).
 //   node tools/ui-empty-collection-way-on.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs'); const path = require('node:path');
@@ -146,23 +149,88 @@ const opened = async (page, id) => { await fx.go(page, `/playlist/${id}`); retur
       check(!state.errors.length, `${tag}: no page errors${state.errors.length ? ` (${state.errors.join('; ')})` : ''}`);
       await context.close();
     }
-    // 5. Phone mode: no button on an empty collection nor on empty Bookmarks (no Add music there)
-    const phoneInfo = { '/info': { body: { name: 'Phone', version: '0', mode: 'phone', capabilities: ['search', 'items', 'sources', 'library', 'bookmarks', 'collections', 'tags', 'songs', 'home'], library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 } } } };
-    for (const width of [360, 412]) {
-      const tag = `${width} phone mode`;
-      const fav = { '/favourites': { body: { uris: [], albums: [], artists: [], tracks: [], other: [] } } };
-      const { context, page, state } = await fx.create(browser, width, { role: 'owner', fixtures: { ...fixtures, ...phoneInfo, ...fav }, tracks: [], collections: lists.map((c) => c.summary), mobile: true, touch: true });
+    // 5. Phone mode: Search music on an empty collection and on empty Bookmarks (it has no Add music,
+    // which sent a tap to Home, and its /v1/info doesn't count the phone's songs). A tap opens Search
+    // as the tabs' Search does: the field takes the focus, except in the Android app (its WebView
+    // shows no keyboard for a focus set by script). Without search, no button.
+    const phoneCaps = ['search', 'items', 'sources', 'library', 'bookmarks', 'collections', 'tags', 'songs', 'home'];
+    const phoneInfoOf = (caps) => ({ '/info': { body: { name: 'Phone', version: '0', mode: 'phone', capabilities: caps, library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 } } } });
+    const fav = { '/favourites': { body: { uris: [], albums: [], artists: [], tracks: [], other: [] } } };
+    const favButtons = (page) => page.evaluate(() => [...document.querySelectorAll('#main .empty button')].filter((b) => b.getClientRects().length).map((b) => { const r = b.getBoundingClientRect(); return { text: b.textContent.trim(), h: r.height, inside: r.left >= 0 && r.right <= innerWidth }; }));
+    const favDrawn = (page) => until(() => page.evaluate(() => /No bookmarks yet/.test(document.querySelector('#main .empty')?.textContent || '')));
+    const onSearch = (page) => until(() => page.evaluate(() => location.pathname.startsWith('/search') && !document.querySelector('#plsongs') && !/No bookmarks yet/.test(document.querySelector('#main')?.textContent || '')));
+    const searchFocused = (page) => page.evaluate(() => document.activeElement === document.querySelector('#search'));
+    // (in the app the focus still lands in the Search page, not on the body: a screen reader says where it is)
+    const focusInPage = (page) => until(() => page.evaluate(() => { const a = document.activeElement; return !!a && a !== document.body && document.querySelector('#main').contains(a); }), 3000);
+    for (const [width, android] of [[360, false], [412, false], [412, true]]) {
+      const tag = `${width} phone mode${android ? ' (Android app)' : ''}`;
+      const { context, page, state } = await fx.create(browser, width, { role: 'owner', fixtures: { ...fixtures, ...phoneInfoOf(phoneCaps), ...fav }, tracks: [], collections: lists.map((c) => c.summary), mobile: true, touch: true });
+      if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
       check(await opened(page, 'em'), `${tag}: the empty collection is drawn`);
       const s = await page.evaluate(look);
-      check(s.shown && s.text === 'Add songs from any ⋯\u00a0menu.', `${tag}: it says "Add songs from any ⋯ menu." (${s.text})`);
-      check(!s.buttons.length && !s.anyImport, `${tag}: no button, no "import a file" (${JSON.stringify(s.buttons)})`);
+      check(s.shown && s.text === 'Add songs from any ⋯ menu.', `${tag}: it says "Add songs from any ⋯ menu." (${s.text})`);
+      check(JSON.stringify(s.buttons) === '["Search music"]' && !s.anyImport, `${tag}: one button, Search music, no "import a file" (${JSON.stringify(s.buttons)})`);
+      check(s.h >= 44 && s.inside, `${tag}: Search music is at least 44 px tall and on the screen (${s.h})`);
       check(!s.overflow, `${tag}: no sideways scroll`);
-      await page.screenshot({ path: path.join(SHOTS, `${width}-phone-mode-empty.png`), fullPage: true });
+      await page.screenshot({ path: path.join(SHOTS, `${width}-phone-mode-empty${android ? '-android' : ''}.png`), fullPage: true });
+      if (s.buttons.length) await page.locator('#plsongs .empty button').tap();
+      check(await onSearch(page), `${tag}: a tap on Search music opens Search (${page.url()})`);
+      const f1 = await searchFocused(page);
+      check(android ? !f1 : f1, `${tag}: the search field ${android ? 'does not take' : 'takes'} the focus (${f1})`);
+      if (android) check(await focusInPage(page), `${tag}: the focus is in the Search page (${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80))})`);
       await fx.go(page, '/favourites');
-      check(await until(() => page.evaluate(() => /No bookmarks yet/.test(document.querySelector('#main .empty')?.textContent || ''))), `${tag}: empty Bookmarks are drawn`);
-      const fb = await page.evaluate(() => [...document.querySelectorAll('#main .empty button')].map((b) => b.textContent.trim()));
-      check(!fb.length, `${tag}: empty Bookmarks have no Add music that would open Home (${JSON.stringify(fb)})`);
+      check(await favDrawn(page), `${tag}: empty Bookmarks are drawn`);
+      const fb = await favButtons(page);
+      check(fb.length === 1 && fb[0].text === 'Search music' && fb[0].h >= 44 && fb[0].inside, `${tag}: empty Bookmarks have Search music, at least 44 px, on the screen (${JSON.stringify(fb)})`);
+      check(!(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)), `${tag}: empty Bookmarks: no sideways scroll`);
+      await page.screenshot({ path: path.join(SHOTS, `${width}-phone-mode-bookmarks${android ? '-android' : ''}.png`), fullPage: true });
+      if (fb.length) await page.locator('#main .empty button').tap();
+      check(await onSearch(page), `${tag}: a tap on Bookmarks' Search music opens Search, not Home (${page.url()})`);
+      const f2 = await searchFocused(page);
+      check(android ? !f2 : f2, `${tag}: Bookmarks: the search field ${android ? 'does not take' : 'takes'} the focus (${f2})`);
+      if (android) check(await focusInPage(page), `${tag}: Bookmarks: the focus is in the Search page (${await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 80))})`);
       check(!state.errors.length, `${tag}: no page errors${state.errors.length ? ` (${state.errors.join('; ')})` : ''}`);
+      await context.close();
+    }
+    {
+      const tag = '412 phone mode without search';
+      const { context, page, state } = await fx.create(browser, 412, { role: 'owner', fixtures: { ...fixtures, ...phoneInfoOf(phoneCaps.filter((c) => c !== 'search')), ...fav }, tracks: [], collections: lists.map((c) => c.summary), mobile: true, touch: true });
+      check(await opened(page, 'em'), `${tag}: the empty collection is drawn`);
+      const s = await page.evaluate(look);
+      check(!s.buttons.length, `${tag}: no button (${JSON.stringify(s.buttons)})`);
+      await fx.go(page, '/favourites');
+      check(await favDrawn(page), `${tag}: empty Bookmarks are drawn`);
+      const fb = await favButtons(page);
+      check(!fb.length, `${tag}: empty Bookmarks have no button (${JSON.stringify(fb)})`);
+      check(!state.errors.length, `${tag}: no page errors${state.errors.length ? ` (${state.errors.join('; ')})` : ''}`);
+      await context.close();
+    }
+    // 6. A 360 x 740 phone (the browser, the Android app, phone mode): the empty box's one button is on the
+    // first screen, above the mini player, without scrolling. With the box's 56 px above and below (the
+    // desktop's, kept there) Open Songs went 10 px under the mini player.
+    const firstScreen = () => {
+      const b = document.querySelector('#plsongs .empty button'); const p = document.querySelector('.player');
+      const box = document.querySelector('#plsongs .empty');
+      const top = p && p.getClientRects().length ? p.getBoundingClientRect().top : innerHeight;
+      return { bottom: b ? Math.round(b.getBoundingClientRect().bottom) : null, playerTop: Math.round(top), scrollY, pad: box ? getComputedStyle(box).paddingTop : '' };
+    };
+    for (const [tag, android, mode] of [['360 x 740 phone', false, false], ['360 x 740 Android app', true, false], ['360 x 740 phone mode', true, true]]) {
+      const { context, page, state } = await fx.create(browser, 360, { role: 'owner', fixtures: { ...fixtures, ...(mode ? { ...phoneInfoOf(phoneCaps), ...fav } : {}) }, tracks: mode ? [] : [fx.track], collections: lists.map((c) => c.summary), mobile: true, touch: true });
+      if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+      await page.setViewportSize({ width: 360, height: 740 });
+      check(await opened(page, 'em'), `${tag}: the empty collection is drawn`);
+      await sleep(300);
+      const s = await page.evaluate(firstScreen);
+      check(s.bottom != null && s.scrollY === 0 && s.bottom <= s.playerTop, `${tag}: the empty box's button ends above the mini player on the first screen (bottom ${s.bottom}, mini player at ${s.playerTop}, scrolled ${s.scrollY})`);
+      await page.screenshot({ path: path.join(SHOTS, `360x740-${mode ? 'phone-mode' : android ? 'android' : 'phone'}-empty.png`) });
+      check(!state.errors.length, `${tag}: no page errors${state.errors.length ? ` (${state.errors.join('; ')})` : ''}`);
+      await context.close();
+    }
+    {
+      const { context, page } = await fx.create(browser, 1280, { role: 'owner', fixtures, tracks: [fx.track], collections: lists.map((c) => c.summary) });
+      check(await opened(page, 'em'), '1280: the empty collection is drawn');
+      const s = await page.evaluate(firstScreen);
+      check(s.pad === '56px', `1280: the empty box keeps its 56 px above and below (${s.pad})`);
       await context.close();
     }
   } finally { await browser.close(); }

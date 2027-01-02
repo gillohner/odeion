@@ -454,7 +454,7 @@ impl PubkySync {
                 if report.pulled > 0 || report.pushed > 0 || report.deleted > 0 {
                     crate::home::invalidate_owner_sections(
                         &self.z32,
-                        &["following", "similar-people", "yours"],
+                        &["following", "similar-people", "yours", "tag"],
                     );
                 }
                 if report

@@ -140,8 +140,8 @@
               + group('', row('Connect to a node', 'Connect to your home music library and control its speakers.', '<button class="btn primary" id="phoneleave">Connect to a node</button>'));
             const wantJump = argJump();
             const wantAiJump = wantJump === 'ai';
-            const placed = put(tabs.page(`${panel('accounts', phoneAcc + phoneSug)}${hasPhoneSources ? panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>') : ''}${panel('playback', phonePlay)}${panel('device', phoneDev)}`));
-            tabs.wire(main, onTab);
+            const placed = put(tabs.page(`${panel('accounts', phoneAcc + recentSetting(group, row) + phoneSug)}${hasPhoneSources ? panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>') : ''}${panel('playback', phonePlay)}${panel('device', phoneDev)}`));
+            tabs.wire(main, onTab); bindRecentSetting();
             markConsumed(); placed();
             { const a = wantJump === 'app' && $('#odeionapp', main); if (a) a.scrollIntoView({ block: 'start', behavior: 'instant' }); }
             state.drawnPage = 'settings';
@@ -220,6 +220,7 @@
             const accOpenAdv = (active === 'accounts' && askedAdv()) || openAdvs.has('accounts');
             const accPanel = group('You', row('Whose node this is', `<span id="lwhose">${esc(whoseText)}</span>`, '') + row(esc((who && who.name) || 'Signed in with Pubky Ring'), keyHtml(me.key), `<button class="btn" id="lsignout">${icon('logout')} Log out</button>`) + hsRow)
               + group('Your sign-ins on this node', '<div id="mysignins" class="pa-rows"></div>')
+              + recentSetting(group, row)
               + `<details class="set-adv" data-adv="accounts" ${accOpenAdv ? 'open' : ''}><summary>Advanced</summary>`
               + group('What you can do here', `<div class="set-row set-block" id="lcando">${canDo}</div>`)
               + group('Privacy', '<div id="usageme"></div>')
@@ -227,7 +228,7 @@
             const playPanel = group('', block('Where songs play from', 'Your personal source order applies to every collection.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:120px"></div></div></div>'));
             const devPanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + appGroup() + nodeLeaveGroup(true) + keyboardGroup();
             const placed = put(tabs.page(`${panel('accounts', accPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playPanel)}${panel('device', devPanel)}`));
-            tabs.wire(main, onTab);
+            tabs.wire(main, onTab); bindRecentSetting();
             markConsumed(!(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services') && (!window.PM_USAGE || wantJump !== 'privacy')); placed();
             let userMoved = false;
             const onMove = () => { userMoved = true; jumpDone(); };
@@ -322,6 +323,7 @@
               + (pk.user ? row('Your music', 'Your files on the homeserver, saving and tagging are in Your library.', '<button class="btn ghost" data-view-go="library">Open Your library</button>') : '')
             ) : row('Pubky', 'Pubky is not set up on this node.', ''))
             + group('Browsers and apps signed in as you', '<div id="pmine" class="pa-rows"></div>')
+            + recentSetting(group, row)
             + group('ListenBrainz', block('', '', '<div id="lbcard"><div id="lbbody"><div class="skeleton" style="height:80px"></div></div></div>'))
             + group('Last.fm', block('', '', '<div id="lfcard"><div id="lfbody"><div class="skeleton" style="height:80px"></div></div></div>'))
             + `<details class="set-adv" data-adv="accounts" ${accAdvOpen ? 'open' : ''}><summary>Advanced</summary>`
@@ -376,7 +378,7 @@
             + '</details>';
           const placed = put(tabs.page(`${panel('accounts', accountsPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playbackPanel)}${panel('device', devicePanel)}${panel('node', nodePanel)}`));
           if (typedContact != null) $('#contact').value = typedContact;
-          const showTab = tabs.wire(main, onTab);
+          const showTab = tabs.wire(main, onTab); bindRecentSetting();
           markConsumed(false, !(viewArgObj && viewArgObj.tab === 'services'), false); placed();
           let userMoved = false;
           const onMove = () => { userMoved = true; jumpDone(); };
@@ -861,11 +863,39 @@
             // ---- the people ----
             const personOf = (key) => (r && r.people.find((p) => p.key === key)) || halfGone.find((p) => p.key === key) || null;
             const change = async (p, body, done, to) => { try { await api('PATCH', `/people/${encodeURIComponent(p.key)}`, body); toast(done); } catch (e) { toast(e.message, 'error'); } await loadPeople({ focus: to }); };
+            const patchInDialog = async (p, body, okMsg, baseText, setText, focusField, isClosed) => {
+              setText(baseText);
+              try {
+                await api('PATCH', `/people/${encodeURIComponent(p.key)}`, body);
+              } catch (e) {
+                if (isClosed()) { toast(e.message, 'error'); return false; }
+                const why = /[.!?]$/.test(e.message) ? e.message : `${e.message}.`;
+                setText(`${why} ${baseText}`, true);
+                focusField();
+                return false;
+              }
+              toast(okMsg);
+              if (isClosed()) await loadPeople();
+              return true;
+            };
             $$('[data-prename]', box).forEach((b) => b.onclick = async () => {
               const p = personOf(b.dataset.prename); if (!p) return;
-              const a = await choiceDialog({ title: p.name ? `Rename ${p.name}` : 'Give them a name', text: 'The name this screen shows for them.', field: { label: 'Name', value: p.name || '', select: true }, choices: [{ label: 'Save', value: true, primary: true }] });
-              if (!a || a.text === (p.name || '')) return;
-              await change(p, { name: a.text }, a.text ? `Renamed to ${a.text}` : 'Name removed');
+              const baseText = 'The name this screen shows for them.';
+              let saved = false; let closed = false;
+              await choiceDialog({
+                title: p.name ? `Rename ${p.name}` : 'Give them a name',
+                text: baseText,
+                field: { label: 'Name', value: p.name || '', select: true },
+                choices: [{ label: 'Save', value: true, primary: true }],
+                onPick: async ({ text, focusField, setText }) => {
+                  if (text === (p.name || '')) return true;
+                  if (!(await patchInDialog(p, { name: text }, text ? `Renamed to ${text}` : 'Name removed', baseText, setText, focusField, () => closed))) return false;
+                  saved = true;
+                  return true;
+                },
+              });
+              closed = true;
+              if (saved) await loadPeople({ focus: [`rename:${p.key}`] });
             });
             $$('[data-pmusic]', box).forEach((b) => b.onclick = async () => {
               const p = personOf(b.dataset.pmusic); if (!p) return;
@@ -885,18 +915,35 @@
             // so many words (an emptied field never means "no limit")
             $$('[data-pquota]', box).forEach((b) => b.onclick = async () => {
               const p = personOf(b.dataset.pquota); if (!p) return;
-              let typed = typeof p.storage_quota_mb === 'number' ? String(p.storage_quota_mb) : '';
-              // (what was wrong with the last answer is said in the dialog that asks again, where it is read)
-              let wrong = '';
-              for (;;) {
-                const a = await choiceDialog({ title: `Storage limit for ${who(p)}`, text: `${wrong}Now: ${limitWords(p.storage_quota_mb)}. How much they can keep on this node’s homeserver.`, field: { label: 'Limit in MB', value: typed, select: true }, choices: [{ label: 'Set this limit', value: 'set', primary: true }, { label: 'No limit', value: 'unlimited', note: 'They can fill this homeserver’s disk' }, { label: 'The homeserver’s usual limit', value: 'usual', note: 'What an account gets when nothing is set for it' }] });
-                if (!a) return;
-                if (a.value === 'unlimited') { await change(p, { storage_quota_mb: 'unlimited' }, `${p.name || 'This person'} has no storage limit now`); return; }
-                if (a.value === 'usual') { await change(p, { storage_quota_mb: null }, `${p.name || 'This person'} has the homeserver’s usual limit now`); return; }
-                const mb = /^\d+$/.test(a.text) ? Number(a.text) : 0;
-                if (mb > 0) { await change(p, { storage_quota_mb: mb }, `Storage limit for ${who(p)}: ${fmtBytes(mb * 1e6)}`); return; }
-                typed = a.text; wrong = `${a.text ? `“${a.text}” is not a limit` : 'No limit was typed'}: type a whole number of MB, like 500, or choose one of the other two. `;
-              }
+              const typed = typeof p.storage_quota_mb === 'number' ? String(p.storage_quota_mb) : '';
+              const baseText = `Now: ${limitWords(p.storage_quota_mb)}. How much they can keep on this node’s homeserver.`;
+              let saved = false; let closed = false;
+              await choiceDialog({
+                title: `Storage limit for ${who(p)}`,
+                text: baseText,
+                field: { label: 'Limit in MB', value: typed, select: true },
+                choices: [{ label: 'Set this limit', value: 'set', primary: true }, { label: 'No limit', value: 'unlimited', note: 'They can fill this homeserver’s disk' }, { label: 'The homeserver’s usual limit', value: 'usual', note: 'What an account gets when nothing is set for it' }],
+                onPick: async ({ value, text, focusField, setText }) => {
+                  let body; let msg;
+                  if (value === 'unlimited') { body = { storage_quota_mb: 'unlimited' }; msg = `${p.name || 'This person'} has no storage limit now`; }
+                  else if (value === 'usual') { body = { storage_quota_mb: null }; msg = `${p.name || 'This person'} has the homeserver’s usual limit now`; }
+                  else {
+                    const mb = /^\d+$/.test(text) ? Number(text) : 0;
+                    if (!(mb > 0)) {
+                      const wrong = `${text ? `“${text}” is not a limit` : 'No limit was typed'}: type a whole number of MB, like 500, or choose one of the other two. `;
+                      setText(`${wrong}${baseText}`, true);
+                      focusField();
+                      return false;
+                    }
+                    body = { storage_quota_mb: mb }; msg = `Storage limit for ${who(p)}: ${fmtBytes(mb * 1e6)}`;
+                  }
+                  if (!(await patchInDialog(p, body, msg, baseText, setText, focusField, () => closed))) return false;
+                  saved = true;
+                  return true;
+                },
+              });
+              closed = true;
+              if (saved) await loadPeople({ focus: [`quota:${p.key}`] });
             });
             $$('[data-premove]', box).forEach((b) => b.onclick = async () => {
               const p = personOf(b.dataset.premove); if (!p) return;

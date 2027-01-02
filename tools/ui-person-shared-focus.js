@@ -82,6 +82,8 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
       let sharedCalls = 0;
       let copyCalls = 0;
       let copyGate = null;
+      let copySeen = null;
+      let copyNextId = 'c1';
       let shPfGate = null;
       let shPfPlayable = false;
       let shPhoneMode = false;
@@ -101,8 +103,13 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
       let bmStatus = 200;
       let bmGate = null;
       let bmSeen = null;
+      let bmWriteGate = null;
+      let bmWriteSeen = null;
+      let followingCols = [];
+      let followingDone = null;
       let goneShared = false;
       let bmPosts = [];
+      let zoneQueues = [];
 
       const { page, context, state } = await fx.create(browser, w, {
         mobile,
@@ -163,8 +170,27 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
       });
       await page.route(/\/v1\/shared\/[^/]+\/collections\/[^/]+\/duplicate$/, async (r) => {
         copyCalls++;
+        if (copySeen) copySeen();
         if (copyGate) await copyGate;
-        return json(r, { summary: { ...fx.summary, id: 'c1', name: 'Late Night Dub' } });
+        const sum = { ...fx.summary, id: copyNextId, name: 'Late Night Dub' };
+        if (copyNextId !== 'c1' && !state.collections.some((x) => x.id === copyNextId)) {
+          state.collections = [sum, ...state.collections];
+        }
+        return json(r, { summary: sum });
+      });
+      await page.route('**/v1/shared/following*', async (r) => {
+        const res = json(r, followingCols);
+        if (followingDone) followingDone();
+        return res;
+      });
+      await page.route('**/v1/zones', (r) => json(r, [
+        { id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen', queue: [], queue_index: 0, queue_version: 1, transport: 'stopped', shuffle: false, repeat: 'off', volume: 50, outputs: [] },
+        { id: 'bedroom', name: 'Bedroom', output: 'upnp:bedroom', queue: [], queue_index: 0, queue_version: 1, transport: 'stopped', shuffle: false, repeat: 'off', volume: 50, outputs: [] },
+      ]));
+      await page.route(/\/v1\/zones\/[^/]+\/queue$/, async (r) => {
+        const zid = new URL(r.request().url()).pathname.split('/')[3];
+        zoneQueues.push(zid);
+        return json(r, { ok: true, queue_version: 2 });
       });
       await page.route('**/v1/tags**', async (r) => {
         if (r.request().method() === 'PUT') {
@@ -196,6 +222,23 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         return json(r, { uri: `pubky://${PK1}/pub/social/v1/posts/${SH1}`, tags: [...shTagList] });
       });
       await page.route('**/v1/bookmarks**', async (r) => {
+        const m = r.request().method();
+        if (m === 'PUT' || m === 'DELETE') {
+          if (bmWriteSeen) bmWriteSeen();
+          if (bmWriteGate) await bmWriteGate;
+          if (m === 'PUT') {
+            const b = JSON.parse(r.request().postData() || '{}');
+            if (b.uri && !bmPosts.includes(b.uri)) bmPosts.push(b.uri);
+            if (b.uri === `pubky://${PK1}/pub/social/v1/posts/${SH1}` && !followingCols.some((x) => x.id === SH1)) {
+              followingCols.push({ id: SH1, name: 'Late Night Dub', link: b.uri, items: 20, user: PK1 });
+            }
+            return json(r, { uri: b.uri || '' });
+          }
+          const u = new URL(r.request().url()).searchParams.get('uri');
+          bmPosts = bmPosts.filter((x) => x !== u);
+          followingCols = followingCols.filter((x) => x.link !== u);
+          return json(r, { ok: true });
+        }
         if (r.request().method() !== 'GET') return r.fallback();
         if (bmSeen) bmSeen();
         if (bmGate) await bmGate;
@@ -448,6 +491,45 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         relCopy(); copyGate = null;
         await sleep(250);
         check(await page.evaluate(() => location.pathname === '/'), `${tag}: leaving shared page in-SPA during Save a copy does not hijack navigation`);
+
+        // Navigating to /playlists while #shfollow or #shcopy is in flight updates Following / Your collections once it settles
+        await fx.go(page, `/shared/${PK1}/${SH1}`);
+        await page.waitForSelector('#shfollow[aria-pressed="false"]');
+        let relFollowWrite; bmWriteGate = new Promise((res) => { bmWriteSeen = null; relFollowWrite = res; });
+        const seenFollowWrite = new Promise((res) => { bmWriteSeen = res; });
+        await page.click('#shfollow');
+        await Promise.race([seenFollowWrite, sleep(5000).then(() => { throw new Error('PUT /bookmarks not sent'); })]);
+        const colNav = mobile ? '#bottomnav [data-bnav="playlists"]' : '.nav [data-view="playlists"]';
+        const waitFollowingEmpty = new Promise((res) => { followingDone = res; });
+        await page.click(colNav);
+        await until(() => page.evaluate(() => location.pathname === '/playlists'));
+        await page.locator('#pllist [data-pl="c1"]').waitFor();
+        await Promise.race([waitFollowingEmpty, sleep(5000).then(() => { throw new Error('GET /shared/following not sent'); })]);
+        await page.waitForFunction(() => !document.querySelector('#flloading'), null, { timeout: 5000 });
+        followingDone = null;
+        bmWriteGate = null; bmWriteSeen = null;
+        relFollowWrite();
+        const folUpdated = await until(() => page.evaluate(() => !!document.querySelector('#plfollowed [data-followed="0"]')), 4000);
+        check(!!folUpdated, `${tag}: leaving /shared to /playlists while Follow is in flight refreshes Following once saved`);
+        // Clean up follow state for later tests
+        bmPosts = []; followingCols = [];
+
+        await fx.go(page, `/shared/${PK1}/${SH1}`);
+        await page.waitForSelector('#shcopy');
+        copyNextId = 'c2';
+        let relCopy2; copyGate = new Promise((res) => { copySeen = null; relCopy2 = res; });
+        const seenCopy2 = new Promise((res) => { copySeen = res; });
+        await page.click('#shcopy');
+        await Promise.race([seenCopy2, sleep(5000).then(() => { throw new Error('POST duplicate not sent'); })]);
+        await page.click(colNav);
+        await until(() => page.evaluate(() => location.pathname === '/playlists'));
+        await page.locator('#pllist [data-pl="c1"]').waitFor();
+        copyGate = null; copySeen = null;
+        relCopy2();
+        const dupUpdated = await until(() => page.evaluate(() => !!document.querySelector('#pllist [data-pl="c2"]')), 4000);
+        check(!!dupUpdated, `${tag}: leaving /shared to /playlists while Duplicate is in flight refreshes Your collections once saved`);
+        copyNextId = 'c1';
+        state.collections = [fx.summary];
 
         // Shared collection without link omits #shtag
         await fx.go(page, `/shared/${PK1}/${SH_NOLINK}`);
@@ -707,6 +789,32 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         check(!!toShunfollow, `${tag}: succeeded #shunfollowRetry moves focus to #shunfollow (${await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)})`);
         goneShared = false; bmPosts = [];
 
+        // #shunfollow (gone shared collection): leaving for /playlists while DELETE /bookmarks is in flight
+        // drops the collection from Following once it is done, without leaving and coming back.
+        {
+          const goneLink = `pubky://${PK1}/pub/social/v1/posts/${SH1}`;
+          goneShared = true; bmPosts = [goneLink];
+          followingCols = [{ id: SH1, name: 'Late Night Dub', link: goneLink, items: 20, user: PK1 }];
+          await fx.go(page, `/shared/${PK1}/${SH1}`);
+          await page.waitForSelector('#shunfollow');
+          let relGoneDel; bmWriteGate = new Promise((res) => { relGoneDel = res; });
+          const seenGoneDel = new Promise((res) => { bmWriteSeen = res; });
+          await page.click('#shunfollow');
+          await Promise.race([seenGoneDel, sleep(5000).then(() => { throw new Error('DELETE /bookmarks (gone Unfollow) not sent'); })]);
+          const waitFollowingGone = new Promise((res) => { followingDone = res; });
+          await page.click(mobile ? '#bottomnav [data-bnav="playlists"]' : '.nav [data-view="playlists"]');
+          await until(() => page.evaluate(() => location.pathname === '/playlists'));
+          await Promise.race([waitFollowingGone, sleep(5000).then(() => { throw new Error('GET /shared/following not sent'); })]);
+          const staleShown = await until(() => page.evaluate(() => !!document.querySelector('#plfollowed [data-followed="0"]')), 4000);
+          followingDone = null; bmWriteGate = null; bmWriteSeen = null;
+          relGoneDel();
+          const goneDropped = await until(() => page.evaluate(() => !document.querySelector('#plfollowed [data-followed]')), 4000);
+          const goneStayed = await page.evaluate(() => location.pathname === '/playlists');
+          check(!!staleShown && !!goneDropped && goneStayed, `${tag}: leaving a gone shared collection for /playlists while Unfollow is in flight drops it from Following once done (${!!staleShown}, ${!!goneDropped}, ${goneStayed})`);
+          await page.screenshot({ path: path.join(SHOTS, `gone-unfollow-playlists-${tag}.png`) });
+          goneShared = false; bmPosts = []; followingCols = [];
+        }
+
         if (mobile) {
           // Phone mode: playSharedAt non-add overtaken by This browser add stays silent
           shPhoneMode = true;
@@ -787,8 +895,8 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
           shPhoneMode = false;
 
           // Phone without node (standard phone capabilities including 'songs'): Recently tagged links that
-          // have no page here (non-library MusicBrainz album/artist/recording, Spotify) open their site instead
-          // of 404 item pages, while TIDAL/Qobuz and library songs keep internal navigation.
+          // have no page here (non-library MusicBrainz album/artist, Spotify, external sites) open their site
+          // instead of 404 item pages, while MusicBrainz recordings, TIDAL/Qobuz, and library songs stay in-app.
           shPhoneMode = true;
           const mbAlb = 'https://musicbrainz.org/release-group/11111111-1111-4111-8111-111111111111';
           const mbArt = 'https://musicbrainz.org/artist/22222222-2222-4222-8222-222222222222';
@@ -806,14 +914,28 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
               { id: 'lib-1', track_id: 1, kind: 'song', title: 'Library Cut' },
             ],
           }));
-          await page.route('**/v1/item/**', (r) => json(r, {
-            kind: 'song',
-            id: 'tidal-track:987654321',
-            title: 'TIDAL Cut',
-            artist: 'Sefa',
-            canonical_uri: tdTrk,
-            plays_from: { service: 'tidal', label: 'TIDAL' },
-          }));
+          await page.route('**/v1/item/**', (r) => {
+            const url = new URL(r.request().url());
+            if (url.pathname.includes('/song/mb-')) {
+              return json(r, {
+                kind: 'song',
+                id: 'mb-33333333-3333-4333-8333-333333333333',
+                title: 'MB Recording',
+                artist: { name: 'Artist' },
+                uri: mbRec,
+                songs: [{ no: 1, title: 'MB Recording', artist: 'Artist', uri: 'tidal:track:333', page: mbRec, id: 'mb-33333333-3333-4333-8333-333333333333' }],
+                plays_from: { service: 'tidal', label: 'TIDAL' },
+              });
+            }
+            return json(r, {
+              kind: 'song',
+              id: 'tidal-track:987654321',
+              title: 'TIDAL Cut',
+              artist: 'Sefa',
+              canonical_uri: tdTrk,
+              plays_from: { service: 'tidal', label: 'TIDAL' },
+            });
+          });
           await fx.go(page, `/person/${PK2}`);
           await page.waitForSelector('[data-ptagged="3"]');
           await page.evaluate(() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; });
@@ -822,15 +944,14 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
             roles[0].role === 'link' && roles[0].ext
               && roles[1].role === 'link' && roles[1].ext
               && roles[2].role === 'link' && roles[2].ext
-              && roles[3].role === 'link' && roles[3].ext
-              && roles.length === 4,
-            `${tag}: phone without node/songs marks external vs internal Recently tagged rows (${JSON.stringify(roles)})`,
+              && roles.length === 3,
+            `${tag}: phone without node/discover marks external vs internal Recently tagged rows (${JSON.stringify(roles)})`,
           );
-          // (the songs that have a page here, TIDAL's and the library's, are song rows)
+          // (the songs that have a page here, MusicBrainz recording, TIDAL's and the library's, are song rows)
           const inSongs = await page.$$eval('#ptaggedSec [data-srow]', (els) => els.map((r) => [r.querySelector('.name')?.textContent.trim(), r.querySelector('[data-ssong]')?.getAttribute('href') || '']));
-          check(inSongs.length === 2 && inSongs[0][0] === 'TIDAL Cut' && /^\/song\/tidal/.test(inSongs[0][1]) && inSongs[1][0] === 'Library Cut' && inSongs[1][1] === '/song/lib-1',
-            `${tag}: phone Recently tagged draws the TIDAL and library songs as song rows (${JSON.stringify(inSongs)})`);
-          for (const k of [0, 1, 2, 3]) {
+          check(inSongs.length === 3 && inSongs[0][0] === 'MB Recording' && /^\/song\/mb-/.test(inSongs[0][1]) && inSongs[1][0] === 'TIDAL Cut' && /^\/song\/tidal/.test(inSongs[1][1]) && inSongs[2][0] === 'Library Cut' && inSongs[2][1] === '/song/lib-1',
+            `${tag}: phone Recently tagged draws the MB recording, TIDAL, and library songs as song rows (${JSON.stringify(inSongs)})`);
+          for (const k of [0, 1, 3]) {
             await page.locator(`[data-ptagged="${k}"]`).click({ timeout: 2000 }).catch(() => {});
           }
           await sleep(60);
@@ -839,11 +960,16 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
             extCheck.path === `/person/${PK2}`
               && extCheck.opened[0] === mbAlb
               && extCheck.opened[1] === mbArt
-              && extCheck.opened[2] === mbRec
-              && extCheck.opened[3] === spTrk,
-            `${tag}: phone Recently tagged opens MB album/artist/song and Spotify externally without 404 navigation (${JSON.stringify(extCheck)})`,
+              && extCheck.opened[2] === spTrk,
+            `${tag}: phone Recently tagged opens MB album/artist and Spotify externally without 404 navigation (${JSON.stringify(extCheck)})`,
           );
           await page.locator('#ptaggedSec [data-srow="0"] [data-smore]').click();
+          await page.getByRole('menuitem', { name: 'Go to song page' }).click({ timeout: 5000 });
+          const keptMbInternal = await until(() => page.evaluate(() => /^\/song\/mb-/.test(location.pathname)));
+          check(!!keptMbInternal, `${tag}: phone Recently tagged keeps MB recording song internal`);
+          await fx.go(page, `/person/${PK2}`);
+          await page.waitForSelector('#ptaggedSec [data-srow="1"] [data-smore]');
+          await page.locator('#ptaggedSec [data-srow="1"] [data-smore]').click();
           await page.getByRole('menuitem', { name: 'Go to song page' }).click({ timeout: 5000 });
           const keptTidalInternal = await until(() => page.evaluate(() => /^\/song\/tidal/.test(location.pathname)));
           check(!!keptTidalInternal, `${tag}: phone Recently tagged keeps TIDAL song internal`);

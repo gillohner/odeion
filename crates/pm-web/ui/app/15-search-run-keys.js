@@ -142,10 +142,12 @@
     at: -1,
     q: null,
     // (a cover still loading, .sk-tile, is no result to move to)
-    items: () => $$('#sresults .srow, #sresults .tile:not(.sk-tile), #sresults [data-sother], #sresults .toprow'),
+    // (an empty box walks Recent, and the earlier searches over the results come first)
+    items: () => recentRows() || $$('#searlier .chip, #sresults .srow, #sresults .tile:not(.sk-tile), #sresults [data-sother], #sresults .toprow'),
     reset() {
       this.at = -1; this.key = null; search.removeAttribute('aria-activedescendant');
-      $$('#sresults .kfocus').forEach((el) => el.classList.remove('kfocus'));
+      if (search.getAttribute('aria-controls') === 'srecent') { search.removeAttribute('aria-controls'); search.setAttribute('aria-expanded', 'false'); }
+      $$('.kfocus').forEach((el) => el.classList.remove('kfocus'));
     },
     // A row by what it is (its group and its first lines), not its place: answers arriving later
     // move rows around
@@ -163,6 +165,7 @@
       items.forEach((x) => x.classList.remove('kfocus'));
       el.classList.add('kfocus');
       if (!el.id) el.id = `sres-${this.at}`;
+      if (el.closest('#srecent')) { search.setAttribute('aria-controls', 'srecent'); search.setAttribute('aria-expanded', 'true'); } // (until reset)
       search.setAttribute('aria-activedescendant', el.id);
       if (scroll) el.scrollIntoView({ block: 'nearest' });
     },
@@ -171,7 +174,7 @@
       this.at = this.at < 0 && d < 0 ? items.length - 1 : Math.max(0, Math.min(items.length - 1, this.at + d));
       this.key = this.keyOf(items[this.at]);
       this.show(true);
-      const said = $('#sresults-said'); if (said) said.textContent = `${(items[this.at].innerText || '').split('\n').filter(Boolean).slice(0, 2).join(', ')} (${this.at + 1} of ${items.length})`;
+      const said = $('#sresults-said') || $('[data-ssaid]'); if (said) said.textContent = `${(items[this.at].innerText || '').split('\n').filter(Boolean).slice(0, 2).join(', ')} (${this.at + 1} of ${items.length})`;
     },
     // Shift+Enter plays; a row with nothing to play (a person, a post) opens instead
     act(play) {
@@ -181,7 +184,11 @@
     },
   };
   search.addEventListener('keydown', (e) => {
-    if (state.view !== 'search' || e.isComposing || e.keyCode === 229) return;
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'ArrowDown' && recentPop.hidden) { recentWant = true; recentSync(); } // (closed with Escape: open again)
+    if (state.view !== 'search' && recentPop.hidden) return;
+    const at = e.key === 'Delete' && searchKeys.items()[searchKeys.at];
+    if (at && at.matches('[data-recent], [data-earlier]')) { e.preventDefault(); recentRemove(at.pmRecent || at.closest('#recentpop, #srecent').pmList[Number(at.dataset.recent)]); return; }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); searchKeys.move(e.key === 'ArrowDown' ? 1 : -1); }
     else if (e.key === 'Enter' && searchKeys.at >= 0) { e.preventDefault(); e.stopImmediatePropagation(); clearTimeout(searchTimer); searchKeys.act(e.shiftKey); }
   }, true);
@@ -235,7 +242,9 @@
     for (const [kind, parse] of PUBKY_LINKS) { const v = parse(q); if (v) return { kind, v }; }
     return null;
   };
-  const runSearch = async (how, savedScope) => {
+  // (meant: Enter, or an earlier search picked; only then is it kept in Recent. searchTyped: the words as typed so far)
+  let searchTyped = null;
+  const runSearch = async (how, savedScope, meant) => {
     // (a post's Back to the search under it not landed yet: the box's text then decides, there, overDecide)
     if (searchOver && state.view === 'shared') return;
     const q = search.value.trim();
@@ -244,32 +253,36 @@
     // A pasted Pubky profile link or key (with or without `pk:`, `pubky://`, or `pubky`) opens that person
     const pk = pubLink && pubLink.kind === 'person' ? pubLink.v : null;
     if (pk && (offers('pubky') || phoneMode())) { setView('person', pk, how === 'replace' ? 'replace' : 'push'); return; }
-    // A pasted link skips searching: its item page (by-uri, then resolve; "Reading this link…"), or its site on a phone
-    // without a node that has no page for it (Spotify, YouTube, Deezer, an album or artist of MusicBrainz, any other site).
-    if (!pk && isLink(q)) {
-      if (phoneWebOnly(q, { keepTracks: offers('songs') || offers('library') })) {
-        if (!how) { openWebOrTell(q); search.value = (state.view === 'search' && state.viewArg && state.viewArg.q) || ''; return; }
-        if (how === 'input') return;
-        setView('search', undefined, how); return; // (a reload or Back: the link stays in the field, Enter opens it)
-      } else { setView('item', { kind: linkKind(q), id: idOf(q) }, how === 'replace' ? 'replace' : 'push'); return; }
-    }
     let scope = savedScope || (state.viewArg && state.view === 'search' && state.viewArg.in) || state.searchScope || 'everywhere';
     // A new search (typed, or a menu's Search "…") in the app with no node isn't kept in a Library or
     // Pubky it can't search (a link's in=pubky, in=library before the phone has songs): it searches
     // Everywhere. One a search went to (the phone's own songs, as Library) stays; a link, Back or a
     // reload keeps its in=. So for a service it doesn't search (a link's in=youtube)
     if (!savedScope && notSearchedHere(scope) && ![...searchRuns.values()].some((r) => r.sources.includes(scope))) scope = 'everywhere';
-    // A pasted playlist link (what a playlist's Copy link gives: pubky://<key>/pub/social/v1/posts/<id>)
-    // opens that playlist, as the Playlists page's shared-link box does. (q, in: a post that is no
-    // playlist, a comment or an ordinary post, is searched as text instead, on the shared page; one
-    // known to be none is searched at once, notPlaylists. A reload of its search takes its entry)
+    // A pasted playlist link (what a playlist's Copy link gives: pubky://<key>/pub/social/v1/posts/<id>,
+    // or a pubky.app/post/<key>/<id> link) opens that playlist, as the Collections page's shared-link
+    // box does. (q, in: a post that is no playlist, a comment or an ordinary post, is searched as text
+    // instead, on the shared page; one known to be none is searched at once, notPlaylists. A reload of
+    // its search takes its entry)
     const post = pubLink && pubLink.kind === 'shared' ? pubLink.v : null;
-    if (post && canOpenShared() && !notPlaylist(`${post.user}/${post.id}`)) { setView('shared', { user: post.user, id: post.id, q, in: scope, ...(how === 'pop' || how === 'replace' ? { here: 1 } : {}) }, how === 'pop' || how === 'replace' ? 'replace' : 'push'); return; }
+    if (post && canOpenShared()) {
+      if (!notPlaylist(`${post.user}/${post.id}`)) { setView('shared', { user: post.user, id: post.id, q, in: scope, ...(how === 'pop' || how === 'replace' ? { here: 1 } : {}) }, how === 'pop' || how === 'replace' ? 'replace' : 'push'); return; }
+    } else if (!pk && isLink(q)) {
+      // A pasted link skips searching: its item page (by-uri, then resolve; "Reading this link…"), or its site on a phone
+      // without a node that has no page for it (Spotify, YouTube, Deezer, an album or artist of MusicBrainz, any other site).
+      if (phoneWebOnly(q, { keepTracks: offers('songs') || offers('library') })) {
+        if (!how) { openWebOrTell(q); search.value = (state.view === 'search' && state.viewArg && state.viewArg.q) || ''; return; }
+        if (how === 'input') return;
+        setView('search', undefined, how); return; // (a reload or Back: the link stays in the field, Enter opens it)
+      } else { setView('item', { kind: linkKind(q), id: idOf(q) }, how === 'replace' ? 'replace' : 'push'); return; }
+    }
+    if (meant) keepSearched(q, scope);
+    searchTyped = how === 'input' ? q : null;
     startSearch(q, scope);
     setView('search', { q, in: scope }, how === 'pop' || how === 'replace' ? how : 'push');
   };
   search.addEventListener('input', () => { searchKeys.reset(); clearTimeout(searchTimer); searchTimer = setTimeout(() => runSearch('input'), 250); });
-  search.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(); } if (e.key === 'Escape') { clearTimeout(searchTimer); searchKeys.reset(); search.value = ''; search.blur(); if (searchOver) searchOver.escaped = true; leaveSearch(); } });
+  search.addEventListener('keydown', (e) => { if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') { clearTimeout(searchTimer); runSearch(undefined, undefined, true); } if (e.key === 'Escape') { clearTimeout(searchTimer); searchKeys.reset(); search.value = ''; search.blur(); if (searchOver) searchOver.escaped = true; leaveSearch(); } });
 
   // Whether the focused element got its focus from a click on it (not from the keyboard or the page)
   let pointerDown = { at: 0, target: null }, focusByPointer = false;

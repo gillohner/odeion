@@ -1686,12 +1686,16 @@ pub(crate) async fn update(
         return crate::personal_smart::update(&s, key, &id, b).await;
     }
     check(&b.rules)?;
+    let name = b.name.trim().chars().take(100).collect::<String>();
+    if name.is_empty() {
+        return Err(ApiError::bad_request("Give it a name"));
+    }
     let bound = OwnerContext::capture(&s);
     sweep_gone(&s, &bound);
     let mut p = load_for(&s, &bound, &id)?;
     let prev_reach = p.rules.reach.clone();
     let had_feed = p.feed.is_some();
-    p.name = b.name.trim().chars().take(100).collect();
+    p.name = name;
     p.rules = b.rules;
     let dropped_feed = sync_feed(&s, &bound, &mut p).await?;
     if let Err(e) = record_owner_upsert(&s, &bound, Some(&prev_reach), &p, dropped_feed.as_ref()) {
@@ -1945,6 +1949,7 @@ fn service_version(u: &str) -> Option<pm_sources::types::Version> {
         url: u.to_string(),
         uri: crate::discover::playable_uri(u),
         page: None,
+        ..Default::default()
     })
 }
 
@@ -2247,6 +2252,7 @@ fn add_non_library_annotations(
             url: url.clone(),
             uri: hit.uri.clone(),
             page: None,
+            ..Default::default()
         });
         let mut entry = PoolEntry {
             track: None,
@@ -2628,6 +2634,7 @@ fn tracks_from_source_item(svc: &str, it: pm_sources::types::SourceItem) -> Vec<
                 url: uri.clone(),
                 uri: Some(t.url.clone()),
                 page: page.clone(),
+                ..Default::default()
             });
             Some(GroupServiceTrack {
                 uri,
@@ -2668,6 +2675,7 @@ fn tracks_from_source_hits(svc: &str, hits: Vec<pm_sources::types::SourceHit>) -
                 url: uri.clone(),
                 uri: h.uri.clone(),
                 page: page.clone(),
+                ..Default::default()
             });
             Some(GroupServiceTrack {
                 uri,
@@ -4766,5 +4774,48 @@ mod tests {
             "direct song must not inherit album tagger Ana: {:?}",
             merged_direct.tagged_by
         );
+    }
+
+    #[tokio::test]
+    async fn update_rejects_empty_name_and_keeps_existing_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let caller = Caller {
+            role: crate::accounts::Role::Owner,
+            key: None,
+        };
+        let rules: Rules = serde_json::from_value(serde_json::json!({
+            "rules": [{"field": "genre", "op": "contains", "value": "ambient"}]
+        }))
+        .unwrap();
+        let resp = create(
+            State(s.clone()),
+            Extension(caller.clone()),
+            Json(SaveSmart {
+                name: "Night Mix".into(),
+                rules: rules.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        let created: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let id = created["id"].as_str().unwrap().to_string();
+
+        let err = update(
+            State(s.clone()),
+            Extension(caller),
+            Path(id.clone()),
+            Json(SaveSmart {
+                name: "   ".into(),
+                rules,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(err.message, "Give it a name");
+        let saved = load_playlist(&s, &id).unwrap();
+        assert_eq!(saved.name, "Night Mix");
     }
 }

@@ -70,6 +70,7 @@ async function openConnect(browser, width, answers) {
         assert.ok(await page.evaluate(() => document.getElementById('ring').classList.contains('primary')), `${width}: #ring stays primary`);
         const over = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
         assert.ok(over <= 0, `${width}: connect screen no overflow (${over})`);
+        await page.screenshot({ path: path.join(SHOTS, `connect-${width}.png`) });
         assert.deepEqual(errors, []);
         await ctx.close();
       }
@@ -88,8 +89,10 @@ async function openConnect(browser, width, answers) {
         });
         await page.waitForSelector('#kept:not([hidden])', { timeout: 5000 });
         assert.ok(await page.evaluate(() => document.getElementById('use-kept').classList.contains('primary') && document.getElementById('ring').classList.contains('secondary')), `${width}: #use-kept is sole primary button when kept session present`);
+        await page.screenshot({ path: path.join(SHOTS, `kept-${width}.png`) });
         await page.locator('#use-kept').click({ timeout: 5000 });
         await page.waitForSelector('#node-down:not([hidden])', { timeout: 5000 });
+        await page.screenshot({ path: path.join(SHOTS, `node-down-${width}.png`) });
         const callsAfterKept = await page.evaluate(() => window.__calls);
         assert.ok(callsAfterKept.includes('connect_with_kept') && !callsAfterKept.includes('sign_in'), `${width}: #use-kept reuses kept session without sign_in`);
         await page.locator('#node-down-phone').click({ timeout: 5000 });
@@ -126,6 +129,7 @@ async function openConnect(browser, width, answers) {
         await page.waitForSelector('#others:not([hidden])', { timeout: 5000 });
         const help = await page.locator('#others-help').textContent();
         assert.ok(/music access/.test(help) && /stay yours/.test(help), `${width}: #others says music stays yours (${help})`);
+        await page.screenshot({ path: path.join(SHOTS, `others-${width}.png`) });
         assert.deepEqual(errors, []);
         await ctx.close();
       }
@@ -281,6 +285,7 @@ async function openConnect(browser, width, answers) {
         const whose = (await run.page.locator('#lwhose').textContent()).trim();
         assert.ok(whose.includes('Living room belongs to Olga Marchetti') && whose.includes('stay yours'), `${width}: listener #lwhose (${whose})`);
         assert.ok((await run.page.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 0, `${width}: Settings Account no overflow`);
+        await run.page.screenshot({ path: path.join(SHOTS, `listener-account-${width}.png`) });
 
         // 4b. Old node without me.owner still shows plain fallback #lwhose without error
         includeOwnerInMe = false;
@@ -297,6 +302,7 @@ async function openConnect(browser, width, answers) {
         await run.page.waitForSelector('.popover.menu:not([hidden]) .pop-item', { timeout: 5000 });
         const meItems = await run.page.locator('.popover.menu:not([hidden])').textContent();
         assert.ok(meItems.includes('Listener · listening here') && meItems.includes('Olga Marchetti’s node') && meItems.includes('your music stays yours') && meItems.includes('Leave this node'), `${width}: #me menu copy (${meItems})`);
+        await run.page.screenshot({ path: path.join(SHOTS, `me-menu-${width}.png`) });
         await run.page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Leave this node' }).click();
         await run.page.waitForFunction(() => window.__inv.some((c) => c.cmd === 'node_leave' && c.args.usePhone === false), null, { timeout: 5000 });
 
@@ -313,6 +319,9 @@ async function openConnect(browser, width, answers) {
         assert.ok(devText.includes('Keyboard'), `${width}: listener This device renders Keyboard`);
         assert.ok(await run.page.locator('#nodeusephone').isVisible(), `${width}: Use on this phone button visible`);
         assert.ok(await run.page.locator('#nodeleave').isVisible(), `${width}: Leave this node button visible`);
+        await run.page.screenshot({ path: path.join(SHOTS, `listener-device-${width}.png`) });
+        await run.page.locator('#nodeleave').scrollIntoViewIfNeeded();
+        await run.page.screenshot({ path: path.join(SHOTS, `listener-device-leave-${width}.png`) });
         await run.page.locator('#nodeusephone').click();
         await run.page.waitForFunction(() => window.__inv.some((c) => c.cmd === 'node_leave' && c.args.usePhone === true), null, { timeout: 5000 });
 
@@ -325,9 +334,9 @@ async function openConnect(browser, width, answers) {
         // 4f. Shared collection #shcopy visible & works for listener without owner_music
         await go(run.page, `/shared/${OLGA}/${SHARED_ID}`);
         await run.page.waitForSelector('#shcopy', { timeout: 5000 });
+        await run.page.screenshot({ path: path.join(SHOTS, `shared-collection-${width}.png`) });
         await run.page.locator('#shcopy').click();
-        await run.page.waitForFunction(() => true, null, { timeout: 5000 });
-        await run.page.waitForTimeout(200);
+        await run.page.locator('.toast', { hasText: 'Duplicated' }).waitFor({ timeout: 5000 });
         assert.equal(dupCalls, 1, `${width}: listener Duplicate calls POST /shared/.../duplicate`);
 
         // 4g. Now Playing ⋯ keeps Tag these for listener
@@ -403,6 +412,8 @@ async function openConnect(browser, width, answers) {
       await ownerRun.page.waitForSelector('#nodeleave', { timeout: 5000 });
       assert.equal(await ownerRun.page.locator('#lwhose').count(), 0, 'owner has no #lwhose');
       assert.equal(await ownerRun.page.locator('#nodeusephone').count(), 0, 'desktop owner has no Use on this phone');
+      await ownerRun.page.locator('#nodeleave').scrollIntoViewIfNeeded();
+      await ownerRun.page.screenshot({ path: path.join(SHOTS, 'owner-device-1280.png') });
       await ownerRun.context.close();
 
       const phoneRun = await create(browser, 412, {
@@ -422,6 +433,8 @@ async function openConnect(browser, width, answers) {
       await go(phoneRun.page, '/settings/device');
       await phoneRun.page.waitForSelector('#phoneleave', { timeout: 5000 });
       assert.equal(await phoneRun.page.locator('#nodeleave').count(), 0, 'phone has no #nodeleave');
+      await phoneRun.page.locator('#phoneleave').scrollIntoViewIfNeeded();
+      await phoneRun.page.screenshot({ path: path.join(SHOTS, 'phone-device-412.png') });
       await phoneRun.context.close();
     }
 

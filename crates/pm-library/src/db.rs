@@ -4476,10 +4476,12 @@ impl Library {
             > 0)
     }
 
-    /// All settings whose key starts with `prefix`.
+    /// All settings whose key starts with `prefix` (by the key's index: a `LIKE` reads the whole table).
     pub fn settings_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
         let conn = self.lock();
-        let mut st = conn.prepare("SELECT key, value FROM settings WHERE key LIKE ?1 || '%' ORDER BY key")?;
+        let mut st = conn.prepare(
+            "SELECT key, value FROM settings WHERE key >= ?1 AND key < ?1 || char(1114111) ORDER BY key",
+        )?;
         let rows = st.query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?;
         rows.collect::<std::result::Result<Vec<_>, _>>()
             .map_err(Into::into)

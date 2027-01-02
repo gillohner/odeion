@@ -1426,6 +1426,11 @@ fn not_found(id: &str) -> ApiError {
     ApiError::not_found(format!("no collection {id}"))
 }
 
+enum ChangePlan {
+    Save(Kept),
+    NoOp(Response),
+}
+
 /// One change to one of their collections (`id` `None`: a new one), written to their homeserver
 /// at once, or kept to be written when it answers again.
 async fn change(
@@ -1443,6 +1448,28 @@ async fn change_with_dupes(
     id: Option<&str>,
     already_in: Option<&std::sync::atomic::AtomicUsize>,
     edit: impl FnOnce(&Library, Option<Kept>) -> Result<Kept, ApiError>,
+) -> Result<Response, ApiError> {
+    change_with_outcome(
+        s,
+        key,
+        id,
+        |lib, old| Ok(ChangePlan::Save(edit(lib, old)?)),
+        |mut detail| {
+            if let Some(cnt) = already_in {
+                detail.already_in = cnt.load(std::sync::atomic::Ordering::Relaxed);
+            }
+            Json(detail).into_response()
+        },
+    )
+    .await
+}
+
+async fn change_with_outcome(
+    s: &Arc<NodeState>,
+    key: &str,
+    id: Option<&str>,
+    edit: impl FnOnce(&Library, Option<Kept>) -> Result<ChangePlan, ApiError>,
+    finish: impl FnOnce(crate::PlaylistDetail) -> Response,
 ) -> Result<Response, ApiError> {
     let started = personal::request_started(s);
     let b = personal::backend(s);
@@ -1505,7 +1532,10 @@ async fn change_with_dupes(
     };
     let mut k = {
         let lib = s.library.lock().expect("library poisoned");
-        edit(&lib, old.clone())?
+        match edit(&lib, old.clone())? {
+            ChangePlan::Save(k) => k,
+            ChangePlan::NoOp(resp) => return Ok(resp),
+        }
     };
     let mut held = caught
         .held_back
@@ -1634,11 +1664,7 @@ async fn change_with_dupes(
         .find(|x| x.id == k.id)
         .expect("the edited collection is kept");
     let lib = s.library.lock().expect("library poisoned");
-    let mut detail = listener_detail(&lib, k);
-    if let Some(cnt) = already_in {
-        detail.already_in = cnt.load(std::sync::atomic::Ordering::Relaxed);
-    }
-    Ok(Json(detail).into_response())
+    Ok(finish(listener_detail(&lib, k)))
 }
 
 fn listener_detail(lib: &Library, k: &Kept) -> crate::PlaylistDetail {
@@ -1900,6 +1926,87 @@ pub(crate) async fn remove_item(
         Ok(())
     });
     change(&s, &key, Some(&id), edit).await
+}
+
+/// `POST /v1/collections/{id}/items/restore`.
+pub(crate) async fn restore_items(
+    State(s): State<Arc<NodeState>>,
+    Extension(c): Extension<Caller>,
+    Path(id): Path<String>,
+    Json(body): Json<crate::types::RestorePlaylistItems>,
+) -> Result<Response, ApiError> {
+    let Some(key) = listener(&c) else {
+        return Ok(playlists::restore_items(State(s), Path(id), Json(body))
+            .await?
+            .into_response());
+    };
+    if body.items.is_empty() && body.local.is_empty() {
+        return Err(ApiError::bad_request("nothing to restore"));
+    }
+    let op_key = body
+        .op_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|o| !o.is_empty())
+        .map(|o| format!("listener:{key}:{id}:{o}"));
+    if let Some(ref k) = op_key {
+        if let Some(cached) = s.collection_restore_ops.get(k) {
+            return Ok(Json(cached).into_response());
+        }
+    }
+    let outcome_cell = std::sync::Mutex::new(pm_pubky::collections_util::RestoreOutcome::default());
+    change_with_outcome(
+        &s,
+        &key,
+        Some(&id),
+        |lib, old| {
+            let old = old.ok_or_else(|| not_found(&id))?;
+            let mut next = old.playlist.clone();
+            let mut outcome =
+                pm_pubky::collections_util::restore_items_into(&mut next, &body.items, Some(&id));
+            for loc in &body.local {
+                outcome
+                    .failed
+                    .push(pm_pubky::collections_util::RestoreFailureSpec {
+                        kind: "local".into(),
+                        uri: None,
+                        track_id: Some(loc.track_id),
+                        reason: "node-only songs are the owner’s".into(),
+                    });
+            }
+            if outcome.restored == 0 {
+                let res = crate::types::RestorePlaylistResult {
+                    detail: listener_detail(lib, &old),
+                    restored: 0,
+                    already_present: outcome.already_present,
+                    failed: outcome.failed,
+                };
+                if let Some(ref k) = op_key {
+                    s.collection_restore_ops.insert(k.clone(), res.clone());
+                }
+                return Ok(ChangePlan::NoOp(Json(res).into_response()));
+            }
+            *outcome_cell.lock().expect("outcome lock") = outcome;
+            let mut updated = old;
+            updated.unshare = false;
+            updated.playlist = checked(&id, next)?;
+            Ok(ChangePlan::Save(updated))
+        },
+        |detail| {
+            let outcome = std::mem::take(&mut *outcome_cell.lock().expect("outcome lock"));
+            let res = crate::types::RestorePlaylistResult {
+                detail,
+                restored: outcome.restored,
+                already_present: outcome.already_present,
+                failed: outcome.failed,
+            };
+            if let Some(ref k) = op_key {
+                s.collection_restore_ops.insert(k.clone(), res.clone());
+            }
+            Json(res).into_response()
+        },
+    )
+    .await
 }
 
 /// Public collection post URIs owned by listener `key` in the node's copy.

@@ -321,6 +321,14 @@ def registered(since=0):
 PROMPT = re.compile(r'text="(Don.t allow|Deny)"', re.I)
 
 
+def permission_window(displays):
+    """Whether Android's permission dialog has the focus in `dumpsys window displays`. A dump can still
+    hold the dialog after the tap that closed it. Its "Don't allow" lies over Home's "Shuffle my music":
+    a second tap started a song in the app, whose paused session then hid the phone's zone from the
+    media controls (run 52947822766)."""
+    return bool(re.search(r"\bmCurrentFocus=Window\{[^\n}]*\bpermissioncontroller/", displays))
+
+
 # The home app, in its dialog's title ("Pixel Launcher isn't responding")
 LAUNCHER = re.compile(r"\blauncher", re.I)
 
@@ -367,11 +375,23 @@ def ui_nodes(evidence=False):
     raises AppNotResponding, except with `evidence` (the screen as it is, for a failure's
     artifact: saving it must not hide the failure being reported)."""
     for _ in range(4):
-        adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+        try:
+            adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
+        except RuntimeError as e:
+            # uiautomator itself crashed on its way out ("Bad file descriptor"): read once more
+            if "dumped to" not in str(e):
+                raise
+            log("uiautomator crashed after its dump: reading the screen once more")
+            time.sleep(1)
+            adb("shell", "uiautomator", "dump", "/sdcard/ui.xml")
         xml = adb("exec-out", "cat", "/sdcard/ui.xml")
         nodes = re.findall(r"<node [^>]*>", xml)
         prompt = next((n for n in nodes if PROMPT.search(n)), None)
         if prompt:
+            if not permission_window(adb("shell", "dumpsys", "window", "displays")):
+                log("the notification prompt in the dump is not on the screen: not tapped")
+                time.sleep(1)
+                continue
             x, y = center(prompt)
             adb("shell", "input", "tap", str(x), str(y))
             log("notifications refused")
@@ -1572,13 +1592,27 @@ def run(node):
     lc = subprocess.Popen(["adb", "logcat", "-v", "time", "pubky-music:V", "AndroidRuntime:E", "ActivityManager:I", "*:S"],
                           stdout=open(out / "logcat.txt", "w"), stderr=subprocess.STDOUT)
     try:
-        adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
-        tap(lambda n: "Connect to a node by address" in n, "“Connect to a node by address”")
-        # The address field is the page's first text field (its id and hint differ between WebViews)
-        type_into(lambda n: 'resource-id="url"' in n or "EditText" in n, "the address field", app_node)
-        # The node's token in the form's token field (a password field shows no text to check)
-        type_into(lambda n: 'resource-id="tok"' in n or ("EditText" in n and 'password="true"' in n), "the token field",
-                  TOKEN, readable=False)
+        kills_before_form = len(system_kills())
+        for attempt in (1, 2, 3):
+            try:
+                adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
+                tap(lambda n: "Connect to a node by address" in n, "“Connect to a node by address”")
+                # The address field is the page's first text field (its id and hint differ between WebViews)
+                type_into(lambda n: 'resource-id="url"' in n or "EditText" in n, "the address field", app_node)
+                # The node's token in the form's token field (a password field shows no text to check)
+                type_into(lambda n: 'resource-id="tok"' in n or ("EditText" in n and 'password="true"' in n), "the token field",
+                          TOKEN, readable=False)
+                if len(system_kills()) > kills_before_form:
+                    raise RuntimeError("Android killed the app while filling the connect form")
+                break
+            except RuntimeError as e:
+                kills = system_kills()
+                if len(kills) == kills_before_form:
+                    raise
+                if attempt == 3:
+                    raise SystemExit(f"FAIL: Android kept killing the app: {kills[-1]}") from None
+                log(f"Android killed the app on the connect form, not a crash ({kills[-1]}); starting it again ({e})")
+                kills_before_form = len(kills)
         kills_before_connect = len(system_kills())
         adb("shell", "input", "keyevent", "66")
         shot("1-connecting")
@@ -1977,12 +2011,50 @@ def self_test():
     except AppNotResponding:
         ended = "raised"
     check(ended == "raised" and time.time() - began < 5, "the app's own dialog ends a wait at once")
+    _self_test_notification_prompt(check)
     _self_test_system_kills(check)
     if failed:
         print(f"self-test FAILED: {len(failed)} check(s)")
         return 1
     print("self-test ok: the lock screen's screenshot is taken only on an awake, uncovered keyguard with the track on it")
     return 0
+
+
+def _self_test_notification_prompt(check):
+    """ui_nodes() with stubbed adb: "Don't allow" is tapped only while the dialog is on the screen."""
+    from unittest.mock import patch
+
+    mod = sys.modules[__name__]
+    dialog = _ui(("com.google.android.permissioncontroller", "", "Don\u2019t allow", ""))
+    asking = "  mCurrentFocus=Window{b2bed1b u0 com.google.android.permissioncontroller/com.android.permissioncontroller.permission.ui.GrantPermissionsActivity}\n"
+    page = f"  mCurrentFocus=Window{{a844148 u0 {PKG}/{PKG}.MainActivity}}\n"
+
+    def refuse(screens):
+        """The taps made and the nodes returned, for (dump, focus) one after another; the last one stays."""
+        taps, at = [], [-1]
+
+        def fake_adb(*args, **_):
+            if args[:3] == ("shell", "uiautomator", "dump"):
+                at[0] = min(at[0] + 1, len(screens) - 1)
+            elif args[:2] == ("exec-out", "cat"):
+                return screens[at[0]][0]
+            elif args[:3] == ("shell", "dumpsys", "window"):
+                return screens[at[0]][1]
+            elif args[:3] == ("shell", "input", "tap"):
+                taps.append(args[3:])
+            return ""
+
+        with patch.object(mod, "adb", side_effect=fake_adb), patch.object(mod, "log"), patch.object(mod.time, "sleep"):
+            nodes = "\n".join(ui_nodes())
+        return len(taps), nodes
+
+    taps, nodes = refuse([(dialog, asking), (dialog, page), (SAMPLE_APP_HOME, page)])
+    check(taps == 1 and not PROMPT.search(nodes), f"the notification prompt still in a dump after it closed: not tapped again (taps={taps})")
+    taps, nodes = refuse([(dialog, asking), (dialog, asking), (SAMPLE_APP_HOME, page)])
+    check(taps == 2 and not PROMPT.search(nodes), f"the notification prompt still open after a tap: tapped again (taps={taps})")
+    check(permission_window(asking.replace("com.google.android.permissioncontroller/", "com.android.permissioncontroller/")),
+          "the permission dialog of an image without Google's apps")
+    check(not permission_window("  mCurrentFocus=null\n"), "REJECT: nothing focused is not the permission dialog")
 
 
 def _self_test_system_kills(check):
@@ -2000,9 +2072,10 @@ def _self_test_system_kills(check):
         'play_kill_before_1', 'play_kill_during_1', 'play_kill_2', 'play_kill_3', 'play_crash', 'play_timeout'."""
         now = [0.0]
         launches = []
-        stage = ["init"]
+        stage = ["form"]
         alive = [False]
         pid = [4000]
+        form_kills_left = [{"form_kill_1": 1, "form_kill_2": 2, "form_kill_3": 3}.get(mode, 0)]
         connect_kills_left = [{"connect_kill_1": 1, "connect_kill_2": 2, "connect_kill_3": 3}.get(mode, 0)]
         play_kills_left = [{"play_kill_before_1": 1, "play_kill_during_1": 1, "play_kill_2": 2, "play_kill_3": 3}.get(mode, 0)]
         play_queued_at = [None]
@@ -2130,6 +2203,21 @@ def _self_test_system_kills(check):
                     }
                 return {}
 
+            def fake_tap(pred, what):
+                pass
+
+            def fake_type_into(pred, what, text, readable=True):
+                if stage[0] == "form" and what == "the token field":
+                    if form_kills_left[0] > 0:
+                        form_kills_left[0] -= 1
+                        kill_app()
+                        raise RuntimeError("timed out waiting for the token field")
+                    if mode == "form_crash":
+                        crash_app()
+                        raise RuntimeError("timed out waiting for the token field")
+                    if mode == "form_timeout":
+                        raise RuntimeError("timed out waiting for the token field")
+
             class DummyProc:
                 def terminate(self):
                     pass
@@ -2144,8 +2232,8 @@ def _self_test_system_kills(check):
                 patch.object(mod, "ui_nodes", side_effect=fake_ui_nodes),
                 patch.object(mod, "prepare_node_transport", return_value="10.0.2.16:17788"),
                 patch.object(mod, "relay"),
-                patch.object(mod, "tap"),
-                patch.object(mod, "type_into"),
+                patch.object(mod, "tap", side_effect=fake_tap),
+                patch.object(mod, "type_into", side_effect=fake_type_into),
                 patch.object(mod, "shot", side_effect=fake_shot),
                 patch.object(mod, "check_status_bar"),
                 patch.object(mod, "media_controls"),
@@ -2161,6 +2249,32 @@ def _self_test_system_kills(check):
                 return None, launches, logs, phase_times, play_queued_at[0], reregistered_after_delay[0]
             except BaseException as exc:  # noqa: BLE001 (SystemExit / RuntimeError under test)
                 return exc, launches, logs, phase_times, play_queued_at[0], reregistered_after_delay[0]
+
+    # Case 0 (API 34): Play services kills the app while filling the connect form (release 52688790084)
+    exc, launches, logs, _, _, _ = run_case(34, "form_kill_1")
+    form_starts = sum(1 for st, _ in launches if st == "form")
+    check(exc is None and form_starts == 2 and any(kill_reason in m for m in logs),
+          f"API 34 connect form: 1 Play services kill restarts and refills form once (exc={exc!r}, starts={form_starts})")
+
+    exc, launches, _, _, _, _ = run_case(34, "form_kill_2")
+    form_starts = sum(1 for st, _ in launches if st == "form")
+    check(exc is None and form_starts == 3,
+          f"API 34 connect form: 2 Play services kills restart twice and pass (exc={exc!r}, starts={form_starts})")
+
+    exc, launches, _, _, _, _ = run_case(34, "form_kill_3")
+    form_starts = sum(1 for st, _ in launches if st == "form")
+    check(isinstance(exc, SystemExit) and kill_reason in str(exc) and form_starts == 3,
+          f"API 34 connect form: 3 kills fail after at most 2 restarts naming kill (exc={exc!r}, starts={form_starts})")
+
+    exc, launches, _, _, _, _ = run_case(34, "form_crash")
+    form_starts = sum(1 for st, _ in launches if st == "form")
+    check(isinstance(exc, RuntimeError) and form_starts == 1,
+          f"API 34 connect form: a real crash still fails without restart (exc={exc!r}, starts={form_starts})")
+
+    exc, launches, _, _, _, _ = run_case(34, "form_timeout")
+    form_starts = sum(1 for st, _ in launches if st == "form")
+    check(isinstance(exc, RuntimeError) and form_starts == 1,
+          f"API 34 connect form: a form timeout without kill fails without restart (exc={exc!r}, starts={form_starts})")
 
     # Case 1 (API 34): killed right after player registered, before "the node's page in the app"
     exc, launches, logs, pt, _, waited_rereg = run_case(34, "connect_kill_1")

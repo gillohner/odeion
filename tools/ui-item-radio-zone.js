@@ -686,7 +686,7 @@ async function connectEdges(browser, width) {
   check(reads23 === 1 && list23.join('|') === 'Added to queue', `${tag}: on This browser a Play called off by an add says nothing more (${JSON.stringify(list23)})`);
   await menuGone(page); await page.unroute(read22, hold23);
 
-  // 21. Gone library song beside Spotify-only song on page Play says None of these songs;
+  // 21. Gone library song beside Spotify-only song: page Play and Add to queue start nothing and say both reasons;
   // and needZone refusal does not cancel an in-flight Spotify Connect play
   await page.route('**/v1/item/album/lib-23', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...connectFixtures['/item/album/lib-7'].body, id: 'lib-23', artist: { name: 'Sefa', id: 'lib-78' }, songs: [{ ...song, no: 1, title: 'Gone 22', track_id: 22, id: 'lib-22', page: 'lib-22', uri: null }, { ...song, no: 2, title: 'Spotify 2', track_id: null, id: 'sp-2', page: null, uri: 'spotify:track:sp2' }] }) }));
   await page.route('**/v1/item/album/lib-23/extras', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ collections: [], related: [], concerts: [], similar: [] }) }));
@@ -694,8 +694,21 @@ async function connectEdges(browser, width) {
   await page.waitForSelector('#iplay');
   await watchToasts();
   await page.click('#iplay');
-  const toldMixGone = await page.waitForFunction(() => /in the library any more/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
-  check(toldMixGone === 'None of these songs is in the library any more', `${tag}: page Play with 1 gone library song beside Spotify-only song uses plural (${toldMixGone})`);
+  const toldMixGone = await page.waitForFunction(() => /library/.test(document.querySelector('#toast').textContent), null, { timeout: 5000 }).then(() => page.textContent('#toast'), () => '');
+  check(toldMixGone === 'Nothing to play: 1 song only on Spotify, 1 song no longer in the library', `${tag}: page Play with 1 gone library song beside Spotify-only song says both reasons (${toldMixGone})`);
+  {
+    m = state.hits.length;
+    await watchToasts();
+    await page.click('#imore', { force: true });
+    await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to queue' }).click();
+    await page.waitForFunction(() => window.__told.some((s) => /library/.test(s)), null, { timeout: 5000 }).catch(() => {});
+    await page.waitForTimeout(150);
+    const toldAddGone = await page.evaluate(() => window.__told);
+    const sentAdd = state.hits.slice(m).filter((h) => h.m === 'POST' && (/^\/zones\//.test(h.v) || h.v === '/sources/spotify/play'));
+    check(toldAddGone.join('|') === 'Nothing added: 1 song only on Spotify, 1 song no longer in the library' && !sentAdd.length, `${tag}: Add to queue with 1 gone library song beside Spotify-only song adds nothing and says both reasons, once (${JSON.stringify(toldAddGone)}; sent=${sentAdd.length})`);
+    await page.screenshot({ path: path.join(SHOTS, `nothing-added-${width}.png`) });
+    await menuGone(page);
+  }
 
   {
     const lib7Artist = { ...edgeFixtures['/item/album/lib-7'].body, artist: { name: 'Sefa', id: 'lib-78' } };

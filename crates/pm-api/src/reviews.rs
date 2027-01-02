@@ -21,6 +21,7 @@ fn target(r: &ReviewRef) -> ItemRef {
         album_id: r.album_id,
         artist_id: r.artist_id,
         at: None,
+        verbatim: false,
     }
 }
 

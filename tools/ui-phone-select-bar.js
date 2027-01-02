@@ -6,8 +6,10 @@
 // bar too. Nothing runs past the screen.
 // The phone's bar is two rows, not three (at 360 px it was 170 px tall): the count, All and Stop
 // selecting on top, the actions below side by side, each an icon over a short word whole (Queue,
-// Collection), the button's name still the whole label (Add to queue). On a desktop it is one row
-// with the whole labels. With Android's font size at 130–200 % every button stays on the screen
+// Collection, Tag), the button's name still the whole label (Add to queue, Tag…). While selecting, Select
+// looks pressed (as Share does), and looks as before once selecting ends; in forced colours (Windows contrast
+// themes) its keyboard ring still shows while it is pressed. On a desktop it is one row
+// with the whole labels (the short words where the window is too narrow for them). With Android's font size at 130–200 % every button stays on the screen
 // (the actions may take a third row). A tap just inside any button's edge is that button's, not a
 // neighbour's (Stop selecting's reach took All's edge, a wrapped Remove's the action's above it). In a
 // desktop window the bar stays over the page, off the sidebar.
@@ -47,8 +49,11 @@ const layout = (page) => page.evaluate(() => {
   const icons = acts.map((b) => { const ic = b.querySelector('.ic'); const sp = [...b.querySelectorAll('span')].find((s) => s.getClientRects().length); const ib = ic && ic.getClientRects().length ? ic.getBoundingClientRect() : null; const sb = sp ? sp.getBoundingClientRect() : null; return { k: b.dataset.sel, ok: !!ib && !!sb && ib.width > 0 && ib.height > 0 && ib.bottom <= sb.top + 0.5 }; });
   return { h: r.height, barMid: (r.left + r.right) / 2, pageMid: (main.left + main.right) / 2, rows: rows.map((x) => x.keys), shows: Object.fromEntries(acts.map((b) => [b.dataset.sel, b.innerText.trim()])), cut, icons };
 });
-const names = async (page) => { const out = {}; for (const [k, n] of [['queue', 'Add to queue'], ['playlist', 'Add to collection…']]) out[k] = await page.getByRole('button', { name: n, exact: true }).and(page.locator(`.selbar [data-sel="${k}"]`)).count(); return out; };
+const names = async (page) => { const out = {}; for (const [k, n] of [['queue', 'Add to queue'], ['playlist', 'Add to collection…'], ['tag', 'Tag…']]) out[k] = await page.getByRole('button', { name: n, exact: true }).and(page.locator(`.selbar [data-sel="${k}"]`)).count(); return out; };
 const ACTS = ['play', 'queue', 'playlist', 'tag', 'remove'];
+// Select's look: its background, border and words' colours, and whether it says it is pressed
+const selLook = (page) => page.evaluate(() => { const b = document.querySelector('#plsongs [data-selstart]'); const s = getComputedStyle(b); return { pressed: b.getAttribute('aria-pressed'), bg: s.backgroundColor, border: s.borderTopColor, color: s.color }; });
+const clear = (c) => /^rgba\(\d+, \d+, \d+, 0\)$|^transparent$/.test(c);
 // Wait for ResizeObserver -> fitEmbed() to record visible panel heights (--embed-h / --yt-head)
 // and for two animation frames so CSS calc() placement settles before measuring.
 const waitEmbedFit = async (page, { yt = false, td = false, sel = true } = {}) => {
@@ -94,9 +99,13 @@ async function phone(browser, width, android) {
     await fx.go(page, '/playlist/c1');
     await page.waitForSelector('#plsongs .srcchip.wait');
     const pad0 = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('#main')).paddingBottom));
+    const look0 = await selLook(page);
     await page.click('#plsongs [data-selstart]');
     await page.waitForSelector('.selbar');
+    await page.mouse.move(0, 0);
     await page.waitForTimeout(150);
+    const look1 = await selLook(page);
+    check(look0.pressed === 'false' && clear(look0.bg) && look1.pressed === 'true' && !clear(look1.bg) && !clear(look1.border) && look1.color !== look0.color, `${at}: while selecting, Select looks pressed (${JSON.stringify(look0)} → ${JSON.stringify(look1)})`);
     const spinning = await page.evaluate(() => [...document.querySelectorAll('#plsongs .srow .srcchip.wait')].filter((c) => c.getClientRects().length).length);
     check(spinning === 0, `${at}: in Select, no row shows the "finding" placeholder while the sources load (${spinning} shown)`);
     await page.screenshot({ path: path.join(SHOTS, `select-loading-${width}${android ? '-android' : ''}.png`) });
@@ -123,13 +132,13 @@ async function phone(browser, width, android) {
     check(lay.h <= 120, `${at}: the bar is at most 120 px tall (${lay.h.toFixed(0)}; three rows were 170)`);
     check(Math.abs(lay.barMid - lay.pageMid) <= 2, `${at}: the bar's middle is the page's middle (${lay.barMid.toFixed(1)} vs ${lay.pageMid.toFixed(1)})`);
     check(lay.icons.every((x) => x.ok), `${at}: each action's icon is there, above its word (${lay.icons.filter((x) => !x.ok).map((x) => x.k).join(', ') || 'all'})`);
-    check(lay.shows.queue === 'Queue' && lay.shows.playlist === 'Collection' && lay.shows.play === 'Play' && !lay.cut.length, `${at}: each action shows its short word whole (${JSON.stringify(lay.shows)}; cut: ${lay.cut.join(', ') || 'none'})`);
+    check(lay.shows.queue === 'Queue' && lay.shows.playlist === 'Collection' && lay.shows.tag === 'Tag' && lay.shows.play === 'Play' && !lay.cut.length, `${at}: each action shows its short word whole (${JSON.stringify(lay.shows)}; cut: ${lay.cut.join(', ') || 'none'})`);
     const spinGrow = await page.evaluate(() => { const b = document.querySelector('.selacts [data-sel="play"]'); const h0 = b.getBoundingClientRect().height; b.classList.add('is-spinning'); const h1 = b.getBoundingClientRect().height; b.classList.remove('is-spinning'); return { h0, h1 }; });
     check(Math.abs(spinGrow.h1 - spinGrow.h0) < 0.5, `${at}: a busy action on the bar does not grow (${spinGrow.h0.toFixed(1)} → ${spinGrow.h1.toFixed(1)})`);
     const took = await stolen(page);
     check(!took.length, `${at}: a tap just inside a button's edge is that button's (${took.join('; ') || 'all'})`);
     const nm = await names(page);
-    check(nm.queue === 1 && nm.playlist === 1, `${at}: the buttons' names are still the whole labels, Add to queue and Add to collection… (${JSON.stringify(nm)})`);
+    check(nm.queue === 1 && nm.playlist === 1 && nm.tag === 1, `${at}: the buttons' names are still the whole labels, Add to queue, Add to collection… and Tag… (${JSON.stringify(nm)})`);
     await page.screenshot({ path: path.join(SHOTS, `select-bar-${width}${android ? '-android' : ''}.png`) });
     const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     check(over <= 0, `${at}: nothing runs past the screen (${over})`);
@@ -137,7 +146,10 @@ async function phone(browser, width, android) {
     await page.evaluate(() => { window.foot = () => { const m = document.querySelector('#main'); return m.hasAttribute('data-hold') ? 0 : Math.round(parseFloat(getComputedStyle(m, '::after').height)) || 0; }; });
     const foot1 = await page.evaluate(() => Math.round(parseFloat(getComputedStyle(document.querySelector('#main'), '::after').height)) || 0);
     await page.click('.selbar [data-sel="cancel"]');
+    await page.mouse.move(0, 0);
     await page.waitForTimeout(100);
+    const look2 = await selLook(page);
+    check(look2.pressed === 'false' && look2.bg === look0.bg && look2.border === look0.border && look2.color === look0.color, `${at}: Stop selecting gives Select its own look back (${JSON.stringify(look2)})`);
     const after = await page.evaluate(() => ({ pad: parseFloat(getComputedStyle(document.querySelector('#main')).paddingBottom), v: document.documentElement.style.getPropertyValue('--selbar'), bar: !!document.querySelector('.selbar'), left: document.querySelectorAll('.selecting').length, foot: foot() })).catch(() => null);
     check(after && !after.bar && after.pad === pad0 && !after.v && !after.left && foot1 > 100 && after.foot === 0, `${at}: Stop selecting puts the page's end back (padding ${pad0} → ${after && after.pad} px, the room under the list ${foot1} → ${after && after.foot} px, --selbar "${after && after.v}")`);
     check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
@@ -208,6 +220,33 @@ async function phone(browser, width, android) {
         check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
+    // Forced colours, by keyboard: Select is a chosen item while selecting (a single line inside it, its word
+    // underlined), and its keyboard ring is a double line inside, pressed or not, so the mark never hides the ring
+    for (const w of [1280, 360]) {
+      const at = `${w} forced colours`;
+      const { context, page, state } = await fx.create(browser, w, { mobile: w < 600, fixtures, tracks, collections: [summary] });
+      try {
+        await fx.go(page, '/playlist/c1');
+        await page.waitForSelector('#plsongs [data-selstart]');
+        await page.emulateMedia({ forcedColors: 'active' });
+        const look = async () => { await page.waitForTimeout(150); return page.evaluate(() => { const b = document.querySelector('#plsongs [data-selstart]'); const s = getComputedStyle(b); const r = b.getBoundingClientRect(); return { pressed: b.getAttribute('aria-pressed'), focus: document.activeElement === b && b.matches(':focus-visible'), line: `${s.outlineStyle} ${s.outlineWidth} ${s.outlineOffset}`, ul: s.textDecorationLine.includes('underline'), size: `${r.width.toFixed(1)}×${r.height.toFixed(1)}` }; }); };
+        const RING = 'double 4px -4px';
+        await page.keyboard.press('Shift');
+        await page.focus('#plsongs [data-selstart]');
+        const off = await look();
+        check(off.pressed === 'false' && off.focus && off.line === RING && !off.ul, `${at}: Select with the keyboard's focus shows the double ring, not underlined (${JSON.stringify(off)})`);
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.selbar', { timeout: 5000 });
+        const on = await look();
+        check(on.pressed === 'true' && on.focus && on.line === RING && on.ul, `${at}: pressed with Enter it keeps the double ring, and is underlined (${JSON.stringify(on)})`);
+        await page.locator('#plsongs .section-head').screenshot({ path: path.join(SHOTS, `select-forced-focus-${w}.png`) });
+        await page.evaluate(() => document.activeElement.blur());
+        const rest = await look();
+        check(rest.pressed === 'true' && !rest.focus && rest.line === 'solid 2px -2px' && rest.ul, `${at}: pressed without the focus it has the single line and the underline (${JSON.stringify(rest)})`);
+        check(off.size === on.size && on.size === rest.size, `${at}: neither the mark nor the ring changes its size (${off.size}, ${on.size}, ${rest.size})`);
+        check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
     // The desktop page scrolls past its (one-line) bar too.
     const { page, context, state } = await fx.create(browser, 1280, { fixtures, tracks, collections: [summary] });
     try {
@@ -218,9 +257,9 @@ async function phone(browser, width, android) {
       await page.waitForTimeout(150);
       const end = await atEnd(page);
       const lay = await layout(page);
-      check(lay.rows.length === 1 && lay.shows.queue === 'Add to queue' && lay.shows.playlist === 'Add to collection…' && !lay.cut.length, `1280 desktop: the bar is one row with the whole labels (${JSON.stringify(lay.rows)}; ${JSON.stringify(lay.shows)})`);
+      check(lay.rows.length === 1 && lay.shows.queue === 'Add to queue' && lay.shows.playlist === 'Add to collection…' && lay.shows.tag === 'Tag…' && !lay.cut.length, `1280 desktop: the bar is one row with the whole labels (${JSON.stringify(lay.rows)}; ${JSON.stringify(lay.shows)})`);
       const nm = await names(page);
-      check(nm.queue === 1 && nm.playlist === 1, `1280 desktop: the buttons' names are the whole labels (${JSON.stringify(nm)})`);
+      check(nm.queue === 1 && nm.playlist === 1 && nm.tag === 1, `1280 desktop: the buttons' names are the whole labels (${JSON.stringify(nm)})`);
       check(end.end <= end.barTop && end.lastRow <= end.barTop, `1280 desktop: at the end of the page, the page's end is above the bar (ends ${end.end.toFixed(0)}, bar ${end.barTop.toFixed(0)})`);
       await page.screenshot({ path: path.join(SHOTS, 'select-end-1280.png') });
       // Selecting while YouTube or TIDAL panel is open on desktop: the panel lifts above the bar
@@ -405,7 +444,7 @@ async function phone(browser, width, android) {
         const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
         if (wantOneRow) {
           check(lay.rows.length === 1 && !lay.cut.length, `${at}: the bar fits on one row with no clipped label (${JSON.stringify(lay.rows)}; cut: ${lay.cut.join(', ') || 'none'})`);
-          check(lay.shows.queue === 'Queue' && lay.shows.playlist === 'Collection', `${at}: short labels shown (${JSON.stringify(lay.shows)})`);
+          check(lay.shows.queue === 'Queue' && lay.shows.playlist === 'Collection' && lay.shows.tag === 'Tag', `${at}: short labels shown (${JSON.stringify(lay.shows)})`);
         } else {
           const two = lay.rows.length === 2 && ['count', 'all', 'cancel'].every((k) => lay.rows[0].includes(k)) && lay.rows[0].length === 3 && ACTS.every((k) => lay.rows[1].includes(k)) && lay.rows[1].length === ACTS.length;
           check(two && !lay.cut.length, `${at}: wraps cleanly into two balanced rows without stranding × alone (${JSON.stringify(lay.rows)}; cut: ${lay.cut.join(', ') || 'none'})`);

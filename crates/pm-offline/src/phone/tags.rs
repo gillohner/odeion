@@ -2,13 +2,15 @@
 //! on the person's homeserver, sharing validation, normalization, counting, and rename/merge
 //! planning with `pm-api` via `pm_pubky::tags_util`.
 
+use super::song_ids::addresses_of;
 use super::{data, err, home, source_err, Phone};
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use pm_pubky::discovery::MUSIC_TAG;
-use pm_pubky::tags_util::{make_tag_url, normal_label, plan_rename_or_merge, summarize_tags};
+use pm_pubky::song_identity::{address_rank, once_per_label, SongAddresses};
+use pm_pubky::tags_util::{make_tag_url, normal_label, plan_rename_or_merge_with_fallback, summarize_tags};
 use pm_pubky::SearchQuery;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -22,6 +24,8 @@ pub(crate) struct TagQuery {
     album_id: Option<String>,
     artist_id: Option<String>,
     label: Option<String>,
+    /// Removing: only at the address asked with, not at the song's others (a tag moved between two)
+    exact: Option<u8>,
 }
 
 fn unsupported_target(q: &TagQuery) -> Option<Response> {
@@ -110,15 +114,23 @@ fn entry_json(p: &Phone, l: &data::Local, t: &data::StoredTag) -> Value {
     })
 }
 
+/// The person's tags on `uri`, wherever the song's tags are kept: one row per label, the one that
+/// can be changed here before an older read-only one.
 fn entries_for(p: &Phone, l: &data::Local, uri: &str) -> Vec<Value> {
-    let mut rows: Vec<_> = l
-        .tags
-        .values()
-        .filter(|t| t.uri == uri)
+    let song = addresses_of(p, l, uri);
+    let mut rows: Vec<_> = l.tags.values().filter(|t| song.has(&t.uri)).collect();
+    rows.sort_by(|a, b| (&a.label, &a.uri).cmp(&(&b.label, &b.uri)));
+    once_per_label(rows, |t| &t.label, |t| (is_read_only(t), address_rank(&t.uri).0))
+        .into_iter()
         .map(|t| entry_json(p, l, t))
-        .collect();
-    rows.sort_by(|a, b| a["label"].as_str().cmp(&b["label"].as_str()));
-    rows
+        .collect()
+}
+
+/// Whether the song has this tag under another of its addresses, so that no second one is made.
+fn tagged_elsewhere(p: &Phone, l: &data::Local, url: &str, label: &str) -> bool {
+    let song = addresses_of(p, l, url);
+    let mut with = l.tags.values().filter(|t| t.label == label && !is_read_only(t));
+    with.any(|t| t.uri != url && song.has(&t.uri))
 }
 
 fn entries_all(p: &Phone, l: &data::Local) -> Vec<Value> {
@@ -236,6 +248,9 @@ async fn put_resolved(p: &Arc<Phone>, url: String, raw_label: String) -> Respons
     let mut need_suggested = false;
     let shown_for_target = take_phone_shown(&url);
     if let Err(e) = data::change(p, |l| {
+        if tagged_elsewhere(p, l, &url, &tag.label) {
+            return;
+        }
         l.tags.insert(
             id.clone(),
             data::StoredTag {
@@ -266,6 +281,7 @@ async fn put_resolved(p: &Arc<Phone>, url: String, raw_label: String) -> Respons
     }) {
         return data::not_kept(e);
     }
+    home::clear_cache_for(p);
     p.data_soon();
     if need_suggested {
         super::suggested::spawn_if_idle(p);
@@ -298,10 +314,19 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery
     let mut only_legacy = false;
     let mut bad_label = None;
     if let Err(e) = data::change(&p, |l| {
+        // (all the song's addresses: the tag goes wherever it is kept)
+        let exact = q.exact.is_some_and(|n| n != 0);
+        let song = target_url.as_deref().map(|u| {
+            if exact {
+                SongAddresses::only(u)
+            } else {
+                addresses_of(&p, l, u)
+            }
+        });
         let matched: Vec<_> = l
             .tags
             .iter()
-            .filter(|(_, t)| target_url.as_deref().is_none_or(|u| t.uri == u))
+            .filter(|(_, t)| song.as_ref().is_none_or(|a| a.has(&t.uri)))
             .collect();
         let editable_have = matched
             .iter()
@@ -313,15 +338,14 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery
             .iter()
             .filter(|(_, t)| !is_read_only(t))
             .map(|(_, t)| t.label.as_str());
-        let label = match pm_pubky::tags_util::stored_label(editable_have, asked)
-            .or_else(|_| pm_pubky::tags_util::stored_label(non_readonly_have, asked))
-        {
-            Ok(lb) => lb,
-            Err(msg) => {
-                bad_label = Some(msg);
-                return;
-            }
-        };
+        let label =
+            match pm_pubky::tags_util::stored_label_with_fallback(editable_have, non_readonly_have, asked) {
+                Ok(lb) => lb,
+                Err(msg) => {
+                    bad_label = Some(msg);
+                    return;
+                }
+            };
         if target_url.is_none() {
             kept = l
                 .tags
@@ -336,9 +360,9 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery
             .iter()
             .filter(|(_, t)| {
                 !is_read_only(t)
-                    && target_url
-                        .as_deref()
-                        .map_or_else(|| is_bulk_editable_uri(&p, l, &t.uri), |u| t.uri == u)
+                    && song
+                        .as_ref()
+                        .map_or_else(|| is_bulk_editable_uri(&p, l, &t.uri), |a| a.has(&t.uri))
                     && t.label == label
             })
             .map(|(id, t)| (id.clone(), t.uri.clone(), t.label.clone()))
@@ -374,6 +398,7 @@ pub(crate) async fn delete(State(p): State<Arc<Phone>>, Query(q): Query<TagQuery
         );
     }
     if deleted > 0 {
+        home::clear_cache_for(&p);
         p.data_soon();
     }
     let tags = target_url
@@ -440,7 +465,7 @@ pub(crate) async fn batch_apply(p: &Arc<Phone>, pairs: &[pm_pubky::ai::TagBatchP
     let mut skipped_existing = 0usize;
 
     for (url, label) in normalized {
-        if !have.insert((url.clone(), label.clone())) {
+        if !have.insert((url.clone(), label.clone())) || tagged_elsewhere(p, &local, &url, &label) {
             skipped_existing += 1;
             continue;
         }
@@ -496,6 +521,7 @@ async fn undo_pairs(p: &Arc<Phone>, pairs: &[pm_pubky::ai::TagBatchPair]) -> Res
                 album_id: None,
                 artist_id: None,
                 label: Some(label),
+                exact: None,
             }),
         )
         .await;
@@ -577,6 +603,7 @@ pub(crate) async fn bulk(State(p): State<Arc<Phone>>, Json(body): Json<BulkTag>)
     }
     let mut tagged = 0usize;
     let mut already = 0usize;
+    let mut need_suggested = false;
     if let Err(e) = data::change(&p, |l| {
         let existing: HashSet<String> = l
             .tags
@@ -616,6 +643,9 @@ pub(crate) async fn bulk(State(p): State<Arc<Phone>>, Json(body): Json<BulkTag>)
                     },
                 );
                 data::queue_tag_op(l, id, tag.uri, tag.label, true, tag.created_at, None);
+                if pm_pubky::schemas::post_uri(&url).is_none() {
+                    need_suggested |= super::suggested::record_wanted_in_local(l, &url, "track");
+                }
                 tagged += 1;
             }
         }
@@ -623,7 +653,11 @@ pub(crate) async fn bulk(State(p): State<Arc<Phone>>, Json(body): Json<BulkTag>)
         return data::not_kept(e);
     }
     if tagged > 0 {
+        home::clear_cache_for(&p);
         p.data_soon();
+    }
+    if need_suggested {
+        super::suggested::spawn_if_idle(&p);
     }
     Json(json!({
         "label": label,
@@ -650,10 +684,12 @@ fn run_rename_merge(p: &Phone, from: &[String], to: &str) -> Response {
             .filter(|(_, t)| !is_read_only(t) && is_bulk_editable_uri(p, l, &t.uri))
             .map(|(id, t)| (id.clone(), t.uri.clone(), t.label.clone()))
             .collect();
-        match plan_rename_or_merge(
+        let fallback_labels: Vec<String> = l.tags.values().map(|t| t.label.clone()).collect();
+        match plan_rename_or_merge_with_fallback(
             snapshot
                 .iter()
                 .map(|(id, u, lb)| (id.as_str(), u.as_str(), lb.as_str())),
+            fallback_labels.iter().map(String::as_str),
             from,
             &to_label,
         ) {
@@ -714,6 +750,7 @@ fn run_rename_merge(p: &Phone, from: &[String], to: &str) -> Response {
         return err(StatusCode::UNPROCESSABLE_ENTITY, &msg);
     }
     if added > 0 || removed_count > 0 {
+        home::clear_cache_for(p);
         p.data_soon();
     }
     Json(json!({
@@ -779,9 +816,10 @@ pub(crate) async fn suggestions(State(p): State<Arc<Phone>>, Query(q): Query<Tag
     let on_target: HashSet<String> = target_url
         .as_deref()
         .map(|u| {
+            let song = addresses_of(&p, &l, u);
             l.tags
                 .values()
-                .filter(|t| t.uri == u)
+                .filter(|t| song.has(&t.uri))
                 .map(|t| t.label.clone())
                 .collect()
         })
@@ -1405,6 +1443,7 @@ mod phone_ranking_tests {
                     album_id: None,
                     artist_id: None,
                     label: None,
+                    exact: None,
                 }),
             )
             .await,
@@ -1539,5 +1578,135 @@ mod phone_ranking_tests {
         assert!(!super::is_known_collection_post(&p, &l, &priv_col));
         assert!(!super::is_known_collection_post(&p, &l, &own_non_col));
         assert!(!super::is_known_collection_post(&p, &l, &remote_non_col));
+    }
+
+    #[tokio::test]
+    async fn bulk_tags_record_wanted_songs_for_suggested_resolution() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: None,
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+        let u1 = "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111";
+        let u2 = "https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222";
+        let (st, resp) = read_json(
+            super::bulk(
+                State(p.clone()),
+                Json(super::BulkTag {
+                    track_ids: Vec::new(),
+                    uris: vec![u1.into(), u2.into()],
+                    label: "ambient".into(),
+                }),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{resp}");
+        assert_eq!(resp["tagged"], 2);
+        let loaded = data::load(&p).unwrap();
+        assert!(
+            loaded.suggested_wanted.contains_key(u1) && loaded.suggested_wanted.contains_key(u2),
+            "bulk-tagged songs must be recorded in suggested_wanted like single-tagged songs: {:?}",
+            loaded.suggested_wanted
+        );
+    }
+
+    #[tokio::test]
+    async fn bulk_delete_counts_kept_legacy_label_on_stays_post_when_no_editable_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::new(Config {
+            dir: dir.path().join("data"),
+            cache: dir.path().join("cache"),
+            version: "0".into(),
+            pubky: None,
+            tidal: TidalConf {
+                auth_base: "http://127.0.0.1:9".into(),
+                login_base: "http://127.0.0.1:9".into(),
+                v1_base: "http://127.0.0.1:9".into(),
+                browser: None,
+                device: None,
+            },
+        })
+        .unwrap();
+        let other_key = "bdcw5rdyfxswnpnxnmepn5com3xm83rfazphcfp9zkxxqsow6ycy";
+        let post_id = pm_pubky::ids::timestamp_id(pm_pubky::ids::now_micros() - 5_000);
+        let stays_post = format!("pubky://{other_key}/pub/social/v1/posts/{post_id}");
+        let (tag, tid) = super::make_tag_url(&stays_post, "#chill").unwrap();
+        assert_eq!(tag.label, "#chill");
+        let (ed_tag, ed_tid) = super::make_tag_url(
+            "https://musicbrainz.org/recording/44444444-4444-4444-8444-444444444444",
+            "chill",
+        )
+        .unwrap();
+        data::change(&p, |l| {
+            l.not_collection_posts.insert(stays_post.clone());
+            l.tags.insert(
+                tid,
+                data::StoredTag {
+                    uri: tag.uri,
+                    label: tag.label,
+                    created_at: tag.created_at,
+                    synced: true,
+                    path: Some("/pub/social/v1/tags/tag1.json".into()),
+                },
+            );
+            // Normalized `chill` on an editable song must not shadow exact `#chill` on the stays post.
+            l.tags.insert(
+                ed_tid.clone(),
+                data::StoredTag {
+                    uri: ed_tag.uri,
+                    label: ed_tag.label,
+                    created_at: ed_tag.created_at,
+                    synced: true,
+                    path: Some("/pub/social/v1/tags/tag2.json".into()),
+                },
+            );
+            // Also keep a read-only legacy tag with the same spelling to verify `kept == 1` stops `only_legacy`.
+            l.tags.insert(
+                "ro-legacy".into(),
+                data::StoredTag {
+                    uri: "https://musicbrainz.org/recording/33333333-3333-4333-8333-333333333333".into(),
+                    label: "#chill".into(),
+                    created_at: 1,
+                    synced: true,
+                    path: Some("/pub/pubky.app/tags/old.json".into()),
+                },
+            );
+        })
+        .unwrap();
+
+        let (st, resp) = read_json(
+            super::delete(
+                State(p.clone()),
+                Query(TagQuery {
+                    uri: None,
+                    track_id: None,
+                    album_id: None,
+                    artist_id: None,
+                    label: Some("#chill".into()),
+                    exact: None,
+                }),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{resp}");
+        assert_eq!(resp["deleted"], 0, "{resp}");
+        assert_eq!(resp["removed"], 0, "{resp}");
+        assert_eq!(resp["kept"], 1, "{resp}");
+        assert!(
+            data::load(&p).unwrap().tags.contains_key(&ed_tid),
+            "editable normalized `chill` tag must not be deleted when deleting `#chill`"
+        );
     }
 }

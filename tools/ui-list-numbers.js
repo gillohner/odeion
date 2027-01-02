@@ -199,6 +199,7 @@ async function runCase(browser, width, { mobile, android }) {
     });
     check(ms && ms.album === '90125' && ms.art[0] === cov1, `${tag} MediaSession metadata has song album and cover (${JSON.stringify(ms)})`);
 
+    await page.waitForFunction(() => !document.querySelector('.player .np-wait') && (document.querySelector('.player .np-title') || {}).textContent.includes('Owner of a Lonely Heart'), { timeout: 6000 });
     const barInfo = await page.$eval('.player', (p) => ({
       sub: (p.querySelector('.np-sub') || {}).textContent || '',
       img: p.querySelector('.art img')?.getAttribute('src') || null,

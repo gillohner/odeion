@@ -243,10 +243,8 @@ fn caller_tags_with_counts(s: &NodeState, caller: &Caller) -> (UriTagsMap, TagVo
             }
         }
     } else {
-        let rows = {
-            let lib = s.library.lock().expect("library poisoned");
-            lib.list_tags(None).unwrap_or_default()
-        };
+        let lib = s.library.lock().expect("library poisoned");
+        let rows = lib.list_tags(None).unwrap_or_default();
         for r in rows {
             *counts.entry(r.label.clone()).or_default() += 1;
             uri_tags
@@ -256,6 +254,32 @@ fn caller_tags_with_counts(s: &NodeState, caller: &Caller) -> (UriTagsMap, TagVo
                     label: r.label,
                     who: vec!["you".into()],
                 });
+        }
+        let pending = crate::tags::all_pending(&lib);
+        for (tid, labels) in pending {
+            let pub_url = lib
+                .get_track(pm_model::TrackId(tid))
+                .ok()
+                .flatten()
+                .and_then(|t| t.publishable_uri().map(|u| u.to_url().to_ascii_lowercase()));
+            let track_key = format!("track:{tid}");
+            for (label, _) in labels {
+                let already_on_pub = pub_url
+                    .as_deref()
+                    .and_then(|u| uri_tags.get(u))
+                    .is_some_and(|v| v.iter().any(|c| c.label == label));
+                if already_on_pub {
+                    continue;
+                }
+                let entry = uri_tags.entry(track_key.clone()).or_default();
+                if !entry.iter().any(|c| c.label == label) {
+                    *counts.entry(label.clone()).or_default() += 1;
+                    entry.push(CandidateTag {
+                        label,
+                        who: vec!["you".into()],
+                    });
+                }
+            }
         }
     }
 
@@ -284,6 +308,14 @@ fn track_to_candidate(
         .get(&uri.to_ascii_lowercase())
         .cloned()
         .unwrap_or_default();
+    let track_key = format!("track:{tid}");
+    if let Some(pending_tags) = uri_tags.get(&track_key) {
+        for pt in pending_tags {
+            if !tags.iter().any(|x| x.label.eq_ignore_ascii_case(&pt.label)) {
+                tags.push(pt.clone());
+            }
+        }
+    }
     for et in extra_tags {
         if !tags.iter().any(|x| x.label.eq_ignore_ascii_case(&et.label)) {
             tags.push(et);
@@ -405,16 +437,18 @@ async fn execute_searches(
             for lbl in &wanted_tags {
                 for (uri, tlist) in &uri_tags {
                     if tlist.iter().any(|ct| ct.label == *lbl) {
-                        if let Ok(mu) = MusicUri::parse(uri) {
+                        let extra = vec![CandidateTag {
+                            label: lbl.clone(),
+                            who: vec!["you".into()],
+                        }];
+                        if let Some(tid) = uri.strip_prefix("track:").and_then(|id| id.parse::<i64>().ok()) {
+                            if let Ok(Some(t)) = lib.get_track(pm_model::TrackId(tid)) {
+                                matched_tracks.push((t, extra));
+                            }
+                        } else if let Ok(mu) = MusicUri::parse(uri) {
                             if let Ok(ts) = lib.tracks_by_canonical(&mu) {
                                 for t in ts {
-                                    matched_tracks.push((
-                                        t,
-                                        vec![CandidateTag {
-                                            label: lbl.clone(),
-                                            who: vec!["you".into()],
-                                        }],
-                                    ));
+                                    matched_tracks.push((t, extra.clone()));
                                 }
                             }
                         }
@@ -908,6 +942,7 @@ pub(crate) async fn tag_proposals(
                     album_id: None,
                     artist_id: None,
                     at: None,
+                    verbatim: false,
                 },
             )
             .ok()

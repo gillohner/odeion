@@ -349,7 +349,8 @@ const baseSources = () => [
     await page.locator('.menu [role="menuitem"]').filter({ hasText: /Download to this phone/ }).first().click();
     await until(() => downloadsStarted.some((d) => d.svc === 'podcasts'));
     check(downloadsStarted.some((d) => d.svc === 'podcasts' && d.id === `track:${EP2_ID}`), `Podcast episode downloads to phone (${JSON.stringify(downloadsStarted)})`);
-    await sleep(100);
+    const dlSettled = await until(() => page.evaluate(() => !(history.state && history.state.transient) && !document.querySelector('[data-amore1].is-busy')), 12000);
+    if (!dlSettled) throw new Error('timed out waiting for Download menu transient history entry to pop');
 
     // 3b. Phone Discover shows Podcasts section with newest unplayed episodes once subscribed.
     await fx.go(page, '/search');

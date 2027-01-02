@@ -2,8 +2,9 @@
 //   1. Person page Recently tagged: when an item's image fails to load (404), it shows an initials
 //      monogram inside .thumbwrap (round for artists) rather than a 44x44 px blank hole from
 //      data-err="hide"; loaded images show .loaded. The songs are song rows ([data-srow], a song
-//      without art gets its monogram as on any song row); the other rows ([data-ptagged]) keep the
-//      Pubky badge when they have no image, carry tabindex="0" role="button" and open on Enter.
+//      without art gets its monogram as on any song row); the other rows ([data-ptagged]) show a
+//      kind-appropriate fallback when they have no image (initials monogram for albums/artists,
+//      no stray Pubky badge), carry tabindex="0" role="button" and open on Enter.
 //   2. Layout > Phone (fine pointer, 800/650 px) on Bookmarks and Songs: .track .row-actions
 //      .icon-btn keeps its full 52x52 px (-6 px) ::before reach without being overridden to 44x48 px.
 //   3. Song page source line (.srcline): the · separator stays on the same line as [data-srcmore]
@@ -155,6 +156,7 @@ async function measureBtnReach(page, sel) {
           const m1 = r1?.querySelector('.thumbwrap > .thumb.mono');
           const img2 = r2?.querySelector('.thumbwrap > img.thumb');
           const m3 = r3?.querySelector('.thumbwrap > .thumb.mono');
+          const m4 = r4?.querySelector('.thumbwrap > .thumb.mono');
           const b4 = r4?.querySelector('.src-badge.ico');
           return {
             docOv: document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -171,6 +173,10 @@ async function measureBtnReach(page, sel) {
             img2Nw: img2?.naturalWidth || 0,
             m3Text: m3?.textContent?.trim(),
             r3Img: !!r3?.querySelector('img'),
+            r4Img: !!r4?.querySelector('img'),
+            m4Text: m4?.textContent?.trim(),
+            m4Rect: m4 ? { w: Math.round(m4.getBoundingClientRect().width), h: Math.round(m4.getBoundingClientRect().height), vis: getComputedStyle(m4).visibility } : null,
+            m4Radius: m4 ? getComputedStyle(m4).borderRadius : null,
             b4Present: !!b4,
           };
         });
@@ -183,7 +189,8 @@ async function measureBtnReach(page, sel) {
           `${cfg.name}: broken artist cover falls back to round initials monogram (${res.m1Text}, ${res.m1Radius})`);
         check(res.img2Loaded && res.img2Nw > 0, `${cfg.name}: valid album cover loads inside thumbwrap (${res.img2Loaded}, nw=${res.img2Nw})`);
         check(!res.r3Img && res.m3Text === 'NA', `${cfg.name}: song row without art shows its initials monogram (${res.m3Text})`);
-        check(res.b4Present, `${cfg.name}: item without image keeps Pubky badge`);
+        check(!res.r4Img && !res.b4Present && res.m4Text === 'NA' && res.m4Rect && res.m4Rect.w >= 32 && res.m4Rect.w === res.m4Rect.h && res.m4Radius !== '50%' && res.m4Rect.vis === 'visible',
+          `${cfg.name}: album without image shows square initials monogram without Pubky badge (${JSON.stringify({ r4Img: res.r4Img, b4Present: res.b4Present, m4Text: res.m4Text, m4Rect: res.m4Rect, m4Radius: res.m4Radius })})`);
 
         if (cfg.name === '360-phone') {
           await page.screenshot({ path: path.join(SHOTS, 'after-360-person-recently-tagged.png') });

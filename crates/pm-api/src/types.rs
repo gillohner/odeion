@@ -32,6 +32,12 @@ pub struct Info {
     /// What the last scan did, and the files it could not read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_scan: Option<LastScan>,
+    /// Whether this node supports `POST /v1/collections/{id}/items/restore` for collection Undo.
+    #[serde(default)]
+    pub collection_undo: bool,
+    /// Whether this node keeps a cleared zone queue briefly so Undo can restore it atomically.
+    #[serde(default)]
+    pub queue_undo: bool,
 }
 
 /// The last library scan, for "your library is up to date" and the files it skipped.
@@ -300,6 +306,10 @@ pub struct ItemRef {
     /// later (`PUT`/`DELETE /v1/favourites`): a clear older than the node's heart is skipped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
+    /// Keep a supplied service `uri` verbatim instead of resolving it to MusicBrainz or ISRC
+    /// (used by Undo when restoring a removed bookmark as it was stored).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verbatim: bool,
 }
 
 impl ItemRef {
@@ -1105,6 +1115,27 @@ pub struct AddPlaylistItems {
     /// Insert position; end when omitted.
     #[serde(default)]
     pub at: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RestorePlaylistItems {
+    #[serde(default)]
+    pub items: Vec<pm_pubky::collections_util::RestoreItemSpec>,
+    #[serde(default)]
+    pub local: Vec<pm_pubky::collections_util::RestoreLocalSpec>,
+    #[serde(default)]
+    pub op_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestorePlaylistResult {
+    #[serde(flatten)]
+    pub detail: PlaylistDetail,
+    pub restored: usize,
+    #[serde(default)]
+    pub already_present: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<pm_pubky::collections_util::RestoreFailureSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

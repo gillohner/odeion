@@ -4,7 +4,7 @@
       bindTiles();
       $$('[data-artist]', main).forEach((el) => el.onclick = () => setView('artist', Number(el.dataset.artist)));
       $$('[data-back]', main).forEach((b) => b.onclick = () => goBack(b.dataset.back));
-      $$('[data-empty-action]', main).forEach((b) => b.onclick = () => setView(b.dataset.emptyAction));
+      $$('[data-empty-action]', main).forEach((b) => b.onclick = () => (b.dataset.emptyAction === 'search' ? searchTab() : setView(b.dataset.emptyAction)));
       bindResign(main);
 
       // (links: Ctrl/⌘-click or a middle click opens the page in a new tab)
@@ -244,7 +244,14 @@
     const gotInfo = infoRes.status === 'fulfilled';
     const gotZones = zonesRes.status === 'fulfilled';
     if (!gotInfo && !gotZones) { link.httpOk = false; noteZonesFail(); return false; }
-    if (gotInfo) { state.info = infoRes.value; watchScan(state.info); }
+    if (gotInfo) {
+      state.info = infoRes.value;
+      watchScan(state.info);
+      if (reason === 'wake') {
+        if (offers('ai')) loadAiStatus().catch(() => {});
+        else syncAiControls();
+      }
+    }
     if (!gotZones) {
       link.httpOk = false;
       noteZonesFail();
@@ -340,7 +347,7 @@
   // Favourites', the queue's and an empty collection's empty states pick their button by whether
   // the library has songs (favWayOn: Open Songs or Add music, canShuffleMine: Shuffle my music); a
   // new song count from GET /info that turns "no songs" into "songs" or back draws the one on screen again
-  const songsChanged = () => { const e = $('#main .empty[data-songs]'); if (e && ['favourites', 'queue', 'playlist'].includes(state.view) && e.dataset.songs !== String(hasSongs())) render(); };
+  const songsChanged = () => { const e = $('#main .empty[data-songs]'); if (e && ['favourites', 'queue', 'playlist', 'tags'].includes(state.view) && e.dataset.songs !== String(hasSongs())) render(); };
   // The library changed. What was kept from it goes at once (libraryForget); the page on screen is
   // drawn again (libraryRedraw)
   const libraryForget = () => {
@@ -352,14 +359,14 @@
   const libraryRedraw = () => {
     // (the redraw below comes before the new song count, songsChanged)
     api('GET', '/info').then((i) => { state.info = i; watchScan(i); if (link.up) setConn('ok', nodeLabel()); songsChanged(); }).catch(() => {});
-    if (['albums', 'tracks', 'artists', 'home', 'favourites', 'album', 'artist', 'playlists', 'playlist', 'genre'].includes(state.view)) return render();
+    if (['albums', 'tracks', 'artists', 'home', 'favourites', 'album', 'artist', 'playlists', 'playlist', 'genres', 'genre'].includes(state.view)) return render();
   };
   const libraryChangedNow = () => { libraryForget(); libraryRedraw(); };
   // The node says so after every write to the library (an import: once per file). A hidden tab
   // draws nothing: once, when it is looked at again. On the library's long lists the first change
   // is drawn at once and those that follow within a second with one redraw at its end; a
   // playlist's or an album's own page answers each one (a playlist's rows wait for the read after it)
-  const LIBRARY_LISTS = ['albums', 'tracks', 'artists', 'home', 'favourites', 'genre', 'playlists'];
+  const LIBRARY_LISTS = ['albums', 'tracks', 'artists', 'home', 'favourites', 'genres', 'genre', 'playlists'];
   // (by the page's own clock, which never goes back: a wall clock set back would hold every redraw)
   let libActed = -1000; let libLater = null; let libMissed = false; let libLastNav = 0;
   const onLibraryChanged = () => {
@@ -736,6 +743,7 @@
         if (me.error) { if (me.error.status !== 404) throw me.error; state.me = { role: 'owner' }; } else state.me = me.value;
       } else { try { state.me = await api('GET', '/me'); } catch (e) { if (e.status !== 404) throw e; state.me = { role: 'owner' }; } }
       document.body.classList.toggle('listener', isListener());
+      recentOthersGo();
       drawMe().catch(() => {});
       loadAiStatus().catch(() => {});
       if (state.zonesSeen && !state.alongPending && state.presenceVisible == null && state.me) refreshAlong({ ifIdle: true });

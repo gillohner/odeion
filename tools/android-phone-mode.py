@@ -717,6 +717,10 @@ def row_named(title):
     return pred
 
 
+# (by row, not by first word: see self_test)
+JAMENDO_ROW = row_named(JAMENDO_TITLE)
+
+
 def keyboard_shown():
     out = adb("shell", "dumpsys", "input_method")
     return "mInputShown=true" in out or "mIsInputViewShown=true" in out
@@ -1039,6 +1043,31 @@ def run_slow_load_bg(label, tid, track_title, album_title, search_term, expect_p
     shot(shot_name)
 
 
+def jamendo_playing_match(mark_jam):
+    return next((m for m in NATIVE.finditer(logcat()[mark_jam:])
+                 if m.group(1) == "playing"
+                 and m.group(2).startswith(f"/v1/sources/jamendo/stream/{JAMENDO_TRACK}")
+                 and "path " in m.group(3)), None)
+
+
+def wait_jamendo_play(mark_jam, timeout=60):
+    """Wait for Jamendo stream playback; on API 30 WebView 83 where tapping the row link opens
+    the Jamendo item page instead of row-playing, scroll `#iplay` into view and tap Play once."""
+    iplay = lambda n: 'resource-id="iplay"' in n
+    tapped = False
+    def poll():
+        nonlocal tapped
+        if (jm := jamendo_playing_match(mark_jam)):
+            return jm
+        if not tapped and find(iplay):
+            tapped = True
+            into_view(iplay, "Play on Jamendo item page")
+            tap(iplay, "Play on Jamendo item page")
+            return jamendo_playing_match(mark_jam)
+        return None
+    return until("the app's own player playing the Jamendo song", poll, timeout=timeout)
+
+
 def run():
     all_tracks = [*TRACKS, TRACK_IDLE, TRACK_SWITCH, TRACK_STEADY, TRACK_TAP, (JAMENDO_TRACK, JAMENDO_TITLE, JAMENDO_SECS)]
     tracks_audio = {tid: flac(seconds=secs, freq=330 + i * 110) for i, (tid, _, secs) in enumerate(all_tracks)}
@@ -1158,17 +1187,10 @@ def run():
         # Free source (Jamendo) search + background playback via AppPlayer
         log("Free-source BG: searching Jamendo and confirming background playback")
         search_for("Jamendo")
-        into_view(labelled(JAMENDO_TITLE), f"{JAMENDO_TITLE} in search results")
+        into_view(JAMENDO_ROW, f"{JAMENDO_TITLE} in search results")
         mark_jam = len(logcat())
-        tap(labelled(JAMENDO_TITLE), JAMENDO_TITLE)
-        jm = until(
-            "the app's own player playing the Jamendo song",
-            lambda: next((m for m in NATIVE.finditer(logcat()[mark_jam:])
-                          if m.group(1) == "playing"
-                          and m.group(2).startswith(f"/v1/sources/jamendo/stream/{JAMENDO_TRACK}")
-                          and "path " in m.group(3)), None),
-            timeout=60,
-        )
+        tap(JAMENDO_ROW, JAMENDO_TITLE)
+        jm = wait_jamendo_play(mark_jam, timeout=60)
         log(f"the app's own player (Jamendo): {jm.group(0).strip()}")
         assert service_foreground(), "PlayerService must be foreground for Jamendo playback"
         adb("shell", "input", "keyevent", "3")
@@ -1379,6 +1401,15 @@ def self_test():
     paeth_dec = png_pixels(paeth_png)
     assert paeth_dec == (2, 2, [[(0, 0, 0), (10, 0, 0)], [(30, 0, 0), (30, 0, 0)]]), paeth_dec
     assert ocr_nodes(b"bad") == []
+    # A song row in search: OCR and new WebViews say its title first, API 30's WebView reads the whole
+    # row as one button that starts with "Play" (nightly run 52662450447)
+    for row in ("Jamendo Fixture Tone",
+                "Play Jamendo Fixture Tone Jamendo Fixture Tone Fixture Composer 0:14 More for Jamendo Fixture Tone"):
+        assert JAMENDO_ROW(f'<node text="{row}" content-desc="" bounds="[15,429][305,489]" />'), row
+    for other in ("Results for “Jamendo”", "jamendo Jamendo 1", "More for Jamendo Fixture Tone",
+                  "Now playing: Jamendo Fixture Tone, Fixture Composer",
+                  "Play Fixture Tone Fixture Tone Fixture Artist 0:18 More for Fixture Tone"):
+        assert not JAMENDO_ROW(f'<node text="{other}" content-desc="" bounds="[15,369][305,429]" />'), other
     # open_album() scrolls past top banners when Play is visible in OCR mode before tracks appear
     swipes = []
     real_open = (g["adb"], g["log"], time.sleep)
@@ -1442,6 +1473,42 @@ def self_test():
     assert rs and rs[0] == 200 and rs[1][0]["stationuuid"] == RADIO_STATION_ID, rs
     ps = radio_podcasts_answers("/search", {"term": ["synth"]})
     assert ps and ps[0] == 200 and ps[1]["results"][0]["collectionName"] == "Fixture Podcast Show", ps
+    # API 30 WebView 83 opens the Jamendo item page when row link is tapped; Play (`iplay`) under
+    # the mini player must scroll into view and be tapped once so playback starts
+    jam_swipes = []
+    jam_taps = []
+    jam_logs = [""]
+    real_jam = (g["adb"], g["logcat"], g["log"], time.sleep)
+    def fake_jam_adb(*args, check=True):
+        if args[:3] == ("shell", "input", "swipe"):
+            jam_swipes.append(args)
+            return ""
+        if args[:3] == ("shell", "input", "tap"):
+            jam_taps.append((int(args[3]), int(args[4])))
+            if 14 <= int(args[3]) <= 94 and int(args[4]) < 508:
+                jam_logs[0] = (
+                    f"12-30 09:50:01.000 I/pubky-music( 5406):  INFO pm_desktop_lib::native: "
+                    f"the app's own player: playing /v1/sources/jamendo/stream/{JAMENDO_TRACK}, "
+                    f"PCM 16/44.1kHz 2ch -> PCM 16/44.1kHz 2ch, path bit_perfect\n"
+                )
+            return ""
+        if args[:2] == ("exec-out", "cat"):
+            y1, y2 = (380, 424) if jam_swipes else (532, 576)
+            return (
+                '<node text="SONG ON JAMENDO" resource-id="" bounds="[142,240][306,255]" />'
+                f'<node text="Play" resource-id="iplay" bounds="[14,{y1}][94,{y2}]" />'
+                '<node text="Now playing: Slow Tap Song, Fixture Artist" resource-id="np" bounds="[0,520][134,584]" />'
+            )
+        return ""
+    g["adb"], g["logcat"], g["log"], time.sleep = (
+        fake_jam_adb, (lambda: jam_logs[0]), (lambda m: None), (lambda s: None)
+    )
+    try:
+        jm = wait_jamendo_play(0, timeout=0.05)
+    finally:
+        g["adb"], g["logcat"], g["log"], time.sleep = real_jam
+    assert jm and str(JAMENDO_TRACK) in jm.group(2), jm
+    assert len(jam_swipes) == 1 and jam_taps == [(54, 402)], (jam_swipes, jam_taps)
     print("android-phone-mode self-test: ok")
 
 

@@ -598,7 +598,16 @@ jobs:
               fi
             fi
             # A release whose tag was gone for a moment is a draft again: publish it
-            gh release edit edge --title "$title" --notes-file notes.md --prerelease --latest=false --draft=false
+            edit_edge() {
+              local i
+              for i in 1 2 3 4 5; do
+                gh release edit edge --title "$title" --notes-file notes.md --prerelease --latest=false --draft=false && return 0
+                echo "::warning::release edit failed (attempt $i); trying again"
+                if [ "$i" -lt 5 ]; then sleep $((i * 15)); fi
+              done
+              return 1
+            }
+            edit_edge || exit 1
           else
             gh release create edge --prerelease --latest=false --target "$GITHUB_SHA" --title "$title" \
               --notes-file notes.md

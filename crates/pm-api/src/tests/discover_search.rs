@@ -1161,8 +1161,11 @@ async fn search_streams_each_source_as_it_answers() {
     assert!(dz.ms >= 500, "the slow source: {} ms", dz.ms);
     assert_eq!(
         dz.hits[0].keys,
-        vec!["isrc:GBUM71029604".to_string()],
-        "rows merge by ISRC"
+        vec![
+            "isrc:GBUM71029604".to_string(),
+            "link:https://www.deezer.com/track/3135556".to_string()
+        ],
+        "rows merge by ISRC, or by the song's own page"
     );
     assert_eq!(dz.hits[0].uri.as_deref(), Some("deezer:track:3135556"));
     let pk = lines.iter().find(|a| a.source == "pubky").unwrap();
@@ -4661,6 +4664,58 @@ async fn owner_tag_suggestions_rename_merge_and_label_delete() {
     assert_eq!(after["tags"].as_array().unwrap().len(), 1, "{after}");
 }
 
+#[tokio::test]
+async fn owner_rename_and_merge_legacy_hash_on_non_collection_leaves_normalized_editable_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    let editable_uri = "https://musicbrainz.org/isrc/USCCC3333333";
+    let pid = pm_pubky::ids::timestamp_id(1_790_000_000_000_000);
+    let stays_post =
+        format!("pubky://o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy/pub/social/v1/posts/{pid}");
+    {
+        let lib = s.library.lock().unwrap();
+        lib.add_tag("h-stays", &stays_post, "#chill", 1).unwrap();
+        lib.add_tag("h-edit", editable_uri, "chill", 1).unwrap();
+    }
+    let app = router(s.clone());
+
+    let (st_ren, ren) = call(
+        &app,
+        "POST",
+        "/v1/tags/rename",
+        Some(serde_json::json!({ "from": "#chill", "to": "ambient" })),
+    )
+    .await;
+    assert_eq!(st_ren, StatusCode::OK, "{ren}");
+    assert_eq!(
+        ren["updated"], 0,
+        "legacy #chill only on non-collection post must not rename editable chill: {ren}"
+    );
+
+    let (st_merge, merge) = call(
+        &app,
+        "POST",
+        "/v1/tags/merge",
+        Some(serde_json::json!({ "sources": ["#chill"], "to": "ambient" })),
+    )
+    .await;
+    assert_eq!(st_merge, StatusCode::OK, "{merge}");
+    assert_eq!(
+        merge["updated"], 0,
+        "legacy #chill only on non-collection post must not merge editable chill: {merge}"
+    );
+
+    let (_, listed) = call(&app, "GET", "/v1/tags", None).await;
+    let labels: Vec<(&str, &str)> = listed["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["uri"].as_str().unwrap(), t["label"].as_str().unwrap()))
+        .collect();
+    assert!(labels.contains(&(editable_uri, "chill")), "{listed}");
+    assert!(labels.contains(&(&stays_post, "#chill")), "{listed}");
+}
+
 /// With "publish my files' genres" on, a genre tag taken off or renamed is not made again by the
 /// next sync; switching the option off and on starts anew.
 #[tokio::test]
@@ -7248,20 +7303,33 @@ async fn node_song_identity_pr1_merges_smart_tag_page_and_bookmarks_by_exact_id_
     }
     let app = router(s.clone());
 
-    // 1. Tag page merges 101+201 by ISRC (never title+artist -> 103 & 203 stay separate -> 3 rows total!)
+    // 1. Tag page merges 101+201 by ISRC (never title+artist -> 103 & 203 stay separate) and
+    // includes own-tagged 102 immediately, newest-tagged first: 203 (6), 103 (5), 102 (4), 101+201 (2).
     let (st, tag_pg) = call(&app, "GET", "/v1/home/tag?labels=mix", None).await;
     assert_eq!(st, StatusCode::OK, "{tag_pg}");
     let t_items = tag_pg["items"].as_array().unwrap();
     assert_eq!(
         t_items.len(),
-        3,
-        "same ISRC joins; no-ISRC same-title stays separate: {tag_pg}"
+        4,
+        "same ISRC joins; no-ISRC same-title stays separate; own 102 included: {tag_pg}"
     );
-    assert_eq!(t_items[0]["plays_from"]["service"], "qobuz", "{tag_pg}");
-    assert_eq!(t_items[0]["album"], "Full Album", "{tag_pg}");
-    assert_eq!(t_items[0]["playable"], "qobuz:track:201", "{tag_pg}");
+    let uris_in_order: Vec<&str> = t_items.iter().filter_map(|it| it["uri"].as_str()).collect();
     assert_eq!(
-        t_items[0]["sources"]
+        uris_in_order,
+        vec![
+            "https://open.qobuz.com/track/203",
+            "https://tidal.com/track/103",
+            "https://tidal.com/track/102",
+            "https://open.qobuz.com/track/201",
+        ],
+        "{tag_pg}"
+    );
+    let merged_row = &t_items[3];
+    assert_eq!(merged_row["plays_from"]["service"], "qobuz", "{tag_pg}");
+    assert_eq!(merged_row["album"], "Full Album", "{tag_pg}");
+    assert_eq!(merged_row["playable"], "qobuz:track:201", "{tag_pg}");
+    assert_eq!(
+        merged_row["sources"]
             .as_array()
             .and_then(|a| a.iter().find(|s| s["service"] == "qobuz"))
             .and_then(|s| s["stream_uri"].as_str()),
@@ -7269,7 +7337,7 @@ async fn node_song_identity_pr1_merges_smart_tag_page_and_bookmarks_by_exact_id_
         "{tag_pg}"
     );
     assert_eq!(
-        t_items[0]["image"], "https://static.qobuz.com/images/201.jpg",
+        merged_row["image"], "https://static.qobuz.com/images/201.jpg",
         "{tag_pg}"
     );
 
@@ -8279,5 +8347,1968 @@ async fn node_song_identity_smart_tracks_pending_pinned_and_seeded() {
         s_items.len(),
         1,
         "seeded smart collection must match library track via cached-ISRC service bookmark: {seeded_res}"
+    );
+}
+
+/// A song tagged a moment ago is on that tag's page and found by `#tag` in the library, also while
+/// it waits for a match (no MusicBrainz id yet) and without Pubky search.
+#[tokio::test]
+async fn own_tags_are_on_the_tag_page_and_in_tag_search_before_a_match() {
+    let _home_lock = HOME_TEST_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    assert!(s.discovery().is_none(), "no contact: no Pubky search");
+    let song = |path: &str, title: &str, mbid: Option<pm_model::Mbid>| pm_model::Track {
+        id: None,
+        title: title.into(),
+        artists: vec![pm_model::Artist {
+            id: None,
+            name: "Aurora Field".into(),
+            mbid: None,
+        }],
+        album: None,
+        track_no: None,
+        disc_no: None,
+        duration_ms: Some(5_000),
+        file: pm_model::AudioFile {
+            path: dir.path().join(path),
+            size_bytes: 1,
+            mtime_unix: 0,
+            container: "flac".into(),
+            format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+            duration_ms: Some(5_000),
+        },
+        recording_mbid: mbid,
+        isrc: None,
+        acoustid: None,
+        canonical: mbid.map(|mbid| {
+            (
+                pm_model::MusicUri::Recording { mbid },
+                pm_model::Confidence::TaggedMbid,
+            )
+        }),
+        replaygain_track_gain_db: None,
+        replaygain_album_gain_db: None,
+        genres: vec![],
+    };
+    let matched_mbid = pm_model::Mbid::parse("0a8e8d55-4b83-4f8a-9732-fbb5ded9f344").unwrap();
+    let (waiting, matched, untagged) = {
+        let lib = s.library.lock().unwrap();
+        (
+            lib.upsert_track(&song("a.flac", "Glass River", None)).unwrap().0,
+            lib.upsert_track(&song("b.flac", "Slow Comet", Some(matched_mbid)))
+                .unwrap()
+                .0,
+            lib.upsert_track(&song("c.flac", "Paper Moon", None)).unwrap().0,
+        )
+    };
+    let app = router(s.clone());
+    let tag = |id: i64, label: &str| serde_json::json!({ "track_id": id, "label": label });
+    let ids = |sec: &serde_json::Value| -> Vec<i64> {
+        sec["items"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .iter()
+            .map(|it| it["plays_from"]["id"].as_str().unwrap().parse().unwrap())
+            .collect()
+    };
+    // Before any tag: the page has nothing yet (and is kept for a minute)
+    let (st, before) = call(&app, "GET", "/v1/home/tag?labels=chill&limit=60", None).await;
+    assert_eq!(st, StatusCode::OK, "{before}");
+    assert_eq!(ids(&before), Vec::<i64>::new(), "{before}");
+    assert_eq!(before["note"], "Nothing is tagged #chill yet.", "{before}");
+    for (id, label) in [(waiting, "chill"), (matched, "chill"), (matched, "night")] {
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let (st, r) = call(&app, "PUT", "/v1/tags", Some(tag(id, label))).await;
+        assert_eq!(st, StatusCode::OK, "{r}");
+    }
+    let (_, all) = call(&app, "GET", "/v1/tags?include_pending=true", None).await;
+    assert!(
+        all["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["pending"] == true),
+        "Glass River waits for a match: {all}"
+    );
+
+    // The tag page: both songs tagged #chill, the last tagged first, playing from the library
+    let (st, page) = call(&app, "GET", "/v1/home/tag?labels=chill&limit=60", None).await;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    assert_eq!(ids(&page), vec![matched, waiting], "{page}");
+    // The row of the song without an identity opens its library page
+    let row_page = pm_sources::pages::page_id(page["items"][1]["uri"].as_str().unwrap());
+    let (st, item) = call(&app, "GET", &format!("/v1/item/song/{row_page}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{item}");
+    assert_eq!(item["title"], "Glass River", "{item}");
+    assert!(page["needs"].is_null() && page["note"].is_null(), "{page}");
+    assert_eq!(page["items"][1]["title"], "Glass River", "{page}");
+    assert_eq!(page["items"][1]["plays_from"]["service"], "library", "{page}");
+    assert_eq!(
+        page["items"][0]["tags"],
+        serde_json::json!(["night", "chill"]),
+        "{page}"
+    );
+    // All the labels of a page must be on the song
+    let (_, both) = call(&app, "GET", "/v1/home/tag?labels=chill,night", None).await;
+    assert_eq!(ids(&both), vec![matched], "{both}");
+    // A tag nobody gave still says so
+    let (_, none) = call(&app, "GET", "/v1/home/tag?labels=jazz", None).await;
+    assert_eq!(none["note"], "Nothing is tagged #jazz yet.", "{none}");
+    assert!(!ids(&page).contains(&untagged));
+
+    // Removing the tag takes the song off the page at once
+    let (st, r) = call(
+        &app,
+        "DELETE",
+        &format!("/v1/tags?track_id={waiting}&label=chill"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let (_, after) = call(&app, "GET", "/v1/home/tag?labels=chill&limit=60", None).await;
+    assert_eq!(ids(&after), vec![matched], "{after}");
+    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    let (st, r) = call(&app, "PUT", "/v1/tags", Some(tag(waiting, "chill"))).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+
+    // `#chill` in the library finds the song that waits for a match too, newest-tagged first
+    let lib_hits_for = |uri: String| {
+        let app = app.clone();
+        async move {
+            let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let text =
+                String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+            let lib_line = text
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .find(|v| v["source"] == "library")
+                .unwrap_or_else(|| panic!("no library line in {text}"));
+            let found: Vec<i64> = lib_line["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|h| h["track_id"].as_i64())
+                .collect();
+            (found, lib_line)
+        }
+    };
+    let (limited, limited_line) = lib_hits_for("/v1/search?q=%23chill&in=library&limit=1".into()).await;
+    assert_eq!(
+        limited,
+        vec![waiting],
+        "newest unmatched song must win limit=1 over older matched song: {limited_line}"
+    );
+    s.notify_library();
+    let (found, lib_line) = lib_hits_for("/v1/search?q=%23chill&in=library".into()).await;
+    assert_eq!(found, vec![waiting, matched], "{lib_line}");
+    assert!(
+        lib_line["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|h| h["tagged"] == "#chill"),
+        "{lib_line}"
+    );
+}
+
+/// With Pubky search on, the owner's tagged songs still come first, the last tagged first: Pinakes's
+/// row for one of them moves up to its place, a song Pinakes doesn't know is added, and other
+/// people's songs follow.
+#[tokio::test]
+async fn own_tags_lead_the_tag_page_with_pubky_search_on() {
+    let _home_lock = HOME_TEST_LOCK.lock().await;
+    let known = "0a8e8d55-4b83-4f8a-9732-fbb5ded9f344";
+    let search = move || async move {
+        Json(serde_json::json!({ "items": [
+            {"id": "c1", "uri": "https://musicbrainz.org/recording/833f00e1-781f-4edd-90e4-e52712618862", "status": "ok", "type": "MusicRecording", "name": "Someone else's song", "site": "musicbrainz.org"},
+            {"id": "c2", "uri": format!("https://musicbrainz.org/recording/{known}"), "mbid": known, "status": "ok", "type": "MusicRecording", "name": "Slow Comet", "site": "musicbrainz.org"}
+        ], "cursor": null }))
+    };
+    let mock = Router::new()
+        .route("/v1/search", get(search))
+        .layer(axum::middleware::from_fn(pinakes_search_parameters));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        nexus_base: format!("{base}/nexus"),
+        pinakes_base: base,
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), None, pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    assert!(s.discovery().is_some());
+    let song = |path: &str, title: &str, mbid: Option<pm_model::Mbid>| pm_model::Track {
+        id: None,
+        title: title.into(),
+        artists: vec![pm_model::Artist {
+            id: None,
+            name: "Aurora Field".into(),
+            mbid: None,
+        }],
+        album: None,
+        track_no: None,
+        disc_no: None,
+        duration_ms: Some(5_000),
+        file: pm_model::AudioFile {
+            path: dir.path().join(path),
+            size_bytes: 1,
+            mtime_unix: 0,
+            container: "flac".into(),
+            format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+            duration_ms: Some(5_000),
+        },
+        recording_mbid: mbid,
+        isrc: None,
+        acoustid: None,
+        canonical: mbid.map(|mbid| {
+            (
+                pm_model::MusicUri::Recording { mbid },
+                pm_model::Confidence::TaggedMbid,
+            )
+        }),
+        replaygain_track_gain_db: None,
+        replaygain_album_gain_db: None,
+        genres: vec![],
+    };
+    let (matched, waiting) = {
+        let lib = s.library.lock().unwrap();
+        (
+            lib.upsert_track(&song(
+                "b.flac",
+                "Slow Comet",
+                Some(pm_model::Mbid::parse(known).unwrap()),
+            ))
+            .unwrap()
+            .0,
+            lib.upsert_track(&song("a.flac", "Glass River", None)).unwrap().0,
+        )
+    };
+    let app = router(s.clone());
+    for id in [matched, waiting] {
+        let (st, r) = call(
+            &app,
+            "PUT",
+            "/v1/tags",
+            Some(serde_json::json!({ "track_id": id, "label": "chill" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{r}");
+    }
+    let (st, page) = call(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60&suggested=false",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    let titles: Vec<&str> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| it["title"].as_str().unwrap_or(""))
+        .collect();
+    assert_eq!(
+        titles,
+        vec!["Glass River", "Slow Comet", "Someone else's song"],
+        "{page}"
+    );
+    assert!(
+        page["items"][1]["in_library"].is_object(),
+        "Pinakes's row, in the library: {page}"
+    );
+    assert!(page["items"][2]["in_library"].is_null(), "{page}");
+}
+
+/// When Pubky search answers 429 or 503 on a tag page, the owner's own local tagged songs (even
+/// unmatched) still appear with `partial: true`, while empty tags keep their error-only response
+/// and listeners never see the owner's local tags.
+#[tokio::test]
+async fn own_tags_stay_on_the_tag_page_with_partial_when_pinakes_fails() {
+    let _home_lock = HOME_TEST_LOCK.lock().await;
+    let status = Arc::new(std::sync::atomic::AtomicU16::new(503));
+    let st_ref = status.clone();
+    let mock = Router::new().route(
+        "/v1/search",
+        get(move || {
+            let st_ref = st_ref.clone();
+            async move {
+                StatusCode::from_u16(st_ref.load(std::sync::atomic::Ordering::SeqCst))
+                    .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        nexus_base: format!("{base}/nexus"),
+        pinakes_base: base,
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), None, pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    let known = pm_model::Mbid::parse("0a8e8d55-4b83-4f8a-9732-fbb5ded9f344").unwrap();
+    let song = |path: &str, title: &str, mbid: Option<pm_model::Mbid>| pm_model::Track {
+        id: None,
+        title: title.into(),
+        artists: vec![pm_model::Artist {
+            id: None,
+            name: "Aurora Field".into(),
+            mbid: None,
+        }],
+        album: None,
+        track_no: None,
+        disc_no: None,
+        duration_ms: Some(5_000),
+        file: pm_model::AudioFile {
+            path: dir.path().join(path),
+            size_bytes: 1,
+            mtime_unix: 0,
+            container: "flac".into(),
+            format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+            duration_ms: Some(5_000),
+        },
+        recording_mbid: mbid,
+        isrc: None,
+        acoustid: None,
+        canonical: mbid.map(|mbid| {
+            (
+                pm_model::MusicUri::Recording { mbid },
+                pm_model::Confidence::TaggedMbid,
+            )
+        }),
+        replaygain_track_gain_db: None,
+        replaygain_album_gain_db: None,
+        genres: vec![],
+    };
+    let (matched, waiting) = {
+        let lib = s.library.lock().unwrap();
+        (
+            lib.upsert_track(&song("b.flac", "Slow Comet", Some(known)))
+                .unwrap()
+                .0,
+            lib.upsert_track(&song("a.flac", "Glass River", None)).unwrap().0,
+        )
+    };
+    let app = router(s.clone());
+    for id in [matched, waiting] {
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let (st, r) = call(
+            &app,
+            "PUT",
+            "/v1/tags",
+            Some(serde_json::json!({ "track_id": id, "label": "chill" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{r}");
+    }
+
+    for code in [503_u16, 429_u16] {
+        status.store(code, std::sync::atomic::Ordering::SeqCst);
+        let (st, page) = call(
+            &app,
+            "GET",
+            "/v1/home/tag?labels=chill&limit=60&suggested=false",
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "pinakes {code}: {page}");
+        let titles: Vec<&str> = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|it| it["title"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(
+            titles,
+            vec!["Glass River", "Slow Comet"],
+            "pinakes {code}: {page}"
+        );
+        assert_eq!(page["partial"], true, "pinakes {code}: {page}");
+        assert!(page["error"].is_null(), "pinakes {code}: {page}");
+    }
+
+    // No local songs on #jazz: retains error-only response
+    let (st, empty_err) = call(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=jazz&limit=60&suggested=false",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{empty_err}");
+    assert!(empty_err["items"].as_array().unwrap().is_empty(), "{empty_err}");
+    assert!(empty_err["error"].is_string(), "{empty_err}");
+    assert_ne!(empty_err["partial"], true, "{empty_err}");
+
+    // A listener never sees the owner's local #chill songs when Pinakes fails
+    let l_key = "ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1u";
+    let axum::Json(listener_sec) = crate::accounts::ASKING
+        .scope(crate::accounts::Who::Listener(l_key.into()), async {
+            crate::home::tag_section(
+                axum::extract::State(s.clone()),
+                axum::extract::Query(crate::home::HomeQuery {
+                    labels: Some("chill".into()),
+                    limit: Some(60),
+                    suggested: Some(false),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+        })
+        .await;
+    assert!(
+        listener_sec.items.is_empty(),
+        "listener must not see owner's local songs: {listener_sec:?}"
+    );
+    assert!(
+        listener_sec.error.is_some(),
+        "listener sees error: {listener_sec:?}"
+    );
+}
+
+/// Only labels matching the search/tag page determine newest-first order: an unrelated later tag on
+/// song B must not let B push newer `#chill` song A out of `limit=1`, for both pending and matched
+/// songs.
+#[tokio::test]
+async fn own_tags_rank_by_searched_labels_only() {
+    let _home_lock = HOME_TEST_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    let song = |path: &str, title: &str, mbid: Option<pm_model::Mbid>| pm_model::Track {
+        id: None,
+        title: title.into(),
+        artists: vec![pm_model::Artist {
+            id: None,
+            name: "Aurora Field".into(),
+            mbid: None,
+        }],
+        album: None,
+        track_no: None,
+        disc_no: None,
+        duration_ms: Some(5_000),
+        file: pm_model::AudioFile {
+            path: dir.path().join(path),
+            size_bytes: 1,
+            mtime_unix: 0,
+            container: "flac".into(),
+            format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+            duration_ms: Some(5_000),
+        },
+        recording_mbid: mbid,
+        isrc: None,
+        acoustid: None,
+        canonical: mbid.map(|mbid| {
+            (
+                pm_model::MusicUri::Recording { mbid },
+                pm_model::Confidence::TaggedMbid,
+            )
+        }),
+        replaygain_track_gain_db: None,
+        replaygain_album_gain_db: None,
+        genres: vec![],
+    };
+    let mbid_a = pm_model::Mbid::parse("0a8e8d55-4b83-4f8a-9732-fbb5ded9f344").unwrap();
+    let mbid_c = pm_model::Mbid::parse("1b9f9e66-5c94-4f9b-a843-0cc6efe0a455").unwrap();
+    let mbid_d = pm_model::Mbid::parse("2c0a0f77-6d05-40ac-b954-1dd7f0f1b566").unwrap();
+    let (pending_b, matched_a, matched_c, matched_d) = {
+        let lib = s.library.lock().unwrap();
+        (
+            lib.upsert_track(&song("b.flac", "Pending B", None)).unwrap().0,
+            lib.upsert_track(&song("a.flac", "Matched A", Some(mbid_a)))
+                .unwrap()
+                .0,
+            lib.upsert_track(&song("c.flac", "Matched C", Some(mbid_c)))
+                .unwrap()
+                .0,
+            lib.upsert_track(&song("d.flac", "Matched D", Some(mbid_d)))
+                .unwrap()
+                .0,
+        )
+    };
+    let app = router(s.clone());
+    let put_tag = |id: i64, label: &str| {
+        let app = app.clone();
+        let body = serde_json::json!({ "track_id": id, "label": label });
+        async move {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            let (st, r) = call(&app, "PUT", "/v1/tags", Some(body)).await;
+            assert_eq!(st, StatusCode::OK, "{r}");
+        }
+    };
+    let lib_hits = |uri: &str| {
+        let app = app.clone();
+        let uri = uri.to_string();
+        async move {
+            let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let text =
+                String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+            let lib_line = text
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .find(|v| v["source"] == "library")
+                .unwrap_or_else(|| panic!("no library line in {text}"));
+            lib_line["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|h| h["track_id"].as_i64())
+                .collect::<Vec<i64>>()
+        }
+    };
+    let home_ids = |uri: &str| {
+        let app = app.clone();
+        let uri = uri.to_string();
+        async move {
+            let (st, sec) = call(&app, "GET", &uri, None).await;
+            assert_eq!(st, StatusCode::OK, "{sec}");
+            sec["items"]
+                .as_array()
+                .unwrap_or(&Vec::new())
+                .iter()
+                .map(|it| it["plays_from"]["id"].as_str().unwrap().parse().unwrap())
+                .collect::<Vec<i64>>()
+        }
+    };
+
+    // 1. Review scenario: pending B tagged #chill, matched A tagged #chill later, pending B tagged #night last
+    put_tag(pending_b, "chill").await;
+    put_tag(matched_a, "chill").await;
+    put_tag(pending_b, "night").await;
+    s.notify_library();
+
+    assert_eq!(
+        lib_hits("/v1/search?q=%23chill&in=library&limit=1").await,
+        vec![matched_a],
+        "A has the newest #chill tag and must win limit=1 over B's later unrelated #night tag"
+    );
+    s.notify_library();
+    assert_eq!(
+        lib_hits("/v1/search?q=%23chill&in=library").await,
+        vec![matched_a, pending_b],
+        "A must rank ahead of B in #chill search"
+    );
+    assert_eq!(
+        home_ids("/v1/home/tag?labels=chill&limit=1").await,
+        vec![matched_a],
+        "A must win limit=1 on #chill tag page over B's later unrelated #night tag"
+    );
+    assert_eq!(
+        home_ids("/v1/home/tag?labels=chill&limit=60").await,
+        vec![matched_a, pending_b],
+        "A must rank ahead of B on #chill tag page"
+    );
+
+    // 2. Same check for matched songs: C tagged #chill, D tagged #chill later, C tagged #night last
+    put_tag(matched_c, "chill").await;
+    put_tag(matched_d, "chill").await;
+    put_tag(matched_c, "night").await;
+    s.notify_library();
+
+    assert_eq!(
+        home_ids("/v1/home/tag?labels=chill&limit=1").await,
+        vec![matched_d],
+        "D has the newest #chill tag and must win limit=1 on tag page over matched C's later #night tag"
+    );
+    assert_eq!(
+        lib_hits("/v1/search?q=%23chill&in=library&limit=1").await,
+        vec![matched_d],
+        "D must win limit=1 in #chill search over matched C's later #night tag"
+    );
+    assert_eq!(
+        home_ids("/v1/home/tag?labels=night&limit=1").await,
+        vec![matched_c],
+        "C has the newest #night tag and must win #night"
+    );
+}
+
+/// A song tagged `#chill` while unmatched, then matched and tagged `#night` before `promote_pending`
+/// runs, still appears on `/v1/home/tag?labels=chill,night` and in `#chill #night` library search,
+/// ranked by its newest searched label.
+#[tokio::test]
+async fn own_tags_merge_pending_and_matched_labels_by_track_id() {
+    let _home_lock = HOME_TEST_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    let song = |path: &str, title: &str, mbid: Option<pm_model::Mbid>| pm_model::Track {
+        id: None,
+        title: title.into(),
+        artists: vec![pm_model::Artist {
+            id: None,
+            name: "Aurora Field".into(),
+            mbid: None,
+        }],
+        album: None,
+        track_no: None,
+        disc_no: None,
+        duration_ms: Some(5_000),
+        file: pm_model::AudioFile {
+            path: dir.path().join(path),
+            size_bytes: 1,
+            mtime_unix: 0,
+            container: "flac".into(),
+            format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+            duration_ms: Some(5_000),
+        },
+        recording_mbid: mbid,
+        isrc: None,
+        acoustid: None,
+        canonical: mbid.map(|mbid| {
+            (
+                pm_model::MusicUri::Recording { mbid },
+                pm_model::Confidence::TaggedMbid,
+            )
+        }),
+        replaygain_track_gain_db: None,
+        replaygain_album_gain_db: None,
+        genres: vec![],
+    };
+    let mbid_split = pm_model::Mbid::parse("3d1b1088-7e16-41bd-c065-2ee80102c677").unwrap();
+    let mbid_other = pm_model::Mbid::parse("4e2c2199-8f27-42ce-d176-3ff91213d788").unwrap();
+    let (split_id, other_id) = {
+        let lib = s.library.lock().unwrap();
+        (
+            lib.upsert_track(&song("split.flac", "Split Song", None))
+                .unwrap()
+                .0,
+            lib.upsert_track(&song("other.flac", "Other Song", Some(mbid_other)))
+                .unwrap()
+                .0,
+        )
+    };
+    let app = router(s.clone());
+    let put_tag = |id: i64, label: &str| {
+        let app = app.clone();
+        let body = serde_json::json!({ "track_id": id, "label": label });
+        async move {
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            let (st, r) = call(&app, "PUT", "/v1/tags", Some(body)).await;
+            assert_eq!(st, StatusCode::OK, "{r}");
+        }
+    };
+    let lib_hits = |uri: &str| {
+        let app = app.clone();
+        let uri = uri.to_string();
+        async move {
+            let req = Request::builder().uri(uri).body(Body::empty()).unwrap();
+            let resp = app.oneshot(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::OK);
+            let text =
+                String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+            let lib_line = text
+                .lines()
+                .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+                .find(|v| v["source"] == "library")
+                .unwrap_or_else(|| panic!("no library line in {text}"));
+            lib_line["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|h| h["track_id"].as_i64())
+                .collect::<Vec<i64>>()
+        }
+    };
+
+    // 1. Tag split_id #chill while unmatched (stored in pending tags).
+    put_tag(split_id, "chill").await;
+
+    // 2. Match split_id in the library without calling promote_pending.
+    {
+        let lib = s.library.lock().unwrap();
+        let upserted = lib
+            .upsert_track(&song("split.flac", "Split Song", Some(mbid_split)))
+            .unwrap()
+            .0;
+        assert_eq!(upserted, split_id);
+    }
+
+    // 3. Tag other_id #chill and #night, then split_id #night (stored in list_tags), then other_id #unrelated.
+    put_tag(other_id, "chill").await;
+    put_tag(other_id, "night").await;
+    put_tag(split_id, "night").await;
+    put_tag(other_id, "unrelated").await;
+    s.notify_library();
+
+    let (st, page) = call(&app, "GET", "/v1/home/tag?labels=chill,night&limit=60", None).await;
+    assert_eq!(st, StatusCode::OK, "{page}");
+    let page_ids: Vec<i64> = page["items"]
+        .as_array()
+        .unwrap_or(&Vec::new())
+        .iter()
+        .map(|it| it["plays_from"]["id"].as_str().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(
+        page_ids,
+        vec![split_id, other_id],
+        "split pending+matched song must appear first on /tag/chill,night: {page}"
+    );
+    let split_tags: Vec<&str> = page["items"][0]["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        split_tags.contains(&"chill") && split_tags.contains(&"night"),
+        "merged DiscoverItem tags must include both pending and matched labels: {page}"
+    );
+
+    assert_eq!(
+        lib_hits("/v1/search?q=%23chill+%23night&in=library&limit=1").await,
+        vec![split_id],
+        "split pending+matched song must win limit=1 in #chill #night library search"
+    );
+    s.notify_library();
+    assert_eq!(
+        lib_hits("/v1/search?q=%23chill+%23night&in=library").await,
+        vec![split_id, other_id],
+        "split pending+matched song must appear ahead of other_id in #chill #night library search"
+    );
+}
+
+#[tokio::test]
+async fn own_tags_on_streaming_songs_and_listeners_show_on_tag_page() {
+    use axum::routing::get;
+
+    let _home_lock = HOME_TEST_LOCK.lock().await;
+    crate::home::invalidate_all();
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), Some("s3cret")).await;
+    let lib_mbid = pm_model::Mbid::parse("11111111-2222-3333-4444-555555555555").unwrap();
+    let lib_tid = {
+        let lib = s.library.lock().unwrap();
+        let t = pm_model::Track {
+            id: None,
+            title: "Library Echo".into(),
+            artists: vec![pm_model::Artist {
+                id: None,
+                name: "Echo Artist".into(),
+                mbid: None,
+            }],
+            album: None,
+            track_no: None,
+            disc_no: None,
+            duration_ms: Some(180_000),
+            file: pm_model::AudioFile {
+                path: dir.path().join("echo.flac"),
+                size_bytes: 1,
+                mtime_unix: 0,
+                container: "flac".into(),
+                format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                duration_ms: Some(180_000),
+            },
+            recording_mbid: Some(lib_mbid),
+            isrc: None,
+            acoustid: None,
+            canonical: Some((
+                pm_model::MusicUri::Recording { mbid: lib_mbid },
+                pm_model::Confidence::TaggedMbid,
+            )),
+            replaygain_track_gain_db: None,
+            replaygain_album_gain_db: None,
+            genres: vec![],
+        };
+        lib.upsert_track(&t).unwrap().0
+    };
+
+    let tidal_uri = "https://tidal.com/browse/track/50850120";
+    let qobuz_uri = "https://open.qobuz.com/track/998877";
+    {
+        let lib = s.library.lock().unwrap();
+        crate::song_identity::save_link_identity(
+            &lib,
+            tidal_uri,
+            None,
+            None,
+            Some(&crate::song_identity::CachedLinkMeta {
+                title: Some("Midnight Signal".into()),
+                artist: Some("Wave Runner".into()),
+                album: Some("Signal EP".into()),
+                album_id: None,
+                image: Some("https://img.example/tidal.jpg".into()),
+                duration_ms: Some(215_000),
+            }),
+        );
+        crate::song_identity::save_link_identity(
+            &lib,
+            qobuz_uri,
+            None,
+            None,
+            Some(&crate::song_identity::CachedLinkMeta {
+                title: Some("Qobuz Drift".into()),
+                artist: Some("Deep Field".into()),
+                album: None,
+                album_id: None,
+                image: None,
+                duration_ms: Some(190_000),
+            }),
+        );
+    }
+
+    let listener_a = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+    let listener_b = "obepfp8fisyiqpskbmxsmpub47gxb7xdsh5x9ut9qrb97gcq9phy";
+    let now = pm_library::db::now_unix();
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            "people",
+            &serde_json::json!({
+                "people": [
+                    {"key": listener_a, "access": "music", "music_enabled": true, "added_at": 1},
+                    {"key": listener_b, "access": "music", "music_enabled": true, "added_at": 2}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let lib_rec_uri = format!("https://musicbrainz.org/recording/{lib_mbid}");
+        lib.set_setting(
+            &format!("person.{listener_a}.tags"),
+            &serde_json::json!({
+                "items": [
+                    {"id": "la1", "uri": lib_rec_uri, "label": "chill", "created_at": now - 10, "pending": false},
+                    {"id": "la2", "uri": qobuz_uri, "label": "chill", "created_at": now, "pending": false}
+                ],
+                "pending_deletes": [],
+                "not_music": [],
+                "skipped_posts": {},
+                "rechecked_collections": true,
+                "rechecked_skipped": true,
+                "read_at": now,
+                "unread": false
+            })
+            .to_string(),
+        )
+        .unwrap();
+        lib.set_setting(
+            &format!("person.{listener_b}.tags"),
+            &serde_json::json!({
+                "items": [],
+                "pending_deletes": [],
+                "not_music": [],
+                "skipped_posts": {},
+                "rechecked_collections": true,
+                "rechecked_skipped": true,
+                "read_at": now,
+                "unread": false
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    let l_a_tok = crate::accounts::mint(&s, listener_a).unwrap();
+    let l_b_tok = crate::accounts::mint(&s, listener_b).unwrap();
+
+    let app = router(s.clone());
+
+    // 1. Empty tag page wording: singular for 1 tag, plural for 2+ tags (when contactless fallback has Pinakes or suggested)
+    let (st, single_empty, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{single_empty}");
+    assert_eq!(
+        single_empty["note"], "Nothing is tagged #chill yet.",
+        "{single_empty}"
+    );
+    let (st, multi_empty, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill,night&limit=60",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{multi_empty}");
+    assert_eq!(
+        multi_empty["note"], "Nothing carries all of these tags yet.",
+        "{multi_empty}"
+    );
+
+    // 2. Owner tags a non-library TIDAL song: shows immediately on /v1/home/tag without Pinakes
+    let (st, r, _) = send_as(
+        &app,
+        "PUT",
+        "/v1/tags",
+        Some("s3cret"),
+        &[],
+        Some(serde_json::json!({ "uri": tidal_uri, "label": "chill" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    let (st, r, _) = send_as(
+        &app,
+        "PUT",
+        "/v1/tags",
+        Some("s3cret"),
+        &[],
+        Some(serde_json::json!({ "uri": tidal_uri, "label": "night" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+
+    let (st, owner_pg, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{owner_pg}");
+    assert_eq!(owner_pg["items"].as_array().unwrap().len(), 1, "{owner_pg}");
+    assert_eq!(
+        owner_pg["items"][0]["uri"], "https://tidal.com/track/50850120",
+        "{owner_pg}"
+    );
+    assert_eq!(owner_pg["items"][0]["title"], "Midnight Signal", "{owner_pg}");
+    assert_eq!(owner_pg["items"][0]["artist"], "Wave Runner", "{owner_pg}");
+    assert_eq!(
+        owner_pg["items"][0]["playable"], "tidal:track:50850120",
+        "{owner_pg}"
+    );
+    assert_eq!(
+        owner_pg["items"][0]["tags"],
+        serde_json::json!(["night", "chill"]),
+        "{owner_pg}"
+    );
+
+    // 3. Listener A sees their own tagged Qobuz song + library song (newest first), isolated from Owner and Listener B
+    let (st, la_pg, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some(&l_a_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{la_pg}");
+    let la_items = la_pg["items"].as_array().unwrap();
+    assert_eq!(
+        la_items.len(),
+        2,
+        "listener A must see Qobuz + library song: {la_pg}"
+    );
+    assert_eq!(la_items[0]["uri"], qobuz_uri, "{la_pg}");
+    assert_eq!(la_items[0]["title"], "Qobuz Drift", "{la_pg}");
+    assert_eq!(la_items[0]["playable"], "qobuz:track:998877", "{la_pg}");
+    assert_eq!(
+        la_items[1]["in_library"]["id"], lib_tid,
+        "listener A's tagged recording MBID matches library track: {la_pg}"
+    );
+
+    let (st, lb_pg, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some(&l_b_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{lb_pg}");
+    assert!(
+        lb_pg["items"].as_array().unwrap().is_empty(),
+        "listener B must not see owner or listener A tags: {lb_pg}"
+    );
+
+    // 4. Pinakes row replacing owner's own row merges own tags (including extra/pending labels)
+    // and moves non-library own-tagged Pinakes rows ahead of Pinakes-only rows (newest-tagged first).
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mock = Router::new().route(
+        "/v1/search",
+        get(move || async move {
+            Json(serde_json::json!({
+                "items": [
+                    {
+                        "id": "p-stranger",
+                        "uri": "https://musicbrainz.org/recording/33333333-3333-4444-5555-666666666666",
+                        "status": "ok",
+                        "type": "MusicRecording",
+                        "name": "Stranger Song"
+                    },
+                    {
+                        "id": "p1",
+                        "uri": "https://musicbrainz.org/recording/22222222-2222-3333-4444-555555555555",
+                        "status": "ok",
+                        "type": "MusicRecording",
+                        "name": "Pending Track",
+                        "also_on": [{"site": "TIDAL", "uri": "https://tidal.com/browse/track/777", "label": "tagged"}]
+                    },
+                    {
+                        "id": "p2",
+                        "uri": "https://tidal.com/browse/track/50850120",
+                        "status": "ok",
+                        "type": "MusicRecording",
+                        "name": "Midnight Signal"
+                    }
+                ],
+                "facets": { "tags": [] }
+            }))
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir2 = tempfile::tempdir().unwrap();
+    let pubky2 = pm_pubky::config::PmPubkyConfig {
+        pinakes_base: format!("http://127.0.0.1:{port}"),
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s2 = state_with(dir2.path(), Some("s3cret"), pubky2).await;
+    s2.set_contact("test@example.org").unwrap();
+    let unmatched_tid = {
+        let lib = s2.library.lock().unwrap();
+        let mut t = pm_model::Track {
+            id: None,
+            title: "Pending Track".into(),
+            artists: vec![],
+            album: None,
+            track_no: None,
+            disc_no: None,
+            duration_ms: Some(100_000),
+            file: pm_model::AudioFile {
+                path: dir2.path().join("pending.flac"),
+                size_bytes: 1,
+                mtime_unix: 0,
+                container: "flac".into(),
+                format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                duration_ms: Some(100_000),
+            },
+            recording_mbid: None,
+            isrc: None,
+            acoustid: None,
+            canonical: None,
+            replaygain_track_gain_db: None,
+            replaygain_album_gain_db: None,
+            genres: vec![],
+        };
+        t.canonical = Some((
+            pm_model::MusicUri::Recording {
+                mbid: pm_model::Mbid::parse("22222222-2222-3333-4444-555555555555").unwrap(),
+            },
+            pm_model::Confidence::TaggedMbid,
+        ));
+        t.recording_mbid = Some(pm_model::Mbid::parse("22222222-2222-3333-4444-555555555555").unwrap());
+        lib.upsert_track(&t).unwrap().0
+    };
+    {
+        let lib = s2.library.lock().unwrap();
+        // Store a pending tag alongside a published canonical tag before promote_pending runs
+        lib.set_setting(
+            "tags.pending",
+            &serde_json::json!({
+                unmatched_tid.to_string(): [["pendingtag", now]]
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+    let app2 = router(s2.clone());
+    for body in [
+        serde_json::json!({ "track_id": unmatched_tid, "label": "chill" }),
+        serde_json::json!({ "uri": tidal_uri, "label": "chill" }),
+        serde_json::json!({ "uri": tidal_uri, "label": "night" }),
+    ] {
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let (st, r, _) = send_as(&app2, "PUT", "/v1/tags", Some("s3cret"), &[], Some(body)).await;
+        assert_eq!(st, StatusCode::OK, "{r}");
+    }
+    crate::home::invalidate_all();
+
+    let (st, merged_pg, _) = send_as(
+        &app2,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{merged_pg}");
+    let items = merged_pg["items"].as_array().unwrap();
+    assert_eq!(
+        items.len(),
+        3,
+        "no duplicates when Pinakes also returns own items: {merged_pg}"
+    );
+    assert_eq!(
+        items[0]["pinakes_id"], "p2",
+        "newest own-tagged streaming item leads Pinakes-only row: {merged_pg}"
+    );
+    assert_eq!(items[1]["pinakes_id"], "p1", "{merged_pg}");
+    assert_eq!(items[2]["pinakes_id"], "p-stranger", "{merged_pg}");
+    let p1 = &items[1];
+    let p1_tags: Vec<&str> = p1["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(
+        p1_tags.contains(&"chill") && p1_tags.contains(&"pendingtag"),
+        "Pinakes row must merge own pendingtag alongside chill: {p1}"
+    );
+    let p2 = &items[0];
+    assert_eq!(p2["tags"], serde_json::json!(["night", "chill"]), "{p2}");
+
+    // 5. Removing a listener tag via DELETE /v1/tags invalidates cached /v1/home/tag immediately
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting("pubky.home", "https://example.invalid").unwrap();
+    }
+    let (st, del_r, _) = send_as(
+        &app,
+        "DELETE",
+        "/v1/tags?uri=https%3A%2F%2Fopen.qobuz.com%2Ftrack%2F998877&label=chill",
+        Some(&l_a_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{del_r}");
+    let (st, la_after, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some(&l_a_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{la_after}");
+    let la_after_items = la_after["items"].as_array().unwrap();
+    assert!(
+        la_after_items.iter().all(|it| it["uri"] != qobuz_uri),
+        "removed listener tag must vanish from cached /v1/home/tag at once: {la_after}"
+    );
+
+    // 6. Real PUT /v1/tags resolves meta.of.link even when isrc.of.<svc>.<id> was already cached,
+    //    local_cached_describe_for reads per-owner describe2.owner.*, and untitled own-tagged links stay visible;
+    //    also contactless listener with suggested_tags disabled gets OWNER_MUST_SET_CONTACT.
+    {
+        let _api_guard = crate::qobuz::API_TEST_LOCK.lock().await;
+        let t_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let t_port = t_listener.local_addr().unwrap().port();
+        let t_base = format!("http://127.0.0.1:{t_port}");
+        let t_mock = Router::new().route(
+            "/tracks/{id}",
+            get(|Path(id): Path<String>| async move {
+                let (title, isrc) = match id.as_str() {
+                    "909" => ("Detail After ISRC", Some("USRC00001234")),
+                    "910" => ("Owner Described Song", None),
+                    _ => ("Other", None),
+                };
+                Json(serde_json::json!({
+                    "data": {
+                        "id": id,
+                        "type": "tracks",
+                        "attributes": { "title": title, "isrc": isrc, "duration": "PT3M25S" },
+                        "albumTitle": "Detail Album",
+                        "cover": "1111-1111"
+                    },
+                    "id": id.parse::<u64>().unwrap_or(1),
+                    "title": title,
+                    "duration": 205,
+                    "isrc": isrc,
+                    "streamReady": true,
+                    "album": { "id": 11, "title": "Detail Album", "cover": "1111-1111" },
+                    "artists": [{ "id": 1, "name": "Detail Artist" }]
+                }))
+            }),
+        );
+        tokio::spawn(async move { axum::serve(t_listener, t_mock).await.unwrap() });
+
+        let dir3 = tempfile::tempdir().unwrap();
+        let s3 = state(dir3.path(), Some("s3cret")).await;
+        {
+            let mut ep = s3.tidal.write().unwrap();
+            ep.api_base = t_base.clone();
+            ep.auth_base = t_base;
+            ep.creds = crate::tidal::TidalCredentials {
+                client_id: "cid".into(),
+                client_secret: "sec".into(),
+                scopes: String::new(),
+            };
+        }
+        {
+            let lib = s3.library.lock().unwrap();
+            lib.set_setting(
+                "tidal.user",
+                r#"{"access_token": "tt", "expires_at": 4000000000, "country": "DE", "user_id": "77"}"#,
+            )
+            .unwrap();
+            // Simulate item::service_isrc having cached only ISRC without meta.of.link.*
+            lib.set_setting("isrc.of.tidal.909", "USRC00001234").unwrap();
+            // Simulate discover::describe having cached a per-owner TIDAL track without meta.of.link.*
+            let acct = crate::tidal::account_tag(&lib, &crate::accounts::Who::Owner).unwrap();
+            lib.set_setting(
+                &format!("describe2.owner.tidal.{acct}.https://tidal.com/track/910"),
+                &serde_json::json!([
+                    pm_library::db::now_unix(),
+                    { "uri": "https://tidal.com/track/910", "title": "Owner Described Song", "artist": "Owner Desc Artist", "kind": "track", "also_on": [] }
+                ])
+                .to_string(),
+            )
+            .unwrap();
+            lib.add_tag("d1", "https://tidal.com/track/910", "focus", 10)
+                .unwrap();
+            // Untitled uncached streaming track (not dropped)
+            lib.add_tag("d2", "https://open.spotify.com/track/911", "focus", 20)
+                .unwrap();
+            lib.set_setting(
+                "people",
+                &serde_json::json!({
+                    "people": [{"key": listener_a, "access": "music", "music_enabled": true, "added_at": 1}]
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let app3 = router(s3.clone());
+        let l3_tok = crate::accounts::mint(&s3, listener_a).unwrap();
+
+        let (st, r, _) = send_as(
+            &app3,
+            "PUT",
+            "/v1/tags",
+            Some("s3cret"),
+            &[],
+            Some(serde_json::json!({ "uri": "https://tidal.com/track/909", "label": "focus" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{r}");
+
+        crate::home::invalidate_all();
+        let (st, focus_pg, _) = send_as(
+            &app3,
+            "GET",
+            "/v1/home/tag?labels=focus&limit=60",
+            Some("s3cret"),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{focus_pg}");
+        let f_items = focus_pg["items"].as_array().unwrap();
+        assert_eq!(
+            f_items.len(),
+            3,
+            "909 + 911 (untitled) + 910 (per-owner describe): {focus_pg}"
+        );
+        assert_eq!(
+            f_items[0]["uri"], "https://musicbrainz.org/isrc/USRC00001234",
+            "{focus_pg}"
+        );
+        assert_eq!(f_items[0]["title"], "Detail After ISRC", "{focus_pg}");
+        assert_eq!(f_items[0]["playable"], "tidal:track:909", "{focus_pg}");
+        assert_eq!(f_items[0]["plays_from"]["service"], "tidal", "{focus_pg}");
+        assert_eq!(
+            f_items[0]["sources"][0]["stream_uri"], "tidal:track:909",
+            "{focus_pg}"
+        );
+        let (st_play, play_plan_res, _) = send_as(
+            &app3,
+            "GET",
+            "/v1/discover/play?uri=https%3A%2F%2Fmusicbrainz.org%2Fisrc%2FUSRC00001234",
+            Some("s3cret"),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(st_play, StatusCode::OK, "{play_plan_res}");
+        assert_eq!(play_plan_res["plays_from"]["service"], "tidal", "{play_plan_res}");
+        assert_eq!(
+            play_plan_res["items"][0]["uri"], "tidal:track:909",
+            "{play_plan_res}"
+        );
+        let s910 = f_items
+            .iter()
+            .find(|it| it["uri"] == "https://tidal.com/track/910")
+            .unwrap();
+        assert_eq!(s910["title"], "Owner Described Song", "{focus_pg}");
+
+        // Listener tag on ISRC URL without isrc.of.link.* deduplicates cleanly against Pinakes TIDAL card
+        let p_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let p_port = p_listener.local_addr().unwrap().port();
+        let p_mock = Router::new().route(
+            "/v1/search",
+            get(|| async {
+                Json(serde_json::json!({
+                    "items": [{
+                        "id": "p-909",
+                        "uri": "https://tidal.com/track/909",
+                        "status": "ok",
+                        "type": "MusicRecording",
+                        "name": "Detail After ISRC"
+                    }],
+                    "facets": { "tags": [] }
+                }))
+            }),
+        );
+        tokio::spawn(async move { axum::serve(p_listener, p_mock).await.unwrap() });
+        let dir4 = tempfile::tempdir().unwrap();
+        let pubky4 = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{p_port}"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s4 = state_with(dir4.path(), Some("s3cret"), pubky4).await;
+        s4.set_contact("test@example.org").unwrap();
+        {
+            let lib = s4.library.lock().unwrap();
+            lib.set_setting("isrc.of.tidal.909", "USRC00001234").unwrap();
+            lib.set_setting(
+                "people",
+                &serde_json::json!({
+                    "people": [{"key": listener_a, "access": "music", "music_enabled": true, "added_at": 1}]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let now4 = pm_library::db::now_unix();
+            lib.set_setting(
+                &format!("person.{listener_a}.tags"),
+                &serde_json::json!({
+                    "items": [{"id": "li1", "uri": "https://musicbrainz.org/isrc/USRC00001234", "label": "focus", "created_at": now4, "pending": false}],
+                    "pending_deletes": [],
+                    "not_music": [],
+                    "skipped_posts": {},
+                    "rechecked_collections": true,
+                    "rechecked_skipped": true,
+                    "read_at": now4,
+                    "unread": false
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let app4 = router(s4.clone());
+        let l4_tok = crate::accounts::mint(&s4, listener_a).unwrap();
+        crate::home::invalidate_all();
+        let (st4, dedup_pg, _) = send_as(
+            &app4,
+            "GET",
+            "/v1/home/tag?labels=focus&limit=60",
+            Some(&l4_tok),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(st4, StatusCode::OK, "{dedup_pg}");
+        assert_eq!(
+            dedup_pg["items"].as_array().unwrap().len(),
+            1,
+            "ISRC tag must deduplicate against Pinakes TIDAL card via https://musicbrainz.org/isrc/: {dedup_pg}"
+        );
+        assert_eq!(
+            dedup_pg["items"][0]["tags"],
+            serde_json::json!(["focus"]),
+            "{dedup_pg}"
+        );
+
+        let (st, _, _) = send_as(
+            &app3,
+            "PUT",
+            "/v1/node/settings",
+            Some("s3cret"),
+            &[],
+            Some(serde_json::json!({ "suggested_tags": false })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let (st, l_contact, _) = send_as(
+            &app3,
+            "GET",
+            "/v1/home/tag?labels=focus&limit=60",
+            Some(&l3_tok),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{l_contact}");
+        assert_eq!(
+            l_contact["note"],
+            crate::profiles::OWNER_MUST_SET_CONTACT,
+            "{l_contact}"
+        );
+
+        // 7. Two tags on equivalent URIs (TIDAL link + ISRC link) combine for multi-tag lookup,
+        //    bare Pinakes ISRC card keeps own cached playable/sources, and ambiguous recording ISRC is skipped.
+        let bare_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bare_port = bare_listener.local_addr().unwrap().port();
+        let bare_mock = Router::new().route(
+            "/v1/search",
+            get(|| async {
+                Json(serde_json::json!({
+                    "items": [{
+                        "id": "p-bare",
+                        "uri": "https://musicbrainz.org/isrc/USRC00001234",
+                        "status": "ok",
+                        "type": "MusicRecording"
+                    }],
+                    "facets": { "tags": [] }
+                }))
+            }),
+        );
+        tokio::spawn(async move { axum::serve(bare_listener, bare_mock).await.unwrap() });
+        let dir5 = tempfile::tempdir().unwrap();
+        let pubky5 = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{bare_port}"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s5 = state_with(dir5.path(), Some("s3cret"), pubky5).await;
+        s5.set_contact("test@example.org").unwrap();
+        {
+            let mut ep = s5.tidal.write().unwrap();
+            ep.creds = crate::tidal::TidalCredentials {
+                client_id: "cid".into(),
+                client_secret: "sec".into(),
+                scopes: String::new(),
+            };
+        }
+        {
+            let lib = s5.library.lock().unwrap();
+            lib.set_setting(
+                "tidal.user",
+                r#"{"access_token": "tt", "expires_at": 4000000000, "country": "DE", "user_id": "77"}"#,
+            )
+            .unwrap();
+            crate::song_identity::save_link_identity(
+                &lib,
+                "https://tidal.com/track/909",
+                Some("USRC00001234"),
+                None,
+                Some(&crate::song_identity::CachedLinkMeta {
+                    title: Some("Detail After ISRC".into()),
+                    artist: Some("Detail Artist".into()),
+                    album: None,
+                    album_id: None,
+                    image: None,
+                    duration_ms: Some(205_000),
+                }),
+            );
+            lib.add_tag("m1", "https://tidal.com/track/909", "chill", 10)
+                .unwrap();
+            lib.add_tag("m2", "https://musicbrainz.org/isrc/USRC00001234", "night", 20)
+                .unwrap();
+            // Multi-recording ISRC must NOT leak into cached_service_urls_for(recording/...)
+            let ambig_mbid = "44444444-4444-4444-4444-444444444444";
+            crate::song_identity::save_recording_isrcs(&lib, ambig_mbid, &["USRC99998888".into()]);
+            crate::song_identity::save_isrc_recordings(
+                &lib,
+                "USRC99998888",
+                &[ambig_mbid.into(), "55555555-5555-5555-5555-555555555555".into()],
+            );
+            lib.set_setting("isrc.of.tidal.9999", "USRC99998888").unwrap();
+            assert!(
+                crate::song_identity::cached_service_urls_for(
+                    &lib,
+                    &format!("https://musicbrainz.org/recording/{ambig_mbid}"),
+                )
+                .is_empty(),
+                "multi-recording ISRC must not attach service links to single recording"
+            );
+        }
+        let app5 = router(s5.clone());
+        crate::home::invalidate_all();
+        let (st5, both_pg, _) = send_as(
+            &app5,
+            "GET",
+            "/v1/home/tag?labels=chill,night&limit=60",
+            Some("s3cret"),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(st5, StatusCode::OK, "{both_pg}");
+        let b_items = both_pg["items"].as_array().unwrap();
+        assert_eq!(b_items.len(), 1, "{both_pg}");
+        assert_eq!(b_items[0]["pinakes_id"], "p-bare", "{both_pg}");
+        assert_eq!(b_items[0]["title"], "Detail After ISRC", "{both_pg}");
+        assert_eq!(b_items[0]["playable"], "tidal:track:909", "{both_pg}");
+        assert_eq!(b_items[0]["plays_from"]["service"], "tidal", "{both_pg}");
+        assert_eq!(
+            b_items[0]["tags"],
+            serde_json::json!(["night", "chill"]),
+            "{both_pg}"
+        );
+    }
+}
+
+/// Owner, listener A, and listener B never see each other's personal or pending tags on
+/// `/v1/home/tag`, including on repeated cached reads without invalidation.
+#[tokio::test]
+async fn tag_page_isolates_owner_pending_and_listener_personal_tags_across_cache() {
+    let _home_lock = HOME_TEST_LOCK.lock().await;
+    struct ClearHome;
+    impl Drop for ClearHome {
+        fn drop(&mut self) {
+            crate::home::invalidate_all();
+        }
+    }
+    let _clear_home = ClearHome;
+    crate::home::invalidate_all();
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), Some("s3cret")).await;
+    let pending_tid = {
+        let lib = s.library.lock().unwrap();
+        let t = pm_model::Track {
+            id: None,
+            title: "Owner Unmatched Pending".into(),
+            artists: vec![pm_model::Artist {
+                id: None,
+                name: "Local Only".into(),
+                mbid: None,
+            }],
+            album: None,
+            track_no: None,
+            disc_no: None,
+            duration_ms: Some(120_000),
+            file: pm_model::AudioFile {
+                path: dir.path().join("owner-pending.flac"),
+                size_bytes: 1,
+                mtime_unix: 0,
+                container: "flac".into(),
+                format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                duration_ms: Some(120_000),
+            },
+            recording_mbid: None,
+            isrc: None,
+            acoustid: None,
+            canonical: None,
+            replaygain_track_gain_db: None,
+            replaygain_album_gain_db: None,
+            genres: vec![],
+        };
+        lib.upsert_track(&t).unwrap().0
+    };
+
+    let owner_stream = "https://tidal.com/track/70101";
+    let listener_a_stream = "https://open.qobuz.com/track/70202";
+    let listener_b_stream = "https://tidal.com/track/70303";
+    let listener_a = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+    let listener_b = "obepfp8fisyiqpskbmxsmpub47gxb7xdsh5x9ut9qrb97gcq9phy";
+    let now = pm_library::db::now_unix();
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            "people",
+            &serde_json::json!({
+                "people": [
+                    {"key": listener_a, "access": "music", "music_enabled": true, "added_at": 1},
+                    {"key": listener_b, "access": "music", "music_enabled": true, "added_at": 2}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        lib.set_setting(
+            &format!("person.{listener_a}.tags"),
+            &serde_json::json!({
+                "items": [
+                    {"id": "la1", "uri": listener_a_stream, "label": "chill", "created_at": now, "pending": true}
+                ],
+                "pending_deletes": [],
+                "not_music": [],
+                "skipped_posts": {},
+                "rechecked_collections": true,
+                "rechecked_skipped": true,
+                "read_at": now,
+                "unread": false
+            })
+            .to_string(),
+        )
+        .unwrap();
+        lib.set_setting(
+            &format!("person.{listener_b}.tags"),
+            &serde_json::json!({
+                "items": [
+                    {"id": "lb1", "uri": listener_b_stream, "label": "chill", "created_at": now, "pending": false}
+                ],
+                "pending_deletes": [],
+                "not_music": [],
+                "skipped_posts": {},
+                "rechecked_collections": true,
+                "rechecked_skipped": true,
+                "read_at": now,
+                "unread": false
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    let app = router(s.clone());
+    for body in [
+        serde_json::json!({ "track_id": pending_tid, "label": "chill" }),
+        serde_json::json!({ "uri": owner_stream, "label": "chill" }),
+    ] {
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        let (st, r, _) = send_as(&app, "PUT", "/v1/tags", Some("s3cret"), &[], Some(body)).await;
+        assert_eq!(st, StatusCode::OK, "{r}");
+    }
+
+    let l_a_tok = accounts::mint(&s, listener_a).unwrap();
+    let l_b_tok = accounts::mint(&s, listener_b).unwrap();
+
+    let assert_caller_sees =
+        |pg: &serde_json::Value, expect_uris: &[&str], expect_tid: Option<i64>, label: &str| {
+            let items = pg["items"].as_array().unwrap();
+            let got_uris: Vec<String> = items
+                .iter()
+                .filter_map(|it| it["uri"].as_str().map(str::to_string))
+                .collect();
+            assert_eq!(
+                items.len(),
+                expect_uris.len() + usize::from(expect_tid.is_some()),
+                "{label}: {pg}"
+            );
+            for u in expect_uris {
+                assert!(got_uris.iter().any(|g| g == u), "{label} missing {u}: {pg}");
+            }
+            if let Some(tid) = expect_tid {
+                assert!(
+                    items
+                        .iter()
+                        .any(|it| it["in_library"]["id"].as_i64() == Some(tid)),
+                    "{label} missing pending track {tid}: {pg}"
+                );
+            } else {
+                assert!(
+                    items
+                        .iter()
+                        .all(|it| it["in_library"]["id"].as_i64() != Some(pending_tid)),
+                    "{label} leaked owner pending track {pending_tid}: {pg}"
+                );
+            }
+            for forbidden in [owner_stream, listener_a_stream, listener_b_stream] {
+                if !expect_uris.contains(&forbidden) {
+                    assert!(
+                        !got_uris.iter().any(|g| g == forbidden),
+                        "{label} leaked {forbidden}: {pg}"
+                    );
+                }
+            }
+        };
+
+    // 1. Cold reads populate each caller's /v1/home/tag cache bucket independently.
+    let (st, o1, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{o1}");
+    assert_caller_sees(&o1, &[owner_stream], Some(pending_tid), "owner cold");
+
+    let (st, a1, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some(&l_a_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{a1}");
+    assert_caller_sees(&a1, &[listener_a_stream], None, "listener A cold");
+
+    let (st, b1, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some(&l_b_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b1}");
+    assert_caller_sees(&b1, &[listener_b_stream], None, "listener B cold");
+
+    // 2. Wipe underlying DB tag stores without invalidating the home cache: each caller must hit
+    //    their own cached /v1/home/tag answer and never another caller's cached tags.
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting("tags.pending", "{}").unwrap();
+        lib.remove_tag(owner_stream, "chill").unwrap();
+        for key in [listener_a, listener_b] {
+            lib.set_setting(
+                &format!("person.{key}.tags"),
+                &serde_json::json!({
+                    "items": [],
+                    "pending_deletes": [],
+                    "not_music": [],
+                    "skipped_posts": {},
+                    "rechecked_collections": true,
+                    "rechecked_skipped": true,
+                    "read_at": now,
+                    "unread": false
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+    }
+
+    let (st, o2, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{o2}");
+    assert_caller_sees(&o2, &[owner_stream], Some(pending_tid), "owner cached");
+
+    let (st, a2, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some(&l_a_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{a2}");
+    assert_caller_sees(&a2, &[listener_a_stream], None, "listener A cached");
+
+    let (st, b2, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some(&l_b_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{b2}");
+    assert_caller_sees(&b2, &[listener_b_stream], None, "listener B cached");
+}
+
+/// Own-tagged ISRC rows resolved inside `own_tagged` must honour the caller's saved `play_order`
+/// (not `Who::Nobody` default order).
+#[tokio::test]
+async fn own_tagged_isrc_respects_caller_play_order() {
+    let _home_lock = HOME_TEST_LOCK.lock().await;
+    struct ClearHome;
+    impl Drop for ClearHome {
+        fn drop(&mut self) {
+            crate::home::invalidate_all();
+        }
+    }
+    let _clear_home = ClearHome;
+    crate::home::invalidate_all();
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), Some("s3cret")).await;
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.creds = tidal::TidalCredentials {
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            scopes: String::new(),
+        };
+    }
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            "tidal.user",
+            r#"{"access_token": "tt", "expires_at": 4000000000, "country": "DE", "user_id": "77"}"#,
+        )
+        .unwrap();
+        lib.set_setting(
+            qobuz::APP_KEY,
+            r#"{"id": "100000000", "secret": "s3cret", "from": "settings"}"#,
+        )
+        .unwrap();
+        lib.set_setting(
+            qobuz::STATE_KEY,
+            r#"{"enabled": true, "quality": "max", "session": {"token": "tq", "hires": true}}"#,
+        )
+        .unwrap();
+        lib.set_setting("me.prefs", r#"{"play_order": ["qobuz", "tidal"]}"#)
+            .unwrap();
+        let isrc = "USRC00008010";
+        crate::song_identity::save_link_identity(
+            &lib,
+            "https://tidal.com/track/801",
+            Some(isrc),
+            None,
+            Some(&crate::song_identity::CachedLinkMeta {
+                title: Some("Preferred Order Song".into()),
+                artist: Some("Order Artist".into()),
+                album: None,
+                album_id: None,
+                image: None,
+                duration_ms: Some(180_000),
+            }),
+        );
+        crate::song_identity::save_link_identity(
+            &lib,
+            "https://open.qobuz.com/track/802",
+            Some(isrc),
+            None,
+            Some(&crate::song_identity::CachedLinkMeta {
+                title: Some("Preferred Order Song".into()),
+                artist: Some("Order Artist".into()),
+                album: None,
+                album_id: None,
+                image: None,
+                duration_ms: Some(180_000),
+            }),
+        );
+        lib.add_tag("t1", &format!("https://musicbrainz.org/isrc/{isrc}"), "chill", 10)
+            .unwrap();
+    }
+
+    let app = router(s);
+    let (st, pg, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg}");
+    let items = pg["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{pg}");
+    assert_eq!(
+        items[0]["plays_from"]["service"], "qobuz",
+        "owner play_order (qobuz before tidal) must apply inside own_tagged: {pg}"
+    );
+}
+
+/// On `/v1/home/tag`, failed placeholder naming lookups must run only once per request (after
+/// `own_tagged`), not once before and once after.
+#[tokio::test]
+async fn tag_page_runs_name_placeholders_once_for_unresolved_rows() {
+    use axum::routing::get;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let _home_lock = HOME_TEST_LOCK.lock().await;
+    let _api_guard = crate::qobuz::API_TEST_LOCK.lock().await;
+    struct ClearHome;
+    impl Drop for ClearHome {
+        fn drop(&mut self) {
+            crate::home::invalidate_all();
+        }
+    }
+    let _clear_home = ClearHome;
+    crate::home::invalidate_all();
+
+    let tidal_hits = Arc::new(AtomicUsize::new(0));
+    let tidal_hits_srv = tidal_hits.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}");
+    let mock = Router::new()
+        .route(
+            "/v1/search",
+            get(|| async {
+                Json(serde_json::json!({
+                    "items": [
+                        {
+                            "id": "p-ph-1",
+                            "uri": "https://tidal.com/track/90101",
+                            "status": "ok",
+                            "type": "MusicRecording"
+                        },
+                        {
+                            "id": "p-ph-2",
+                            "uri": "https://tidal.com/track/90102",
+                            "status": "ok",
+                            "type": "MusicRecording"
+                        }
+                    ],
+                    "facets": { "tags": [] }
+                }))
+            }),
+        )
+        .route(
+            "/tracks/{id}",
+            get(move || {
+                let tidal_hits_srv = tidal_hits_srv.clone();
+                async move {
+                    tidal_hits_srv.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        pinakes_base: base.clone(),
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), Some("s3cret"), pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.api_base = base.clone();
+        ep.auth_base = base;
+        ep.creds = tidal::TidalCredentials {
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            scopes: String::new(),
+        };
+    }
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            "tidal.user",
+            r#"{"access_token": "tt", "expires_at": 4000000000, "country": "DE", "user_id": "77"}"#,
+        )
+        .unwrap();
+    }
+
+    let app = router(s);
+    let (st, pg, _) = send_as(
+        &app,
+        "GET",
+        "/v1/home/tag?labels=chill&limit=60&suggested=false",
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg}");
+    assert_eq!(
+        tidal_hits.load(Ordering::SeqCst),
+        2,
+        "each of the 2 unresolved placeholders must be looked up once, not twice"
     );
 }

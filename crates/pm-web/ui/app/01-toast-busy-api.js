@@ -471,10 +471,38 @@
   // A listing of someone's shared playlists that may miss some (x-partial)
   const SHARED_PARTIAL = "Some of their posts couldn't be read, so this list may miss some.";
   let libWrote = () => {}; // (the search's, below: forgetLibrarySearches)
+  // A tag just added is on the page from the tap on: an answer with a target's tags that was asked for before the tag
+  // was saved can't know it and gets it here; one asked for after that is right as it is. (`asked`, `at`: places in one count)
+  // { key: the target, label, at: saved (0: on its way), when: the time it was, off: refused, or removed since }
+  const tagAdds = []; let tagClock = 0; const tagsAsked = new WeakMap();
+  const tagTargetKey = (r) => ['uri', 'track_id', 'album_id', 'artist_id'].filter((k) => r[k] != null && r[k] !== '').map((k) => `${k}=${r[k]}`).join('&');
+  const tagAdding = (t) => !!(t && t.add && !t.add.at);
+  const withTagAdds = (ref, tags) => {
+    if (!tags) return tags;
+    const key = tagTargetKey(ref); const asked = tagsAsked.get(tags) || Infinity; const out = tags.filter((t) => !(t.add && t.add.off));
+    for (const a of tagAdds) if (!a.off && a.key === key && (!a.at || asked < a.at) && !out.some((t) => cleanTag(t.label) === a.label)) out.push({ label: a.label, uri: '', synced: false, add: a });
+    return out;
+  };
+  const tagJustAdded = (label) => tagAdds.some((a) => !a.off && a.label === cleanTag(label) && (!a.at || Date.now() - a.when < 60000));
+  const readTags = (p, query) => {
+    const asked = ++tagClock; const ref = Object.fromEntries(new URLSearchParams(query));
+    return p.then((r) => { if (!r || !Array.isArray(r.tags)) return r; tagsAsked.set(r.tags, asked); const tags = withTagAdds(ref, r.tags); tagsAsked.set(tags, asked); return { ...r, tags }; });
+  };
+  const watchTagWrite = (method, path, body, p) => {
+    if (method === 'PUT' && path === '/tags') {
+      const add = { key: tagTargetKey(body), label: cleanTag(body.label), at: 0, when: 0, off: false };
+      while (tagAdds.length > 50) tagAdds.shift();
+      tagAdds.push(add);
+      p.then(() => { add.at = ++tagClock; add.when = Date.now(); }, () => { add.off = true; });
+    } else if (method === 'DELETE' && path.startsWith('/tags?')) {
+      const label = cleanTag(new URLSearchParams(path.slice(6)).get('label'));
+      p.then(() => { for (const a of tagAdds) if (a.at && a.label === label) a.off = true; }, () => {});
+    } else p.then(() => { for (const a of tagAdds) if (a.at) a.off = true; }, () => {}); // (renamed, merged, undone)
+  };
   const api = (method, path, body, opts = {}) => {
     // Usage insights (usage.js) count only requests a press or a page the person opened made
     if (opts.usage === undefined) opts = { ...opts, usage: inHandler > 0 || pressing > 0 || !!opts.navRead };
-    if (method === 'GET') return apiSend(method, path, body, opts);
+    if (method === 'GET') return path.startsWith('/tags?') ? readTags(apiSend(method, path, body, opts), path.slice(6)) : apiSend(method, path, body, opts);
     // A tag written anywhere: an item page's kept Pubky tags are out of date (again once it lands: an
     // answer asked for while it was on its way may not have it yet)
     const tagWrite = /^\/(?:tags(\/|$)|ai\/tags\/(apply|undo)$)/.test(path.split('?')[0]); if (tagWrite) forgetHeroPub();
@@ -496,6 +524,7 @@
     // the next on the line still goes after the earlier ones)
     const prev = was ? was.settled : Promise.resolve();
     const entry = { ask: opts.repeat ? null : ask, p: was ? after(prev).then(send) : send() };
+    if (tagWrite) watchTagWrite(method, path, snap, entry.p);
     entry.settled = prev.then(() => entry.p.catch(() => {}));
     inFlight.set(line, entry);
     // (kept on its line until it and every earlier one there have settled, even when it was cut while
@@ -536,7 +565,7 @@
     // A listener's collections are on their own homeserver: connect it (or approve it again), then the change goes
     // again (sent as it is: this one is still the change on its way, so api() would hand back this very answer)
     if (r.status === 409 && json && json.needs_connect && /^\/(?:playlists|collections|smart|tags|bookmarks|ai\/tags\/(apply|undo))\b/.test(path) && await homeserverDialog(!!json.lost)) return apiSend(method, path, body, opts);
-    if (!r.ok) { const hasErr = !!(json && json.error); const raw = hasErr ? json.error : htmlErr ? `The node answered ${r.status}` : `HTTP ${r.status}`; const msg = hasErr ? humanError(raw, path) : raw; if (json && json.detail) console.warn(`${method} ${path}: ${json.detail}`); else if (raw !== msg) console.warn(`${method} ${path}: ${raw}`); const err = new Error(msg); err.raw = raw; err.status = r.status; err.body = json; throw err; }
+    if (!r.ok) { const hasErr = !!(json && json.error); const raw = hasErr ? json.error : htmlErr ? `The node answered ${r.status}` : `HTTP ${r.status}`; const msg = hasErr ? humanError(raw, path) : raw; if (json && json.detail) console.warn(`${method} ${path}: ${json.detail}`); else if (raw !== msg) console.warn(`${method} ${path}: ${raw}`); const err = new Error(msg); err.raw = raw; err.status = r.status; err.body = json; const ra = r.headers.get('retry-after'); if (ra) { const secs = Number(ra); const ms = Number.isFinite(secs) ? secs * 1000 : Date.parse(ra) - Date.now(); if (Number.isFinite(ms) && ms > 0) err.retryAfterMs = Math.min(60000, Math.ceil(ms)); } throw err; }
     return json;
   };
 

@@ -94,9 +94,16 @@
   // it inside the attribute, but a javascript: one would still run (security review 2026-10-27, #7).
   const webUrl = (u) => { if (!u) return ''; try { const x = new URL(String(u), location.href); return x.protocol === 'http:' || x.protocol === 'https:' ? x.href : ''; } catch { return ''; } };
   const PUBKY_KEY_RE = /^[ybndrfg8ejkmcpqxot1uwisza345h769]{52}$/;
-  // A public Pubky collection link (`pubky://<key>/pub/social/v1/posts/<id>`): { user, id }, or null.
+  // A public Pubky collection link (`pubky://<key>/pub/social/v1/posts/<id>` or
+  // `https://pubky.app/post/<key>/<id>`): { user, id }, or null.
   const sharedCollectionRef = (u) => {
-    const s = String(u || '').trim().replace(/^(?:pk:|pubky:\/\/|pubky(?=[a-z0-9]{52}\/))/i, '');
+    const t = String(u || '').trim();
+    const post = /^https?:\/\/(?:www\.)?pubky\.app\/post\/([^/?#]+)\/([^/?#]+)(?:\/(?:[?#]|$)|[?#]|$)/i.exec(t);
+    if (post) {
+      const user = post[1].toLowerCase();
+      return PUBKY_KEY_RE.test(user) && /^[0-9A-HJKMNP-TV-Z]{13}$/.test(post[2]) ? { user, id: post[2] } : null;
+    }
+    const s = t.replace(/^(?:pk:|pubky:\/\/|pubky(?=[a-z0-9]{52}\/))/i, '');
     const m = /^([a-zA-Z0-9]{52})\/pub\/social\/v1\/posts\/([0-9A-HJKMNP-TV-Z]{13})(?:[/?#]|$)/.exec(s);
     return m && PUBKY_KEY_RE.test(m[1].toLowerCase()) ? { user: m[1].toLowerCase(), id: m[2] } : null;
   };

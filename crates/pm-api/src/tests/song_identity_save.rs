@@ -485,4 +485,27 @@ async fn node_saves_under_adr_0001_with_pin_short_wait_and_preserves_old_data() 
             "save_recording_isrcs must merge without losing existing ISRCs: {merged:?}"
         );
     }
+
+    // 7. PUT /v1/bookmarks with verbatim: true skips resolve_save_target so Undo restores exact service URI.
+    let (st, bm_verb) = as_who(
+        &app,
+        "PUT",
+        "/v1/bookmarks".into(),
+        "s3cret",
+        Some(json!({ "uri": old_raw, "verbatim": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{bm_verb}");
+    assert_eq!(
+        bm_verb["uri"], old_raw,
+        "verbatim: true must preserve exact service URI even with cached MBID/ISRC: {bm_verb}"
+    );
+    let (_, favs_verb) = as_who(&app, "GET", "/v1/bookmarks".into(), "s3cret", None).await;
+    let verb_uris: Vec<&str> = favs_verb["uris"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(verb_uris.contains(&old_raw), "{verb_uris:?}");
 }

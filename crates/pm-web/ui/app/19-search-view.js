@@ -5,9 +5,24 @@
   // results in hand; each facet keeps at most one value on, and the rows and tiles filter by them.
   const SEARCH_FACETS = [['kind', 'Kind'], ['service', 'Source'], ['quality', 'Quality'], ['decade', 'Years'], ['site', 'Site']];
   const QUALITY_WORDS = { hi_res: 'Hi-res', lossless: 'Lossless', lossy: 'Lossy' };
-  // People and posts are Pubky's too: one Source chip for the three
-  const facetValues = (h) => ({ kind: h.kind ? [h.kind] : [], service: [...new Set((h.sources || []).map((x) => (x === 'people' || x === 'posts' ? 'pubky' : x)))], quality: h.quality ? [h.quality] : [], decade: h.year ? [`${Math.floor(h.year / 10) * 10}s`] : [], site: h.site ? [h.site] : [] });
-  const facetWord = (facet, v) => (facet === 'kind' ? (SEARCH_KINDS.find(([k]) => k === v) || [v, v])[1] : facet === 'service' ? (v === 'library' ? 'Your library' : v === 'pubky' ? 'Pubky' : srcName(v)) : facet === 'quality' ? QUALITY_WORDS[v] || v : v);
+  // People and posts are Pubky's too: one Source chip for the three.
+  // Normalize site names so node #tag hits ("tidal", "qobuz") and Pinakes/host hits ("TIDAL",
+  // "listen.tidal.com") combine into one chip with proper casing.
+  const siteFacet = (s) => {
+    const raw = String(s || '').trim();
+    if (!raw) return '';
+    const k = srcSvc(raw);
+    if (k === 'library' || /^(this ?phone|your ?library)$/i.test(raw)) return 'Your library';
+    if (k === 'subsonic') return 'Your server';
+    const named = siteName(raw);
+    if (named && named !== raw) return named;
+    return raw.includes('.') ? k : raw;
+  };
+  const facetValues = (h) => {
+    const st = siteFacet(h.site);
+    return { kind: h.kind ? [h.kind] : [], service: [...new Set((h.sources || []).map((x) => (x === 'people' || x === 'posts' ? 'pubky' : x)))], quality: h.quality ? [h.quality] : [], decade: h.year ? [`${Math.floor(h.year / 10) * 10}s`] : [], site: st ? [st] : [] };
+  };
+  const facetWord = (facet, v) => (facet === 'kind' ? (SEARCH_KINDS.find(([k]) => k === v) || [v, v])[1] : facet === 'service' ? (v === 'library' ? 'Your library' : v === 'pubky' ? 'Pubky' : srcName(v)) : facet === 'quality' ? QUALITY_WORDS[v] || v : facet === 'site' ? siteFacet(v) : v);
   const facetsOf = (byKind) => { const counts = Object.fromEntries(SEARCH_FACETS.map(([f]) => [f, new Map()])); for (const list of Object.values(byKind)) for (const h of list) { const fv = facetValues(h); for (const [f] of SEARCH_FACETS) for (const v of fv[f]) counts[f].set(v, (counts[f].get(v) || 0) + 1); } return counts; };
   const passesFacets = (h, on) => SEARCH_FACETS.every(([f]) => !on[f] || facetValues(h)[f].includes(on[f]));
   // A hit "matches" when every word of the query is in its title or subtitle
@@ -381,9 +396,23 @@
     const anyHits = SEARCH_KINDS.some(([k]) => byKind[k].length);
     const tg = run.tags;
     if (tg && ((tg.mine || []).length || (tg.others || []).length)) {
-      const mineLabels = new Set((tg.mine || []).map((t) => t.label));
-      const otherTags = [...new Set(tg.others || [])].filter((l) => !mineLabels.has(l));
-      sections.push(`<section class="section fadein" id="stags"><div class="section-head"><h3>Tags</h3><span class="muted small">on Pubky</span></div><div class="chips">${(tg.mine || []).map((t) => tagChip(t.label, { own: true, count: t.count, attrs: `data-stag="${esc(t.label)}"`, title: `Your tag · ${countOf(t.count, 'items')}` })).join('')}${otherTags.map((l) => tagChip(l, { attrs: `data-stag="${esc(l)}"` })).join('')}</div></section>`);
+      const mineBy = new Map();
+      for (const t of (tg.mine || [])) {
+        const l = cleanTag(t && t.label);
+        if (!l) continue;
+        const prev = mineBy.get(l);
+        mineBy.set(l, prev ? { label: l, count: Math.max(prev.count || 0, t.count || 0) } : { label: l, count: t.count });
+      }
+      const mineTags = [...mineBy.values()];
+      const otherSeen = new Set();
+      const otherTags = [];
+      for (const raw of (tg.others || [])) {
+        const l = cleanTag(raw);
+        if (l && !mineBy.has(l) && !otherSeen.has(l)) { otherSeen.add(l); otherTags.push(l); }
+      }
+      if (mineTags.length || otherTags.length) {
+        sections.push(`<section class="section fadein" id="stags"><div class="section-head"><h3>Tags</h3><span class="muted small">on Pubky</span></div><div class="chips">${mineTags.map((t) => tagChip(t.label, { own: true, count: t.count, attrs: `data-stag="${esc(t.label)}"`, title: `Your tag · ${countOf(t.count, 'items')}` })).join('')}${otherTags.map((l) => tagChip(l, { attrs: `data-stag="${esc(l)}"` })).join('')}</div></section>`);
+      }
     }
     // (an exact copy left without a page is listed below, so this would be untrue)
     if (!top && anyHits && !run.q.includes('#') && !['song', 'album', 'artist'].some((k) => byKind[k].some((x) => x.exact))) sections.push('<p class="muted small" id="snomatch">No exact match. The closest results are below.</p>');
@@ -517,11 +546,11 @@
     };
     // Bind: rows and tiles use the shared components.
     const songsSec = $('[data-skind="song"]', box);
-    if (songsSec && byKind.song.length) { const ss = byKind.song.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle })); bindSongRows(songsSec, ss, {}); enableSelect(songsSec, ss); }
+    if (songsSec && byKind.song.length) { const ss = byKind.song.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle })); bindSongRows(songsSec, ss, { play: (list, k, ...o) => { keepResult('song', list[k]); return playSongs(list, k, ...o); } }); enableSelect(songsSec, ss); }
     dropStaleSelect(); // (no songs left to select from)
     for (const kind of ['album', 'artist']) { const sec = $(`[data-skind="${kind}"]`, box); if (sec && shown[kind].length) bindItemTiles(sec, shown[kind].slice(0, 12), kind); }
     $$('[data-sother]', box).forEach((r) => r.onclick = () => { const [k, n] = r.dataset.sother.split(':'); const h = byKind[k][Number(n)]; if (k === 'person') setView('person', h.id); else if (k === 'podcast' && h.sources.includes('podcasts')) setView('source-item', { source: 'podcasts', id: h.id }); else if (k === 'playlist' && h.sources.includes('library')) setView('playlist', h.id); else { const shared = k === 'playlist' ? sharedOf(h) : null; if (shared) setView('shared', shared); else openWebOrTell(h.page); } });
-    const openTop = () => { const si = sourceItemOf(top); if (si) return setView('source-item', si); setView('item', { kind: top.kind === 'song' ? 'song' : top.kind, id: top.id }); };
+    const openTop = () => { keepResult(top.kind, top); const si = sourceItemOf(top); if (si) return setView('source-item', si); setView('item', { kind: top.kind === 'song' ? 'song' : top.kind, id: top.id }); };
     const to = $('[data-sopen="top"]', box); if (to) to.onclick = inAppClick(openTop);
     const topCard = $('#stop .toprow', box); if (topCard && to) topCard.onclick = (e) => { if (e.target.closest('button, a') || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || String(window.getSelection()).trim()) return; openTop(); };
     const tp = $('[data-splaytop]', box);

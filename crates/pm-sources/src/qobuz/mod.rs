@@ -360,6 +360,17 @@ fn format_of(v: &Value) -> String {
     }
 }
 
+/// A song's or album's title with its version, which Qobuz keeps apart ("Prayer in C" and "Robin
+/// Schulz Remix"): without it a remix looks like the song.
+pub(crate) fn title_of(v: &Value) -> Option<String> {
+    let title = v["title"].as_str()?.trim();
+    let version = v["version"].as_str().map(str::trim).unwrap_or_default();
+    if version.is_empty() || title.to_lowercase().contains(&version.to_lowercase()) {
+        return Some(title.to_string());
+    }
+    Some(format!("{title} ({version})"))
+}
+
 pub(crate) fn track_hit(t: &Value) -> Option<SourceHit> {
     let id = t["id"].as_u64()?.to_string();
     let aid = t["album"]["id"]
@@ -370,7 +381,7 @@ pub(crate) fn track_hit(t: &Value) -> Option<SourceHit> {
         .or_else(|| t["album"]["id"].as_u64().map(|n| n.to_string()));
     Some(SourceHit {
         id: format!("track:{id}"),
-        title: t["title"].as_str()?.to_string(),
+        title: title_of(t)?,
         creator: artist_of(t),
         year: year_of(&t["album"]),
         downloads: None,
@@ -396,7 +407,7 @@ pub(crate) fn album_hit(a: &Value) -> Option<SourceHit> {
         .or_else(|| a["id"].as_u64().map(|n| n.to_string()))?;
     Some(SourceHit {
         id: format!("album:{id}"),
-        title: a["title"].as_str()?.to_string(),
+        title: title_of(a)?,
         creator: artist_of(a),
         year: year_of(a),
         downloads: None,
@@ -447,7 +458,7 @@ pub(crate) fn source_track(t: &Value, album: &Value) -> Option<SourceTrack> {
         .map(str::to_string)
         .or_else(|| album["id"].as_u64().map(|n| n.to_string()));
     Some(SourceTrack {
-        title: t["title"].as_str()?.to_string(),
+        title: title_of(t)?,
         track_no: t["track_number"].as_u64().map(|n| n as u32),
         disc_no: t["media_number"].as_u64().map(|n| n as u32),
         duration_ms: t["duration"].as_u64().map(|d| d * 1000),
@@ -1283,7 +1294,7 @@ pub async fn describe_item(
             )
             .await?;
             Ok(DescribeMeta {
-                title: t["title"].as_str().unwrap_or_default().to_string(),
+                title: title_of(&t).unwrap_or_default(),
                 artist: artist_of(&t),
                 image: image_of(&t["album"]),
             })
@@ -1298,7 +1309,7 @@ pub async fn describe_item(
             )
             .await?;
             Ok(DescribeMeta {
-                title: a["title"].as_str().unwrap_or_default().to_string(),
+                title: title_of(&a).unwrap_or_default(),
                 artist: artist_of(&a),
                 image: image_of(&a),
             })
@@ -1412,7 +1423,7 @@ pub async fn track_detail(
     let item = SourceItem {
         source: SOURCE_ID.into(),
         id: format!("track:{tid}"),
-        title: t["title"].as_str().unwrap_or_default().to_string(),
+        title: title_of(&t).unwrap_or_default(),
         creator: artist_of(&t),
         year: year_of(&album),
         description: album["title"].as_str().map(|a| format!("From {a}")),
@@ -1450,7 +1461,7 @@ pub async fn item(http: &reqwest::Client, app: &App, token: &str, id: &str) -> R
         return Ok(SourceItem {
             source: SOURCE_ID.into(),
             id: id.into(),
-            title: a["title"].as_str().unwrap_or_default().to_string(),
+            title: title_of(&a).unwrap_or_default(),
             creator: artist_of(&a),
             year: year_of(&a),
             description: a["label"]["name"].as_str().map(|l| format!("Label: {l}")),
@@ -1475,7 +1486,7 @@ pub async fn item(http: &reqwest::Client, app: &App, token: &str, id: &str) -> R
         return Ok(SourceItem {
             source: SOURCE_ID.into(),
             id: id.into(),
-            title: t["title"].as_str().unwrap_or_default().to_string(),
+            title: title_of(&t).unwrap_or_default(),
             creator: artist_of(&t),
             year: year_of(&album),
             description: album["title"].as_str().map(|a| format!("From {a}")),
@@ -2091,6 +2102,22 @@ mod tests {
                 panic!("{prefix}: expected Other error, got {err:?}");
             };
             assert!(src.to_string().contains(&needle), "{prefix}: {src}");
+        }
+    }
+
+    /// Qobuz keeps a remix's name apart from the title: it is part of the name, said once.
+    #[test]
+    fn a_title_has_its_version() {
+        let title = |v: Value| title_of(&v).unwrap();
+        let remix = serde_json::json!({"title": "Prayer in C ", "version": "Robin Schulz Remix"});
+        assert_eq!(title(remix), "Prayer in C (Robin Schulz Remix)");
+        let said = serde_json::json!({"title": "Time (Live)", "version": "live"});
+        assert_eq!(title(said), "Time (Live)");
+        for none in [serde_json::json!(null), serde_json::json!(" ")] {
+            assert_eq!(
+                title(serde_json::json!({"title": "Time", "version": none})),
+                "Time"
+            );
         }
     }
 }

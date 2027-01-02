@@ -1015,6 +1015,7 @@
     const ownDrawing = lastDrawing; // (this draw's own, render above: a stale Settings draw ends when the newer one is drawn)
     // The search box is a combobox over the results page only
     if (state.view !== 'search') { search.setAttribute('aria-expanded', 'false'); search.removeAttribute('aria-controls'); search.removeAttribute('aria-activedescendant'); $('#sprog').hidden = true; }
+    recentSync(); // (the box emptied on Search: back on the page it was opened from, Recent is under it)
     const v = state.view;
     // The dashboard is a full screen of its own (a TV or tablet): no sidebar, bars or player
     document.body.classList.toggle('kiosk', v === 'dashboard');
@@ -1022,6 +1023,19 @@
     if (!selOn() || selNow.page !== selPage()) endSelect();
     if (v !== 'library' || state.viewArg !== 'node') { acidKept = null; idRunning = false; clearTimeout(idTimer); }
     const trackSelectItems = (ts) => ts.map((t) => ({ ...t, track_id: t.track_id ?? t.id, artist: artists(t), album: t.album && t.album.title }));
+    // Deduplicate post/collection tags case-insensitively while preserving a non-lowercase fallback
+    // when no lowercase variant exists; navigation always uses the normalized lowercase key.
+    const dedupePostTags = (list) => {
+      const byKey = new Map();
+      for (const t of (list || [])) {
+        const lbl = String((t && t.label) || '').trim().replace(/^#+/, '');
+        const key = cleanTag(lbl);
+        if (!key) continue;
+        const cur = byKey.get(key);
+        if (!cur || (cur.text !== key && lbl === key)) byKey.set(key, { key, text: lbl });
+      }
+      return [...byKey.values()];
+    };
     const lists = {}; let listMine = 0; // (Albums, Artists: this draw's number, pageGen)
     let drawStale = null; // (a playlist: this draw is no longer the latest, plGen)
     try {

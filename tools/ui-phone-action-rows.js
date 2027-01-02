@@ -47,7 +47,7 @@ async function phone(browser, width, android) {
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
   state.collections = [fx.summary];
 
-  // A playlist: Play, Shuffle, Play on…, Share on Pubky and ⋯, all 44 px, on one row
+  // A playlist: Play, Shuffle, Play on…, Share on Pubky and ⋯, at least 44 px (48, as an album's), on one row
   await fx.go(page, '/playlist/c1'); await page.waitForSelector('#plsongs .srow'); await page.waitForTimeout(300);
   const pl = await row(page, '#main > .hero');
   check(pl.buttons.length === 5 && pl.buttons.every((b) => b.h >= 44), `${at}: a collection's five buttons are 44 px tall (${fmt(pl)})`);
@@ -60,7 +60,8 @@ async function phone(browser, width, android) {
   const plLook = await look(page, ICONS);
   const [shufR, rowR] = await page.evaluate(() => [document.getElementById('plshuffle').getBoundingClientRect().right, document.querySelector('#main > .hero .actions').getBoundingClientRect().right]);
   check(plLook.length === 3 && plLook.every((b) => b.border === '0px' && b.bg === 'rgba(0, 0, 0, 0)' && b.glyph === 24), `${at}: a collection's Play on…, Share and ⋯ are plain icons, as on an album (${looks(plLook)})`);
-  check(plLook.length === 3 && Math.abs(plLook[2].right - rowR) < 1.5 && plLook[0].left - shufR > 12, `${at}: they sit on the right of the row, apart from Shuffle (⋯ ends at ${plLook[2] && plLook[2].right.toFixed(0)}, Play on… ${plLook[0] && (plLook[0].left - shufR).toFixed(0)} px after Shuffle)`);
+  // (apart: Play on… is further from Shuffle than the icons are from each other; the row has the album's 4 px gaps)
+  check(plLook.length === 3 && Math.abs(plLook[2].right - rowR) < 1.5 && plLook[0].left - shufR > plLook[1].left - plLook[0].right + 4, `${at}: they sit on the right of the row, apart from Shuffle (⋯ ends at ${plLook[2] && plLook[2].right.toFixed(0)}, Play on… ${plLook[0] && (plLook[0].left - shufR).toFixed(0)} px after Shuffle, ${plLook[1] && (plLook[1].left - plLook[0].right).toFixed(0)} px between the icons)`);
   // its sharing note keeps some air under the row
   const gap = await page.evaluate(() => { const a = document.querySelector('#main > .hero .actions'); const p = a.nextElementSibling; return p ? p.getBoundingClientRect().top - Math.max(...[...a.children].filter((b) => b.getClientRects().length).map((b) => b.getBoundingClientRect().bottom)) : null; });
   check(gap != null && gap >= 6, `${at}: the sharing note sits ${gap != null ? gap.toFixed(1) : '?'} px under the row (at least 6)`);
@@ -139,7 +140,7 @@ async function phone(browser, width, android) {
 // A playlist's row on a narrower phone (320 px: Android's larger display size on a 360 px phone; 277 and
 // 313 px: Android's font size as Chrome's page zoom) or with a larger font size (Android's 115 % and 130 %): Shuffle drops its icon, then the gaps and Play's and
 // Shuffle's sides tighten, then Play drops its icon, and ⋯ stays on the row. Every button keeps its 44 px;
-// at 360 and 412 px with the normal font size the row is as before. The font size is checked two ways:
+// at 360 and 412 px with the normal font size the row is an album's. The font size is checked two ways:
 // every font size scaled inline (em grows with it), and as the app's WebView applies it, as text zoom (the
 // text grows, em does not; text-size-adjust takes the same path in Chromium).
 const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(k * 100)}%; text-size-adjust: ${Math.round(k * 100)}%; }` });
@@ -168,11 +169,12 @@ async function narrow(browser, width, android, k, zoom) {
   const neb = await eyebrow(page);
   check(neb.text === 'Collection' && neb.lines === 1, `${at}: the eyebrow is still "Collection" on one line ("${neb.text}", ${neb.lines} lines)`);
   check(r.buttons.find((b) => b.id === 'plplay').text === 'Play' && r.buttons.find((b) => b.id === 'plshuffle').text === 'Shuffle', `${at}: Play and Shuffle keep their words`);
-  // what gives way, in order: [the row's gap, Play's icon shown, Shuffle's icon shown]; Play's and Shuffle's
-  // sides follow the gap. The normal font size at 360/412 px is the row as before.
-  const want = { 277: { 1: [2, false] }, 300: { 1.3: [2, false] }, 313: { 1: [4, false] }, 320: { 1: [4, true], 1.15: [4, false], 1.3: [4, false] }, 340: { 1: [4, true], 1.15: [4, true], 1.3: [4, false] }, 360: { 1: [8, true], 1.15: [4, true], 1.3: [4, true] }, 385: { 1.3: [8, true, false] }, 412: { 1: [8, true], 1.15: [8, true], 1.3: [8, true] } }[width][k];
-  const shuffle = want[2] ?? width >= 380;
-  const pad = { 2: 6, 4: 10, 8: 14 }[want[0]];
+  // what gives way, in order: [the row's gap, Play's and Shuffle's sides, Play's icon shown, Shuffle's icon
+  // shown]. The normal font size at 360/412 px has the album's row: 4 px gaps, 14 px sides.
+  const want = { 277: { 1: [2, 6, false] }, 300: { 1.3: [2, 6, false] }, 313: { 1: [4, 10, false] }, 320: { 1: [4, 10, true], 1.15: [4, 10, false], 1.3: [4, 10, false] }, 340: { 1: [4, 10, true], 1.15: [4, 10, true], 1.3: [4, 10, false] }, 360: { 1: [4, 14, true], 1.15: [4, 10, true], 1.3: [4, 10, true] }, 385: { 1.3: [4, 14, true, false] }, 412: { 1: [4, 14, true], 1.15: [4, 14, true], 1.3: [4, 14, true] } }[width][k];
+  const shuffle = want[3] ?? width >= 380;
+  const pad = want[1];
+  want.splice(1, 1);
   check(look.gap === want[0] && look.play === want[1] && look.shuffle === shuffle && look.pad === pad && look.shufPad === pad, `${at}: gap ${look.gap} px (want ${want[0]}), Play's and Shuffle's sides ${look.pad}/${look.shufPad} px (want ${pad}), Play's icon ${look.play ? 'shown' : 'hidden'} (want ${want[1] ? 'shown' : 'hidden'}), Shuffle's icon ${look.shuffle ? 'shown' : 'hidden'} (want ${shuffle ? 'shown' : 'hidden'})`);
   if (k !== 1.15) await page.locator('#main > .hero').screenshot({ path: path.join(SHOTS, `playlist-row-${android ? 'android' : 'browser'}-${width}-${Math.round(k * 100)}${zoom ? '-textzoom' : ''}.png`) });
   // still one tap: ⋯ opens the playlist's menu
@@ -204,7 +206,7 @@ async function oneSong(browser, width, android, k, zoom, kind = 'private') {
   const n = 4;
   check(!r.buttons.some((b) => b.id === 'plshuffle') && r.buttons.length === n && r.rows === 1 && r.sw <= r.vw, `${at}: its ${n} buttons on one row, ⋯ included, no Shuffle (${fmt(r)}, ${r.rows} rows, page ${r.sw} of ${r.vw})`);
   check(r.buttons.every((b) => b.h >= 44 && b.w >= 44), `${at}: every button is a 44 px tap`);
-  if (kind !== 'copylink') check(look.icon && look.pad === 14 && look.gap === 8, `${at}: Play keeps its icon (${look.icon ? 'shown' : 'hidden'}), its 14 px sides (${look.pad}) and the row's 8 px gap (${look.gap})`);
+  if (kind !== 'copylink') check(look.icon && look.pad === 14 && look.gap === 4, `${at}: Play keeps its icon (${look.icon ? 'shown' : 'hidden'}), its 14 px sides (${look.pad}) and the row's 4 px gap, as an album's (${look.gap})`);
   if (k === 2 || width === 277) await page.locator('#main > .hero').screenshot({ path: path.join(SHOTS, `playlist-one-song-${kind}-${android ? 'android' : 'browser'}-${width}-${Math.round(k * 100)}${zoom ? '-textzoom' : ''}.png`) });
   await context.close();
 }
@@ -261,14 +263,15 @@ async function queue(browser, width, android) {
 
 // A bookmarked song on a phone: its row's heart button is hidden there (two controls a row), so a small
 // filled heart follows its title, in Songs' rows and in every other song list, and goes when ⋯ removes
-// the bookmark. It is a mark, not a button; a screen reader hears "Bookmarked". Not on desktop.
+// the bookmark. It is a mark, not a button; a screen reader hears "Bookmarked". Not on desktop, and not on
+// Bookmarks itself.
 const BTRACKS = [{ ...fx.track, id: 1, title: 'Journey Through Time (Extended Anniversary Remaster 2024)' }, ...['Second Song', 'Third Song', 'Fourth Song'].map((title, i) => ({ ...fx.track, id: i + 2, title, mbid: null, canonical_uri: null }))];
 // an album whose songs have no pages of their own (no id): the titles are plain text
 const BFIX = { '/item/album/lib-9': { body: { ...album, id: 'lib-9', songs: [{ track_id: 1, title: 'Journey Through Time (Extended Anniversary Remaster 2024)', artist: 'Sefa', duration_ms: 240000, no: 1 }, { track_id: 2, title: 'Second Song', artist: 'Sefa', duration_ms: 240000, no: 2 }] } } };
 const marks = (page, rows, title) => page.evaluate(([rows, title]) => [...document.querySelectorAll(rows)].map((row) => {
   const t = row.querySelector(title); const a = t.querySelector('.lnk, .ntext') || t; const m = getComputedStyle(t, '::after'); const tr = t.getBoundingClientRect(); const ar = a.getBoundingClientRect();
   const shown = m.content !== 'none' && m.display !== 'none' && parseFloat(m.width) >= 10;
-  return { name: a.textContent.trim().slice(0, 14), shown, content: m.content, w: parseFloat(m.width), inside: ar.right + 6 + parseFloat(m.width || 0) <= tr.right + 0.5, clipped: a.scrollWidth > a.clientWidth + 1, rowH: Math.round(row.getBoundingClientRect().height) };
+  return { name: a.textContent.trim().slice(0, 14), shown, content: m.content, w: parseFloat(m.width), aw: ar.width, inside: ar.right + 6 + parseFloat(m.width || 0) <= tr.right + 0.5, clipped: a.scrollWidth > a.clientWidth + 1, rowH: Math.round(row.getBoundingClientRect().height) };
 }), [rows, title]);
 async function bookmarked(browser, width, android) {
   const at = `${android ? 'android' : 'browser'} ${width}`;
@@ -276,6 +279,7 @@ async function bookmarked(browser, width, android) {
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
   await fx.go(page, '/tracks'); await page.waitForSelector('#tracklist .track .heart.on', { state: 'attached' }); await page.waitForTimeout(300);
   let m = await marks(page, '#tracklist .track', '.title');
+  const songsLong = m[0].aw; // (for Bookmarks, below)
   check(m.map((x) => x.shown).join() === 'true,false,true,false', `${at}: Songs: the two bookmarked songs show a heart after the title, the others none (${m.map((x) => `${x.name}:${x.shown}`).join(' ')})`);
   check(m[0].inside && m[0].clipped && m[2].inside, `${at}: a long title gives way to the heart (title cut ${m[0].clipped}, heart inside the row ${m[0].inside})`);
   check(m.every((x) => x.rowH === m[1].rowH), `${at}: rows keep one height (${m.map((x) => x.rowH).join(' ')})`);
@@ -304,6 +308,15 @@ async function bookmarked(browser, width, android) {
   await page.waitForTimeout(200);
   m = await marks(page, '#tracklist .track', '.title');
   check(!m[2].shown, `${at}: ⋯ → Remove from Bookmarks takes its heart away (${m.map((x) => `${x.name}:${x.shown}`).join(' ')})`);
+  // Bookmarks itself: every song there is bookmarked (one taken off leaves the list), so no row shows the mark,
+  // and a long title has the mark's room back
+  const favRoute = (u) => /^\/v1\/(favourites|bookmarks)$/.test(u.pathname);
+  await page.route(favRoute, (r) => (r.request().method() === 'GET' ? r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uris: ['track:1', 'track:3'], tracks: [BTRACKS[0], BTRACKS[2]], albums: [], artists: [], other: [] }) }) : r.fallback()));
+  await fx.go(page, '/favourites'); await page.waitForSelector('#favsongs .track .heart.on', { state: 'attached', timeout: 10000 }); await page.waitForTimeout(300);
+  const f = await marks(page, '#favsongs .track', '.title');
+  check(f.length === 2 && f.every((x) => !x.shown), `${at}: Bookmarks: its songs show no mark after the title (${f.map((x) => `${x.name}:${x.shown}`).join(' ')})`);
+  check(f.length === 2 && f[0].aw >= songsLong + 17, `${at}: Bookmarks: a long title takes the mark's room (${f[0] && Math.round(f[0].aw)} px, ${Math.round(songsLong)} px in Songs)`);
+  await page.unroute(favRoute);
   check(!state.errors.length, `${at}: no page errors${state.errors.length ? ': ' + state.errors.join(' | ') : ''}`);
   await context.close();
 }

@@ -116,6 +116,7 @@ pub mod smart;
 pub mod smart_network;
 pub mod soloist;
 pub mod song_identity;
+mod song_sources;
 pub mod soundcloud;
 pub mod sources;
 pub mod spotify;
@@ -295,6 +296,7 @@ fn v1_routes() -> access::Routes {
         .route("/zones", get(zones).post(create_zone))
         .route("/zones/{id}", get(zone).delete(delete_zone))
         .route("/zones/{id}/queue", get(queue).post(enqueue).delete(clear_queue))
+        .route("/zones/{id}/queue/undo", post(undo_clear_queue))
         .route(
             "/zones/{id}/queue/{item}",
             axum::routing::delete(remove_item).put(move_item),
@@ -383,6 +385,10 @@ fn v1_routes() -> access::Routes {
         )
         .route("/collections/{id}/items", post(personal_collections::add_items))
         .route(
+            "/collections/{id}/items/restore",
+            post(personal_collections::restore_items),
+        )
+        .route(
             "/collections/{id}/items/{index}",
             axum::routing::delete(personal_collections::remove_item),
         )
@@ -448,6 +454,10 @@ fn v1_routes() -> access::Routes {
                 .delete(personal_collections::delete),
         )
         .route("/playlists/{id}/items", post(personal_collections::add_items))
+        .route(
+            "/playlists/{id}/items/restore",
+            post(personal_collections::restore_items),
+        )
         .route(
             "/playlists/{id}/local/{index}",
             axum::routing::delete(playlists::remove_local),
@@ -1338,6 +1348,8 @@ async fn info(
         outputs: s.outputs.len(),
         scanning: s.is_scanning(),
         last_scan,
+        collection_undo: true,
+        queue_undo: true,
     }))
 }
 
@@ -1498,6 +1510,19 @@ async fn pull_stream(
             mime: "audio/wav".into(),
         },
         "stream.l16" => pm_out_upnp::dlna::StreamKind::L16,
+        // Renderers that list DSD files: one of the track's length (see `DsdFile`), by the type
+        // they listed.
+        "stream.dsf" | "song.dsf" | "stream.dff" | "song.dff" => pm_out_upnp::dlna::StreamKind::Dsd {
+            container: if file.ends_with(".dsf") {
+                pm_zones::outputs::DsdContainer::Dsf
+            } else {
+                pm_zones::outputs::DsdContainer::Dff
+            },
+            mime: match file.split_once('.') {
+                Some(("song", ext)) => format!("audio/{ext}"),
+                _ => format!("audio/x-{}", &file["stream.".len()..]),
+            },
+        },
         // Slimproto players: the PCM without a header (squeezelite would play the header).
         "stream.pcm" => pm_out_upnp::dlna::StreamKind::Wav {
             mime: "application/octet-stream".into(),
@@ -1578,6 +1603,18 @@ async fn pull_stream(
             format!("LPCM is 16-bit; the zone plays {fmt}"),
         ));
     }
+    let dsd = match (&kind, fmt.kind) {
+        (pm_out_upnp::dlna::StreamKind::Dsd { container, .. }, pm_model::SampleKind::Dsd) => Some(
+            pm_zones::outputs::DsdFile::new(*container, fmt, live.frames_left.unwrap_or(0)),
+        ),
+        (pm_out_upnp::dlna::StreamKind::Dsd { .. }, _) | (_, pm_model::SampleKind::Dsd) => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                format!("{file} can't carry what the zone plays: {fmt}"),
+            ))
+        }
+        _ => None,
+    };
     let mime = kind.mime(fmt.rate_hz, fmt.channels);
     // Each listener gets its own header: one that leaves and comes back (OpenHome renderers do,
     // after reading the start) decodes the stream from the top again.
@@ -1588,12 +1625,18 @@ async fn pull_stream(
             let (h, len) = pm_zones::outputs::wav_header_sized_stream(fmt);
             (Some(h), Some(len))
         }
-        _ => (None, None),
+        _ => (dsd.as_ref().map(|f| f.header()), dsd.as_ref().map(|f| f.len())),
     };
     let to_l16 = kind == pm_out_upnp::dlna::StreamKind::L16;
     // The live stream moves into the body; when the listener goes, it is given back
-    let chunks = futures_util::stream::unfold(live, |mut live| async move {
-        live.next_chunk().await.map(|c| (c, live))
+    let chunks = futures_util::stream::unfold((live, dsd), |(mut live, mut dsd)| async move {
+        let chunk = live.next_chunk().await?;
+        // (a DSF file is written in blocks: an empty piece while one fills)
+        let piece = match &mut dsd {
+            Some(f) => f.push(chunk),
+            None => chunk,
+        };
+        Some((piece, (live, dsd)))
     });
     let mut l16 = L16::default();
     // A sized stream never goes past its length (the zone starts a fresh one before; this only
@@ -2014,7 +2057,9 @@ async fn delete_zone(
 }
 
 async fn queue(State(s): State<Arc<NodeState>>, Path(id): Path<String>) -> ApiResult<Vec<QueueItem>> {
-    Ok(Json(zone_of(&s, &id)?.queue()))
+    let mut items = zone_of(&s, &id)?.queue();
+    song_identity::name_queue_items(&s.library.lock().expect("library poisoned"), &mut items);
+    Ok(Json(items))
 }
 
 /// The node's addresses for a request's links: its own, and the one the request came to (the
@@ -2102,6 +2147,7 @@ async fn enqueue(
     for it in &mut items {
         it.by = by.clone();
     }
+    song_identity::name_queue_items(&s.library.lock().expect("library poisoned"), &mut items);
     if body.replace {
         zone.stop();
         zone.clear();
@@ -2126,15 +2172,137 @@ async fn enqueue(
     Ok(Json(Enqueued { ids }))
 }
 
-async fn clear_queue(
-    State(s): State<Arc<NodeState>>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
+fn schedule_clear_undo_eviction(s: &Arc<NodeState>) {
+    if s.clear_undo_gc.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let weak = Arc::downgrade(s);
+    tokio::spawn(async move {
+        loop {
+            let wait = {
+                let Some(s) = weak.upgrade() else {
+                    break;
+                };
+                let mut map = s.cleared_queues.lock().expect("cleared queues poisoned");
+                map.retain(|_, v| v.cleared_at.elapsed() < crate::state::CLEAR_UNDO_TTL);
+                let next = map
+                    .values()
+                    .map(|v| crate::state::CLEAR_UNDO_TTL.saturating_sub(v.cleared_at.elapsed()))
+                    .min();
+                if next.is_none() {
+                    s.clear_undo_gc.store(false, std::sync::atomic::Ordering::Release);
+                    break;
+                }
+                next
+            };
+            if let Some(d) = wait {
+                tokio::time::sleep(d.max(std::time::Duration::from_millis(50))).await;
+            }
+        }
+    });
+}
+
+async fn clear_queue(State(s): State<Arc<NodeState>>, Path(id): Path<String>) -> Result<Response, ApiError> {
     let zone = zone_of(&s, &id)?;
-    zone.stop();
-    zone.clear();
+    let cleared = zone.clear_saving();
+    let count = cleared.as_ref().map_or(0, |c| c.snapshot.items.len());
+    let has_saved = {
+        let mut map = s.cleared_queues.lock().expect("cleared queues poisoned");
+        map.retain(|_, v| v.cleared_at.elapsed() < crate::state::CLEAR_UNDO_TTL);
+        if let Some(cleared) = cleared {
+            if s.zones
+                .get(zone.id())
+                .is_some_and(|cur| cur.instance_id() == zone.instance_id())
+            {
+                map.insert(
+                    id,
+                    crate::state::SavedClearedQueue {
+                        cleared_at: std::time::Instant::now(),
+                        zone_instance: zone.instance_id(),
+                        cleared,
+                        restored: false,
+                        restored_version: None,
+                    },
+                );
+            }
+        }
+        !map.is_empty()
+    };
+    if has_saved {
+        schedule_clear_undo_eviction(&s);
+    }
     settle(&zone).await;
-    Ok(StatusCode::NO_CONTENT)
+    Ok((
+        StatusCode::NO_CONTENT,
+        [(
+            axum::http::HeaderName::from_static("x-cleared-count"),
+            count.to_string(),
+        )],
+    )
+        .into_response())
+}
+
+async fn undo_clear_queue(State(s): State<Arc<NodeState>>, Path(id): Path<String>) -> ApiResult<ZoneState> {
+    let _ = zone_of(&s, &id)?;
+    let undo_lock = {
+        let mut locks = s.zone_undo_locks.lock().expect("zone undo locks poisoned");
+        locks
+            .entry(id.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    };
+    let _guard = undo_lock.lock().await;
+    let zone = zone_of(&s, &id)?;
+    let saved = {
+        let mut map = s.cleared_queues.lock().expect("cleared queues poisoned");
+        map.retain(|_, v| v.cleared_at.elapsed() < crate::state::CLEAR_UNDO_TTL);
+        let Some(entry) = map.get(&id).cloned() else {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Nothing to undo: that cleared queue is no longer kept",
+            ));
+        };
+        if entry.zone_instance != zone.instance_id() {
+            map.remove(&id);
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Nothing to undo: that cleared queue is no longer kept",
+            ));
+        }
+        entry
+    };
+    if saved.restored {
+        if Some(zone.queue_version()) == saved.restored_version {
+            return Ok(Json(zone.state()));
+        }
+        return Err(ApiError::new(StatusCode::CONFLICT, "The queue changed meanwhile"));
+    }
+    let c = saved.cleared;
+    let restored_version = zone
+        .restore_if_version(
+            c.cleared_version,
+            c.snapshot.items,
+            c.snapshot.repeat,
+            c.snapshot.radio,
+            c.snapshot.shuffle,
+            &c.snapshot.order,
+            c.index,
+        )
+        .map_err(|_| ApiError::new(StatusCode::CONFLICT, "The queue changed meanwhile"))?;
+    {
+        let mut map = s.cleared_queues.lock().expect("cleared queues poisoned");
+        if let Some(entry) = map.get_mut(&id) {
+            if entry.zone_instance == zone.instance_id() && entry.cleared.cleared_version == c.cleared_version
+            {
+                entry.restored = true;
+                entry.restored_version = Some(restored_version);
+            }
+        }
+    }
+    let st = tokio::time::timeout(std::time::Duration::from_secs(2), zone.wait_acked())
+        .await
+        .unwrap_or_else(|_| zone.state());
+    Ok(Json(st))
 }
 
 /// Wait (bounded) until the engine has applied every command sent so far,
@@ -2983,7 +3151,7 @@ async fn history(
 ) -> ApiResult<History> {
     let limit = p.limit.unwrap_or(100).min(1000);
     if let accounts::Who::Listener(key) = accounts::Who::of(&c) {
-        let plays = personal_listens::history_entries(&s, &key, limit as usize)?;
+        let plays = personal_listens::history_entries(&s, &key, limit as usize).await?;
         return Ok(Json(History { plays }));
     }
     let plays = s.library.lock().expect("library poisoned").history(limit)?;
@@ -3067,10 +3235,10 @@ async fn home(
     }))
 }
 
-async fn listener_home(s: &NodeState, key: &str, limit: u32) -> ApiResult<HomePage> {
+async fn listener_home(s: &Arc<NodeState>, key: &str, limit: u32) -> ApiResult<HomePage> {
     let limit_usize = limit as usize;
     let (bm_uris, _bm_state) = personal::bookmark_uris(s, key).await?;
-    let (plays, by_track, by_uri) = personal_listens::last_played_maps(s, key)?;
+    let (plays, by_track, by_uri) = personal_listens::last_played_maps(s, key).await?;
 
     let lib = s.library.lock().expect("library poisoned");
     let mut favs = Bookmarks::default();
@@ -5871,6 +6039,7 @@ mod tests {
     mod scrobblers;
     mod sign_in_ways;
     mod song_identity_save;
+    mod song_sources;
     mod streaming_services;
     mod suggested_tags;
     mod tidal_flows;

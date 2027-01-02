@@ -1244,6 +1244,15 @@ pub fn may_use_zone(s: &NodeState, c: &Caller, zone: &str) -> bool {
     }
 }
 
+/// [`may_use_zone`] for the person asking now ([`asking`]).
+pub(crate) fn asking_may_use_zone(s: &NodeState, zone: &str) -> bool {
+    match asking() {
+        Who::Owner => true,
+        Who::Listener(_) | Who::ListenerOnNode(_) => zone_refusal(s, zone).is_none(),
+        Who::Nobody => false,
+    }
+}
+
 /// Whether a listener may make this request, by its path (`/v1/zones/kitchen/queue`). `None` =
 /// yes; `Some(why)` = no. The router asks [`crate::access::decide`] with the route it matched;
 /// this is the same answer for callers that hold a path.

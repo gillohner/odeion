@@ -377,8 +377,11 @@ const YT_ITEM_1 = {
       if (a && !a.paused) a.pause();
     });
     const swOff = page.locator('#src-youtube [data-src-on="youtube"]');
-    await swOff.click();
-    await until(() => !ytEnabled, 4000);
+    await Promise.all([
+      page.waitForResponse((res) => /\/v1\/sources\/youtube\/enabled$/.test(new URL(res.url()).pathname) && res.request().method() === 'PUT'),
+      swOff.click(),
+    ]);
+    await until(async () => !ytEnabled && !(await swOff.isChecked()) && (await page.evaluate(() => /YouTube is off/i.test(document.querySelector('#toast')?.textContent || ''))), 4000);
     const streamCallsBeforeOff = streamCalls.length;
     await page.evaluate((id) => {
       window.pmPlayer.play([{ uri: `youtube:video:${id}`, title: 'Retained While Off' }]);

@@ -502,6 +502,68 @@ async function setupBookmarks(browser, width, opts = {}) {
       } finally { await context.close(); }
     });
 
+    await check('1280: keyboard Undo from source-item #srcsongs row returns focus to that row while #aheart Undo keeps #aheart', async () => {
+      const PL_URI = 'https://soundcloud.com/sefa/sets/midnight-mix';
+      const { page, context, state } = await setupBookmarks(browser, 1280, {
+        initial: [
+          { key: PL_URI, other: true, at: 30 },
+          { key: TIDAL_URI, other: true, at: 20 },
+        ],
+        fixtures: {
+          '/sources/soundcloud/likes': { body: { tracks: [], playlists: [{ id: 'al1', title: 'Midnight Album', creator: 'Sefa' }, { id: 'playlist:p1', title: 'Midnight Mix', creator: 'Sefa' }] } },
+          '/sources/soundcloud/items/playlist%3Ap1': { body: { id: 'playlist:p1', kind: 'playlist', url: PL_URI, title: 'Midnight Mix', creator: 'Sefa', tracks: [{ title: 'Midnight Drift', artist: 'Sefa', duration_ms: 180000, url: TIDAL_URI }] } },
+        },
+      });
+      try {
+        await fx.go(page, '/sources/soundcloud');
+        await page.click('[data-sitem="playlist:p1"]');
+        await page.waitForSelector('#aheart.on');
+        await page.waitForSelector('#srcsongs [data-sfav="0"].on');
+
+        // 1) Row heart [data-sfav] remove + keyboard Undo -> focus returns to [data-sfav], not #aheart
+        await page.focus('#srcsongs [data-sfav="0"]');
+        await page.keyboard.press('Enter');
+        await until(async () => !(await page.locator('#srcsongs [data-sfav="0"]').evaluate((el) => el.classList.contains('on'))), 'source-item song heart unbookmarked');
+        await until(async () => (await toastInfo(page)).btn === 'Undo', 'Undo toast shown after [data-sfav]');
+        await page.focus('#toast .toast-act');
+        await page.keyboard.press('Enter');
+        await until(async () => page.locator('#srcsongs [data-sfav="0"]').evaluate((el) => el.classList.contains('on')), 'source-item song heart restored');
+        await until(async () => page.evaluate(() => {
+          const a = document.activeElement;
+          return !!(a && a.matches('#srcsongs [data-sfav="0"]'));
+        }), 'focus returned to #srcsongs [data-sfav="0"] instead of #aheart');
+
+        // 2) Row ⋯ menu Remove + keyboard Undo -> focus returns to song row, not #aheart
+        await page.focus('#srcsongs [data-smore="0"]');
+        await page.keyboard.press('Enter');
+        const rmItem = page.locator('.popover.menu .pop-item', { hasText: 'Remove from Bookmarks' }).first();
+        await rmItem.waitFor();
+        await rmItem.focus();
+        await page.keyboard.press('Enter');
+        await until(async () => !(await page.locator('#srcsongs [data-sfav="0"]').evaluate((el) => el.classList.contains('on'))), 'source-item song unbookmarked via ⋯');
+        await until(async () => (await toastInfo(page)).btn === 'Undo', 'Undo toast shown after ⋯ Remove');
+        await page.focus('#toast .toast-act');
+        await page.keyboard.press('Enter');
+        await until(async () => page.locator('#srcsongs [data-sfav="0"]').evaluate((el) => el.classList.contains('on')), 'source-item song restored after ⋯ Undo');
+        await until(async () => page.evaluate(() => {
+          const a = document.activeElement;
+          return !!(a && a.closest('#srcsongs [data-srow="0"]') && a.matches('[data-sfav], [data-smore]'));
+        }), 'focus returned to #srcsongs song row 0 after ⋯ Undo');
+
+        // 3) #aheart remove + keyboard Undo -> focus returns to #aheart
+        await page.focus('#aheart');
+        await page.keyboard.press('Enter');
+        await until(async () => !(await page.locator('#aheart').evaluate((el) => el.classList.contains('on'))), '#aheart unbookmarked');
+        await until(async () => (await toastInfo(page)).btn === 'Undo', 'Undo toast shown after #aheart');
+        await page.focus('#toast .toast-act');
+        await page.keyboard.press('Enter');
+        await until(async () => page.locator('#aheart').evaluate((el) => el.classList.contains('on')), '#aheart restored');
+        await until(async () => page.evaluate(() => document.activeElement?.id === 'aheart'), 'focus returned to #aheart');
+        await page.screenshot({ path: path.join(SHOTS, 'after-source-item-undo-1280.png') });
+        assert.deepEqual(state.errors, []);
+      } finally { await context.close(); }
+    });
+
     await check('1280: track ⋯ menu Remove + Undo removes and restores all merged entry_uris', async () => {
       const { page, context, state, ref } = await setupBookmarks(browser, 1280, {
         initial: [{ key: 'track:1', track: track1, group: ['track:1', TIDAL_URI], at: 30 }],
@@ -516,7 +578,7 @@ async function setupBookmarks(browser, width, opts = {}) {
         await until(async () => (await toastInfo(page)).btn === 'Undo', 'Undo toast shown');
         await page.click('#toast .toast-act');
         await until(async () => (await page.locator('#favsongs .track').count()) === 1, 'merged song restored');
-        assert.deepEqual(ref.puts, [{ track_id: 1 }, { uri: TIDAL_URI }]);
+        assert.deepEqual(ref.puts, [{ track_id: 1 }, { uri: TIDAL_URI, verbatim: true }]);
         assert.deepEqual(state.errors, []);
       } finally { await context.close(); }
     });
@@ -673,6 +735,76 @@ async function setupBookmarks(browser, width, opts = {}) {
         heldB.go();
         await context.close();
       }
+    });
+
+    await check('1280: keyboard Undo on coalesced #favother row returns focus to that row via entry_uris', async () => {
+      const QOBUZ_URI = 'https://open.qobuz.com/track/99';
+      let hasTidal = true;
+      const descItems = [
+        { uri: EXT_URI, status: 'found', kind: 'link', title: 'Liner Notes', site: 'example.com' },
+        { uri: TIDAL_URI, status: 'found', kind: 'track', title: 'Midnight Drift', artist: 'Sefa', site: 'tidal', sources: [{ service: 'qobuz', chosen: true, url: QOBUZ_URI }, { service: 'tidal', chosen: false, url: TIDAL_URI }] },
+        { uri: QOBUZ_URI, status: 'found', kind: 'track', title: 'Midnight Drift', artist: 'Sefa', site: 'qobuz', sources: [{ service: 'qobuz', chosen: true, url: QOBUZ_URI }, { service: 'tidal', chosen: false, url: TIDAL_URI }] },
+      ];
+      const { page, context, state } = await setupBookmarks(browser, 1280, {
+        initial: [],
+      });
+      await page.route(/\/v1\/discover\/describe(?:\?.*)?$/, async (r) => {
+        const body = JSON.parse(r.request().postData() || '{}');
+        const want = Array.isArray(body.uris) ? body.uris : [];
+        return r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(want.map((u) => descItems.find((d) => d.uri === u)).filter(Boolean)),
+        });
+      });
+      await page.route(/\/v1\/(?:favourites|bookmarks)(?:\?.*)?$/, async (r) => {
+        const req = r.request();
+        const u = new URL(req.url());
+        const m = req.method();
+        if (m === 'GET') {
+          return r.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              uris: hasTidal ? [EXT_URI, TIDAL_URI] : [EXT_URI],
+              tracks: [],
+              albums: [],
+              artists: [],
+              posts: [],
+              other: hasTidal ? [EXT_URI, TIDAL_URI, QOBUZ_URI] : [EXT_URI],
+              groups: hasTidal ? { [TIDAL_URI]: [TIDAL_URI, QOBUZ_URI], [QOBUZ_URI]: [TIDAL_URI, QOBUZ_URI] } : {},
+            }),
+          });
+        }
+        if (m === 'DELETE') {
+          if (u.searchParams.get('uri') === TIDAL_URI) hasTidal = false;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+        }
+        if (m === 'PUT') {
+          const body = JSON.parse(req.postData() || '{}');
+          if (body.uri === TIDAL_URI) hasTidal = true;
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: body.uri }) });
+        }
+        return r.fallback();
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favother [data-ditem="1"] [data-dmore]');
+        const winnerUri = await page.locator('#favother [data-ditem="1"]').getAttribute('data-uri');
+        assert.equal(winnerUri, QOBUZ_URI, 'coalesced row 1 uses winning Qobuz URI');
+        await page.locator('#favother [data-ditem="1"] [data-dmore]').focus();
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('.popover.menu:not([hidden])');
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        await until(async () => (await page.locator('#favother [data-ditem]').count()) === 1, 'coalesced row removed');
+        await until(async () => (await toastInfo(page)).btn === 'Undo', 'Undo toast shown');
+        await page.locator('#toast .toast-act').focus();
+        await page.keyboard.press('Enter');
+        await until(async () => (await page.locator('#favother [data-ditem]').count()) === 2, 'coalesced row restored by Undo');
+        const focusedUri = await until(() => page.evaluate(() => document.activeElement?.closest('[data-ditem]')?.getAttribute('data-uri') || null), 'focus returned to restored coalesced row');
+        assert.equal(focusedUri, QOBUZ_URI, 'keyboard Undo returns focus to coalesced row 1 instead of row 0');
+        assert.deepEqual(state.errors, []);
+      } finally { await context.close(); }
     });
   } finally {
     await browser.close();

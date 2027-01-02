@@ -69,6 +69,7 @@ const closeMenuEsc = async (page) => {
       let favArtistIds = new Set([20, 21]);
       let failFavOnce = false;
       let tagsCan = true;
+      let phoneModeFlag = false;
       let suggBody = { tags: [], suggested: [] };
       let tagList = [];
       let delaySugg = null;
@@ -91,10 +92,12 @@ const closeMenuEsc = async (page) => {
         touch: cfg.touch,
         role: 'owner',
         tracks: [fx.track],
+        collections: [fx.summary],
         fixtures: {
           '/me': { body: { role: 'owner', key: null, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] } },
           '/pubky': { body: { user: PK1 } },
           '/library/albums': { body: ALL_ALBUMS },
+          '/library/albums/10/tracks': { body: { album: ALL_ALBUMS[0], tracks: [fx.track] } },
           '/library/albums/formats': { body: [] },
           '/library/artists': { body: ALL_ARTISTS },
           '/library/stats': { body: { tracks: 1, albums: 3, artists: 3 } },
@@ -105,13 +108,22 @@ const closeMenuEsc = async (page) => {
         },
       });
 
+      let ws = null;
+      await context.routeWebSocket(/\/v1\/events/, (w) => {
+        ws = w;
+        w.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') w.send(JSON.stringify({ type: 'pong', id: j.id })); });
+        w.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] }));
+      });
+
       await page.route('**/v1/**', async (route, req) => {
         const u = new URL(req.url());
         const p = u.pathname.replace(/^\/v1/, '');
         if (p === '/info' && req.method() === 'GET') {
-          if (tagsCan) return route.fallback();
-          const caps = ['library', 'library-admin', 'sources', 'bookmarks', 'collections', 'pubky', 'discover'];
-          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ name: 'Fixture node', capabilities: caps, library: { tracks: 1, albums: 3, artists: 3, files: 1, missing_files: 0 } }) });
+          if (tagsCan && !phoneModeFlag) return route.fallback();
+          const caps = tagsCan
+            ? ['library', 'library-admin', 'sources', 'bookmarks', 'collections', 'pubky', 'discover', 'tags']
+            : ['library', 'library-admin', 'sources', 'bookmarks', 'collections', 'pubky', 'discover'];
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ name: phoneModeFlag ? 'Phone' : 'Fixture node', ...(phoneModeFlag ? { mode: 'phone' } : {}), capabilities: caps, library: { tracks: 1, albums: 3, artists: 3, files: 1, missing_files: 0 } }) });
         }
         if ((p === '/favourites' || p === '/bookmarks') && req.method() === 'GET') {
           if (failFavOnce) {
@@ -125,7 +137,9 @@ const closeMenuEsc = async (page) => {
           putReqs.push(body);
           if (body.album_id != null) favAlbumIds.add(Number(body.album_id));
           if (body.artist_id != null) favArtistIds.add(Number(body.artist_id));
-          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: body.album_id != null ? `album:${body.album_id}` : `artist:${body.artist_id}` }) });
+          if (body.uri != null && body.uri === `https://musicbrainz.org/release-group/${MB_RG_11}`) favRgUris.add(body.uri);
+          const outUri = body.uri || (body.album_id != null ? `album:${body.album_id}` : `artist:${body.artist_id}`);
+          return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: outUri }) });
         }
         if ((p === '/favourites' || p === '/bookmarks') && req.method() === 'DELETE') {
           const aid = u.searchParams.get('album_id');
@@ -162,8 +176,8 @@ const closeMenuEsc = async (page) => {
         await page.locator('#favalbums [data-album="10"]').dispatchEvent('contextmenu');
         const albLabels = await openMenuLabels(page);
         check(
-          albLabels.includes('Go to album') && albLabels.includes('Remove from Bookmarks') && albLabels.includes('Tag…'),
-          `${T} #favalbums context menu shows Go to album, Remove from Bookmarks, Tag… (${JSON.stringify(albLabels)})`
+          albLabels.includes('Go to album') && albLabels.includes('Add to collection…') && albLabels.includes('Remove from Bookmarks') && albLabels.includes('Tag…'),
+          `${T} #favalbums context menu shows Go to album, Add to collection…, Remove from Bookmarks, Tag… (${JSON.stringify(albLabels)})`
         );
         if (cfg.width === 1280) await page.screenshot({ path: path.join(SHOTS, 'after-favalbums-menu-1280.png') });
         await closeMenuEsc(page);
@@ -258,6 +272,51 @@ const closeMenuEsc = async (page) => {
         await until(() => page.evaluate(() => !document.querySelector('#albumgrid [data-album="11"]') && !!document.querySelector('#albumgrid [data-album="12"]')), 5000, 'filtered release-group album 11 removed');
         check(deletedReqs.some((d) => d.uri === `https://musicbrainz.org/release-group/${MB_RG_11}`), `${T} removing release-group-bookmarked album sends DELETE ?uri=release-group and updates #albumgrid`);
 
+        // 3b. Library › Albums: context menu Add to collection… adds the album's songs and returns keyboard focus to the replaced tile across a live grid redraw
+        await page.click('[data-lfav]');
+        await page.waitForSelector('#albumgrid [data-album="10"]');
+        const addHitCount = state.hits.filter((h) => h.m === 'POST' && h.v === '/playlists/c1/items').length;
+        if (!cfg.mobile) {
+          await page.locator('#albumgrid [data-album="10"]').focus();
+          await page.keyboard.press('Shift+F10');
+          await pickMenuKey('Add to collection…');
+        } else {
+          await page.locator('#albumgrid [data-album="10"]').dispatchEvent('contextmenu');
+          await openMenuLabels(page);
+          await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection…' }).click();
+        }
+        await page.waitForSelector('dialog[open] [data-ppi="0"]');
+        if (!cfg.mobile && ws) {
+          await page.evaluate(() => { window.__oldAlb10 = document.querySelector('#albumgrid [data-album="10"]'); });
+          ws.send(JSON.stringify({ type: 'library_changed', seq: 1, rev: 1 }));
+          await until(() => page.evaluate(() => window.__oldAlb10 && !window.__oldAlb10.isConnected && !!document.querySelector('#albumgrid [data-album="10"]')), 5000, 'albumgrid redrawn while picker open');
+          await page.locator('dialog[open] [data-ppi="0"]').focus();
+          await page.keyboard.press('Enter');
+        } else {
+          await page.locator('dialog[open] [data-ppi="0"]').click();
+        }
+        await until(() => page.evaluate(() => !document.querySelector('dialog[open]')), 5000, 'collection picker closed');
+        const albAddHit = await until(() => state.hits.slice(addHitCount).find((h) => h.m === 'POST' && h.v === '/playlists/c1/items'), 5000, 'POST /playlists/c1/items');
+        check(albAddHit && JSON.parse(albAddHit.body).track_ids?.join(',') === '1', `${T} Library › Albums Add to collection… sends track_ids [1] (${albAddHit && albAddHit.body})`);
+        if (!cfg.mobile) {
+          const focusAfterCol = await until(() => page.evaluate(() => document.activeElement?.dataset?.album || null), 5000, 'focus returned to album 10');
+          check(focusAfterCol === '10', `${T} keyboard Add to collection… returns focus to redrawn #albumgrid [data-album="10"] (${focusAfterCol})`);
+          // Also cancel the picker with Escape after a grid redraw while dialog is open
+          await page.keyboard.press('Shift+F10');
+          await pickMenuKey('Add to collection…');
+          await page.waitForSelector('dialog[open] [data-ppi="0"]');
+          if (ws) {
+            await page.evaluate(() => { window.__oldAlb10Esc = document.querySelector('#albumgrid [data-album="10"]'); });
+            await page.waitForTimeout(1100);
+            ws.send(JSON.stringify({ type: 'library_changed', seq: 2, rev: 2 }));
+            await until(() => page.evaluate(() => window.__oldAlb10Esc && !window.__oldAlb10Esc.isConnected && !!document.querySelector('#albumgrid [data-album="10"]')), 5000, 'albumgrid redrawn before Escape cancel');
+          }
+          await page.keyboard.press('Escape');
+          await until(() => page.evaluate(() => !document.querySelector('dialog[open]')), 5000, 'collection picker closed on Escape');
+          const focusAfterEsc = await until(() => page.evaluate(() => document.activeElement?.dataset?.album || null), 5000, 'focus returned to album 10 after Escape');
+          check(focusAfterEsc === '10', `${T} Escape on collection picker after redraw returns focus to #albumgrid [data-album="10"] (${focusAfterEsc})`);
+        }
+
         // Reset albums list pref for subsequent viewport runs
         await page.evaluate(() => localStorage.removeItem('pm.list.albums'));
 
@@ -318,7 +377,226 @@ const closeMenuEsc = async (page) => {
         if (cfg.width === 1280) await page.screenshot({ path: path.join(SHOTS, 'after-tagdlg-sugg-1280.png') });
         await page.click('#tdclose');
 
+        // 6. Undo after removing compound (release + release-group) album & artist on Bookmarks, and filtered release-group album on Library › Albums
+        favAlbumIds = new Set([10, 11]);
+        favRgUris = new Set([`https://musicbrainz.org/release-group/${MB_RG_11}`]);
+        favArtistIds = new Set([20]);
+        deletedReqs.length = 0;
+        putReqs.length = 0;
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favalbums [data-album="11"]');
+        await page.waitForSelector('#favartists [data-artist="20"]');
+        if (!cfg.mobile) {
+          await page.locator('#favalbums [data-album="11"]').focus();
+          await page.keyboard.press('Shift+F10');
+          await pickMenuKey('Remove from Bookmarks');
+        } else {
+          await page.locator('#favalbums [data-album="11"]').dispatchEvent('contextmenu');
+          await openMenuLabels(page);
+          await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        }
+        await until(() => page.evaluate(() => !document.querySelector('#favalbums [data-album="11"]')), 5000, 'compound album 11 removed');
+        await until(() => page.evaluate(() => /Removed from Bookmarks/.test(document.querySelector('#toast')?.textContent || '') && !!document.querySelector('#toast .toast-act')), 5000, 'album 11 Undo toast shown');
+        check(
+          deletedReqs.some((d) => d.album_id === '11') && deletedReqs.some((d) => d.uri === `https://musicbrainz.org/release-group/${MB_RG_11}`),
+          `${T} removing compound album 11 deletes both album_id and release-group URI`
+        );
+        if (!cfg.mobile) {
+          await page.locator('#toast .toast-act').focus();
+          await page.keyboard.press('Enter');
+        } else {
+          await page.click('#toast .toast-act');
+        }
+        await until(() => page.evaluate(() => !!document.querySelector('#favalbums [data-album="11"]')), 5000, 'compound album 11 restored by Undo');
+        check(
+          putReqs.some((r) => r.album_id === 11) && putReqs.some((r) => r.uri === `https://musicbrainz.org/release-group/${MB_RG_11}`),
+          `${T} Undo restores both album_id=11 and release-group URI (${JSON.stringify(putReqs)})`
+        );
+        if (!cfg.mobile) {
+          const undoFocusAlb = await until(() => page.evaluate(() => document.activeElement?.dataset?.album || null), 5000, 'focus restored to album 11');
+          check(undoFocusAlb === '11', `${T} keyboard Undo returns focus to #favalbums [data-album="11"] (${undoFocusAlb})`);
+        }
+
+        // Artist Undo on Bookmarks
+        putReqs.length = 0;
+        if (!cfg.mobile) {
+          await page.locator('#favartists [data-artist="20"]').focus();
+          await page.keyboard.press('Shift+F10');
+          await pickMenuKey('Remove from Bookmarks');
+        } else {
+          await page.locator('#favartists [data-artist="20"]').dispatchEvent('contextmenu');
+          await openMenuLabels(page);
+          await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        }
+        await until(() => page.evaluate(() => !document.querySelector('#favartists [data-artist="20"]')), 5000, 'artist 20 removed');
+        await until(() => page.evaluate(() => !!document.querySelector('#toast .toast-act')), 5000, 'artist Undo toast shown');
+        if (!cfg.mobile) {
+          await page.locator('#toast .toast-act').focus();
+          await page.keyboard.press('Enter');
+        } else {
+          await page.click('#toast .toast-act');
+        }
+        await until(() => page.evaluate(() => !!document.querySelector('#favartists [data-artist="20"]')), 5000, 'artist 20 restored by Undo');
+        check(putReqs.some((r) => r.artist_id === 20), `${T} Undo restores artist_id=20 (${JSON.stringify(putReqs)})`);
+        if (!cfg.mobile) {
+          const undoFocusArt = await until(() => page.evaluate(() => ({ id: document.activeElement?.dataset?.artist || null, tab: document.activeElement?.getAttribute('tabindex') })), 5000, 'focus restored to artist 20');
+          check(undoFocusArt.id === '20' && undoFocusArt.tab === '0', `${T} keyboard Undo returns focus to focusable #favartists [data-artist="20"] (${JSON.stringify(undoFocusArt)})`);
+        }
+
+        // Library › Albums with Bookmarks chip on: removing release-group-only album 11 and pressing Undo brings it back into #albumgrid with focus (and metadata in phone mode)
+        favAlbumIds = new Set([10]);
+        favRgUris = new Set([`https://musicbrainz.org/release-group/${MB_RG_11}`]);
+        favArtistIds = new Set([]);
+        putReqs.length = 0;
+        if (cfg.mobile) {
+          phoneModeFlag = true;
+          await fx.go(page, '/albums');
+        } else {
+          await fx.go(page, '/albums');
+        }
+        await page.waitForSelector('#albumgrid [data-album="11"]');
+        await page.click('[data-lfav]');
+        await until(() => page.evaluate(() => document.querySelectorAll('#albumgrid [data-album]').length === 2), 5000, 'Bookmarks chip shows 2 albums');
+        if (!cfg.mobile) {
+          await page.locator('#albumgrid [data-album="11"]').focus();
+          await page.keyboard.press('Shift+F10');
+          await pickMenuKey('Remove from Bookmarks');
+        } else {
+          await page.locator('#albumgrid [data-album="11"]').dispatchEvent('contextmenu');
+          await openMenuLabels(page);
+          await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Remove from Bookmarks' }).click();
+        }
+        await until(() => page.evaluate(() => !document.querySelector('#albumgrid [data-album="11"]')), 5000, 'filtered album 11 removed from #albumgrid');
+        await until(() => page.evaluate(() => !!document.querySelector('#toast .toast-act')), 5000, 'album 11 Undo toast shown on /albums');
+        if (!cfg.mobile) {
+          await page.locator('#toast .toast-act').focus();
+          await page.keyboard.press('Enter');
+        } else {
+          await page.click('#toast .toast-act');
+        }
+        await until(() => page.evaluate(() => !!document.querySelector('#albumgrid [data-album="11"]')), 5000, 'Undo brings release-group album 11 back into filtered #albumgrid');
+        if (cfg.mobile) {
+          const rgPut = putReqs.find((r) => r.uri === `https://musicbrainz.org/release-group/${MB_RG_11}`);
+          check(
+            !!(rgPut && rgPut.title === 'Second Album' && rgPut.artist === 'Dr. Peacock' && rgPut.kind === 'album' && rgPut.image === '/v1/library/albums/11/cover'),
+            `${T} phone mode Undo on /albums preserves release-group album metadata (${JSON.stringify(rgPut)})`
+          );
+          phoneModeFlag = false;
+        } else {
+          const albGridFocus = await until(() => page.evaluate(() => document.activeElement?.closest('#albumgrid')?.querySelector('[data-album="11"]') === document.activeElement), 5000, 'focus restored to #albumgrid [data-album="11"]');
+          check(albGridFocus, `${T} keyboard Undo on /albums returns focus to #albumgrid [data-album="11"]`);
+        }
+        await page.evaluate(() => localStorage.removeItem('pm.list.albums'));
+
         check(state.errors.length === 0, `${T} zero page errors (${state.errors.join('; ')})`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 4. Stale album-tracks response cannot open A's picker over B's newer menu; missing collections/library permissions hide Add to collection… / Bookmarks
+    {
+      const { context, page, state } = await fx.create(browser, 1280, {
+        role: 'owner',
+        tracks: [fx.track],
+        collections: [fx.summary],
+        fixtures: {
+          '/me': { body: { role: 'owner', key: null, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] } },
+          '/pubky': { body: { user: PK1 } },
+          '/library/albums': { body: ALL_ALBUMS },
+          '/library/albums/formats': { body: [] },
+          '/library/artists': { body: ALL_ARTISTS },
+          '/library/stats': { body: { tracks: 1, albums: 3, artists: 3 } },
+          '/library/albums/11/tracks': { body: { album: ALL_ALBUMS[1], tracks: [fx.track] } },
+          '/favourites': { body: { uris: [], albums: [], artists: [], tracks: [], other: [] } },
+          '/bookmarks': { body: { uris: [], albums: [], artists: [], tracks: [], other: [] } },
+        },
+      });
+      let releaseAlb10;
+      let seenAlb10Resolve;
+      const seenAlb10 = new Promise((r) => { seenAlb10Resolve = r; });
+      await page.route('**/v1/library/albums/10/tracks', async (route) => {
+        seenAlb10Resolve();
+        await new Promise((r) => { releaseAlb10 = r; });
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ album: ALL_ALBUMS[0], tracks: [fx.track] }) });
+      });
+      try {
+        await fx.go(page, '/albums');
+        await page.waitForSelector('#albumgrid [data-album="11"]');
+        await page.locator('#albumgrid [data-album="10"]').dispatchEvent('contextmenu');
+        await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Add to collection…' }).click();
+        await seenAlb10;
+        await page.locator('#albumgrid [data-album="11"]').dispatchEvent('contextmenu');
+        await page.locator('.popover.menu:not([hidden]) .pop-item').first().waitFor();
+        releaseAlb10();
+        await page.waitForTimeout(200);
+        const raceState = await page.evaluate(() => ({
+          dialogOpen: !!document.querySelector('dialog[open]'),
+          menuOpen: !document.querySelector('.popover.menu')?.hidden,
+          menuTitle: document.querySelector('.popover.menu .pop-title')?.textContent?.trim() || '',
+        }));
+        check(!raceState.dialogOpen && raceState.menuOpen && raceState.menuTitle === 'Second Album',
+          `1280 race A->B: late album 10 tracks do not open picker over album 11 menu (${JSON.stringify(raceState)})`);
+        await closeMenuEsc(page);
+        check(state.errors.length === 0, `1280 race A->B: zero page errors`);
+      } finally {
+        if (releaseAlb10) releaseAlb10();
+        await context.close();
+      }
+    }
+
+    {
+      const { context, page, state } = await fx.create(browser, 1280, {
+        role: 'listener',
+        tracks: [fx.track],
+        collections: [fx.summary],
+        fixtures: {
+          '/info': { body: { name: 'Fixture node', offline: false, capabilities: ['library', 'sources', 'bookmarks', 'collections', 'pubky', 'discover', 'tags'], library: { tracks: 1, albums: 3, artists: 3, files: 1, missing_files: 0 } } },
+          '/me': { body: { role: 'listener', key: 'b'.repeat(52), zones: null, can: ['session', 'library', 'zone_list', 'zone_use'] } },
+          '/pubky': { body: { user: PK1 } },
+          '/library/albums': { body: ALL_ALBUMS },
+          '/library/albums/formats': { body: [] },
+          '/library/artists': { body: ALL_ARTISTS },
+          '/library/stats': { body: { tracks: 1, albums: 3, artists: 3 } },
+        },
+      });
+      try {
+        await fx.go(page, '/albums');
+        await page.waitForSelector('#albumgrid [data-album="10"]');
+        await page.locator('#albumgrid [data-album="10"]').dispatchEvent('contextmenu');
+        const labels = await openMenuLabels(page);
+        check(!labels.includes('Add to collection…') && !labels.includes('Add to Bookmarks') && !labels.includes('Remove from Bookmarks'),
+          `1280 listener without collections cap: album tile menu hides Add to collection… and Bookmarks (${JSON.stringify(labels)})`);
+        await closeMenuEsc(page);
+        check(state.errors.length === 0, `1280 listener without collections cap: zero page errors`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 5. Without library capability (e.g. phone mode), an album tile on Bookmarks does not offer Add to collection…
+    {
+      const { context, page, state } = await fx.create(browser, 1280, {
+        role: 'owner',
+        tracks: [fx.track],
+        collections: [fx.summary],
+        fixtures: {
+          '/info': { body: { name: 'Phone', mode: 'phone', offline: false, capabilities: ['sources', 'bookmarks', 'collections', 'pubky', 'discover', 'tags'], library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 } } },
+          '/me': { body: { role: 'owner', key: null, zones: null } },
+          '/pubky': { body: { user: PK1 } },
+          '/favourites': { body: { uris: ['album:10'], albums: [ALL_ALBUMS[0]], artists: [], tracks: [], other: [] } },
+          '/bookmarks': { body: { uris: ['album:10'], albums: [ALL_ALBUMS[0]], artists: [], tracks: [], other: [] } },
+        },
+      });
+      try {
+        await fx.go(page, '/favourites');
+        await page.waitForSelector('#favalbums [data-album="10"]');
+        await page.locator('#favalbums [data-album="10"]').dispatchEvent('contextmenu');
+        const labels = await openMenuLabels(page);
+        check(!labels.includes('Add to collection…') && labels.includes('Remove from Bookmarks'),
+          `1280 without library cap: album tile menu hides Add to collection… while keeping Remove from Bookmarks (${JSON.stringify(labels)})`);
+        await closeMenuEsc(page);
+        check(state.errors.length === 0, `1280 without library cap: zero page errors`);
       } finally {
         await context.close();
       }

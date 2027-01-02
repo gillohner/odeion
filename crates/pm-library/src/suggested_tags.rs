@@ -520,6 +520,16 @@ impl Library {
         Ok(())
     }
 
+    /// Makes the cards of MusicBrainz recordings due; their tags stay until the answer replaces them.
+    pub fn renew_recording_cards(&self) -> Result<()> {
+        self.lock().execute(
+            "UPDATE pinakes_tag_cache SET next_retry_at = 0
+             WHERE uri LIKE 'https://musicbrainz.org/recording/%'",
+            [],
+        )?;
+        Ok(())
+    }
+
     /// Wipe the local Pinakes cache when the configured Pinakes base address changes so results from
     /// the previous server never mix with or hide results from the new server.
     pub fn clear_pinakes_cache(&self) -> Result<u64> {
@@ -857,6 +867,26 @@ impl Library {
         let has_more = out.len() > limit;
         out.truncate(limit);
         Ok((out, has_more))
+    }
+
+    /// Each MusicBrainz recording of the library's songs (the ID in the tags, or a sure
+    /// identification) with the ISRC in the file's tags.
+    pub fn recordings_with_isrc(&self) -> Result<Vec<(String, Option<String>)>> {
+        let conn = self.lock();
+        let mut out = Vec::new();
+        for sql in [
+            "SELECT t.recording_mbid, t.isrc FROM tracks t WHERE t.recording_mbid IS NOT NULL".to_string(),
+            format!(
+                "SELECT substr(t.canonical_uri, 35), t.isrc FROM tracks t WHERE {}",
+                identified_recording()
+            ),
+        ] {
+            let mut q = conn.prepare(&sql)?;
+            for row in q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+                out.push(row?);
+            }
+        }
+        Ok(out)
     }
 
     /// URIs eligible for slow `POST /v1/resolve` (stopgap when MusicBrainz catalogue is off,

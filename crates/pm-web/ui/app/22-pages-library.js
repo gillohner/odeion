@@ -118,7 +118,7 @@
             const list = items.slice(0, 12);
             homeCount(k, list.length);
             if (!list.length) { el.parentElement.hidden = true; return; }
-            const tiles = list.map((x) => ({ id: x.id || '', title: x.title || x.name || '', image: x.image || (x.album_id != null ? `/v1/library/albums/${x.album_id}/cover` : null), year: [x.artist || x.creator || x.album_artist, x._svc ? srcName(x._svc) : x.year].filter(Boolean).join(' · ') }));
+            const tiles = list.map((x) => ({ id: x.id || '', title: (x.title !== x.uri && x.title) || x.name || (x.uri ? itemName({ uri: x.uri }) : ''), image: x.image || (x.album_id != null ? `/v1/library/albums/${x.album_id}/cover` : null), year: [x.artist || x.creator || x.album_artist, x._svc ? srcName(x._svc) : x.year].filter(Boolean).join(' · ') }));
             el.innerHTML = itemTileGrid(tiles, 'album');
             el.parentElement.hidden = false; el.parentElement.classList.add('fadein');
             bindMixedHomeTiles(el, list, 'album');
@@ -194,9 +194,15 @@
                   focusRetry(el, kept);
                   homeCount('f:yours', 0); return;
                 }
-                if (!sc.items || !sc.items.length) { el.parentElement.remove(); homeCount('f:yours', 1); return; }
+                if (!sc.partial && (!sc.items || !sc.items.length)) {
+                  el.parentElement.remove(); homeCount('f:yours', 1);
+                  focusRetry($('#h-played .hbody', main) || $('#h-setup:not(:empty)', main) || $('.page-head h2', main), kept);
+                  return;
+                }
                 homeCount('f:yours', 0);
                 el.innerHTML = homeBody(sc, 'yours', false); el.parentElement.hidden = false; el.parentElement.classList.add('fadein'); bindHome(el, sc);
+                if (sc.partial) retryOn(el, (k2) => { holdRow(el); loadYours(k2); });
+                focusRetry(el, kept);
                 const see = $('#h-yours [data-seeall]', main); if (see) see.hidden = !(sc.items.length > 6);
                 homeCount('h:yours', Math.round(el.offsetHeight)); if (see) homeCount('s:yours', see.hidden ? 0 : 1);
               });
@@ -211,7 +217,7 @@
             if (!here()) return;
             const n = $('#h-none', main); if (!n) return;
             const anyMine = ['listening', 'played', 'collections', 'added', 'svc-lists', 'svc-albums', 'forgotten', 'yours']
-              .some((k) => { const el = document.getElementById('h-' + k); return el && !el.hidden && (el.innerHTML || '').trim().length > 0 && !(k === 'yours' && el.querySelector('.hfail')); });
+              .some((k) => { const el = document.getElementById('h-' + k); return el && !el.hidden && (el.innerHTML || '').trim().length > 0 && !(k === 'yours' && el.querySelector('.hfail') && !el.querySelector('.srow, .tile, .list-row')); });
             const hasSetup = !!$('#h-setup .card', main);
             const hasSrc = (phoneMode() ? offers('sources') : (can('own_play') || can('owner_music'))) && (state.sources || []).some((x) => !['archive', 'audius', 'jamendo', 'podcasts', 'radio', 'library'].includes(x.id) && srcHealthy(x) && !/^(previews|browser)/.test(String(x.status || '')));
             if (anyMine || hasSetup || hasSrc) { n.innerHTML = ''; n.className = ''; n.hidden = true; return; }
@@ -257,13 +263,18 @@
           // Pinakes matches all of a tag page's labels (match=all), and takes at most 3 that way
           const MATCH_ALL_MAX = 3;
           // (a label written twice in a link counts once)
-          const labels = [...new Set(String(state.viewArg || '').split(',').filter(Boolean))];
+          const labels = parseTagList(state.viewArg);
           const over = labels.length > MATCH_ALL_MAX;
+          const [backView, backName] = homeFallback();
+          if (!labels.length) {
+            main.innerHTML = backBtn(backView, backName) + pageHead('Tags') + '<div id="tagbody">' + emptyState('tag', 'No tag chosen', 'Pick a tag from Your tags, Discover, or any song, album or collection.', offers('tags') ? { view: 'tags', label: 'Open Your tags' } : null) + '</div>';
+            $('[data-back]', main).onclick = () => goBack(backView);
+            break;
+          }
           // The picked tags, whatever the answer is (loading, an error, nothing found): tap one for
           // only that tag, × takes it out (owner, 2026-11-12: "allow removing tags being looked for")
           const picked = labels.length > 1 ? `<div class="chips" id="tagpicked" role="group" aria-label="Tags looked for">${labels.map((l) => tagChip(l, { attrs: `data-tag-solo="${esc(l)}"`, title: `Only ${l}`, del: `data-tag-rm="${esc(l)}"` })).join('')}</div>` : '';
-          const [backView, backName] = homeFallback();
-          main.innerHTML = backBtn(backView, backName) + pageHead(labels.map((l) => '#' + l).join(' + '), null, (can('collections') || can('owner_music')) && labels.length && !over ? `<button class="btn sm" id="tagmkcol">${icon('plus')} Make a collection</button>` : '') + picked + '<div id="tagcotags"></div><div id="tagbody">' + (over ? `<p class="muted small">A tag page matches up to ${MATCH_ALL_MAX} tags.</p>` : '<div class="skeleton" style="height:400px"></div>') + '</div>';
+          main.innerHTML = backBtn(backView, backName) + pageHead(labels.map((l) => '#' + l).join(' + '), null, (over ? '' : `<button class="btn primary" id="tagplay" hidden>${icon('play')} Play songs</button><button class="btn" id="tagshuffle" aria-label="Shuffle" hidden>${icon('shuffle')}<span class="lbl"> Shuffle</span></button>`) + ((can('collections') || can('owner_music')) && labels.length && !over ? `<button class="btn" id="tagmkcol" aria-label="Make a collection">${icon('plus')} <span class="mk-long">Make a collection</span><span class="mk-short">Collection</span></button>` : '')) + picked + '<div id="tagcotags"></div><div id="tagbody">' + (over ? `<p class="muted small">A tag page matches up to ${MATCH_ALL_MAX} tags.</p>` : '<div class="skeleton" style="height:400px"></div>') + '</div>';
           $('[data-back]', main).onclick = () => goBack(backView);
           { const mk = $('#tagmkcol', main); if (mk) mk.onclick = () => { state.smartDraft = { name: labels.map((l) => '#' + l).join(' + '), reach: 'all', tags: [...labels], match: labels.length > 1 ? 'all' : 'any' }; setView('smart-edit', 'new'); }; }
           // Either redraws the page: the keyboard stays there, on the next × (the one before for the
@@ -293,48 +304,187 @@
           // picked tags stay; an answer for a page since left or drawn again draws nothing)
           const el = $('#tagbody'); const cot = $('#tagcotags');
           const tagNav = navGen;
-          const paintTag = (sc) => {
-            sc.items = sc.items || []; sc.tags = sc.tags || [];
-            // Narrowing further only while another label fits
-            const co = labels.length < MATCH_ALL_MAX ? sc.tags.filter(([l]) => !labels.includes(l)).slice(0, 24) : [];
-            cot.innerHTML = co.length ? `<div class="chips" style="margin-bottom:14px"><span class="muted small">Also tagged:</span>${co.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-add="${esc(l)}"`, title: `Narrow to ${labels.join(', ')} and ${l}` })).join('')}</div>` : '';
-            $$('[data-tag-add]', cot).forEach((b) => b.onclick = () => setView('tag', [...labels, b.dataset.tagAdd].join(',')));
-            el.innerHTML = homeBody(sc, 'tag', true); el.classList.add('fadein'); bindHome(el, sc, true);
-            retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); fill(hold); }, false);
+          const snapTagFocus = () => {
+            const a = document.activeElement;
+            if (!a || a === document.body || (!el.contains(a) && !cot.contains(a))) return null;
+            if (cot.contains(a) && a.dataset.tagAdd != null) return { inCot: true, tagAdd: a.dataset.tagAdd };
+            if (!el.contains(a)) return null;
+            if (a.matches('[data-hretry]')) return { sel: '[data-hretry]' };
+            if (a.matches('[data-home-signin]')) return { sel: '[data-home-signin]' };
+            if (a.matches('[data-selstart]')) return { sel: '#hsongs [data-selstart]:not(.selone)' };
+            if (a.matches('[data-hmore]')) return { sel: `[data-hmore="${CSS.escape(a.dataset.hmore)}"]` };
+            const evBox = a.closest('[data-hevents]');
+            const evRow = a.closest('[data-hopen]');
+            if (evBox && evRow) return { hevents: evBox.dataset.hevents, hopen: evRow.dataset.hopen };
+            const pRow = a.closest('.hperson-row[data-hperson]');
+            if (pRow) {
+              const pCtrl = a === pRow ? null : a.hasAttribute('data-hfollow') ? '[data-hfollow]' : a.dataset.tagOpen != null ? `[data-tag-open="${CSS.escape(a.dataset.tagOpen)}"]` : null;
+              return { hperson: pRow.dataset.hperson, pCtrl };
+            }
+            const gridBox = a.closest('[data-hgrid]');
+            const tile = a.closest('.tile[data-tile]');
+            if (tile) return { hgrid: gridBox ? gridBox.dataset.hgrid : null, tileIdx: tile.dataset.tile, tilePlay: a.hasAttribute('data-tileplay') };
+            const hcol = a.closest('[data-hcol]');
+            if (hcol) return { hcol: hcol.dataset.hcol, hcolPlay: a.hasAttribute('data-hcolplay') };
+            const row = a.closest('.srow[data-srow]');
+            if (row) {
+              const ctrlAttr = ['data-splay', 'data-smore', 'data-sfav', 'data-ssong', 'data-salbum', 'data-sver', 'data-cmore', 'data-calbum'].find((k) => a.hasAttribute(k));
+              const ctrl = a.matches('.selbox input') ? '.selbox input'
+                : ctrlAttr ? `[${ctrlAttr}]`
+                  : a.dataset.artistCredit != null ? `[data-artist-credit="${CSS.escape(a.dataset.artistCredit)}"]`
+                    : a.dataset.hperson != null ? `[data-hperson="${CSS.escape(a.dataset.hperson)}"]`
+                      : null;
+              return {
+                tid: row.dataset.tid || null,
+                suri: row.dataset.suri || null,
+                rowIdx: row.dataset.srow ?? null,
+                ctrl,
+              };
+            }
+            return { sel: '[data-splay], [data-smore], [data-sfav], [data-tile], [data-hcol], [data-hperson], [data-hopen], [data-hretry]' };
           };
-          const pollTagPending = (attempt = 0) => {
-            if (attempt >= 8 || state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
+          const rowForSuri = (sc, suri) => {
+            if (!suri) return null;
+            const winMatch = (sc.items || []).find((x) => x && (
+              x.uri === suri
+              || x.page === suri
+              || x.playable === suri
+              || x.stream_uri === suri
+              || (Array.isArray(x.entry_uris) && x.entry_uris.includes(suri))
+              || (Array.isArray(x.sources) && x.sources.some((s) => s && (s.stream_uri === suri || s.url === suri)))
+            ));
+            const rowModel = winMatch ? asRow(winMatch) : null;
+            if (rowModel && rowModel.track_id != null) {
+              const byTid = $(`.srow[data-tid="${CSS.escape(String(rowModel.track_id))}"]`, el);
+              if (byTid) return byTid;
+            }
+            const candUris = [suri, ...(rowModel ? [rowModel.uri, rowModel.page, rowModel.id] : []), ...(winMatch ? [
+              winMatch.uri, winMatch.page, winMatch.playable, winMatch.stream_uri,
+              ...(Array.isArray(winMatch.sources) ? winMatch.sources.map((s) => s && (s.stream_uri || s.url)) : []),
+            ] : [])].filter(Boolean);
+            for (const u of candUris) {
+              const byUri = $(`.srow[data-suri="${CSS.escape(u)}"]`, el);
+              if (byUri) return byUri;
+            }
+            if (winMatch && winMatch.in_library && winMatch.in_library.id != null) {
+              return $(`.srow[data-tid="${CSS.escape(String(winMatch.in_library.id))}"]`, el);
+            }
+            return null;
+          };
+          const restoreTagFocus = (snap, sc) => {
+            if (!snap || !lostFocus() || state.view !== 'tag' || navGen !== tagNav) return;
+            const focusEl = (target) => {
+              if (!target || target.disabled || target.closest('[hidden]') || !target.getClientRects().length || getComputedStyle(target).visibility === 'hidden') return false;
+              if (target.matches(UNTAGGED)) keyable(target);
+              if (!target.matches('button, a, input, [tabindex]')) return false;
+              target.focus({ preventScroll: true });
+              return document.activeElement === target;
+            };
+            const firstFocusable = (sel, scope) => $$(sel, scope).find(focusEl);
+            const fallbackInBody = () => firstFocusable('.selbox input, [data-splay], [data-smore], [data-sfav], [data-tile], [data-hcol], [data-hperson], [data-hopen], [data-hretry]', el);
+            if (snap.inCot) {
+              if (focusEl($$('[data-tag-add]', cot).find((b) => b.dataset.tagAdd === snap.tagAdd)) || firstFocusable('[data-tag-add]', cot)) return;
+              if (fallbackInBody()) return;
+              const h = $('.page-head h2', main); if (h) focusPage(h);
+              return;
+            }
+            if (snap.sel && focusEl($(snap.sel, el))) return;
+            if (snap.hevents != null && snap.hopen != null && focusEl($(`[data-hevents="${CSS.escape(snap.hevents)}"] [data-hopen="${CSS.escape(snap.hopen)}"]`, el))) return;
+            if (snap.hperson != null) {
+              const pRow = $(`.hperson-row[data-hperson="${CSS.escape(snap.hperson)}"]`, el);
+              if (pRow && (focusEl(snap.pCtrl && $(snap.pCtrl, pRow)) || focusEl(pRow))) return;
+            }
+            if (snap.tileIdx != null) {
+              const scope = (snap.hgrid != null && $(`[data-hgrid="${CSS.escape(snap.hgrid)}"]`, el)) || el;
+              const tile = $(`.tile[data-tile="${CSS.escape(snap.tileIdx)}"]`, scope);
+              if (tile && (focusEl(snap.tilePlay && $('[data-tileplay]', tile)) || focusEl(tile))) return;
+            }
+            if (snap.hcol != null) {
+              const hcol = $(`[data-hcol="${CSS.escape(snap.hcol)}"]`, el);
+              if (hcol && (focusEl(snap.hcolPlay && $('[data-hcolplay]', hcol)) || focusEl(hcol))) return;
+            }
+            let matchedRow = snap.tid != null ? $(`.srow[data-tid="${CSS.escape(snap.tid)}"]`, el) : null;
+            if (!matchedRow && snap.suri) matchedRow = rowForSuri(sc, snap.suri);
+            if (!matchedRow && snap.rowIdx != null) {
+              const rows = $$('.srow[data-srow]', el);
+              if (rows.length) matchedRow = rows[Math.min(Number(snap.rowIdx), rows.length - 1)];
+            }
+            if (matchedRow) {
+              const btn = snap.ctrl ? $(snap.ctrl, matchedRow) : null;
+              if (focusEl(btn) || firstFocusable('.selbox input, [data-splay], [data-smore], [data-sfav], [data-ssong], [data-cmore], [data-tileplay]', matchedRow) || focusEl(matchedRow)) return;
+            }
+            if (fallbackInBody()) return;
+            if (firstFocusable('[data-tag-add]', cot) || focusEl($('#tagmkcol', main))) return;
+            const h = $('.page-head h2', main); if (h) focusPage(h);
+          };
+          // The page's songs from its head, as Bookmarks' Play songs and Shuffle: the ones that play here, in the page's
+          // order; one that plays nowhere here is left out and said (playSongs). Shown once the answer has a song that plays
+          // and its rows are drawn (homeBody draws none beside an error or a sign-in); off while Try again asks once more
+          const tplay = $('#tagplay', main); const tshuf = $('#tagshuffle', main);
+          const paintTagPlay = (sc) => {
+            const rows = sc.error || sc.needs ? [] : homeParts(sc, true).songs.slice(0, 60).map(asRow);
+            const n = rows.filter((t) => t.track_id != null || !!t.uri).length;
+            const had = document.activeElement;
+            tplay.hidden = !n; tshuf.hidden = n < 2; tplay.disabled = false; tshuf.disabled = false;
+            tplay.onclick = (e) => playSongs(rows, 0, 'replace', null, e.currentTarget, undefined, { shuffle: false });
+            tshuf.onclick = (e) => playSongs(rows, 0, 'replace', null, e.currentTarget, undefined, { shuffle: true });
+            // (the one the keyboard was on went with a new answer: on Play songs, else on the heading)
+            if ((had === tplay || had === tshuf) && had.hidden) { if (!tplay.hidden) tplay.focus({ preventScroll: true }); else { const h = $('.page-head h2', main); if (h) focusPage(h); } }
+          };
+          const paintTag = (sc, keepFocus = false) => {
+            const snap = keepFocus ? snapTagFocus() : null;
+            sc.items = sc.items || []; sc.tags = sc.tags || [];
+            // Narrowing further only while another label fits (deduplicated after normalizing case/#)
+            const seenCo = new Map();
+            if (labels.length < MATCH_ALL_MAX) {
+              for (const [l, c] of sc.tags) {
+                const t = cleanTag(l);
+                if (t && !labels.includes(t)) seenCo.set(t, Math.max(seenCo.get(t) || 0, c || 0));
+              }
+            }
+            const co = [...seenCo.entries()].slice(0, 24);
+            cot.innerHTML = co.length ? `<div class="chips" style="margin-bottom:14px"><span class="muted small">Also tagged:</span>${co.map(([l, c]) => tagChip(l, { count: c, attrs: `data-tag-add="${esc(l)}"`, title: `Narrow to ${labels.join(', ')} and ${l}` })).join('')}</div>` : '';
+            $$('[data-tag-add]', cot).forEach((b) => b.onclick = () => setView('tag', [...labels, cleanTag(b.dataset.tagAdd)].join(',')));
+            el.innerHTML = homeBody(sc, 'tag', true); el.classList.add('fadein'); bindHome(el, sc, true); paintTagPlay(sc);
+            retryOn(el, (k) => { const hold = k ? holdFocus(el) : null; holdRow(el); tplay.disabled = true; tshuf.disabled = true; fill(hold); }, false);
+            if (snap) restoreTagFocus(snap, sc);
+          };
+          // Each read of the page (the first, a Try again) has a number, taken when it is asked. Once one has drawn, a slower
+          // answer asked before it (a poll for songs still being identified) is dropped, and that read's polls stop. Until
+          // then the older one still draws: a Try again that never answers doesn't keep the page empty
+          let tagRead = 0; let tagDrawn = 0;
+          const pollTagPending = (attempt, read) => {
+            const live = () => read === tagDrawn && state.view === 'tag' && navGen === tagNav && el.isConnected;
+            if (attempt >= 8 || !live()) return;
             const timer = setTimeout(async () => {
-              await waitListFree(() => state.view === 'tag' && navGen === tagNav && el.isConnected);
-              if (state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
+              await waitListFree(live);
+              if (!live()) return;
               const sc = await api('GET', `/home/tag?${new URLSearchParams({ labels: labels.join(','), limit: 60 })}`).catch(() => null);
-              if (!sc || state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
-              await waitListFree(() => state.view === 'tag' && navGen === tagNav && el.isConnected);
-              if (state.view !== 'tag' || navGen !== tagNav || !el.isConnected) return;
+              if (!sc || !live()) return;
+              await waitListFree(live);
+              if (!live()) return;
               const mr = main.getBoundingClientRect();
               const anchor = main.scrollTop > 0 ? $$('.srow', el).find((r) => r.getBoundingClientRect().bottom >= mr.top) : null;
-              const anchorUri = anchor ? (anchor.dataset.suri || anchor.dataset.tid) : null;
+              const anchorTid = anchor ? anchor.dataset.tid : null;
+              const anchorUri = anchor ? anchor.dataset.suri : null;
               const beforeTop = anchor ? anchor.getBoundingClientRect().top : 0;
-              paintTag(sc);
-              if (anchorUri) {
-                const winMatch = (sc.items || []).find((x) => x && (x.uri === anchorUri || x.page === anchorUri || (Array.isArray(x.entry_uris) && x.entry_uris.includes(anchorUri))));
-                const matchUri = winMatch ? (winMatch.uri || winMatch.page || anchorUri) : anchorUri;
-                const matched = $$('.srow', el).find((r) => {
-                  const key = r.dataset.suri || r.dataset.tid;
-                  return key === anchorUri || key === matchUri;
-                });
+              paintTag(sc, true);
+              if (anchorTid || anchorUri) {
+                const matched = (anchorTid ? $(`.srow[data-tid="${CSS.escape(anchorTid)}"]`, el) : null) || rowForSuri(sc, anchorUri);
                 if (matched) { const delta = matched.getBoundingClientRect().top - beforeTop; if (delta) main.scrollTop += delta; }
               }
-              if (sc.identity_pending) pollTagPending(attempt + 1);
+              if (sc.identity_pending) pollTagPending(attempt + 1, read);
             }, attempt === 0 ? 150 : Math.min(800, 200 * attempt));
             if (navCtl) navCtl.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
           };
           const fill = async (place) => {
+            const read = ++tagRead;
             const sc = await api('GET', `/home/tag?${new URLSearchParams({ labels: labels.join(','), limit: 60 })}`).catch((e) => ({ items: [], tags: [], error: e.message }));
-            if (state.view !== 'tag' || !el.isConnected) return;
+            if (read < tagDrawn || state.view !== 'tag' || !el.isConnected) return;
+            tagDrawn = read;
             paintTag(sc);
             if (place) place('[data-hretry]');
-            if (sc.identity_pending) pollTagPending(0);
+            if (sc.identity_pending) pollTagPending(0, read);
           };
           await fill(null);
           break;
@@ -380,13 +530,18 @@
           const favTracks = (f.tracks || []).map((t) => (f.groups && t && t.id != null && Array.isArray(f.groups['track:' + t.id])
             ? { ...t, entry_uris: f.groups['track:' + t.id] }
             : t));
+          // A page of one kind only (only songs, the usual case) has no heading over it, as a tag page: the count
+          // under the title already names it ("1 song"). The songs keep an empty head while Select goes in it:
+          // two songs or more, or one left of those being selected from (its tick and the bar go on)
+          const lone = [f.albums, f.artists, favTracks, f.other].filter((l) => l.length).length === 1;
+          const favHead = (name, sel) => (!lone ? `<div class="section-head"><h3>${name}</h3></div>` : sel ? '<div class="section-head"></div>' : '');
           main.innerHTML = pageHead('Bookmarks', favCount, (favTotal > 12 ? filterBox('Filter bookmarks') : '') + (favTracks.length ? `<button class="btn primary" id="favplay">${icon('play')} Play songs</button>` : '') + (favTracks.length > 1 ? `<button class="btn" id="favshuffle">${icon('shuffle')} Shuffle</button>` : ''))
             + hsNote
             + (none && !(hs && !hs.connected) ? emptyState('bookmark', 'No bookmarks yet', favHowTo(hs), favWayOn(), true) : '')
-            + (f.albums.length ? `<section class="section" id="favalbums"><div class="section-head"><h3>Albums</h3></div>${albumGrid(f.albums)}</section>` : '')
-            + (f.artists.length ? `<section class="section" id="favartists"><div class="section-head"><h3>Artists</h3></div><div class="list">${f.artists.map(artistRow).join('')}</div></section>` : '')
-            + (favTracks.length ? `<section class="section" id="favsongs"><div class="section-head"><h3>Songs</h3></div>${trackRows(favTracks, { key: 'fav', libGen })}</section>` : '')
-            + (f.other.length ? `<section class="section" id="favothersec"><div class="section-head"><h3>From other services</h3></div><div id="favother"><div class="skeleton" style="height:56px"></div></div></section>` : '');
+            + (f.albums.length ? `<section class="section" id="favalbums">${favHead('Albums')}${albumGrid(f.albums)}</section>` : '')
+            + (f.artists.length ? `<section class="section" id="favartists">${favHead('Artists')}<div class="list">${f.artists.map(artistRow).join('')}</div></section>` : '')
+            + (favTracks.length ? `<section class="section" id="favsongs">${favHead('Songs', favTracks.length > 1 || (!selRemoving && !!selOn() && selOn().where === 'favsongs'))}${trackRows(favTracks, { key: 'fav', libGen })}</section>` : '')
+            + (f.other.length ? `<section class="section" id="favothersec">${favHead('From other services')}<div id="favother"><div class="skeleton" style="height:56px"></div></div></section>` : '');
           lists.fav = favTracks; bindTrackRows(main, lists); // (its rows work while the rest is still coming)
           { const ar = $('#favartists', main); if (ar) bindArtistRows(ar); }
           if (oldOther) {
@@ -456,7 +611,7 @@
                   for (const k of idx) {
                     const t = favTracks[k]; if (!t) continue;
                     const meta = trackFavMeta(t);
-                    let refs = entryUriRefs(t);
+                    let refs = trackFavRefs(t);
                     if (refs) {
                       if (!(await removeFavourites(refs, true, true, meta))) break;
                     } else {
@@ -502,6 +657,7 @@
           // drawn. Back waits for it before it scrolls to where the page was, 14-routing.js)
           if (state.favOnline) { window.removeEventListener('online', state.favOnline); state.favOnline = null; }
           state.favOther = null;
+          state.favOtherItems = null;
           if (f.other.length) {
             const favFilterText = (it) => `${itemName(it)} ${it.artist || ''} ${(it.site && siteName(it.site)) || ''} ${it.uri || ''}`.toLowerCase();
             const favSvcKey = (it) => (it && (serviceOfUrl(it.uri || it.page || '') || (it.site || '').toLowerCase())) || 'service';
@@ -690,6 +846,7 @@
               const fUri = fRow ? fRow.dataset.uri : null;
               const fSel = act && fRow ? (act.hasAttribute('data-dplay') ? '[data-dplay]' : act.hasAttribute('data-dmore') ? '[data-dmore]' : null) : null;
               items = nextItems;
+              state.favOtherItems = items;
               box.innerHTML = `<div id="favfailbox"></div>${discoverRows(items)}`;
               bindDiscoverRows(items, box);
               otherEls = items.map((it, i) => [$(`[data-ditem="${i}"]`, box), favFilterText(it)]);
@@ -835,6 +992,7 @@
                 await waitListFree(() => !!aliveFav(), { allowMenu: true });
                 const box = aliveFav(); if (!box) return;
                 items = coalesceFavItems(got.map(attachGroups));
+                state.favOtherItems = items;
                 const hadBox = box.contains(document.activeElement);
                 const hadRetry = hadBox && !!document.activeElement?.hasAttribute('data-favretry');
                 const back = hadBox ? keepPlace() : null;
@@ -857,6 +1015,7 @@
                 await waitListFree(() => !!aliveFav(), { allowMenu: true });
                 const box = aliveFav(); if (!box) return;
                 items = coalesceFavItems(parts.flat().map((it) => attachGroups(it && !it.title && !it.gone && !it.error ? { ...it, loading: true } : it)));
+                state.favOtherItems = items;
                 const hadBox = box.contains(document.activeElement);
                 const hadRetry = hadBox && !!document.activeElement?.hasAttribute('data-favretry');
                 const back = hadBox ? keepPlace() : null;
@@ -988,7 +1147,7 @@
         }
         case 'identify': {
           // "Wrong match?" from a song or album menu: those songs' matches
-          if (state.viewArg && Array.isArray(state.viewArg.fix) && state.viewArg.fix.length) { await renderFixMatches(state.viewArg.fix); break; }
+          if (state.viewArg && Array.isArray(state.viewArg.fix) && state.viewArg.fix.length) { await renderFixMatches(state.viewArg.fix, !!state.viewArg.unmatched); break; }
           // Album review: each folder's songs together, every song with its own options and
           // evidence. A song with one strong option is offered ticked; a song whose options
           // disagree waits for the owner's pick. Confirm stores the album's choices in one go,
@@ -1049,25 +1208,18 @@
             if (!a.songs.length) return '';
             return `<section class="section idalbum" data-album="${ai}"><div class="section-head"><h3>${head}</h3><span class="muted small">${parts}</span></div>${rel}<div class="list">${songs}</div><div class="actions idconfirm"><button class="btn ghost" type="button" data-skip="${ai}" title="Leave these songs as they are: they play and show as usual, and Identify again leaves them alone">Leave as is</button><button class="btn primary" type="button" data-confirm="${ai}"></button><span class="small muted" role="status" data-confirm-out="${ai}"></span></div></section>`;
           };
-          let idNote = ''; // a note at the top of the list (the album asked for is not among these)
-          let idNoteOpen = false;
           const draw = () => {
-            // (the note is for the draw it came with: a later one, after Show more or Skip all, leaves it out)
             const hasList = albums.some((a) => a.songs.length) || next != null;
-            const note = idNote ? `<p class="notice small idnote" role="status">${esc(idNote)}${idNoteOpen && hasList ? ' <button class="btn sm lineact" type="button" data-idopen>Open Identify</button>' : ''}</p>` : ''; idNote = ''; idNoteOpen = false;
-            main.innerHTML = pageHead('Confirm matches', page.songs, page.songs ? '<button class="btn ghost" id="idskipall" title="Leave every unsure song as it is">Skip all unsure</button>' : '') + (hasList ? `${idHow(files, true)}${note}${albums.map(albumHtml).join('')}${next != null ? '<div class="actions"><button class="btn" type="button" id="idmore">Show more albums</button></div>' : ''}` : note + emptyState('search', 'Nothing to confirm', 'Unsure matches from Identify (Your library › Node library) show up here.', { id: 'idopen', label: 'Open Identify' }));
+            main.innerHTML = pageHead('Confirm matches', page.songs, page.songs ? '<button class="btn ghost" id="idskipall" title="Leave every unsure song as it is">Skip all unsure</button>' : '') + (hasList ? `${idHow(files, true)}${albums.map(albumHtml).join('')}${next != null ? '<div class="actions"><button class="btn" type="button" id="idmore">Show more albums</button></div>' : ''}` : emptyState('search', 'Nothing to confirm', 'Unsure matches from Identify (Your library › Node library) show up here.', { id: 'idopen', label: 'Open Identify' }));
             $$('[data-album]', main).forEach(wire);
             const ido = $('#idopen'); if (ido) ido.onclick = openIdentify;
-            const idn = $('[data-idopen]', main); if (idn) idn.onclick = openIdentify;
             const ska = $('#idskipall'); if (ska) ska.onclick = (ev) => { if (locked.size) return undefined; hold('all', ska); return busy(ska, async () => { let r; try { r = await api('POST', '/library/suggestions/skip', { all: true }); } catch (e) { hold('all', null); throw noRoute(e); } const ub = toast(`${countOf(r.skipped, 'songs')} left as they are`, '', { label: undoLabel(r), run: undoSkip({ all: true }) }); if (!live()) return; listGen++; albums.forEach((a) => { a.songs = []; }); page.songs = 0; next = null; hold('all', null); draw(); focusUndo(ub); }, ev); };
             // (a "Show more" answer that comes after Skip all is for a list that is gone)
             const more = $('#idmore'); if (more) more.onclick = async () => { more.disabled = true; const gen = listGen; try { const p = await api('GET', `/library/suggestions/albums?limit=50&${next}`); if (!live() || gen !== listGen) return; albums.push(...p.albums.filter((a) => !albums.some((x) => x.key === a.key))); next = cursor(p); draw(); } catch (e) { if (!live() || gen !== listGen) return; toast(e.message, 'error'); more.disabled = false; } };
           };
           // One album drawn again from what is known here, after a confirm or a "Not this" (the
-          // rest of the page, its choices and where it is scrolled stay; nothing is fetched; the
-          // note at the top was for the first draw and goes)
+          // rest of the page, its choices and where it is scrolled stay; nothing is fetched)
           const redraw = (ai) => {
-            { const n = $('.idnote', main); if (n) n.remove(); }
             const sec = $(`[data-album="${ai}"]`, main); if (!sec) return;
             const html = albumHtml(albums[ai], ai);
             if (!html) { sec.remove(); } else { sec.insertAdjacentHTML('afterend', html); sec.remove(); wire($(`[data-album="${ai}"]`, main)); }
@@ -1144,21 +1296,31 @@
               } catch (e) { hold(ai, null); toast(e.message, 'error'); }
             });
           };
-          draw();
-          // From an album page ("Match this album to tag it"): to its folder, when it waits here
+          // From an album page ("Match this album to tag it"): to its folder, when it waits among these
           // (once: a later redraw of the list stays where the owner is)
           const want = state.viewArg && state.viewArg.tracks;
+          if (want && want.length) {
+            // Not among them (nothing waits for it, or it is further down the list): its songs' own page in
+            // this one's place, with their open options and a MusicBrainz search for each (before: "Nothing to
+            // confirm", or a note to look further down; the way on was ⋯ › Wrong match?…)
+            const wanted = new Set(want.map(Number));
+            if (!albums.some((a) => a.songs.some((g) => wanted.has(g.track.id)))) { setView('identify', { fix: [...wanted].slice(0, 500), unmatched: true }, 'replace'); break; }
+          }
+          draw();
           if (want && want.length) {
             state.viewArg = { ...state.viewArg, tracks: null };
             try { history.replaceState({ ...(history.state || {}), arg: histArg('identify', state.viewArg) }, '', location.pathname + location.search); } catch { /* sandboxed */ }
             const row = want.map((t) => $(`.idrow[data-track="${Number(t)}"]`, main)).find(Boolean); const sec = row && row.closest('.idalbum');
             if (sec) { sec.scrollIntoView({ block: 'start' }); const h = $('h3', sec); if (h) { h.tabIndex = -1; h.focus({ preventScroll: true }); } }
-            else { idNote = next != null ? 'This album isn\'t among the first folders here: Show more at the end lists the rest.' : 'This album has no matches waiting to be confirmed. Identify (Your library › Node library) looks for it again.'; idNoteOpen = next == null; draw(); }
           }
           break;
         }
         case 'genres': {
-          loading();
+          const again = redrawing('genres');
+          if (!again) loading();
+          const genresMine = state.genresDraw = (state.genresDraw || 0) + 1;
+          const staleGenres = () => state.view !== 'genres' || state.genresDraw !== genresMine;
+          drawStale = staleGenres;
           // One tag idea: your Pubky tags and the genres in your files' metadata, side by side. Tags the
           // owner's node couldn't read say so with Try again, not "No tags yet" as if there were none
           // (a listener is always refused /tags, and a node without tags has none to read: theirs stays as it was)
@@ -1166,12 +1328,23 @@
           // (the publish switch's saves when the setting is read: one sent or on its way since, and this
           // answer may be from before it was applied)
           const saveSeq = genreSaves.seq; const saveOpen = genreSaves.open;
-          const [genres, mine, ns] = await Promise.all([api('GET', '/library/genres'), api('GET', '/tags').then((r) => r.tags || []).catch((e) => { tagsUnread = e; return []; }), api('GET', '/node/settings').catch(() => ({}))]);
-          if (state.view !== 'genres') return;
+          let genres; let mine; let ns;
+          try {
+            [genres, mine, ns] = await Promise.all([
+              api('GET', '/library/genres'),
+              api('GET', '/tags?include_pending=1').then((r) => r.tags || []).catch((e) => { tagsUnread = e; return []; }),
+              api('GET', '/node/settings').catch(() => ({})),
+            ]);
+          } catch (e) {
+            if (staleGenres()) return;
+            if (!again) throw e;
+            state.redrawFailed = true; toast(e.message, 'error'); return;
+          }
+          if (staleGenres()) return;
           // No genres: as on Albums, with songs it says their tags have none and opens Songs; with no
           // songs (or no answer about them) the owner gets Add music, as on Songs, Albums and Artists
           const songs = genres.length ? 0 : await api('GET', '/library/stats').then((st) => st.tracks || 0, () => null);
-          if (state.view !== 'genres') return;
+          if (staleGenres()) return;
           // Publishing the files' genres is the owner's setting (the node refuses a listener's), and with
           // no songs there is nothing to publish: then it waits until there is, unless it is already on
           // (so it can still be turned off) or the node didn't say how many songs it has
@@ -1184,10 +1357,18 @@
           const pubBox = isOwner() && (genres.length || songs !== 0 || pubOn) ? `<div class="set-rows genre-pub"><div class="set-row"><div class="set-label"><div class="set-name" id="genretags-name">Publish my files’ genres as tags</div><p class="set-help">Public on Pubky, on songs that are matched.</p></div><div class="set-ctl"><input type="checkbox" class="switch" role="switch" id="genretags" ${pubOn ? 'checked' : ''} aria-labelledby="genretags-name"></div></div></div>` : '';
           // (the chips alone: drawn again in place once turning the switch on has made the genres tags)
           const myTags = (list, unread) => {
-            const byLabel = new Map(); for (const t of list) byLabel.set(t.label, (byLabel.get(t.label) || 0) + 1);
-            const chips = byLabel.size ? `<div class="chips">${[...byLabel.entries()].sort((a, b) => b[1] - a[1]).map(([l, n]) => tagChip(l, { own: true, count: n, attrs: `data-mytag="${esc(l)}"`, title: `Your tag · ${countOf(n, 'items')}` })).join('')}</div>` : '';
+            const byLabel = new Map();
+            for (const t of list) {
+              const l = cleanTag(t && t.label);
+              if (!l) continue;
+              let entry = byLabel.get(l);
+              if (!entry) { entry = { uris: new Set(), n: 0 }; byLabel.set(l, entry); }
+              if (t.uri) entry.uris.add(t.uri); else entry.n++;
+            }
+            const counts = [...byLabel.entries()].map(([l, e]) => [l, e.uris.size + e.n]).sort((a, b) => b[1] - a[1]);
+            const chips = counts.length ? `<div class="chips">${counts.map(([l, n]) => tagChip(l, { own: true, count: n, attrs: `data-mytag="${esc(l)}"`, title: `Your tag · ${countOf(n, 'items')}` })).join('')}</div>` : '';
             const fail = unread && canTag() ? failedHtml({ message: `Couldn’t read your Pubky tags: ${unread.message || unread}` }) : '';
-            return chips || fail ? chips + fail : '<p class="muted small">No tags yet. Add them on any song, album or artist page.</p>';
+            return chips || fail ? chips + fail : '<p class="muted small">No tags yet. Use ⋯ › Tag… on a song, album or artist, or + Tag… on a collection page.</p>';
           };
           const newerTags = genreSaves.latestTags && genreSaves.latestTags.n > tagsSeq ? genreSaves.latestTags.tags : null;
           const newerErr = genreSaves.tagsError && genreSaves.tagsError.n > tagsSeq ? genreSaves.tagsError.error : null;
@@ -1195,6 +1376,11 @@
           if (!newerErr && (!genreSaves.tagsError || tagsSeq > genreSaves.tagsError.n)) genreSaves.tagsError = null;
           const tagsSec = `<section class="section"><div class="section-head"><h3>Your Pubky tags</h3><span class="muted small">public, on your homeserver</span>${canTag() ? '<button type="button" class="btn sm" id="openmytags">Manage tags</button>' : ''}</div><div id="mytags">${myTags(newerTags || mine, newerErr || (newerTags ? null : tagsUnread))}</div>${pubBox}</section>`;
           const genresHead = `<div class="section-head"${genres.length > 12 ? ' id="genreshead"' : ''}><h3>From your files</h3><span class="muted small">the genres in your files' metadata</span>${genres.length > 12 ? `<span class="count" data-filtered=""></span>${filterBox('Filter genres')}` : ''}</div>`;
+          const oldFilter = again ? $('#filter', main) : null;
+          const oldFilterState = oldFilter ? { value: oldFilter.value, start: oldFilter.selectionStart, end: oldFilter.selectionEnd, dir: oldFilter.selectionDirection || 'none' } : null;
+          const oldNone = again ? ($('.filter-none', main)?.textContent || '') : '';
+          const hadFocus = again && main.contains(document.activeElement);
+          const place = again ? keepPlace() : null;
           main.innerHTML = pageHead('Genres', genres.length) + tagsSec + `<section class="section">${genresHead}` + (genres.length ? `<div class="cards genres">${genres.map((g) => `<button class="card genre" data-genre="${g.id}" style="--h:${hue(g.name)}"><h3 style="margin-bottom:4px">${esc(g.name)}</h3><div class="muted small">${g.albums} album${g.albums === 1 ? '' : 's'} · ${countOf(g.tracks, 'songs')}</div></button>`).join('')}</div>` : songs ? emptyState('genre', 'No genres yet', `${songs === 1 ? 'The song in the library has no genre in its tags' : `The ${fmtCount(songs)} songs in the library have no genre in their tags`}. Genres come from the tags of scanned files.`, { view: 'tracks', label: 'Open Songs' }) : emptyState('genre', 'No genres yet', ...noMusicYet('Genres')));
           main.insertAdjacentHTML('beforeend', '</section>');
           $$('[data-genre]', main).forEach((b) => b.onclick = () => setView('genre', Number(b.dataset.genre)));
@@ -1203,10 +1389,13 @@
           // is typed (all are drawn, so the others are hidden), the count says how many show, and a
           // line says when none does; Escape empties it
           { const f = $('#filter', main); const grid = $('.cards', main); if (f && grid) {
+            if (oldFilterState && oldFilterState.value) f.value = oldFilterState.value;
             const cards = $$('[data-genre]', grid).map((el, k) => [el, String(genres[k].name || '').toLowerCase()]);
-            const none = filterNone(grid, 'genre');
-            f.oninput = () => { const q = f.value.trim(); const lq = q.toLowerCase(); let n = 0; for (const [el, name] of cards) { el.hidden = !name.includes(lq); if (!el.hidden) n++; } none(q, n); const shown = q ? `${fmtCount(n)} shown` : ''; $$('.page-head .count, #genreshead .count', main).forEach((c) => { c.dataset.filtered = shown; }); };
-            clearOnEsc(f);
+            const none = filterNone(grid, 'genre', oldNone);
+            const applyFilter = () => { const q = f.value.trim(); const lq = q.toLowerCase(); let n = 0; for (const [el, name] of cards) { el.hidden = !name.includes(lq); if (!el.hidden) n++; } none(q, n); const shown = q ? `${fmtCount(n)} shown` : ''; $$('.page-head .count, #genreshead .count', main).forEach((c) => { c.dataset.filtered = shown; }); };
+            f.oninput = applyFilter;
+            clearOnEsc(f, applyFilter);
+            if (f.value.trim()) applyFilter(); else none('', 0);
           } }
           const openTags = () => $$('[data-mytag]', main).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.mytag }));
           openTags();
@@ -1229,7 +1418,7 @@
               else if (at) focusPage(box.closest('.section')?.querySelector('h3') || pageHeading());
             };
             // (a node that doesn't offer tags: nothing to try again, the chips stay as they were)
-            return api('GET', '/tags').then((r) => { const tags = r.tags || []; if (!genreSaves.latestTags || n > genreSaves.latestTags.n) genreSaves.latestTags = { n, tags }; if (genreSaves.tagsError && n > genreSaves.tagsError.n) genreSaves.tagsError = null; drawn(() => myTags(tags, null)); }, (e) => { if (offers('tags')) { if ((!genreSaves.latestTags || n > genreSaves.latestTags.n) && (!genreSaves.tagsError || n > genreSaves.tagsError.n)) genreSaves.tagsError = { n, error: e }; drawn((box) => (box.querySelector('.chips')?.outerHTML || '') + failedHtml({ message: `Couldn’t read your Pubky tags: ${e.message || e}` })); } });
+            return api('GET', '/tags?include_pending=1').then((r) => { const tags = r.tags || []; if (!genreSaves.latestTags || n > genreSaves.latestTags.n) genreSaves.latestTags = { n, tags }; if (genreSaves.tagsError && n > genreSaves.tagsError.n) genreSaves.tagsError = null; drawn(() => myTags(tags, null)); }, (e) => { if (offers('tags')) { if ((!genreSaves.latestTags || n > genreSaves.latestTags.n) && (!genreSaves.tagsError || n > genreSaves.tagsError.n)) genreSaves.tagsError = { n, error: e }; drawn((box) => (box.querySelector('.chips')?.outerHTML || '') + failedHtml({ message: `Couldn’t read your Pubky tags: ${e.message || e}` })); } });
           };
           // The notice drawn with the page when its tags couldn't be read: Try again reads them again
           // in place too, as after a save (the page isn't drawn again from its skeleton)
@@ -1264,6 +1453,21 @@
               const sw = state.view === 'genres' && $('#genretags', main); if (sw) sw.checked = now;
               gs.open = false; gs.shown = now; gs.settle();
             };
+          }
+          state.drawnPage = 'genres';
+          if (place) {
+            place();
+            const fEl = $('#filter', main);
+            if (oldFilterState && fEl && fEl.value && document.activeElement === fEl) {
+              try { fEl.setSelectionRange(oldFilterState.start, oldFilterState.end, oldFilterState.dir); } catch { /* no caret */ }
+            }
+          }
+          if (hadFocus && lostFocus() && !menuFocusHold) {
+            const pick = ['#mytags [data-mytag]', '#mytags [data-retry]', '#openmytags', '#genretags', '#genreshead #filter', '[data-genre]', '.empty > .btn']
+              .map((q) => $$(q, main).find((el) => el.getClientRects().length > 0 && !el.closest('[hidden]') && !el.disabled && getComputedStyle(el).visibility !== 'hidden'))
+              .find(Boolean);
+            if (pick) pick.focus({ preventScroll: true });
+            else { const h = $('.page-head h2', main); if (h) focusPage(h); }
           }
           break;
         }
@@ -1359,13 +1563,23 @@
           const nowTyped = oldFilter ? oldFilter.value.trim() : '';
           // (a count with no songs in the answer is nothing to list or play: the empty state)
           const total = first.tracks.length ? Math.max(stats ? stats.tracks : 0, first.tracks.length) : 0;
-          main.innerHTML = pageHead('Songs', total, (total > 12 ? filterBox('Filter songs') : '') + (total ? `<button class="btn primary" id="shuffle">${icon('play')} Play all</button>` : '') + (total > 1 ? `<button class="btn" id="allshuffle" aria-label="Shuffle" title="Shuffle">${icon('shuffle')}<span class="lbl"> Shuffle</span></button>` : '') + headAddMusic(total)) + (total ? '<div class="tracks" data-list="all" id="tracklist"></div><p class="muted small" id="tracknote" hidden></p>' : emptyState('notes', 'No songs yet', ...noMusicYet('Songs')));
+          main.innerHTML = pageHead('Songs', total, (total > 12 ? filterBox('Filter songs') : '') + (total ? `<button class="btn primary" id="shuffle">${icon('play')} Play all</button>` : '') + (total > 1 ? `<button class="btn" id="allshuffle" aria-label="Shuffle" title="Shuffle">${icon('shuffle')}<span class="lbl"> Shuffle</span></button>` : '') + headAddMusic(total)) + (total ? '<section class="section" id="allsongs"><div class="tracks" data-list="all" id="tracklist"></div></section><p class="muted small" id="tracknote" hidden></p>' : emptyState('notes', 'No songs yet', ...noMusicYet('Songs')));
           const box = $('#tracklist');
           if (box) {
             const shown = []; lists.all = shown;
             let stop = () => {}; let run = 0;
-            const reset = () => { stop(); stop = () => {}; box.innerHTML = ''; shown.length = 0; };
-            const append = (rows, libGen) => { box.insertAdjacentHTML('beforeend', trackRows(rows, { key: 'all', start: shown.length, bare: true, libGen })); shown.push(...rows); };
+            // Select, as every other list of songs has it (and a long press on a phone): the rows
+            // loaded as the list scrolls, and a filter's matches, get their boxes while selecting
+            // (Select on the title's line, which the filter's row leaves free on a phone: the list
+            // stays straight under that row, the page head in the list's section for a long press)
+            const songsSec = $('#allsongs', main); const picks = [];
+            const ph = $('.page-head', main); songsSec.prepend(ph); $('h2', ph).insertAdjacentHTML('afterend', '<div class="section-head"></div>');
+            const reset = () => { stop(); stop = () => {}; box.innerHTML = ''; shown.length = 0; picks.length = 0; };
+            const append = (rows, libGen) => {
+              box.insertAdjacentHTML('beforeend', trackRows(rows, { key: 'all', start: shown.length, bare: true, libGen })); shown.push(...rows);
+              picks.push(...trackSelectItems(rows));
+              if ($('[data-selstart]', songsSec)) songsSec.dispatchEvent(new Event('sel-rows')); else enableSelect(songsSec, picks);
+            };
             const browse = () => {
               reset(); append(first.tracks, first.libGen); $('#tracknote').hidden = true;
               if (first.more) {
@@ -1474,7 +1688,7 @@
               ? 'Type in the box above: your music services at once. Paste a link to open it.'
               : 'Type in the box above: your library, your services and Pubky at once. Paste a link to open it.';
             if (phoneMode() && !offers('home')) {
-              main.innerHTML = emptyState('compass', 'Discover', hint);
+              main.innerHTML = `<div id="srecent"></div>${emptyState('compass', 'Discover', hint)}`; recentPage();
               state.drawnPage = 'search';
               break;
             }
@@ -1487,8 +1701,8 @@
             const lay = state.discoverLayout;
             const ordered = orderLayoutRows(discoverDefs(), lay.order || []);
             if (redrawing('search')) saveCityDraft(main);
-            main.innerHTML = pageHead('Discover', null, `<button class="btn ghost sm" id="dedit" aria-pressed="${!!state.discoverEdit}">${icon('settings')} Edit Discover</button>`) + `<p class="muted small">${hint}</p><div id="sexplore"><div class="skeleton" style="height:180px"></div></div>`;
-            state.drawnPage = 'search';
+            main.innerHTML = pageHead('Discover', null, `<button class="btn ghost sm" id="dedit" aria-pressed="${!!state.discoverEdit}">${icon('settings')} Edit Discover</button>`) + `<p class="muted small">${hint}</p><div id="srecent"></div><div id="sexplore"><div class="skeleton" style="height:180px"></div></div>`;
+            state.drawnPage = 'search'; recentPage();
             const dedit = $('#dedit', main);
             dedit.onclick = () => { setLayoutFocus('search', 'editBtn', null, document.activeElement === dedit); state.discoverEdit = !state.discoverEdit; render(); };
             applyLayoutFocus(main, 'search', 'd', 'dedit', true);
@@ -1498,8 +1712,8 @@
           const scope = a.in || 'everywhere'; state.searchScope = scope;
           if (search.value.trim() !== a.q) search.value = a.q;
           const run = startSearch(a.q, scope, true);
-          main.innerHTML = `<div class="page-head shead"><h2>Results for “${esc(a.q)}”</h2></div><div class="sbar" id="sbar"><div class="scopechips" id="scopechips"></div></div><div id="sresults"></div><div id="sresults-said" class="sr-only" aria-live="polite"></div>`;
-          search.setAttribute('aria-controls', 'sresults'); search.setAttribute('aria-expanded', 'true');
+          main.innerHTML = `${earlierHtml(a.q)}<div class="page-head shead"><h2>Results for “${esc(a.q)}”</h2></div><div class="sbar" id="sbar"><div class="scopechips" id="scopechips"></div></div><div id="sresults"></div><div id="sresults-said" class="sr-only" aria-live="polite"></div>`;
+          search.setAttribute('aria-controls', 'sresults'); search.setAttribute('aria-expanded', 'true'); bindEarlier();
           searchChanged(run);
           break;
         }

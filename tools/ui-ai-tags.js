@@ -102,8 +102,12 @@ function installAiTagRoutes(page, opts = {}) {
   let configured = opts.configured !== false;
   let holdProposal = opts.holdProposal || null;
   let failProposal = opts.failProposal || null;
+  let failApply = opts.failApply || null;
   let holdUndo = opts.holdUndo || null;
   let failUndo = opts.failUndo || null;
+  let holdTagGet = opts.holdTagGet || null;
+  let hideInfoAi = false;
+  let statusHandler = null;
 
   return page.route('**/*', async (route) => {
     const req = route.request();
@@ -132,7 +136,20 @@ function installAiTagRoutes(page, opts = {}) {
     }
     if (!url.pathname.startsWith('/v1/')) return route.fallback();
 
+    if (url.pathname === '/v1/info' && hideInfoAi) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          name: 'Fixture node',
+          offline: false,
+          capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'home'],
+          library: { tracks: REAL_TRACKS.length, albums: REAL_TRACKS.length, artists: REAL_TRACKS.length, files: REAL_TRACKS.length, missing_files: 0 },
+        }),
+      });
+    }
     if (url.pathname === '/v1/ai/status') {
+      if (statusHandler) return statusHandler(route);
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -190,6 +207,9 @@ function installAiTagRoutes(page, opts = {}) {
     if (url.pathname === '/v1/ai/tags/apply' && m === 'POST') {
       const body = JSON.parse(req.postData() || '{}');
       applyCalls.push(body);
+      if (failApply) {
+        return route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: failApply }) });
+      }
       const added = [];
       let skipped_existing = 0;
       for (const pair of (body.pairs || [])) {
@@ -231,6 +251,10 @@ function installAiTagRoutes(page, opts = {}) {
     if (url.pathname === '/v1/tags' && m === 'GET') {
       const key = url.searchParams.get('uri') || (url.searchParams.get('track_id') ? `track:${url.searchParams.get('track_id')}` : fx.SONG);
       tagGetCalls.push(key);
+      if (holdTagGet) {
+        if (holdTagGet.seen) holdTagGet.seen();
+        if (holdTagGet.wait) await holdTagGet.wait();
+      }
       const labels = [...(songTags.get(key) || new Set(['jungle']))];
       return route.fulfill({
         status: 200,
@@ -245,8 +269,13 @@ function installAiTagRoutes(page, opts = {}) {
     stopCalls,
     tagGetCalls,
     setFailProposal: (v) => { failProposal = v; },
+    setFailApply: (v) => { failApply = v; },
     setHoldUndo: (v) => { holdUndo = v; },
     setFailUndo: (v) => { failUndo = v; },
+    setHoldTagGet: (v) => { holdTagGet = v; },
+    setHideInfoAi: (v) => { hideInfoAi = !!v; },
+    setEnabled: (v) => { enabled = !!v; },
+    setStatusHandler: (fn) => { statusHandler = fn; },
   }));
 }
 
@@ -374,6 +403,67 @@ function installAiTagRoutes(page, opts = {}) {
         await p.locator('#nowplaying [data-npsheet="tags"]:visible').first().click();
         await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible' });
         check(await p.locator('#nowplaying #nptagai').isVisible(), `${tag} Now Playing Tags tab has Tag these`);
+        if (width === 1280) {
+          await p.locator('#nowplaying #nptagai').focus();
+          await p.keyboard.press('Enter');
+          await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+          await p.locator('.aitag-dialog #aitagpub').click();
+          await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+          await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible' });
+          const npUndoBtn = p.locator('.toast button', { hasText: 'Undo' });
+          await npUndoBtn.waitFor({ state: 'visible' });
+          let relTagGet; let seenTagGet;
+          const tagGetWait = new Promise((r) => { relTagGet = r; });
+          const tagGetSeen = new Promise((r) => { seenTagGet = r; });
+          tracker.setHoldTagGet({ wait: () => tagGetWait, seen: () => seenTagGet() });
+          await npUndoBtn.focus();
+          const undoPost = p.waitForResponse((res) => res.url().endsWith('/v1/ai/tags/undo') && res.status() === 200);
+          await p.keyboard.press('Enter');
+          await undoPost;
+          await Promise.race([tagGetSeen, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /v1/tags not seen after #nptagai Undo')), 15000))]);
+          await new Promise((r) => setTimeout(r, 80));
+          const heldToastText = await p.evaluate(() => document.querySelector('#toast')?.textContent || '');
+          check(!/Removed\b/.test(heldToastText), `${tag} #nptagai Undo waits for GET /v1/tags before showing Removed toast (got ${JSON.stringify(heldToastText)})`);
+          relTagGet();
+          tracker.setHoldTagGet(null);
+          await p.locator('.toast', { hasText: 'Removed' }).waitFor({ state: 'visible' });
+          await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible' });
+          await p.waitForFunction(() => document.activeElement?.id === 'nptagai', null, { timeout: 2500 }).catch(() => {});
+          const npUndoFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+          check(npUndoFocus === 'nptagai', `${tag} #nptagai Undo awaits async tags redraw and restores focus to #nptagai (got ${npUndoFocus})`);
+          tracker.applyCalls.length = 0;
+          tracker.undoCalls.length = 0;
+
+          // #npmore -> Tag these -> Publish -> Undo awaits async GET /v1/tags (refreshNpTags) before toast & restores focus
+          await p.locator('#nowplaying #npmore').focus();
+          await p.keyboard.press('Enter');
+          await p.locator('.popover.menu .pop-item', { hasText: 'Tag these' }).click();
+          await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+          await p.locator('.aitag-dialog #aitagpub').click();
+          await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+          const moreUndoBtn = p.locator('.toast button', { hasText: 'Undo' });
+          await moreUndoBtn.waitFor({ state: 'visible' });
+          let relMoreTagGet; let seenMoreTagGet;
+          const moreTagGetWait = new Promise((r) => { relMoreTagGet = r; });
+          const moreTagGetSeen = new Promise((r) => { seenMoreTagGet = r; });
+          tracker.setHoldTagGet({ wait: () => moreTagGetWait, seen: () => seenMoreTagGet() });
+          await moreUndoBtn.focus();
+          const moreUndoPost = p.waitForResponse((res) => res.url().endsWith('/v1/ai/tags/undo') && res.status() === 200);
+          await p.keyboard.press('Enter');
+          await moreUndoPost;
+          await Promise.race([moreTagGetSeen, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /v1/tags not seen after #npmore Tag these Undo')), 15000))]);
+          await new Promise((r) => setTimeout(r, 80));
+          const moreHeldToast = await p.evaluate(() => document.querySelector('#toast')?.textContent || '');
+          check(!/Removed\b/.test(moreHeldToast), `${tag} #npmore Tag these Undo waits for GET /v1/tags before showing Removed toast (got ${JSON.stringify(moreHeldToast)})`);
+          relMoreTagGet();
+          tracker.setHoldTagGet(null);
+          await p.locator('.toast', { hasText: 'Removed' }).waitFor({ state: 'visible' });
+          await p.waitForFunction(() => document.activeElement?.id === 'npmore', null, { timeout: 2500 }).catch(() => {});
+          const moreUndoFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+          check(moreUndoFocus === 'npmore', `${tag} #npmore Tag these Undo restores focus to #npmore (got ${moreUndoFocus})`);
+          tracker.applyCalls.length = 0;
+          tracker.undoCalls.length = 0;
+        }
       }
       await p.locator('#npclose').click();
 
@@ -437,10 +527,434 @@ function installAiTagRoutes(page, opts = {}) {
       check(tracker.undoCalls.length === 1, `${tag} Undo clicked calls /v1/ai/tags/undo`);
       check(songTags.get(fx.SONG).has('dub') && !songTags.get(fx.SONG).has('roots-dub'), `${tag} Undo removes newly added #roots-dub while keeping pre-existing #dub`);
 
+      // Failed Publish keeps .aitag-dialog open with selections intact and shows error inline & in view in #aitagerr
+      await p.locator('#qtag').click();
+      await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+      const checkedBeforeFail = await p.locator('.aitag-dialog .ai-tag-chk:checked').count();
+      tracker.setFailApply('homeserver unavailable during publish');
+      await p.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+      await p.locator('.aitag-dialog #aitagpub').scrollIntoViewIfNeeded();
+      await p.locator('.aitag-dialog #aitagpub').click();
+      await p.locator('.aitag-dialog #aitagerr').waitFor({ state: 'visible', timeout: 2000 }).catch(() => {});
+      const applyErrState = await p.evaluate(() => {
+        const err = document.querySelector('.aitag-dialog #aitagerr');
+        const dlg = document.querySelector('dialog[open].aitag-dialog');
+        const er = err ? err.getBoundingClientRect() : null;
+        const dr = dlg ? dlg.getBoundingClientRect() : null;
+        return {
+          open: !!dlg,
+          errHidden: !err || !!err.hidden,
+          errText: err?.textContent?.trim() || '',
+          inView: !!(er && dr && er.top >= Math.max(0, dr.top - 1) && er.bottom <= Math.min(innerHeight, dr.bottom) + 1),
+          checkedCount: document.querySelectorAll('.aitag-dialog .ai-tag-chk:checked').length,
+          toast: document.querySelector('#toast')?.textContent?.trim() || '',
+        };
+      });
+      check(
+        applyErrState.open && !applyErrState.errHidden && /homeserver unavailable during publish/.test(applyErrState.errText)
+          && applyErrState.inView && applyErrState.checkedCount === checkedBeforeFail && !applyErrState.toast,
+        `${tag} failed Publish shows error in view in #aitagerr and preserves selections (${JSON.stringify(applyErrState)})`,
+      );
+      tracker.setFailApply(null);
+      await p.locator('.aitag-dialog [data-close]').first().click();
+      await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+
       // Smart collection detail
       await fx.go(p, '/smart/s1');
       await p.locator('#smtagai').waitFor({ state: 'visible' });
       check(await p.locator('#smtagai').isVisible(), `${tag} Smart collection shows Tag these`);
+
+      // If aiReady() turns false before fillNpPubky finishes with focusInfo.kind === 'ai', focus falls back to #nptagadd
+      if (width === 1280) {
+        await p.locator('#np .np-art, #np .np-text').first().click({ position: { x: 12, y: 12 } });
+        await p.locator('#nowplaying [data-npsheet="tags"]:visible').first().click();
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible' });
+        await p.locator('#nowplaying #nptagai').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').click();
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+
+        let relAiOffTagGet; let seenAiOffTagGet;
+        const aiOffTagGetWait = new Promise((r) => { relAiOffTagGet = r; });
+        const aiOffTagGetSeen = new Promise((r) => { seenAiOffTagGet = r; });
+        tracker.setHoldTagGet({ wait: () => aiOffTagGetWait, seen: () => seenAiOffTagGet() });
+        const undoBtnOff = p.locator('.toast button', { hasText: 'Undo' });
+        await undoBtnOff.waitFor({ state: 'visible' });
+        await undoBtnOff.focus();
+        await p.keyboard.press('Enter');
+        await Promise.race([aiOffTagGetSeen, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /v1/tags not seen during ai-off Undo')), 15000))]);
+
+        tracker.setHideInfoAi(true);
+        const infoOff = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await infoOff;
+        relAiOffTagGet();
+        tracker.setHoldTagGet(null);
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'hidden' });
+        await p.waitForFunction(() => document.activeElement?.id === 'nptagadd', null, { timeout: 3000 }).catch(() => {});
+        const fallbackFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+        check(fallbackFocus === 'nptagadd', `${tag} #nptagai hidden mid-fillNpPubky falls back to #nptagadd via besideField() (got ${fallbackFocus})`);
+        tracker.setHideInfoAi(false);
+        await p.waitForTimeout(120);
+        const infoOn = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await infoOn;
+
+        // Also test renderNowPlaying() npRestore() path: focus #nptagai, drop AI via /v1/info wake, resize 1280 -> 700
+        await p.locator('#nowplaying [data-npsheet="tags"]:visible').first().click();
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible' });
+        await p.locator('#nowplaying #nptagai').focus();
+        tracker.setHideInfoAi(true);
+        await p.waitForTimeout(120);
+        const infoOffNp = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await infoOffNp;
+        let relResizeTagGet; let seenResizeTagGet;
+        const resizeTagWait = new Promise((r) => { relResizeTagGet = r; });
+        const resizeTagSeen = new Promise((r) => { seenResizeTagGet = r; });
+        tracker.setHoldTagGet({ wait: () => resizeTagWait, seen: () => seenResizeTagGet() });
+        await p.setViewportSize({ width: 700, height: 900 });
+        await Promise.race([resizeTagSeen, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /v1/tags not seen on Now playing resize')), 15000))]);
+        relResizeTagGet();
+        tracker.setHoldTagGet(null);
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'hidden' });
+        await p.waitForFunction(() => document.activeElement?.id === 'nptagadd', null, { timeout: 3000 }).catch(() => {});
+        const resizeFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+        check(resizeFocus === 'nptagadd', `${tag} #nptagai hidden across renderNowPlaying npRestore falls back to #nptagadd (got ${resizeFocus})`);
+        await p.setViewportSize({ width: 1280, height: 900 });
+        tracker.setHideInfoAi(false);
+        await p.waitForTimeout(120);
+        const infoOn2 = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await infoOn2;
+
+        // Direct syncAiTagControls() focus fallback: focus #nptagai and refresh /v1/ai/status -> enabled: false
+        await p.locator('#nowplaying [data-npsheet="tags"]:visible').first().click();
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible' });
+        await p.locator('#nowplaying #nptagai').focus();
+        tracker.setEnabled(false);
+        await p.waitForTimeout(120);
+        const statusOffNp = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOffNp;
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'hidden', timeout: 3000 });
+        await p.waitForFunction(() => document.activeElement?.id === 'nptagadd', null, { timeout: 3000 }).catch(() => {});
+        const syncNpFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+        check(syncNpFocus === 'nptagadd', `${tag} syncAiTagControls() moves focus from hidden #nptagai to #nptagadd on AI disable (got ${syncNpFocus})`);
+        const npMoreOffAria = await p.locator('#nowplaying #npmore').getAttribute('aria-label') || '';
+        check(!/tag these/i.test(npMoreOffAria), `${tag} syncAiTagControls() drops tag these from #npmore aria-label on AI disable (${npMoreOffAria})`);
+        tracker.setEnabled(true);
+        await p.waitForTimeout(120);
+        const statusOnNp = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOnNp;
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible', timeout: 3000 });
+        const npMoreOnAria = await p.locator('#nowplaying #npmore').getAttribute('aria-label') || '';
+        check(/tag these/i.test(npMoreOnAria), `${tag} syncAiTagControls() restores tag these in #npmore aria-label on AI enable (${npMoreOnAria})`);
+        await p.locator('#npclose').click();
+
+        // Collection #pltagai focus preservation when AI turns off via syncAiTagControls()
+        await fx.go(p, '/playlist/c1');
+        await p.locator('#pltagai').waitFor({ state: 'visible' });
+        await p.locator('#pltagai').focus();
+        tracker.setEnabled(false);
+        await p.waitForTimeout(120);
+        const statusOffPl = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOffPl;
+        await p.locator('#pltagai').waitFor({ state: 'hidden', timeout: 3000 });
+        await p.waitForFunction(() => document.activeElement && document.activeElement !== document.body && document.activeElement.id !== 'pltagai', null, { timeout: 3000 }).catch(() => {});
+        const syncPlFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+        check(syncPlFocus === 'plplay', `${tag} syncAiTagControls() moves focus from hidden #pltagai to #plplay on AI disable (got ${syncPlFocus})`);
+        tracker.setEnabled(true);
+        await p.waitForTimeout(120);
+        const statusOnPl = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOnPl;
+        await p.locator('#pltagai').waitFor({ state: 'visible', timeout: 3000 });
+
+        // Smart collection #smtagai focus preservation when AI turns off via syncAiTagControls()
+        await fx.go(p, '/smart/s1');
+        await p.locator('#smtagai').waitFor({ state: 'visible' });
+        await p.locator('#smtagai').focus();
+        tracker.setEnabled(false);
+        await p.waitForTimeout(120);
+        const statusOffSm = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOffSm;
+        await p.locator('#smtagai').waitFor({ state: 'hidden', timeout: 3000 });
+        await p.waitForFunction(() => document.activeElement && document.activeElement !== document.body && document.activeElement.id !== 'smtagai', null, { timeout: 3000 }).catch(() => {});
+        const syncSmFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+        check(syncSmFocus === 'smplay', `${tag} syncAiTagControls() moves focus from hidden #smtagai to #smplay on AI disable (got ${syncSmFocus})`);
+        tracker.setEnabled(true);
+        await p.waitForTimeout(120);
+        const statusOnSm = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOnSm;
+        await p.locator('#smtagai').waitFor({ state: 'visible', timeout: 3000 });
+
+        // Queue #qtag focus preservation when AI turns off via syncAiTagControls() (skips hidden #qask)
+        await p.evaluate(() => {
+          window.history.pushState({ v: 'queue' }, '', '/queue');
+          window.dispatchEvent(new PopStateEvent('popstate', { state: { v: 'queue' } }));
+        });
+        await p.locator('#qtag').waitFor({ state: 'visible' });
+        await p.locator('#qtag').focus();
+        tracker.setEnabled(false);
+        await p.waitForTimeout(120);
+        const statusOffQ = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOffQ;
+        await p.locator('#qtag').waitFor({ state: 'hidden', timeout: 3000 });
+        await p.waitForFunction(() => document.activeElement && document.activeElement !== document.body && document.activeElement.id !== 'qtag', null, { timeout: 3000 }).catch(() => {});
+        const syncQFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+        check(syncQFocus === 'qsave', `${tag} syncAiTagControls() moves focus from hidden #qtag to #qsave on AI disable (got ${syncQFocus})`);
+        tracker.setEnabled(true);
+        await p.waitForTimeout(120);
+        const statusOnQ = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOnQ;
+        await p.locator('#qtag').waitFor({ state: 'visible', timeout: 3000 });
+
+        // Stale /v1/ai/status response settling after a newer wake keeps #qtag visible & focused
+        let relStaleStatus; let seenStaleStatus;
+        const staleStatusWait = new Promise((r) => { relStaleStatus = r; });
+        const staleStatusSeen = new Promise((r) => { seenStaleStatus = r; });
+        let statusN = 0;
+        tracker.setStatusHandler(async (route) => {
+          statusN += 1;
+          const n = statusN;
+          if (n === 1) {
+            seenStaleStatus();
+            await staleStatusWait;
+            return route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"busy"}' });
+          }
+          return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              available: true,
+              enabled: true,
+              configured: true,
+              provider: 'openai_compatible',
+              model: 'tag-model',
+              running: false,
+              disclosure: 'Sends your song details and tag spellings.',
+            }),
+          });
+        });
+        await p.locator('#qtag').focus();
+        await p.waitForTimeout(120);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await Promise.race([staleStatusSeen, new Promise((_, rej) => setTimeout(() => rej(new Error('first /v1/ai/status not sent')), 5000))]);
+        await p.waitForTimeout(120);
+        const freshStatusRes = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await freshStatusRes;
+        relStaleStatus();
+        await p.waitForTimeout(120);
+        tracker.setStatusHandler(null);
+        const afterStaleStatus = await p.evaluate(() => ({
+          id: document.activeElement?.id || document.activeElement?.tagName || 'none',
+          qtagHidden: !!document.querySelector('#qtag')?.hidden,
+        }));
+        check(afterStaleStatus.id === 'qtag' && !afterStaleStatus.qtagHidden, `${tag} stale 503 /v1/ai/status after newer 200 keeps #qtag visible and focused (${JSON.stringify(afterStaleStatus)})`);
+
+        // Queue #qask and topbar #askopen focus preservation when AI turns off via syncAiControls()
+        await p.locator('#qask').waitFor({ state: 'visible', timeout: 3000 });
+        await p.locator('#qask').focus();
+        tracker.setEnabled(false);
+        await p.waitForTimeout(120);
+        const statusOffQAsk = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOffQAsk;
+        await p.locator('#qask').waitFor({ state: 'hidden', timeout: 3000 });
+        await p.waitForFunction(() => document.activeElement && document.activeElement !== document.body && document.activeElement.id !== 'qask', null, { timeout: 3000 }).catch(() => {});
+        const syncQAskFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+        check(syncQAskFocus === 'qsave', `${tag} syncAiControls() moves focus from hidden #qask to #qsave on AI disable (got ${syncQAskFocus})`);
+        tracker.setEnabled(true);
+        await p.waitForTimeout(120);
+        const statusOnQAsk = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOnQAsk;
+        await p.locator('#askopen').waitFor({ state: 'visible', timeout: 3000 });
+        await p.locator('#askopen').focus();
+        tracker.setEnabled(false);
+        await p.waitForTimeout(120);
+        const statusOffTop = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOffTop;
+        await p.locator('#askopen').waitFor({ state: 'hidden', timeout: 3000 });
+        await p.waitForFunction(() => document.activeElement && document.activeElement !== document.body && document.activeElement.id !== 'askopen', null, { timeout: 3000 }).catch(() => {});
+        const syncTopFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+        check(syncTopFocus === 'search', `${tag} syncAiControls() moves focus from hidden #askopen to #search on AI disable (got ${syncTopFocus})`);
+        tracker.setEnabled(true);
+        await p.waitForTimeout(120);
+        const statusOnTop = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOnTop;
+        await p.locator('#askopen').waitFor({ state: 'visible', timeout: 3000 });
+
+        // Home #h-ask and #h-aireview focus preservation on wake (staying focused when enabled, moving to #hedit when disabled)
+        // Also verify an in-flight /v1/ai/library-review?offer=1 is deduplicated across a quick wake,
+        // and recovers on a later wake after the stalled request times out
+        let offerCalls = 0;
+        let relOffer1; let seenOffer1;
+        const offer1Wait = new Promise((r) => { relOffer1 = r; });
+        const offer1Seen = new Promise((r) => { seenOffer1 = r; });
+        await p.route('**/v1/ai/library-review*', async (r) => {
+          offerCalls += 1;
+          if (offerCalls === 1) {
+            seenOffer1();
+            await offer1Wait;
+            return r.fulfill({ status: 503, contentType: 'application/json', body: '{}' }).catch(() => {});
+          }
+          return r.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              offer_review: true,
+              dismissed: false,
+              summary: { tracks: 6, albums: 6, artists: 6, tags: [{ name: 'dub', count: 1 }] },
+              groups: [],
+              missing_albums: [],
+              untagged_groups: [],
+              dismissed_items: [],
+            }),
+          });
+        });
+        await fx.go(p, '/');
+        await Promise.race([offer1Seen, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /v1/ai/library-review?offer=1 not sent')), 5000))]);
+        await p.waitForTimeout(120);
+        const statusDuringOffer = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusDuringOffer;
+        await p.waitForTimeout(60);
+        check(offerCalls === 1, `${tag} wake during in-flight /v1/ai/library-review?offer=1 deduplicates request (offerCalls=${offerCalls})`);
+        await p.waitForTimeout(4200);
+        const statusAfterOfferTimeout = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusAfterOfferTimeout;
+        await p.locator('#aireview-go').waitFor({ state: 'visible', timeout: 3000 }).catch(() => {});
+        const recoveredOfferVisible = await p.locator('#aireview-go').isVisible();
+        check(offerCalls === 2 && recoveredOfferVisible, `${tag} stalled /v1/ai/library-review?offer=1 times out so a later wake recovers (offerCalls=${offerCalls}, visible=${recoveredOfferVisible})`);
+        relOffer1();
+        await p.locator('#h-ask').waitFor({ state: 'visible', timeout: 3000 });
+        await p.locator('#aireview-go').waitFor({ state: 'visible', timeout: 3000 });
+        await p.locator('#aireview-go').focus();
+        await p.waitForTimeout(120);
+        const statusStayRev = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusStayRev;
+        await p.waitForTimeout(60);
+        const stayRevFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+        check(stayRevFocus === 'aireview-go', `${tag} mountAiReviewBanner() keeps #aireview-go focused on wake when AI stays enabled (got ${stayRevFocus})`);
+        tracker.setEnabled(false);
+        await p.waitForTimeout(120);
+        const statusOffRev = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOffRev;
+        await p.locator('#h-aireview').waitFor({ state: 'hidden', timeout: 3000 });
+        await p.waitForFunction(() => document.activeElement?.id === 'hedit', null, { timeout: 3000 }).catch(() => {});
+        const syncRevFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+        check(syncRevFocus === 'hedit', `${tag} syncAiControls() moves focus from hidden #h-aireview to #hedit on AI disable (got ${syncRevFocus})`);
+        tracker.setEnabled(true);
+        await p.waitForTimeout(120);
+        const statusOnHome = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOnHome;
+        await p.locator('#h-ask').waitFor({ state: 'visible', timeout: 3000 });
+        await p.locator('#h-ask').focus();
+        tracker.setEnabled(false);
+        await p.waitForTimeout(120);
+        const statusOffHomeAsk = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOffHomeAsk;
+        await p.locator('#h-ask').waitFor({ state: 'hidden', timeout: 3000 });
+        await p.waitForFunction(() => document.activeElement?.id === 'hedit', null, { timeout: 3000 }).catch(() => {});
+        const syncHomeAskFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+        check(syncHomeAskFocus === 'hedit', `${tag} syncAiControls() moves focus from hidden #h-ask to #hedit on AI disable (got ${syncHomeAskFocus})`);
+        tracker.setEnabled(true);
+        await p.waitForTimeout(120);
+        const statusOnHome2 = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOnHome2;
+        await p.unroute('**/v1/ai/library-review*');
+        await p.evaluate(() => {
+          window.history.pushState({ v: 'queue' }, '', '/queue');
+          window.dispatchEvent(new PopStateEvent('popstate', { state: { v: 'queue' } }));
+        });
+        await p.locator('#qtag').waitFor({ state: 'visible', timeout: 3000 });
+
+        // Library ideas #ideas-tag-undo and [data-untaggedai] focus preservation when AI turns off via syncAiTagControls() / syncAiControls()
+        await p.locator('#qtag').click();
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').click();
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        await p.route('**/v1/ai/library-review*', (r) => r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            summary: { tracks: 2, albums: 1, artists: 1, tags: [{ name: 'dub', count: 1 }] },
+            groups: [],
+            missing_albums: [],
+            untagged_groups: [{
+              key: 'untagged:1',
+              title: 'Untagged Dubs',
+              reason: '1 song',
+              tracks: [REAL_TRACKS[0]],
+            }],
+            dismissed_items: [],
+          }),
+        }));
+        await p.evaluate(() => {
+          window.history.pushState({ v: 'ideas' }, '', '/ideas');
+          window.dispatchEvent(new PopStateEvent('popstate', { state: { v: 'ideas' } }));
+        });
+        await p.locator('#ideas-tag-undo').waitFor({ state: 'visible' });
+        await p.locator('#ideas-tag-undo').focus();
+        tracker.setEnabled(false);
+        await p.waitForTimeout(120);
+        const statusOffIdeas = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOffIdeas;
+        await p.locator('#ideas-ai').waitFor({ state: 'hidden', timeout: 3000 });
+        await p.waitForFunction(() => document.activeElement && document.activeElement !== document.body && !document.activeElement.closest('#ideas-ai'), null, { timeout: 3000 }).catch(() => {});
+        const syncIdeasFocus = await p.evaluate(() => ({
+          tag: document.activeElement?.tagName || '',
+          tagChip: document.activeElement?.dataset?.ideatag || '',
+          inIdeasAi: !!document.activeElement?.closest('#ideas-ai'),
+          inMain: !!document.querySelector('#main')?.contains(document.activeElement),
+        }));
+        check(syncIdeasFocus.inMain && !syncIdeasFocus.inIdeasAi && syncIdeasFocus.tagChip === 'dub', `${tag} syncAiTagControls() moves focus out of hidden #ideas-ai from #ideas-tag-undo to #ideas-body button (${JSON.stringify(syncIdeasFocus)})`);
+        tracker.setEnabled(true);
+        await p.waitForTimeout(120);
+        const statusOnIdeas = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOnIdeas;
+        await p.locator('#ideas-tag-undo').waitFor({ state: 'visible', timeout: 3000 });
+
+        await p.locator('[data-untaggedai="0"]').waitFor({ state: 'visible', timeout: 3000 });
+        await p.locator('[data-untaggedai="0"]').focus();
+        tracker.setEnabled(false);
+        await p.waitForTimeout(120);
+        const statusOffUntagged = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOffUntagged;
+        await p.locator('[data-untaggedai="0"]').waitFor({ state: 'hidden', timeout: 3000 });
+        await p.waitForFunction(() => document.activeElement?.dataset?.untaggedman === '0', null, { timeout: 3000 }).catch(() => {});
+        const syncUntaggedFocus = await p.evaluate(() => document.activeElement?.dataset?.untaggedman || document.activeElement?.tagName || 'none');
+        check(syncUntaggedFocus === '0', `${tag} syncAiControls() moves focus from hidden [data-untaggedai="0"] to [data-untaggedman="0"] on AI disable (got ${syncUntaggedFocus})`);
+        tracker.setEnabled(true);
+        await p.waitForTimeout(120);
+        const statusOnUntagged = p.waitForResponse((res) => res.url().endsWith('/v1/ai/status') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await statusOnUntagged;
+        await p.locator('#ideas-tag-undo').waitFor({ state: 'visible', timeout: 3000 });
+        await p.locator('#ideas-tag-undo').click();
+        await p.locator('#ideas-tag-undo').waitFor({ state: 'hidden', timeout: 3000 });
+      }
 
       // Stop button on slow proposal
       if (width === 1280) {
@@ -658,6 +1172,80 @@ function installAiTagRoutes(page, opts = {}) {
         check(sheetUndoFocus.inSheet, `${tag} toast Undo with #npbsheet open (#npmore inert) focuses inside #npbsheet (${JSON.stringify(sheetUndoFocus)})`);
         await p.locator('#nowplaying #npgrab').click();
         await p.locator('#nowplaying #npbsheet').waitFor({ state: 'hidden' });
+
+        // Phone (360) #nptagai hidden mid-fillNpPubky: keyboard activation lands on #nptagadd, tap lands on [data-np-tag]
+        await p.locator('#nowplaying .np-dock [data-npsheet="more"]').click();
+        await p.locator('#nowplaying #npbsheet').waitFor({ state: 'visible' });
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible' });
+        await p.locator('#nowplaying #nptagai').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        let relPhoneKeyTagGet; let seenPhoneKeyTagGet;
+        const phoneKeyWait = new Promise((r) => { relPhoneKeyTagGet = r; });
+        const phoneKeySeen = new Promise((r) => { seenPhoneKeyTagGet = r; });
+        routes.setHoldTagGet({ wait: () => phoneKeyWait, seen: () => seenPhoneKeyTagGet() });
+        const phoneKeyUndo = p.locator('.toast .toast-act');
+        await phoneKeyUndo.waitFor({ state: 'visible' });
+        await phoneKeyUndo.focus();
+        await p.keyboard.press('Enter');
+        await Promise.race([phoneKeySeen, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /v1/tags not seen on phone key Undo')), 15000))]);
+        routes.setHideInfoAi(true);
+        const phoneInfoOff1 = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await phoneInfoOff1;
+        relPhoneKeyTagGet();
+        routes.setHoldTagGet(null);
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'hidden' });
+        await p.waitForFunction(() => document.activeElement?.id === 'nptagadd', null, { timeout: 3000 }).catch(() => {});
+        const phoneKeyFocus = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || 'none');
+        check(phoneKeyFocus === 'nptagadd', `${tag} #nptagai hidden after keyboard Undo on phone lands on #nptagadd (got ${phoneKeyFocus})`);
+
+        routes.setHideInfoAi(false);
+        await p.waitForTimeout(120);
+        const phoneInfoOn1 = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await phoneInfoOn1;
+        await p.locator('#nowplaying #npgrab').click();
+        await p.locator('#nowplaying #npbsheet').waitFor({ state: 'hidden' });
+        await p.locator('#nowplaying .np-dock [data-npsheet="more"]').click();
+        await p.locator('#nowplaying #npbsheet').waitFor({ state: 'visible' });
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'visible' });
+        await p.locator('#nowplaying #nptagai').click();
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').click();
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        let relPhoneTapTagGet; let seenPhoneTapTagGet;
+        const phoneTapWait = new Promise((r) => { relPhoneTapTagGet = r; });
+        const phoneTapSeen = new Promise((r) => { seenPhoneTapTagGet = r; });
+        routes.setHoldTagGet({ wait: () => phoneTapWait, seen: () => seenPhoneTapTagGet() });
+        const phoneTapUndo = p.locator('.toast .toast-act');
+        await phoneTapUndo.waitFor({ state: 'visible' });
+        await phoneTapUndo.click();
+        await Promise.race([phoneTapSeen, new Promise((_, rej) => setTimeout(() => rej(new Error('GET /v1/tags not seen on phone tap Undo')), 15000))]);
+        routes.setHideInfoAi(true);
+        const phoneInfoOff2 = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await phoneInfoOff2;
+        relPhoneTapTagGet();
+        routes.setHoldTagGet(null);
+        await p.locator('#nowplaying #nptagai').waitFor({ state: 'hidden' });
+        await p.waitForFunction(() => !!document.activeElement?.matches?.('[data-np-tag], #nptagbtn'), null, { timeout: 3000 }).catch(() => {});
+        const phoneTapFocus = await p.evaluate(() => ({
+          isTag: !!document.activeElement?.matches?.('[data-np-tag]'),
+          id: document.activeElement?.id || '',
+          tag: document.activeElement?.tagName || '',
+        }));
+        check(phoneTapFocus.isTag, `${tag} #nptagai hidden after tap Undo on phone lands on [data-np-tag] instead of #nptagadd (${JSON.stringify(phoneTapFocus)})`);
+        routes.setHideInfoAi(false);
+        await p.waitForTimeout(120);
+        const phoneInfoOn2 = p.waitForResponse((res) => res.url().endsWith('/v1/info') && res.status() === 200);
+        await p.evaluate(() => window.dispatchEvent(new Event('focus')));
+        await phoneInfoOn2;
+        await p.locator('#nowplaying #npgrab').click();
+        await p.locator('#nowplaying #npbsheet').waitFor({ state: 'hidden' });
         await p.locator('#npclose').click();
 
         // Queue #qtagundo and toast Undo keep keyboard focus on #qtag (never body), including when Undo fails
@@ -723,24 +1311,23 @@ function installAiTagRoutes(page, opts = {}) {
         check(qToastOkFocus === 'qtag', `${tag} toast Undo on Queue restores focus to #qtag (got ${qToastOkFocus})`);
 
         // Library ideas (#ideas-tag-undo) keeps focus inside #main across redraw instead of body
+        let failIdeasReview = false;
+        let reviewBody = {
+          summary: { tracks: 2, albums: 1, artists: 1, tags: [] },
+          groups: [],
+          missing_albums: [],
+          untagged_groups: [{
+            key: 'untagged:1',
+            title: 'Untagged Dubs',
+            reason: '2 songs',
+            tracks: [REAL_TRACKS[0]],
+          }],
+          dismissed_items: [],
+        };
         await p.route('**/v1/ai/library-review', async (r) => {
           if (r.request().method() === 'GET') {
-            return r.fulfill({
-              status: 200,
-              contentType: 'application/json',
-              body: JSON.stringify({
-                summary: { tracks: 2, albums: 1, artists: 1, tags: [] },
-                groups: [],
-                missing_albums: [],
-                untagged_groups: [{
-                  key: 'untagged:1',
-                  title: 'Untagged Dubs',
-                  reason: '2 songs',
-                  tracks: [REAL_TRACKS[0]],
-                }],
-                dismissed_items: [],
-              }),
-            });
+            if (failIdeasReview) return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'library review unavailable' }) });
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(reviewBody) });
           }
           return r.fallback();
         });
@@ -763,6 +1350,82 @@ function installAiTagRoutes(page, opts = {}) {
           id: document.activeElement?.id || '',
         }));
         check(ideasUndoFocus.inMain && ideasUndoFocus.tag !== 'BODY', `${tag} #ideas-tag-undo keeps focus inside #main (${JSON.stringify(ideasUndoFocus)})`);
+
+        // Library ideas: #ideas-tag-undo (regression) and toast Undo (fails pre-fix when fallback
+        // lands outside #ideas-body) move focus to #ideas-retry when GET /ai/library-review fails.
+        await p.locator('[data-untaggedai="0"]').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        await p.locator('#ideas-tag-undo').waitFor({ state: 'visible' });
+        failIdeasReview = true;
+        await p.locator('#ideas-tag-undo').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('#ideas-retry').waitFor({ state: 'visible' });
+        await p.waitForFunction(() => document.activeElement?.id === 'ideas-retry', null, { timeout: 3000 }).catch(() => {});
+        const ideasUndoFailId = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
+        check(ideasUndoFailId === 'ideas-retry', `${tag} #ideas-tag-undo moves focus to #ideas-retry on GET /ai/library-review error (got ${ideasUndoFailId})`);
+
+        failIdeasReview = false;
+        await p.locator('#ideas-retry').click();
+        await p.locator('[data-untaggedai="0"]').waitFor({ state: 'visible' });
+        await p.locator('[data-untaggedai="0"]').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        await p.evaluate(() => { const sec = document.querySelector('#ideas-ai'); if (sec) sec.hidden = true; const card = document.querySelector('[data-untagged="0"]'); if (card) card.remove(); });
+        failIdeasReview = true;
+        const ideasToastUndo = p.locator('.toast .toast-act');
+        await ideasToastUndo.waitFor({ state: 'visible' });
+        await ideasToastUndo.focus();
+        await p.keyboard.press('Enter');
+        await p.locator('#ideas-retry').waitFor({ state: 'visible' });
+        await p.waitForFunction(() => document.activeElement?.id === 'ideas-retry', null, { timeout: 3000 }).catch(() => {});
+        const ideasToastFailId = await p.evaluate(() => document.activeElement?.id || document.activeElement?.tagName || '');
+        check(ideasToastFailId === 'ideas-retry', `${tag} toast Undo on /ideas moves focus to #ideas-retry when fallback landed outside #ideas-body (got ${ideasToastFailId})`);
+        failIdeasReview = false;
+
+        // Stale Library ideas Undo must not steal focus onto #ideas-retry if the user navigated away and back via history.
+        await p.locator('#ideas-retry').click();
+        await p.locator('[data-untaggedai="0"]').waitFor({ state: 'visible' });
+        await p.locator('[data-untaggedai="0"]').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        await p.locator('#ideas-tag-undo').waitFor({ state: 'visible' });
+        let releaseStaleIdeasUndo;
+        const staleIdeasUndoP = new Promise((res) => { releaseStaleIdeasUndo = res; });
+        routes.setHoldUndo({ wait: () => staleIdeasUndoP });
+        await p.locator('#ideas-tag-undo').focus();
+        await p.keyboard.press('Enter');
+        await p.evaluate(() => {
+          window.history.pushState({ v: 'queue' }, '', '/queue');
+          window.dispatchEvent(new PopStateEvent('popstate', { state: { v: 'queue' } }));
+        });
+        await p.locator('#qtag').waitFor({ state: 'visible' });
+        await p.evaluate(() => {
+          window.history.pushState({ v: 'ideas' }, '', '/ideas');
+          window.dispatchEvent(new PopStateEvent('popstate', { state: { v: 'ideas' } }));
+        });
+        await p.locator('[data-untaggedai="0"]').waitFor({ state: 'visible' });
+        await p.locator('#main [data-back]').focus();
+        failIdeasReview = true;
+        releaseStaleIdeasUndo();
+        await p.locator('#ideas-retry').waitFor({ state: 'visible' });
+        await p.waitForFunction(() => document.activeElement?.id === 'ideas-retry', null, { timeout: 500 }).catch(() => {});
+        const staleUndoFocus = await p.evaluate(() => ({
+          id: document.activeElement?.id || '',
+          isBack: !!document.activeElement?.matches?.('#main [data-back]'),
+        }));
+        check(staleUndoFocus.isBack && staleUndoFocus.id !== 'ideas-retry', `${tag} stale Library ideas Undo after popstate back/forward does not steal focus to #ideas-retry (${JSON.stringify(staleUndoFocus)})`);
+        routes.setHoldUndo(null);
+        failIdeasReview = false;
 
         // Album page (/album/lib-1) Selection bar -> Tag these -> Publish -> toast Undo uses focusPage() (H1, not BODY)
         await p.route('**/v1/item/album/lib-1', (r) => r.fulfill({
@@ -817,6 +1480,114 @@ function installAiTagRoutes(page, opts = {}) {
           tag: document.activeElement?.tagName,
         }));
         check(albUndoFocus.inMain && albUndoFocus.tag === 'H1', `${tag} toast Undo after Album selection Tag these focuses H1 via focusPage() (${JSON.stringify(albUndoFocus)})`);
+
+        // Smart collection (/smart/sm1) #smtagai -> Publish -> toast Undo while GET /smart/sm1/tracks
+        // is slow (redraws in place without wiping #main to skeleton): focus must return to the redrawn #smtagai, not BODY.
+        let releaseSlowSmart = null;
+        let onSlowSmartHit = null;
+        let failSmartTracks = false;
+        await p.route('**/v1/smart/sm1/tracks', async (r) => {
+          if (releaseSlowSmart) {
+            if (onSlowSmartHit) { const hit = onSlowSmartHit; onSlowSmartHit = null; hit(); }
+            await new Promise((res) => { const old = releaseSlowSmart; releaseSlowSmart = () => { old(); res(); }; });
+          }
+          if (failSmartTracks) {
+            return r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'smart tracks unavailable' }) });
+          }
+          return r.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+              playlist: { id: 'sm1', name: 'Dub tags', tags: ['dub'], reach: 'me', match: 'any', items: 2 },
+              items: [
+                { uri: REAL_TRACKS[0].canonical_uri, title: REAL_TRACKS[0].title, artist: 'Augustus Pablo', track_id: 1, plays_from: { service: 'library', label: 'Your library' } },
+                { uri: REAL_TRACKS[1].canonical_uri, title: REAL_TRACKS[1].title, artist: 'Kiasmos', track_id: 2, plays_from: { service: 'library', label: 'Your library' } },
+              ],
+              matched: 2,
+              partial: false,
+            }),
+          });
+        });
+        await fx.go(p, '/smart/sm1');
+        await p.locator('#smtagai').waitFor({ state: 'visible' });
+        await p.locator('#smtagai').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        await p.locator('.aitag-dialog #aitagpub').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        let slowSmartTimer = null;
+        const slowSmartHit = new Promise((res, rej) => {
+          onSlowSmartHit = () => { clearTimeout(slowSmartTimer); res(); };
+          slowSmartTimer = setTimeout(() => rej(new Error('Timeout waiting for slow GET /smart/sm1/tracks redraw')), 3000);
+        });
+        releaseSlowSmart = () => {};
+        const smToastUndo = p.locator('.toast .toast-act');
+        await smToastUndo.waitFor({ state: 'visible' });
+        await p.evaluate(() => { const b = document.querySelector('#smtagai'); if (b) b.dataset.beforeUndo = '1'; });
+        await smToastUndo.focus();
+        await p.keyboard.press('Enter');
+        await slowSmartHit;
+        await new Promise((r) => setTimeout(r, 80));
+        releaseSlowSmart();
+        releaseSlowSmart = null;
+        await p.locator('#smtagai:not([data-before-undo])').waitFor({ state: 'visible', timeout: 3000 });
+        await p.waitForFunction(() => document.activeElement?.id === 'smtagai' && !document.activeElement?.dataset?.beforeUndo, null, { timeout: 3000 }).catch(() => {});
+        const smUndoFocus = await p.evaluate(() => ({
+          id: document.activeElement?.id || '',
+          tag: document.activeElement?.tagName || '',
+          stale: !!document.activeElement?.dataset?.beforeUndo,
+        }));
+        check(smUndoFocus.id === 'smtagai' && !smUndoFocus.stale, `${tag} toast Undo on Smart collection waits for redraw and restores focus to #smtagai (${JSON.stringify(smUndoFocus)})`);
+
+        // Smart collection toast Undo when GET /smart/sm1/tracks fails (including when an earlier
+        // redraw already failed and left #main without #smtagai/H1): focus lands on [data-failed] [data-retry],
+        // and when a subsequent Undo redraw succeeds from that error state, focus returns to #smtagai.
+        await p.locator('#smtagai').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        failSmartTracks = true;
+        await p.locator('.aitag-dialog #aitagpub').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        await p.locator('#main [data-failed] [data-retry]').waitFor({ state: 'visible' });
+        const smFailToastUndo = p.locator('.toast .toast-act');
+        await smFailToastUndo.waitFor({ state: 'visible' });
+        await smFailToastUndo.focus();
+        await p.keyboard.press('Enter');
+        await p.locator('#main [data-failed] [data-retry]').waitFor({ state: 'visible' });
+        await p.waitForFunction(() => !!document.activeElement?.matches?.('#main [data-failed] [data-retry]'), null, { timeout: 3000 }).catch(() => {});
+        const smFailFocus = await p.evaluate(() => ({
+          tag: document.activeElement?.tagName || '',
+          id: document.activeElement?.id || '',
+          isRetry: !!document.activeElement?.matches?.('#main [data-failed] [data-retry]'),
+        }));
+        check(smFailFocus.isRetry, `${tag} toast Undo on Smart collection moves focus to [data-failed] [data-retry] on GET /smart/sm1/tracks error (${JSON.stringify(smFailFocus)})`);
+        await p.locator('#main [data-failed] [data-retry]').focus();
+        failSmartTracks = false;
+        await p.keyboard.press('Enter');
+        await p.locator('#smtagai').waitFor({ state: 'visible' });
+
+        await p.locator('#smtagai').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog #aitagpub').waitFor({ state: 'visible' });
+        failSmartTracks = true;
+        await p.locator('.aitag-dialog #aitagpub').focus();
+        await p.keyboard.press('Enter');
+        await p.locator('.aitag-dialog').waitFor({ state: 'detached' });
+        await p.locator('#main [data-failed] [data-retry]').waitFor({ state: 'visible' });
+        failSmartTracks = false;
+        const smRecoverToastUndo = p.locator('.toast .toast-act');
+        await smRecoverToastUndo.waitFor({ state: 'visible' });
+        await smRecoverToastUndo.focus();
+        await p.keyboard.press('Enter');
+        await p.locator('#smtagai').waitFor({ state: 'visible' });
+        await p.waitForFunction(() => document.activeElement?.id === 'smtagai', null, { timeout: 3000 }).catch(() => {});
+        const smRecoverFocus = await p.evaluate(() => ({
+          tag: document.activeElement?.tagName || '',
+          id: document.activeElement?.id || '',
+        }));
+        check(smRecoverFocus.id === 'smtagai', `${tag} toast Undo on Smart collection from error state returns focus to #smtagai on recovery (${JSON.stringify(smRecoverFocus)})`);
       }
 
       check(errors.length === 0, `${tag} zero page errors (${errors.join('; ')})`);

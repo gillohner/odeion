@@ -3,6 +3,17 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+/// A local port and whose pages were shown there. What a page keeps in the webview belongs to its
+/// address, so a port is never used for another node or another person on the same node.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TunnelAt {
+    pub port: u16,
+    /// The node's iroh key.
+    pub node: String,
+    /// Who signed in there (z32).
+    pub account: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct Settings {
     pub node_url: String,
@@ -24,6 +35,10 @@ pub struct Settings {
     /// node. Only they approve its next sign-in. Empty for a node connected with a token.
     #[serde(default)]
     pub account: String,
+    /// The local port this connection's pages were last shown at through the tunnel, asked for again
+    /// at the next start ([`Settings::tunnel_port`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel_at: Option<TunnelAt>,
     /// This run only: the local end of the iroh tunnel (`http://127.0.0.1:<port>`) when the node is
     /// reached through it; empty when `node_url` answers directly.
     #[serde(skip)]
@@ -40,8 +55,26 @@ impl Settings {
             iroh: String::new(),
             owner: String::new(),
             account: String::new(),
+            tunnel_at: None,
             via: String::new(),
         }
+    }
+
+    /// The port to ask for again: only the one where this node was shown to this person.
+    pub fn tunnel_port(&self) -> Option<u16> {
+        self.tunnel_at
+            .as_ref()
+            .filter(|t| t.node == self.iroh && t.account == self.account)
+            .map(|t| t.port)
+    }
+
+    /// `port` is where this node is shown to this person through the tunnel.
+    pub fn keep_tunnel_port(&mut self, port: u16) {
+        self.tunnel_at = Some(TunnelAt {
+            port,
+            node: self.iroh.clone(),
+            account: self.account.clone(),
+        });
     }
 
     /// Where the node is reached right now: the tunnel's local end, or `node_url`.
@@ -109,19 +142,20 @@ pub fn legacy_path() -> Option<PathBuf> {
 
 pub fn save(path: &Path, s: Option<&Settings>) -> anyhow::Result<()> {
     let Some(s) = s else {
-        if path.exists() {
-            std::fs::remove_file(path)?;
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => return Ok(()),
         }
-        return Ok(());
     };
+    write_atomic_0600(path, &serde_json::to_vec_pretty(s)?)?;
+    Ok(())
+}
+
+/// Write `bytes` atomically with `0o600` permissions via a unique sibling temp file and rename.
+pub(crate) fn write_atomic_0600(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    // The file holds the node's token: it is created 0600 under a side name and renamed into
-    // place, so it is never readable by others, not even for a moment, and a crash mid-write
-    // leaves the old file (security review 2026-10-27, low).
-    // A side name of this write's own: two writes at once (a registration ending as the app
-    // connects elsewhere) never share one half-written file
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("settings");
@@ -137,14 +171,14 @@ pub fn save(path: &Path, s: Option<&Settings>) -> anyhow::Result<()> {
             open.mode(0o600);
         }
         let mut f = open.open(&side)?;
-        f.write_all(&serde_json::to_vec_pretty(s)?)?;
+        f.write_all(bytes)?;
         f.sync_all()?;
         std::fs::rename(&side, path)
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&side);
     }
-    Ok(written?)
+    written
 }
 
 #[cfg(test)]
@@ -235,6 +269,44 @@ mod tests {
         ];
         let apart: std::collections::HashSet<_> = all.iter().collect();
         assert_eq!(apart.len(), all.len(), "{all:?}");
+    }
+
+    /// The local port a node was shown at through the tunnel is kept with the connection, and is
+    /// used again only for the same node and the same person: what a page keeps in the webview
+    /// belongs to its address, and must not show to anyone else.
+    #[test]
+    fn the_tunnels_port_is_one_nodes_and_one_persons() {
+        let dir = std::env::temp_dir().join(format!("pm-desktop-port-{}", std::process::id()));
+        let path = dir.join("node.json");
+        let mut s = Settings {
+            iroh: "node-a".into(),
+            account: "anna".into(),
+            ..Settings::new("http://a:1", "t")
+        };
+        assert_eq!(s.tunnel_port(), None);
+        s.keep_tunnel_port(40123);
+        s.via = "http://127.0.0.1:40123".into();
+        save(&path, Some(&s)).unwrap();
+        let again = load(&path).unwrap();
+        assert_eq!(again.tunnel_port(), Some(40123));
+        assert_eq!(again.via, "", "a start begins without a tunnel");
+        for (node, account) in [
+            ("node-b", "anna"),
+            ("node-a", "otto"),
+            ("node-a", ""),
+            ("", "anna"),
+        ] {
+            let other = Settings {
+                iroh: node.into(),
+                account: account.into(),
+                ..again.clone()
+            };
+            assert_eq!(other.tunnel_port(), None, "{node} {account}");
+        }
+        // A file from before
+        std::fs::write(&path, br#"{"node_url":"http://b:2","token":"x","iroh":"node-a"}"#).unwrap();
+        assert_eq!(load(&path).unwrap().tunnel_port(), None);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The file holds the node's token. Written in place and then chmod'ed, it was readable by

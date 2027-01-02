@@ -425,9 +425,12 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         await page.clock.resume();
 
         // Token check resolving after Ring/storage login already signed in does not connect a second time
-        let tokInfoCalls = 0;
+        let tokInfoCalls = 0; let lateTokenInfoCalls = 0;
         await page.route(/\/v1\/info$/, (r) => {
-          if (r.request().url().endsWith('/v1/info')) tokInfoCalls++;
+          if (r.request().url().endsWith('/v1/info')) {
+            tokInfoCalls++;
+            if (r.request().headers().authorization === 'Bearer late-token') lateTokenInfoCalls++;
+          }
           return r.fallback();
         });
         meMode = 'ok'; lateMeHold = null;
@@ -439,8 +442,17 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
           window.dispatchEvent(new StorageEvent('storage', { key: 'pm.token', newValue: 'ring-token' }));
         });
         await page.waitForSelector('#me', { state: 'visible', timeout: 5000 });
-        await until(() => tokInfoCalls >= 1);
-        await page.waitForTimeout(200);
+        await until(async () => tokInfoCalls >= 1 && (await page.evaluate(() => !document.querySelector('#main .skeleton'))), 6000);
+        // Wait for Ring sign-in's initial connect()/setup /v1/info burst to finish before snapshotting.
+        {
+          const end = Date.now() + 6000;
+          let prev = -1;
+          while (Date.now() < end) {
+            if (tokInfoCalls === prev) break;
+            prev = tokInfoCalls;
+            await page.waitForTimeout(350);
+          }
+        }
         const callsAfterRing = tokInfoCalls;
         const lateIn = page.waitForEvent('requestfinished', { predicate: (q) => q.headers().authorization === 'Bearer late-token', timeout: 30000 }).then(() => true, () => false);
         lateMeHold(); lateMeHold = null;
@@ -448,7 +460,7 @@ const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if
         await page.waitForTimeout(200);
         const callsAfterLateMe = tokInfoCalls;
         const storedToken = await page.evaluate(() => localStorage.getItem('pm.token'));
-        check(lateCame && callsAfterLateMe === callsAfterRing && storedToken === 'ring-token', `${at}: late /v1/me after Ring sign-in does not overwrite token or connect twice (came ${lateCame}, ${callsAfterRing}->${callsAfterLateMe}, tok=${storedToken})`);
+        check(lateCame && callsAfterLateMe === callsAfterRing && lateTokenInfoCalls === 0 && storedToken === 'ring-token', `${at}: late /v1/me after Ring sign-in does not overwrite token or connect twice (came ${lateCame}, ${callsAfterRing}->${callsAfterLateMe}, late=${lateTokenInfoCalls}, tok=${storedToken})`);
       }
     }
 

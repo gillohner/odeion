@@ -359,6 +359,22 @@ pub(crate) fn check_page(webview: &tauri::Webview) -> Result<(), String> {
     }
 }
 
+static GRANTED: Mutex<Vec<(String, u8)>> = Mutex::new(Vec::new());
+
+fn page_slot(o: &mut Origins, page: Page) -> &mut Option<String> {
+    match page {
+        Page::Node => &mut o.node,
+        Page::Offline => &mut o.offline,
+        Page::Phone => &mut o.phone,
+    }
+}
+
+/// Clear the allowed origin slot for `page` when leaving that page/stopping its server.
+pub fn leave_page(page: Page) {
+    let mut o = ORIGINS.lock().unwrap_or_else(|e| e.into_inner());
+    *page_slot(&mut o, page) = None;
+}
+
 /// The page at `origin` may use the player (the node's page, or the offline page, each in place
 /// of the one before): its own URLs may play, and its origin gets a capability for
 /// [`PAGE_COMMANDS`] (or [`DIAG_COMMANDS`] when the player is off) plus [`crate::phone::PHONE_COMMANDS`]
@@ -372,20 +388,20 @@ pub fn allow_page(app: &AppHandle, origin: &str, page: Page) {
     if cmds.is_empty() {
         return;
     }
+    let role = page as u8;
     {
         let mut o = ORIGINS.lock().unwrap_or_else(|e| e.into_inner());
-        let had = o.has(origin);
-        let slot = match page {
-            Page::Node => &mut o.node,
-            Page::Offline => &mut o.offline,
-            Page::Phone => &mut o.phone,
-        };
-        *slot = Some(origin.to_string());
-        if had {
+        *page_slot(&mut o, page) = Some(origin.to_string());
+    }
+    {
+        let mut granted = GRANTED.lock().unwrap_or_else(|e| e.into_inner());
+        if granted.iter().any(|(o, r)| o == origin && *r == role) {
             return;
         }
+        granted.push((origin.to_string(), role));
     }
-    let mut cap = tauri::ipc::CapabilityBuilder::new(format!("page-player-{origin}"))
+    let cap_name = format!("page-player-{role}-{origin}");
+    let mut cap = tauri::ipc::CapabilityBuilder::new(cap_name)
         .remote(remote_pattern(origin))
         .window(crate::MAIN);
     for c in cmds {
@@ -407,12 +423,7 @@ fn commands_for_platform(page: Page, player_on: bool, android: bool) -> Vec<&'st
 }
 
 fn commands_for(page: Page, player_on: bool) -> Vec<&'static str> {
-    let base: &[&str] = match (page, player_on) {
-        (Page::Phone, true) => PAGE_COMMANDS,
-        (Page::Phone, false) => DIAG_COMMANDS,
-        (_, true) => PAGE_COMMANDS,
-        (_, false) => DIAG_COMMANDS,
-    };
+    let base: &[&str] = if player_on { PAGE_COMMANDS } else { DIAG_COMMANDS };
     let phone: &[&str] = match page {
         Page::Phone => crate::phone::PHONE_COMMANDS,
         _ => &[],
@@ -492,15 +503,22 @@ pub async fn native_load(
         .map_err(|e| failed(e.to_string()))?
 }
 
+pub(crate) fn stop_player() -> Result<(), String> {
+    player()?.stop();
+    Ok(())
+}
+
 #[tauri::command]
 pub fn native_ahead(webview: tauri::Webview, url: Option<String>) -> Result<(), String> {
+    check_page(&webview)?;
     let url = url.filter(|u| checked(u, &webview).is_ok());
     player()?.ahead(url.as_deref());
     Ok(())
 }
 
 #[tauri::command]
-pub async fn native_play() -> Result<(), LoadError> {
+pub async fn native_play(webview: tauri::Webview) -> Result<(), LoadError> {
+    check_page(&webview).map_err(failed)?;
     let p = player().map_err(failed)?.clone();
     tauri::async_runtime::spawn_blocking(move || p.play())
         .await
@@ -508,25 +526,28 @@ pub async fn native_play() -> Result<(), LoadError> {
 }
 
 #[tauri::command]
-pub fn native_pause() -> Result<(), String> {
+pub fn native_pause(webview: tauri::Webview) -> Result<(), String> {
+    check_page(&webview)?;
     player()?.pause();
     Ok(())
 }
 
 #[tauri::command]
-pub fn native_seek(ms: u64) -> Result<(), String> {
+pub fn native_seek(webview: tauri::Webview, ms: u64) -> Result<(), String> {
+    check_page(&webview)?;
     player()?.seek(ms);
     Ok(())
 }
 
 #[tauri::command]
-pub fn native_stop() -> Result<(), String> {
-    player()?.stop();
-    Ok(())
+pub fn native_stop(webview: tauri::Webview) -> Result<(), String> {
+    check_page(&webview)?;
+    stop_player()
 }
 
 #[tauri::command]
-pub fn native_status() -> Result<Status, String> {
+pub fn native_status(webview: tauri::Webview) -> Result<Status, String> {
+    check_page(&webview)?;
     Ok(player()?.status())
 }
 
@@ -581,6 +602,24 @@ mod tests {
             phone: None,
         };
         assert!(!may_play("http://192.168.1.5:7788/x", node, &now));
+    }
+
+    static ORIGINS_TEST_SERIAL: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn leave_page_clears_slot_so_stale_origin_is_rejected() {
+        let _one = ORIGINS_TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let saved = {
+            let mut o = ORIGINS.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = o.offline.clone();
+            o.offline = Some("http://127.0.0.1:41555".into());
+            prev
+        };
+        assert!(page_allowed("http://127.0.0.1:41555/downloads"));
+        leave_page(Page::Offline);
+        let rejected = !page_allowed("http://127.0.0.1:41555/downloads");
+        ORIGINS.lock().unwrap_or_else(|e| e.into_inner()).offline = saved;
+        assert!(rejected);
     }
 
     #[test]
@@ -864,6 +903,7 @@ mod tests {
 
     #[test]
     fn page_allowed_checks_active_origins() {
+        let _one = ORIGINS_TEST_SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let mut guard = ORIGINS.lock().unwrap_or_else(|e| e.into_inner());
         let saved = std::mem::replace(
             &mut *guard,
