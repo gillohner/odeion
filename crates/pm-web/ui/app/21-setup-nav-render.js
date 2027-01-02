@@ -190,6 +190,7 @@
   const lostFocus = () => { const a = document.activeElement; return !a || a === document.body; };
   // (one that is drawn: a phone's Settings has the other panels' titles in the page, hidden)
   const shown = (el) => el.getClientRects().length > 0;
+  const firstShown = (sel, root = document) => $$(sel, root).find(shown) || null;
   const pageHeading = () => [...main.querySelectorAll(':scope h1, :scope .page-head h2')].find(shown) || [...main.querySelectorAll(':scope h2')].find(shown) || null;
   // (its words without the count beside them: "Artists", not "Artists2")
   const headingName = (h) => (h ? [...h.childNodes].filter((n) => n.nodeType === 3 || (n.nodeType === 1 && !n.matches('.count, [aria-hidden="true"]'))).map((n) => n.textContent).join('').trim() : '');
@@ -1129,19 +1130,6 @@
     if (!selOn() || selNow.page !== selPage()) endSelect();
     if (v !== 'library' || state.viewArg !== 'node') { acidKept = null; idRunning = false; clearTimeout(idTimer); }
     const trackSelectItems = (ts) => ts.map((t) => ({ ...t, track_id: t.track_id ?? t.id, artist: artists(t), album: t.album && t.album.title }));
-    // Deduplicate post/collection tags case-insensitively while preserving a non-lowercase fallback
-    // when no lowercase variant exists; navigation always uses the normalized lowercase key.
-    const dedupePostTags = (list) => {
-      const byKey = new Map();
-      for (const t of (list || [])) {
-        const lbl = String((t && t.label) || '').trim().replace(/^#+/, '');
-        const key = cleanTag(lbl);
-        if (!key) continue;
-        const cur = byKey.get(key);
-        if (!cur || (cur.text !== key && lbl === key)) byKey.set(key, { key, text: lbl });
-      }
-      return [...byKey.values()];
-    };
     const lists = {}; let listMine = 0; // (Albums, Artists: this draw's number, pageGen)
     let drawStale = null; // (a playlist: this draw is no longer the latest, plGen)
     try {

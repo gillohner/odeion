@@ -398,6 +398,7 @@ pub(crate) fn detail_of(lib: &Library, id: &str, p: &Playlist, public: bool, syn
         tracks: p.items.iter().map(|it| resolve(lib, it)).collect(),
         entries: entries(lib, p),
         local_tracks: Vec::new(),
+        local_list_hash: String::new(),
         already_in: 0,
     }
 }
@@ -405,6 +406,12 @@ pub(crate) fn detail_of(lib: &Library, id: &str, p: &Playlist, public: bool, syn
 fn detail(lib: &Library, row: &MusicPostRow, p: &Playlist) -> PlaylistDetail {
     let tracks = p.items.iter().map(|it| resolve(lib, it)).collect();
     let local_tracks = local_tracks(lib, &row.id);
+    let local_list_hash = if local_tracks.is_empty() {
+        String::new()
+    } else {
+        let ids: Vec<i64> = local_tracks.iter().filter_map(|t| t.id.map(|id| id.0)).collect();
+        local_list_hash(&ids)
+    };
     let mut summary = summary(row, p);
     summary.items += local_tracks.len();
     summary.covers = covers(lib, &row.id, p);
@@ -415,6 +422,7 @@ fn detail(lib: &Library, row: &MusicPostRow, p: &Playlist) -> PlaylistDetail {
         tracks,
         entries: entries(lib, p),
         local_tracks,
+        local_list_hash,
         already_in: 0,
     }
 }
@@ -1024,6 +1032,111 @@ pub(crate) async fn remove_local(
     Ok(Json(d))
 }
 
+/// Short FNV-1a 64-bit hash of the ordered node-only track ids, checked by `POST /local/remove`
+/// so a request made against a list that changed (including retries after a lost response or
+/// restart) refuses with 409 instead of deleting an unselected copy.
+pub(crate) fn local_list_hash(ids: &[i64]) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for (i, id) in ids.iter().enumerate() {
+        if i > 0 {
+            h ^= b',' as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        for b in id.to_string().as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    format!("{h:016x}")
+}
+
+/// `POST /v1/playlists/{id}/local/remove`: atomically validate the whole node-only list state
+/// (`list_hash`) and every `{index, track_id}` pair under the library lock, taking those
+/// node-only songs out together and returning removed entries for Undo.
+pub(crate) async fn remove_local_batch(
+    State(s): State<Arc<NodeState>>,
+    Path(id): Path<String>,
+    Json(body): Json<RemoveLocalItems>,
+) -> ApiResult<RemoveLocalResult> {
+    if body.items.is_empty() {
+        return Err(ApiError::bad_request("nothing to remove"));
+    }
+    let expected_hash = body.list_hash.trim().to_string();
+    if expected_hash.is_empty() {
+        return Err(ApiError::bad_request("missing list_hash"));
+    }
+    let mut seen_idx = std::collections::HashSet::with_capacity(body.items.len());
+    for spec in &body.items {
+        if !seen_idx.insert(spec.index) {
+            return Err(ApiError::bad_request(format!(
+                "duplicate node-only song index {}",
+                spec.index
+            )));
+        }
+    }
+    let mut sorted = body.items;
+    sorted.sort_by_key(|s| s.index);
+    // Hold the library lock across load, list_hash validation, mutation, and detail build so
+    // deleted collections return 404 and any concurrent edit or retry after a lost answer returns 409.
+    let lib = s.library.lock().expect("library poisoned");
+    let (row, p) = load(&lib, &id)?;
+    // Match `local_tracks()` by ignoring IDs whose tracks no longer exist in the library.
+    let raw_ids = local_ids(&lib, &id);
+    let mut ids = Vec::with_capacity(raw_ids.len());
+    let mut live_titles = Vec::with_capacity(raw_ids.len());
+    for tid in raw_ids {
+        if let Some(t) = lib.get_track(TrackId(tid))? {
+            ids.push(tid);
+            live_titles.push(if t.title.is_empty() {
+                "this song".to_string()
+            } else {
+                t.title
+            });
+        }
+    }
+    if local_list_hash(&ids) != expected_hash {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "This collection changed elsewhere — review the songs and try again",
+        ));
+    }
+    for spec in &sorted {
+        if ids.get(spec.index) != Some(&spec.track_id) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "This collection changed elsewhere — review the songs and try again",
+            ));
+        }
+    }
+    let titles: Vec<String> = sorted
+        .iter()
+        .map(|spec| live_titles[spec.index].clone())
+        .collect();
+    for spec in sorted.iter().rev() {
+        ids.remove(spec.index);
+    }
+    set_local_ids(&lib, &id, &ids)?;
+    let mut after_counts = std::collections::HashMap::new();
+    for &tid in &ids {
+        *after_counts.entry(tid).or_insert(0usize) += 1;
+    }
+    let removed = sorted
+        .iter()
+        .zip(titles)
+        .map(|(spec, title)| RemovedLocalEntry {
+            index: spec.index,
+            track_id: spec.track_id,
+            after_copies: after_counts.get(&spec.track_id).copied().unwrap_or(0),
+            title,
+        })
+        .collect();
+    let d = detail(&lib, &row, &p);
+    let result = RemoveLocalResult { detail: d, removed };
+    drop(lib);
+    s.notify_library();
+    Ok(Json(result))
+}
+
 /// `PUT /v1/playlists/{id}/items/{index}/source`: pin where this item plays from, or Auto.
 pub(crate) async fn pin_source(
     State(s): State<Arc<NodeState>>,
@@ -1572,6 +1685,27 @@ mod stream_item_tests {
         assert_eq!(
             qobuz.as_ref().map(|u| u.to_url()).as_deref(),
             Some("https://open.qobuz.com/track/551")
+        );
+    }
+
+    #[test]
+    fn local_list_hash_matches_fixed_fnv1a_vectors() {
+        assert_eq!(super::local_list_hash(&[]), "cbf29ce484222325");
+        assert_eq!(super::local_list_hash(&[101, 101]), "44d4616cca4b0beb");
+        assert_eq!(super::local_list_hash(&[101, 102, 101]), "f71abbe06da568fa");
+        let twenty: Vec<i64> = (1..=20).collect();
+        assert_eq!(super::local_list_hash(&twenty), "57a248516d2644d5");
+        assert_eq!(
+            super::local_list_hash(&[9_007_199_254_740_993, 102]),
+            "511d7f25fd93b14c"
+        );
+        assert_eq!(
+            super::local_list_hash(&[9_007_199_254_740_992, 102]),
+            "41127132d80b6467"
+        );
+        assert_eq!(
+            super::local_list_hash(&[9_007_199_254_740_993]),
+            "b28c40e58db1a4f1"
         );
     }
 }

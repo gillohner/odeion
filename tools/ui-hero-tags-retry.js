@@ -46,7 +46,7 @@ const groupState = (page) => page.evaluate((sel) => {
     text: g.textContent,
     retry: retry ? { label: retry.getAttribute('aria-label'), text: retry.textContent.trim() } : null,
     plus: !!g.querySelector('[data-htag-plus]'),
-    jazz: g.querySelector('.tagitem[data-label="jazz"]')?.textContent.trim() || null,
+    jazz: g.querySelector('.ptag[data-htag-chip="jazz"]')?.textContent.trim() || null,
     focus: a && a !== document.body ? `${a.tagName.toLowerCase()}${a.dataset.htagRetry ? '[data-htag-retry]' : a.dataset.htagPlus ? '[data-htag-plus]' : ''} "${(a.getAttribute('aria-label') || a.textContent || '').trim().slice(0, 40)}"` : 'body',
     overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
   };
@@ -55,7 +55,7 @@ const groupState = (page) => page.evaluate((sel) => {
 const focusOn = (page, sel) => page.waitForFunction((sel) => document.activeElement && document.activeElement.matches(sel), sel, { timeout: 4000 }).then(() => true, () => false);
 // Marks the group drawn now, then waits (up to 4 s) for Pubky's answer to draw it again
 const markGroup = (page) => page.evaluate((sel) => { window.__group = document.querySelector(sel); }, GROUP);
-const redrawn = (page) => page.waitForFunction((sel) => { const g = document.querySelector(sel); return g && g !== window.__group && !!g.querySelector('.tagitem[data-label="jazz"]'); }, GROUP, { timeout: 4000 }).then(() => true, () => false);
+const redrawn = (page) => page.waitForFunction((sel) => { const g = document.querySelector(sel); return g && g !== window.__group && !!g.querySelector('.ptag[data-htag-chip="jazz"]'); }, GROUP, { timeout: 4000 }).then(() => true, () => false);
 
 // The document's capture listeners for pointerdown and keydown, each with an id: which are still there
 const LISTENERS = () => {
@@ -189,8 +189,8 @@ async function run(browser, width, kind, id) {
 
     ctx.itemStatus = 200; ctx.tagsStatus = 200; ctx.ownTags = [{ label: 'ambient', synced: true }];
     await fx.go(page, `/${kind}/${id}`);
-    await page.waitForSelector(`${GROUP} [data-htag-del="song"]`);
-    await page.focus(`${GROUP} [data-htag-del="song"]`);
+    await page.waitForSelector(`${GROUP} [data-htag-chip="ambient"].own`);
+    await page.focus(`${GROUP} [data-htag-chip="ambient"].own`);
     const goneDelHold = gate(); ctx.holds[ctx.items + 1] = goneDelHold.p; ctx.itemStatus = 404;
     await page.keyboard.press('Enter');
     goneDelHold.go();
@@ -388,11 +388,11 @@ async function runFold(browser, width) {
     const g = document.querySelector(sel); if (!g) return null;
     const more = g.querySelector('[data-htag-more]:not([hidden])');
     const vis = (el) => !!el && el.getClientRects().length > 0;
-    const tops = [...g.querySelectorAll('.tagitem:not([hidden]), .tgroup-name, [data-htag-retry], .tgroup > .muted.small, [data-htag-more]:not([hidden])')].filter(vis).map((el) => el.getBoundingClientRect().top).sort((a, b) => a - b);
+    const tops = [...g.querySelectorAll('.ptag[data-htag-chip]:not([hidden]), [data-htag-retry], .tgroup > .muted.small, [data-htag-more]:not([hidden])')].filter(vis).map((el) => el.getBoundingClientRect().top).sort((a, b) => a - b);
     const rows = tops.filter((t, k) => k === 0 || t - tops[k - 1] > 8).length;
-    return { more: more ? more.textContent.trim() : null, retry: vis(g.querySelector('[data-htag-retry]')), note: /Your tags didn.t load/.test(g.textContent), rows, hidden: g.querySelectorAll('.tagitem[hidden]').length };
+    return { more: more ? more.textContent.trim() : null, retry: vis(g.querySelector('[data-htag-retry]')), note: /Your tags didn.t load/.test(g.textContent), rows, hidden: g.querySelectorAll('.ptag[data-htag-chip][hidden]').length };
   }, GROUP);
-  check(!!f && /^\+\d+ more$/.test(f.more || '') && f.hidden > 0, `${where}: the rest wait behind "+N more" (${JSON.stringify(f)})`);
+  check(!!f && /^\+\d+$/.test(f.more || '') && f.hidden > 0, `${where}: the rest wait behind "+N" (${JSON.stringify(f)})`);
   check(!!f && f.retry && f.note, `${where}: "Your tags didn't load" and Try again are shown (${JSON.stringify(f)})`);
   check(!!f && f.rows <= 2, `${where}: all in two rows (${f && f.rows})`);
   await page.screenshot({ path: path.join(SHOTS, `fold-${width}.png`) });

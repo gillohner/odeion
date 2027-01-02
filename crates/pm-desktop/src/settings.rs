@@ -35,6 +35,13 @@ pub struct Settings {
     /// node. Only they approve its next sign-in. Empty for a node connected with a token.
     #[serde(default)]
     pub account: String,
+    /// The account verified by this device itself (Step 1 Pubky Ring or a kept phone session),
+    /// never from a node's `/v1/auth/pubky/poll` `user` claim.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub verified_account: String,
+    /// The node's display name from `/v1/info` or its homeserver record.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub node_name: String,
     /// The local port this connection's pages were last shown at through the tunnel, asked for again
     /// at the next start ([`Settings::tunnel_port`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,9 +62,17 @@ impl Settings {
             iroh: String::new(),
             owner: String::new(),
             account: String::new(),
+            verified_account: String::new(),
+            node_name: String::new(),
             tunnel_at: None,
             via: String::new(),
         }
+    }
+
+    /// The device-verified account, only when it still matches `self.account`.
+    pub fn verified(&self) -> Option<&str> {
+        (!self.verified_account.is_empty() && self.verified_account == self.account)
+            .then_some(self.verified_account.as_str())
     }
 
     /// The port to ask for again: only the one where this node was shown to this person.
@@ -142,23 +157,54 @@ pub fn legacy_path() -> Option<PathBuf> {
 
 pub fn save(path: &Path, s: Option<&Settings>) -> anyhow::Result<()> {
     let Some(s) = s else {
-        if path.exists() {
-            std::fs::remove_file(path)?;
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            _ => return Ok(()),
         }
-        return Ok(());
     };
+    write_atomic_0600(path, &serde_json::to_vec_pretty(s)?)?;
+    Ok(())
+}
+
+/// Write `bytes` atomically with `0o600` permissions via a unique sibling temp file and rename.
+pub(crate) fn write_atomic_0600(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_0600_via(path, path.parent().unwrap_or_else(|| Path::new(".")), bytes)
+}
+
+#[cfg(test)]
+static FAIL_WRITE_DIRS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(crate) fn set_fail_writes_in(dir: &Path, fail: bool) {
+    let mut g = FAIL_WRITE_DIRS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if fail {
+        g.insert(dir.to_path_buf());
+    } else {
+        g.remove(dir);
+    }
+}
+
+/// Write `bytes` atomically with `0o600` permissions via a unique temp file in `temp_dir` and rename.
+pub(crate) fn write_atomic_0600_via(path: &Path, temp_dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_WRITE_DIRS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(temp_dir)
+    {
+        return Err(std::io::Error::other("simulated disk full"));
+    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    // The file holds the node's token: it is created 0600 under a side name and renamed into
-    // place, so it is never readable by others, not even for a moment, and a crash mid-write
-    // leaves the old file (security review 2026-10-27, low).
-    // A side name of this write's own: two writes at once (a registration ending as the app
-    // connects elsewhere) never share one half-written file
+    std::fs::create_dir_all(temp_dir)?;
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("settings");
-    let side = path.with_file_name(format!(".{name}.{}-{n}.tmp", std::process::id()));
+    let side = temp_dir.join(format!(".{name}.{}-{n}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&side);
     let written = (|| -> std::io::Result<()> {
         use std::io::Write;
@@ -170,14 +216,14 @@ pub fn save(path: &Path, s: Option<&Settings>) -> anyhow::Result<()> {
             open.mode(0o600);
         }
         let mut f = open.open(&side)?;
-        f.write_all(&serde_json::to_vec_pretty(s)?)?;
+        f.write_all(bytes)?;
         f.sync_all()?;
         std::fs::rename(&side, path)
     })();
     if written.is_err() {
         let _ = std::fs::remove_file(&side);
     }
-    Ok(written?)
+    written
 }
 
 #[cfg(test)]

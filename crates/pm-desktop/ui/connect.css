@@ -32,6 +32,11 @@ button:disabled { opacity: 0.6; cursor: default; }
    on the screen is the next step (Open Pubky Ring) */
 button.primary:disabled { opacity: 1; background: var(--card); color: var(--muted); border: 1px solid var(--line); }
 .row { display: grid; gap: 10px; }
+.note { border: 1px solid var(--line); background: var(--card); border-radius: 12px; padding: 12px 14px; margin-bottom: 16px; }
+.note p { color: var(--fg); margin: 0 0 10px; }
+.note .row { grid-template-columns: 1fr auto; align-items: center; }
+.kept { margin-bottom: 14px; }
+#kept-or { margin: 14px 0 8px; }
 .out { margin-top: 18px; }
 .out p { margin-bottom: 12px; }
 .step { color: var(--fg); font-weight: 600; }

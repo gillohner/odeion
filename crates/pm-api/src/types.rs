@@ -38,6 +38,9 @@ pub struct Info {
     /// Whether this node keeps a cleared zone queue briefly so Undo can restore it atomically.
     #[serde(default)]
     pub queue_undo: bool,
+    /// Whether this node supports `POST /v1/playlists/{id}/local/remove` for batch removal of node-only songs.
+    #[serde(default)]
+    pub local_batch_remove: bool,
 }
 
 /// The last library scan, for "your library is up to date" and the files it skipped.
@@ -920,6 +923,10 @@ pub struct PlaylistDetail {
     /// only (after the items; never synced). They join the playlist once identified.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local_tracks: Vec<Track>,
+    /// Opaque FNV-1a 64-bit hex hash of the ordered `local_tracks` ids, passed back unchanged
+    /// as `list_hash` to `POST /v1/playlists/{id}/local/remove`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub local_list_hash: String,
     /// Count of newly submitted entries that already matched an item in this collection.
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub already_in: usize,
@@ -1136,6 +1143,35 @@ pub struct RestorePlaylistResult {
     pub already_present: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<pm_pubky::collections_util::RestoreFailureSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoveLocalSpec {
+    pub index: usize,
+    pub track_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RemoveLocalItems {
+    #[serde(default)]
+    pub items: Vec<RemoveLocalSpec>,
+    #[serde(default)]
+    pub list_hash: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemovedLocalEntry {
+    pub index: usize,
+    pub track_id: i64,
+    pub after_copies: usize,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoveLocalResult {
+    #[serde(flatten)]
+    pub detail: PlaylistDetail,
+    pub removed: Vec<RemovedLocalEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

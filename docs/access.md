@@ -33,7 +33,7 @@ proxy that marks what it forwards (a forwarding header).
 | `library` | browse, search and play the shared library, the public catalogues, and Home | yes | yes | yes | |
 | `zone_list` | the list of zones (each caller sees the ones they may use) | yes | yes | yes | |
 | `zone_use` | a zone's queue, transport, volume, sleep timer | yes | on the zones the owner opened | every zone | |
-| `collections` | their bookmarks, hand-made collections, smart collections, and the order they play in | yes | yes | yes | |
+| `collections` | their bookmarks, hand-made collections, smart collections, duplicating a shared collection, and the order they play in | yes | yes | yes | |
 | `own` | their own tags, preferences, history, listens, devices, presence, podcasts, problem reports, sign-ins on this node, making a collection public, AI assistant queries, tag proposals and library review | yes | yes | | |
 | `own_play` | play with their own streaming sign-ins, and browse their own library and Discover on TIDAL and Qobuz | yes | yes | yes | |
 | `own_sign_in_state` | see their own streaming sign-ins, sign out of them | yes | yes | | |

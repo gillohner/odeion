@@ -1,6 +1,6 @@
-// A collection page has two ways to tag: the hero's "+ Tag…" tags the collection itself (it asks to share it
-// first), and the ⋯ menu tags the songs in it. The ⋯ item and its dialog name the songs ("Tag 2 songs…",
-// "Tag 2 songs in Music and notes"), so the page never shows two "Tag…" for two different jobs.
+// A collection page has two ways to tag: the hero's "+" button (.ptag-add) tags the collection itself (it
+// asks to share it first), and the ⋯ menu tags the songs in it. The ⋯ item and its dialog name the
+// songs ("Tag 2 songs…", "Tag 2 songs in Music and notes"), so the page avoids ambiguous "Tag…" labels.
 //   node tools/ui-collection-tag-songs.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -33,8 +33,17 @@ const openMenu = async (page) => {
       });
       await fx.go(page, '/playlist/c1');
       await page.waitForSelector('#pltag', { timeout: 15000 });
-      const heroWord = (await page.textContent('#pltag')).trim();
-      check(heroWord === 'Tag…', `${at}: the hero's + Tag… for the collection itself stays (${heroWord})`);
+      const heroBtn = await page.$eval('#pltag', (el) => ({
+        visible: el.getClientRects().length > 0 && getComputedStyle(el).visibility !== 'hidden',
+        ptagAdd: el.classList.contains('ptag-add'),
+        svg: !!el.querySelector('svg'),
+        text: (el.textContent || '').trim(),
+        aria: el.getAttribute('aria-label'),
+      }));
+      check(
+        heroBtn.visible && heroBtn.ptagAdd && heroBtn.svg && heroBtn.text === '' && heroBtn.aria === 'Add a tag',
+        `${at}: hero #pltag is the icon-only + button for the collection itself (${JSON.stringify(heroBtn)})`,
+      );
 
       // The ⋯ names the songs, not "Tag…" a second time
       const items = await openMenu(page);

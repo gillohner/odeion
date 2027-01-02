@@ -1350,6 +1350,11 @@ pub struct Me {
     /// by it instead of guessing from the role.
     #[serde(default)]
     pub can: Vec<crate::access::Capability>,
+    /// For a listener: whose node this is (z32 key and cached name when known).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_name: Option<String>,
 }
 
 /// `GET /v1/me`: who this token is.
@@ -1357,6 +1362,25 @@ pub(crate) async fn me(
     State(s): State<Arc<NodeState>>,
     axum::Extension(c): axum::Extension<Caller>,
 ) -> ApiResult<Me> {
+    let owner = (c.role == Role::Listener)
+        .then(|| {
+            s.sync_handle()
+                .map(|h| h.z32().to_string())
+                .or_else(|| s.test_owner_z32())
+        })
+        .flatten();
+    let owner_name = owner.as_deref().and_then(|key| {
+        s.hs_profile_cache
+            .lock()
+            .ok()
+            .and_then(|cache| {
+                cache
+                    .get(key)
+                    .and_then(|(_, v)| v.as_ref().map(|u| u.details.name.clone()))
+            })
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty())
+    });
     Ok(Json(Me {
         // A list that can't be read opens no zone; "no zone" is an empty list too
         zones: (c.role == Role::Listener)
@@ -1369,6 +1393,8 @@ pub(crate) async fn me(
         can: crate::access::can(&s, &c),
         role: c.role,
         key: c.key,
+        owner,
+        owner_name,
     }))
 }
 
@@ -2450,5 +2476,80 @@ mod tests {
         }
         assert_eq!(all.len(), OWNER_SESSIONS_CAP);
         assert_eq!(all[0].hash, hash("pmo_3"), "the three oldest went");
+    }
+
+    #[tokio::test]
+    async fn me_includes_owner_and_owner_name_only_for_listeners() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), Some("owner-secret")).await;
+        let owner_key = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        let ann = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        s.set_test_owner(Some(owner_key));
+        s.hs_profile_cache.lock().unwrap().insert(
+            owner_key.to_string(),
+            (
+                std::time::Instant::now(),
+                Some(pm_pubky::nexus::UserView {
+                    details: pm_pubky::nexus::UserDetails {
+                        name: "Gil".into(),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+            ),
+        );
+        s.library
+            .lock()
+            .unwrap()
+            .set_setting(
+                "people",
+                &serde_json::json!({"people": [{"key": ann, "access": "music", "music_enabled": true, "added_at": 0}]}).to_string(),
+            )
+            .unwrap();
+        let ann_tok = mint(&s, ann).unwrap();
+        let app = crate::router(s.clone());
+
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/me")
+                    .header("authorization", format!("Bearer {ann_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let me_ann: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(me_ann["role"].as_str(), Some("listener"));
+        assert_eq!(me_ann["owner"].as_str(), Some(owner_key));
+        assert_eq!(me_ann["owner_name"].as_str(), Some("Gil"));
+
+        let owner_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/me")
+                    .header("authorization", "Bearer owner-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(owner_resp.status(), StatusCode::OK);
+        let owner_body = axum::body::to_bytes(owner_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let me_owner: serde_json::Value = serde_json::from_slice(&owner_body).unwrap();
+        assert_eq!(me_owner["role"].as_str(), Some("owner"));
+        assert!(me_owner.get("owner").is_none(), "{me_owner}");
+        assert!(me_owner.get("owner_name").is_none(), "{me_owner}");
     }
 }

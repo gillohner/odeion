@@ -232,22 +232,22 @@ async function setupSession(browser, { w, h, mobile, touch, android, phoneShell 
         )));
         check(afterSugg === 'live', `${at}: [data-tsugg] advance focus survives redraw + repeat Enter (${afterSugg})`);
 
-        // 1b. Remove [data-nptagrm="electronic"]: hold DELETE -> redraw -> press replacement -> brief blur -> release DELETE -> focus advances to next [data-nptagrm]
+        // 1b. Remove [data-np-tag="electronic"]: hold DELETE -> redraw -> press replacement -> brief blur -> release DELETE -> focus advances to next [data-np-tag]
         s.setHoldDel(true);
-        await s.page.locator('#nppubky [data-nptagrm="electronic"]').focus();
+        await s.page.locator('#nppubky [data-np-tag="electronic"]').focus();
         await s.page.keyboard.press('Enter');
-        await until(() => s.page.evaluate(() => document.querySelector('#nppubky [data-nptagrm="electronic"]')?.getAttribute('aria-busy') === 'true'));
+        await until(() => s.page.evaluate(() => document.querySelector('#nppubky [data-np-tag="electronic"]')?.getAttribute('aria-busy') === 'true'));
         await s.redraw(2, { stream_title: 'During rm del' });
-        await s.page.locator('#nppubky [data-nptagrm="electronic"]').focus();
+        await s.page.locator('#nppubky [data-np-tag="electronic"]').focus();
         await s.page.keyboard.press('Enter');
         await s.page.evaluate(() => document.activeElement?.blur?.());
         await s.releaseDel();
         const afterRm = await until(() => s.page.evaluate(() => (
           !document.querySelector('#nppubky [data-np-tag="electronic"]')
-            ? (document.activeElement?.dataset?.nptagrm || document.activeElement?.id || document.activeElement?.tagName)
+            ? (document.activeElement?.dataset?.npTag || document.activeElement?.id || document.activeElement?.tagName)
             : null
         )));
-        check(afterRm === 'dusk', `${at}: [data-nptagrm] advance focus survives redraw + repeat Enter (${afterRm})`);
+        check(afterRm === 'dusk', `${at}: [data-np-tag] advance focus survives redraw + repeat Enter (${afterRm})`);
 
         // 1c. Form submit (#nptagbtn): hold PUT -> redraw -> press replacement #nptagbtn -> brief blur -> release PUT -> focus returns to #nptagbtn
         s.setHoldPut(true);
@@ -269,17 +269,17 @@ async function setupSession(browser, { w, h, mobile, touch, android, phoneShell 
 
         // 1d. Tab away during in-flight DELETE still marks acted=true (focus stays where user tabbed)
         s.setHoldDel(true);
-        await s.page.locator('#nppubky [data-nptagrm="dusk"]').focus();
+        await s.page.locator('#nppubky [data-np-tag="dusk"]').focus();
         await s.page.keyboard.press('Enter');
-        await until(() => s.page.evaluate(() => document.querySelector('#nppubky [data-nptagrm="dusk"]')?.getAttribute('aria-busy') === 'true'));
+        await until(() => s.page.evaluate(() => document.querySelector('#nppubky [data-np-tag="dusk"]')?.getAttribute('aria-busy') === 'true'));
         await s.redraw(4, { stream_title: 'During tab away' });
-        await s.page.locator('#nppubky [data-nptagrm="dusk"]').focus();
+        await s.page.locator('#nppubky [data-np-tag="dusk"]').focus();
         await s.page.keyboard.press('Tab');
-        const tabbedTo = await s.page.evaluate(() => document.activeElement?.id || document.activeElement?.dataset?.npTag || document.activeElement?.dataset?.nptagrm || document.activeElement?.tagName || '');
+        const tabbedTo = await s.page.evaluate(() => document.activeElement?.id || document.activeElement?.dataset?.npTag || document.activeElement?.tagName || '');
         await s.releaseDel();
         await until(() => s.page.evaluate(() => !document.querySelector('#nppubky [data-np-tag="dusk"]')));
         await sleep(50);
-        const stayEl = await s.page.evaluate(() => document.activeElement?.id || document.activeElement?.dataset?.npTag || document.activeElement?.dataset?.nptagrm || document.activeElement?.tagName || '');
+        const stayEl = await s.page.evaluate(() => document.activeElement?.id || document.activeElement?.dataset?.npTag || document.activeElement?.tagName || '');
         check(stayEl && stayEl === tabbedTo, `${at}: Tab away during redraw leaves focus on ${stayEl} (expected ${tabbedTo})`);
 
         // 1e. Song change redraw: pressing Enter on next song [data-tsugg] settles cleanly after prior song's held PUT fails

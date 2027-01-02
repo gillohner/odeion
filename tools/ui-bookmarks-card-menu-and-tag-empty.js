@@ -552,7 +552,7 @@ const closeMenuEsc = async (page) => {
         collections: [fx.summary],
         fixtures: {
           '/info': { body: { name: 'Fixture node', offline: false, capabilities: ['library', 'sources', 'bookmarks', 'collections', 'pubky', 'discover', 'tags'], library: { tracks: 1, albums: 3, artists: 3, files: 1, missing_files: 0 } } },
-          '/me': { body: { role: 'listener', key: 'b'.repeat(52), zones: null, can: ['session', 'library', 'zone_list', 'zone_use'] } },
+          '/me': { body: { role: 'listener', key: 'b'.repeat(52), zones: null, can: ['session', 'library', 'zone_list', 'zone_use', 'own'] } },
           '/pubky': { body: { user: PK1 } },
           '/library/albums': { body: ALL_ALBUMS },
           '/library/albums/formats': { body: [] },

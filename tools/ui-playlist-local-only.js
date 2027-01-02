@@ -37,6 +37,10 @@ const fixtures = Object.assign({ '/playlists': { body: cases.map((c) => c.summar
 const look = () => {
   const vis = (el) => !!el && el.getClientRects().length > 0;
   const songs = document.querySelector('#plsongs'); const lo = document.querySelector('#pllocal');
+  const loHead = lo && lo.querySelector('.section-head');
+  const loH3 = loHead && loHead.querySelector('h3');
+  const loCount = loHead && loHead.querySelector('h3 + .muted');
+  const loSel = loHead && loHead.querySelector('[data-selstart]');
   return {
     sub: (document.querySelector('.hero .sub') || {}).textContent || '',
     songsShown: vis(songs),
@@ -45,7 +49,9 @@ const look = () => {
     songRows: songs ? [...songs.querySelectorAll('.srow')].filter(vis).length : 0,
     localShown: vis(lo),
     localRows: lo ? [...lo.querySelectorAll('.srow')].filter(vis).length : 0,
-    localHead: lo ? (lo.querySelector('.section-head') || {}).textContent.trim() : '',
+    localHead: loH3 ? loH3.textContent.trim() : '',
+    localCount: loCount ? loCount.textContent.trim() : '',
+    localSelect: vis(loSel) && !loSel.classList.contains('selone') && /Select/.test(loSel.textContent),
     localNote: lo ? !!lo.querySelector(':scope > p') : false,
     syncNote: ((document.querySelector('#plsyncnote') || {}).textContent || '').trim(),
     overflow: document.documentElement.scrollWidth > innerWidth,
@@ -186,7 +192,8 @@ async function checkLocalMenuAndIdentify(browser) {
           check(s.syncNote === 'Private on this node.', `${tag}: the sentence under the buttons names no homeserver ("${s.syncNote}")`);
           check(!s.localNote, `${tag}: no paragraph about syncing`);
           if (c.want === 'local') {
-            check(!s.songsShown && s.localShown && s.localRows === 3 && s.localHead === 'Songs', `${tag}: the 3 songs are the collection's Songs, head "${s.localHead}"`);
+            check(!s.songsShown && s.localShown && s.localRows === 3 && s.localHead === 'Songs' && !s.localCount, `${tag}: the 3 songs are the collection's Songs, head "${s.localHead}"`);
+            check(s.localSelect, `${tag}: Songs offers Select`);
             check(!s.emptyAnywhere, `${tag}: nothing says empty`);
             // ⋯ › Delete collection…: the dialog says where it goes from, without a homeserver
             await page.click('#plmore');
@@ -199,12 +206,14 @@ async function checkLocalMenuAndIdentify(browser) {
             await page.screenshot({ path: path.join(SHOTS, `${width}-local-only-no-homeserver.png`), fullPage: true });
           } else if (c.want === 'both') {
             check(s.songsShown && s.songRows === 1 && s.localShown && s.localRows === 3, `${tag}: Songs lists the identified song, the other 3 below (${s.songRows}, ${s.localRows})`);
-            check(/^Not identified yet/.test(s.localHead) && /3 songs/.test(s.localHead), `${tag}: the other 3 under "Not identified yet" with their count ("${s.localHead}")`);
+            check(s.localHead === 'Not identified yet' && /3 songs/.test(s.localCount), `${tag}: the other 3 under "Not identified yet" with their count ("${s.localHead} ${s.localCount}")`);
+            check(s.localSelect, `${tag}: Not identified yet offers Select`);
           } else {
             check(s.songsShown && s.emptyShown && !s.localShown, `${tag}: a collection with no songs still says "This collection is empty"`);
           }
         } else if (c.want === 'local') {
-          check(/^On this node only/.test(s.localHead) && /saved to your homeserver on the next sync/.test(s.syncNote), `${tag}: with a homeserver, "On this node only" and the next sync are said ("${s.localHead}" / "${s.syncNote}")`);
+          check(s.localHead === 'On this node only' && /3 songs/.test(s.localCount) && /saved to your homeserver on the next sync/.test(s.syncNote), `${tag}: with a homeserver, "On this node only" and the next sync are said ("${s.localHead} ${s.localCount}" / "${s.syncNote}")`);
+          check(s.localSelect, `${tag}: On this node only offers Select`);
           check(/3 songs/.test(s.sub), `${tag}: the head counts the 3 songs ("${s.sub.trim()}")`);
           check(!s.emptyAnywhere, `${tag}: no "This collection is empty" over the songs on this node`);
           check(!s.songsShown, `${tag}: no empty Songs card above "On this node only"`);
@@ -214,7 +223,7 @@ async function checkLocalMenuAndIdentify(browser) {
           await page.screenshot({ path: path.join(SHOTS, `${width}-local-only.png`), fullPage: true });
         } else if (c.want === 'both') {
           check(s.songsShown && s.songRows === 1, `${tag}: the Songs card lists the identified song (${s.songRows})`);
-          check(s.localShown && s.localRows === 3, `${tag}: "On this node only" lists the other 3 (${s.localRows})`);
+          check(s.localShown && s.localRows === 3 && s.localSelect, `${tag}: "On this node only" lists the other 3 with Select (${s.localRows})`);
           check(!s.emptyAnywhere, `${tag}: nothing says empty`);
         } else {
           check(s.songsShown && s.emptyShown, `${tag}: a collection with no songs still says "This collection is empty"`);

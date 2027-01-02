@@ -2646,3 +2646,757 @@ async fn restore_items_keeps_order_pins_local_tracks_and_reports_missing_library
     .await;
     assert_eq!(st404, StatusCode::NOT_FOUND);
 }
+
+async fn wait_for_scan_done(s: &NodeState) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while s.is_scanning() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "library scan did not finish within 30s"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn batch_remove_local_checks_index_and_track_id_under_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = dir.path().join("music");
+    std::fs::create_dir(&music).unwrap();
+    write_wav(&music.join("la.wav"), "Local A", None);
+    write_wav(&music.join("lb.wav"), "Local B", None);
+    write_wav(&music.join("lc.wav"), "Local C", None);
+    write_wav(&music.join("ld.wav"), "Local D", None);
+    write_wav(&music.join("le.wav"), "Local E", None);
+    let db = dir.path().join("lib.sqlite");
+    let outputs = OutputRegistry::new();
+    outputs.register(Arc::new(NullOutput::new()));
+    let s = NodeState::new(
+        NodeSettings {
+            name: "t".into(),
+            version: "0".into(),
+            db_path: db.clone(),
+            scan_folders: vec![music.clone()],
+            art_dir: dir.path().join("art"),
+            mirror_dir: dir.path().join("homeserver"),
+            pipeline: PipelineConfig::default(),
+            token: None,
+            subsonic_user: "pubky".into(),
+            pubky: Default::default(),
+            public_url: "http://127.0.0.1:7788".into(),
+            upnp: false,
+            cast: false,
+            slimproto_port: 0,
+            session_secret_path: None,
+            tidal: Default::default(),
+            spotify: Default::default(),
+            acoustid_key: String::new(),
+            jamendo: Default::default(),
+        },
+        Library::open(&db).unwrap(),
+        outputs,
+    );
+    let app = router(s.clone());
+    let (st, _) = call(&app, "POST", "/v1/library/scan", Some(serde_json::json!({}))).await;
+    assert_eq!(st, StatusCode::OK);
+    wait_for_scan_done(&s).await;
+    let (_, found) = call(&app, "GET", "/v1/library/tracks?limit=10", None).await;
+    let tracks = found["tracks"].as_array().unwrap();
+    let tid = |title: &str| -> i64 {
+        tracks.iter().find(|t| t["title"] == title).unwrap()["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let (a_id, b_id, c_id, d_id, e_id) = (
+        tid("Local A"),
+        tid("Local B"),
+        tid("Local C"),
+        tid("Local D"),
+        tid("Local E"),
+    );
+
+    // 1. Concurrent edit between selecting [B(1), D(3)] and pressing Remove:
+    //    another device removes A(0), leaving [B, C, D, E]. The atomic batch call MUST fail 409
+    //    and preserve C untouched (no blind index-based delete).
+    let (st, made) = call(
+        &app,
+        "POST",
+        "/v1/playlists",
+        Some(serde_json::json!({
+            "name": "Concurrent Local",
+            "track_ids": [a_id, b_id, c_id, d_id, e_id],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{made}");
+    let id1 = made["summary"]["id"].as_str().unwrap().to_string();
+    let hash1 = made["local_list_hash"].as_str().unwrap().to_string();
+
+    assert_eq!(
+        call(&app, "DELETE", &format!("/v1/playlists/{id1}/local/0"), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    let (st_conflict, conflict_body) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id1}/local/remove"),
+        Some(serde_json::json!({
+            "list_hash": hash1,
+            "items": [
+                { "index": 3, "track_id": d_id },
+                { "index": 1, "track_id": b_id }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st_conflict, StatusCode::CONFLICT, "{conflict_body}");
+    let (_, after_conflict) = call(&app, "GET", &format!("/v1/playlists/{id1}"), None).await;
+    let remaining_ids: Vec<i64> = after_conflict["local_tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(remaining_ids, vec![b_id, c_id, d_id, e_id]);
+
+    // Tail addition on another device while indices 0..1 are unchanged still triggers 409 via list_hash.
+    let stale_before_append = after_conflict["local_list_hash"].as_str().unwrap().to_string();
+    assert_eq!(
+        call(
+            &app,
+            "POST",
+            &format!("/v1/playlists/{id1}/items"),
+            Some(serde_json::json!({ "track_ids": [a_id] })),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (st_tail_conflict, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id1}/local/remove"),
+        Some(serde_json::json!({
+            "list_hash": stale_before_append,
+            "items": [{ "index": 0, "track_id": b_id }]
+        })),
+    )
+    .await;
+    assert_eq!(st_tail_conflict, StatusCode::CONFLICT);
+    let (_, after_tail) = call(&app, "GET", &format!("/v1/playlists/{id1}"), None).await;
+    let after_tail_ids: Vec<i64> = after_tail["local_tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(after_tail_ids, vec![b_id, c_id, d_id, e_id, a_id]);
+
+    let after_tail_hash = after_tail["local_list_hash"].as_str().unwrap().to_string();
+
+    // 2. Empty items, missing list_hash, duplicate index, missing collection validation.
+    let (st_empty, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id1}/local/remove"),
+        Some(serde_json::json!({ "list_hash": after_tail_hash, "items": [] })),
+    )
+    .await;
+    assert_eq!(st_empty, StatusCode::BAD_REQUEST);
+
+    let (st_missing_hash, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id1}/local/remove"),
+        Some(serde_json::json!({
+            "items": [{ "index": 0, "track_id": b_id }]
+        })),
+    )
+    .await;
+    assert_eq!(st_missing_hash, StatusCode::BAD_REQUEST);
+
+    let (st_dup_idx, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id1}/local/remove"),
+        Some(serde_json::json!({
+            "list_hash": after_tail_hash,
+            "items": [
+                { "index": 0, "track_id": b_id },
+                { "index": 0, "track_id": b_id }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st_dup_idx, StatusCode::BAD_REQUEST);
+
+    let (st_missing, _) = call(
+        &app,
+        "POST",
+        "/v1/playlists/0000000000000/local/remove",
+        Some(serde_json::json!({
+            "list_hash": "af63af4c8601a015",
+            "items": [{ "index": 0, "track_id": b_id }]
+        })),
+    )
+    .await;
+    assert_eq!(st_missing, StatusCode::NOT_FOUND);
+
+    // 3. Duplicate local songs [B, B, E]: select copy at index 1 and E at index 2 via
+    //    /v1/collections/{id}/local/remove alias, verify list_hash conflict on retry and Undo restore.
+    let (st, made2) = call(
+        &app,
+        "POST",
+        "/v1/collections",
+        Some(serde_json::json!({
+            "name": "Duplicate Local",
+            "track_ids": [b_id, b_id, e_id],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{made2}");
+    let id2 = made2["summary"]["id"].as_str().unwrap().to_string();
+    let hash2 = made2["local_list_hash"].as_str().unwrap().to_string();
+
+    let batch_body = serde_json::json!({
+        "list_hash": hash2,
+        "items": [
+            { "index": 1, "track_id": b_id },
+            { "index": 2, "track_id": e_id }
+        ]
+    });
+    let (st_rm, rm_res) = call(
+        &app,
+        "POST",
+        &format!("/v1/collections/{id2}/local/remove"),
+        Some(batch_body.clone()),
+    )
+    .await;
+    assert_eq!(st_rm, StatusCode::OK, "{rm_res}");
+    let left_ids: Vec<i64> = rm_res["local_tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(left_ids, vec![b_id]);
+    let removed = rm_res["removed"].as_array().unwrap();
+    assert_eq!(removed.len(), 2, "{rm_res}");
+    let rm_b = removed.iter().find(|x| x["index"] == 1).unwrap();
+    assert_eq!(rm_b["track_id"], b_id);
+    assert_eq!(rm_b["after_copies"], 1);
+    assert_eq!(rm_b["title"], "Local B");
+    let rm_e = removed.iter().find(|x| x["index"] == 2).unwrap();
+    assert_eq!(rm_e["track_id"], e_id);
+    assert_eq!(rm_e["after_copies"], 0);
+    assert_eq!(rm_e["title"], "Local E");
+
+    // Repeating the same request against the now-changed list [B] returns 409 and removes nothing.
+    let (st_retry, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/collections/{id2}/local/remove"),
+        Some(batch_body),
+    )
+    .await;
+    assert_eq!(st_retry, StatusCode::CONFLICT);
+    let (_, after_retry) = call(&app, "GET", &format!("/v1/playlists/{id2}"), None).await;
+    let after_retry_ids: Vec<i64> = after_retry["local_tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(after_retry_ids, vec![b_id]);
+
+    // Same indices with the updated list_hash still fail 409 when index 1 is out of range.
+    let hash2_after_retry = after_retry["local_list_hash"].as_str().unwrap().to_string();
+    let (st_stale, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id2}/local/remove"),
+        Some(serde_json::json!({
+            "list_hash": hash2_after_retry,
+            "items": [{ "index": 1, "track_id": b_id }]
+        })),
+    )
+    .await;
+    assert_eq!(st_stale, StatusCode::CONFLICT);
+
+    // Undo using `removed` entries restores both duplicate B and E accurately.
+    let restore_local: Vec<serde_json::Value> = removed
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "index": r["index"],
+                "track_id": r["track_id"],
+                "after_copies": r["after_copies"],
+            })
+        })
+        .collect();
+    let (st_undo, undo_res) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id2}/items/restore"),
+        Some(serde_json::json!({ "local": restore_local })),
+    )
+    .await;
+    assert_eq!(st_undo, StatusCode::OK, "{undo_res}");
+    assert_eq!(undo_res["restored"], 2, "{undo_res}");
+    let restored_ids: Vec<i64> = undo_res["local_tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(restored_ids, vec![b_id, b_id, e_id]);
+
+    let hash2_restored = undo_res["local_list_hash"].as_str().unwrap().to_string();
+
+    // 4. Out-of-range index -> 409 Conflict; deleted collection -> 404 Not Found.
+    let (st_oob, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id2}/local/remove"),
+        Some(serde_json::json!({
+            "list_hash": hash2_restored,
+            "items": [{ "index": 99, "track_id": b_id }]
+        })),
+    )
+    .await;
+    assert_eq!(st_oob, StatusCode::CONFLICT);
+
+    // Deleting the collection makes any list_hash return 404 Not Found.
+    let (st_del_col, _) = call(&app, "DELETE", &format!("/v1/playlists/{id2}"), None).await;
+    assert_eq!(st_del_col, StatusCode::NO_CONTENT);
+    let (st_after_del, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/collections/{id2}/local/remove"),
+        Some(serde_json::json!({
+            "list_hash": hash2_restored,
+            "items": [
+                { "index": 1, "track_id": b_id },
+                { "index": 2, "track_id": e_id }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st_after_del, StatusCode::NOT_FOUND);
+
+    // 5. Concurrent identical requests on duplicate tracks [B, B] serialize under library lock:
+    //    exactly 1 succeeds and deletes 1 copy; the other sees the updated list and returns 409.
+    let (st, made3) = call(
+        &app,
+        "POST",
+        "/v1/playlists",
+        Some(serde_json::json!({
+            "name": "Concurrent Hash Dup",
+            "track_ids": [b_id, b_id],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{made3}");
+    let id3 = made3["summary"]["id"].as_str().unwrap().to_string();
+    let hash3 = made3["local_list_hash"].as_str().unwrap().to_string();
+    let conc_body = serde_json::json!({
+        "list_hash": hash3,
+        "items": [{ "index": 0, "track_id": b_id }]
+    });
+    let conc_path = format!("/v1/playlists/{id3}/local/remove");
+    let ((st_a, res_a), (st_b, res_b)) = tokio::join!(
+        call(&app, "POST", &conc_path, Some(conc_body.clone())),
+        call(&app, "POST", &conc_path, Some(conc_body)),
+    );
+    let mut statuses = vec![st_a, st_b];
+    statuses.sort_by_key(|s| s.as_u16());
+    assert_eq!(
+        statuses,
+        vec![StatusCode::OK, StatusCode::CONFLICT],
+        "{res_a} / {res_b}"
+    );
+    let (_, after_conc) = call(&app, "GET", &format!("/v1/playlists/{id3}"), None).await;
+    let conc_left: Vec<i64> = after_conc["local_tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(conc_left, vec![b_id]);
+}
+
+#[tokio::test]
+async fn batch_remove_local_rejects_stale_list_hash_across_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = dir.path().join("music");
+    std::fs::create_dir(&music).unwrap();
+    write_wav(&music.join("la.wav"), "Local A", None);
+    let db = dir.path().join("lib.sqlite");
+    let make_settings = || NodeSettings {
+        name: "t".into(),
+        version: "0".into(),
+        db_path: db.clone(),
+        scan_folders: vec![music.clone()],
+        art_dir: dir.path().join("art"),
+        mirror_dir: dir.path().join("homeserver"),
+        pipeline: PipelineConfig::default(),
+        token: None,
+        subsonic_user: "pubky".into(),
+        pubky: Default::default(),
+        public_url: "http://127.0.0.1:7788".into(),
+        upnp: false,
+        cast: false,
+        slimproto_port: 0,
+        session_secret_path: None,
+        tidal: Default::default(),
+        spotify: Default::default(),
+        acoustid_key: String::new(),
+        jamendo: Default::default(),
+    };
+    let outputs1 = OutputRegistry::new();
+    outputs1.register(Arc::new(NullOutput::new()));
+    let s1 = NodeState::new(make_settings(), Library::open(&db).unwrap(), outputs1);
+    let app1 = router(s1.clone());
+
+    let (st, _) = call(&app1, "POST", "/v1/library/scan", Some(serde_json::json!({}))).await;
+    assert_eq!(st, StatusCode::OK);
+    wait_for_scan_done(&s1).await;
+    let (_, found) = call(&app1, "GET", "/v1/library/tracks?limit=10", None).await;
+    let a_id = found["tracks"][0]["id"].as_i64().unwrap();
+    assert_eq!(a_id, 1);
+
+    // Collection starts with [A, A]
+    let (st_made, made) = call(
+        &app1,
+        "POST",
+        "/v1/playlists",
+        Some(serde_json::json!({
+            "name": "Duplicate Restart",
+            "track_ids": [a_id, a_id],
+        })),
+    )
+    .await;
+    assert_eq!(st_made, StatusCode::OK, "{made}");
+    let id = made["summary"]["id"].as_str().unwrap().to_string();
+    assert_eq!(made["local_list_hash"], "457630181827eb73");
+
+    let req_body = serde_json::json!({
+        "list_hash": "457630181827eb73",
+        "items": [{ "index": 0, "track_id": a_id }],
+    });
+    let path = format!("/v1/playlists/{id}/local/remove");
+    let (st_rm, rm_res) = call(&app1, "POST", &path, Some(req_body.clone())).await;
+    assert_eq!(st_rm, StatusCode::OK, "{rm_res}");
+    assert_eq!(rm_res["local_tracks"].as_array().unwrap().len(), 1);
+
+    // Simulate lost response + node restart on the same SQLite database.
+    drop(app1);
+    drop(s1);
+    let outputs2 = OutputRegistry::new();
+    outputs2.register(Arc::new(NullOutput::new()));
+    let s2 = NodeState::new(make_settings(), Library::open(&db).unwrap(), outputs2);
+    let app2 = router(s2);
+
+    // Retrying the identical request after restart must return 409 and leave one A intact.
+    let (st_retry, retry_body) = call(&app2, "POST", &path, Some(req_body)).await;
+    assert_eq!(st_retry, StatusCode::CONFLICT, "{retry_body}");
+
+    let (_, after) = call(&app2, "GET", &format!("/v1/playlists/{id}"), None).await;
+    let remaining_ids: Vec<i64> = after["local_tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(remaining_ids, vec![a_id]);
+
+    let (st_info, info) = call(&app2, "GET", "/v1/info", None).await;
+    assert_eq!(st_info, StatusCode::OK);
+    assert_eq!(
+        info["local_batch_remove"], true,
+        "node advertises local_batch_remove capability: {info}"
+    );
+}
+
+#[tokio::test]
+async fn batch_remove_local_ignores_deleted_library_tracks() {
+    let dir = tempfile::tempdir().unwrap();
+    let music_a = dir.path().join("music_a");
+    let music_bc = dir.path().join("music_bc");
+    std::fs::create_dir(&music_a).unwrap();
+    std::fs::create_dir(&music_bc).unwrap();
+    write_wav(&music_a.join("la.wav"), "Local A", None);
+    write_wav(&music_bc.join("lb.wav"), "Local B", None);
+    write_wav(&music_bc.join("lc.wav"), "Local C", None);
+    let db = dir.path().join("lib.sqlite");
+    let outputs = OutputRegistry::new();
+    outputs.register(Arc::new(NullOutput::new()));
+    let s = NodeState::new(
+        NodeSettings {
+            name: "t".into(),
+            version: "0".into(),
+            db_path: db.clone(),
+            scan_folders: vec![music_a.clone(), music_bc.clone()],
+            art_dir: dir.path().join("art"),
+            mirror_dir: dir.path().join("homeserver"),
+            pipeline: PipelineConfig::default(),
+            token: None,
+            subsonic_user: "pubky".into(),
+            pubky: Default::default(),
+            public_url: "http://127.0.0.1:7788".into(),
+            upnp: false,
+            cast: false,
+            slimproto_port: 0,
+            session_secret_path: None,
+            tidal: Default::default(),
+            spotify: Default::default(),
+            acoustid_key: String::new(),
+            jamendo: Default::default(),
+        },
+        Library::open(&db).unwrap(),
+        outputs,
+    );
+    let app = router(s.clone());
+    let (st, _) = call(&app, "POST", "/v1/library/scan", Some(serde_json::json!({}))).await;
+    assert_eq!(st, StatusCode::OK);
+    wait_for_scan_done(&s).await;
+    drop(app);
+    drop(s);
+
+    // Pin deterministic IDs 101, 102, 103 in SQLite so fixed FNV-1a vectors can be verified without
+    // reading GET /playlists/{id} after remove_folder.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        for (title, new_id) in [("Local A", 101_i64), ("Local B", 102_i64), ("Local C", 103_i64)] {
+            let old_id: i64 = conn
+                .query_row("SELECT id FROM tracks WHERE title = ?1", [title], |r| r.get(0))
+                .unwrap();
+            conn.execute("UPDATE tracks SET id = ?1 WHERE id = ?2", [new_id, old_id])
+                .unwrap();
+            conn.execute(
+                "UPDATE track_artists SET track_id = ?1 WHERE track_id = ?2",
+                [new_id, old_id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE files SET track_id = ?1 WHERE track_id = ?2",
+                [new_id, old_id],
+            )
+            .unwrap();
+        }
+    }
+
+    let outputs2 = OutputRegistry::new();
+    outputs2.register(Arc::new(NullOutput::new()));
+    let s = NodeState::new(
+        NodeSettings {
+            name: "t".into(),
+            version: "0".into(),
+            db_path: db.clone(),
+            scan_folders: vec![music_a.clone(), music_bc.clone()],
+            art_dir: dir.path().join("art"),
+            mirror_dir: dir.path().join("homeserver"),
+            pipeline: PipelineConfig::default(),
+            token: None,
+            subsonic_user: "pubky".into(),
+            pubky: Default::default(),
+            public_url: "http://127.0.0.1:7788".into(),
+            upnp: false,
+            cast: false,
+            slimproto_port: 0,
+            session_secret_path: None,
+            tidal: Default::default(),
+            spotify: Default::default(),
+            acoustid_key: String::new(),
+            jamendo: Default::default(),
+        },
+        Library::open(&db).unwrap(),
+        outputs2,
+    );
+    let app = router(s.clone());
+    let (a_id, b_id, c_id) = (101_i64, 102_i64, 103_i64);
+
+    let (st_made, made) = call(
+        &app,
+        "POST",
+        "/v1/playlists",
+        Some(serde_json::json!({
+            "name": "Deleted Local Id",
+            "track_ids": [a_id, b_id, c_id],
+        })),
+    )
+    .await;
+    assert_eq!(st_made, StatusCode::OK, "{made}");
+    let id = made["summary"]["id"].as_str().unwrap().to_string();
+    assert_eq!(made["local_list_hash"], "f71ab9e06da56594");
+
+    // Stale list_hash from before music_a was removed must return 409 rather than removing Local B.
+    let stale_hash = "f71ab9e06da56594";
+
+    // Remove folder music_a (via Library::remove_folder) so playlist.local.{id} still holds a_id
+    // while live tracks are [Local B, Local C] (indices 0, 1).
+    let (_, removed_tracks) = s.library.lock().unwrap().remove_folder(&music_a).unwrap();
+    assert_eq!(removed_tracks, 1);
+
+    let (st_stale, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id}/local/remove"),
+        Some(serde_json::json!({
+            "list_hash": stale_hash,
+            "items": [{ "index": 0, "track_id": b_id }],
+        })),
+    )
+    .await;
+    assert_eq!(st_stale, StatusCode::CONFLICT);
+
+    // Even before GET /playlists/{id} runs promote_local, batch removal filters out deleted a_id
+    // so list_hash([102, 103]) and index 0 (102) succeed and leave only 103.
+    let (st_rm, rm_res) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id}/local/remove"),
+        Some(serde_json::json!({
+            "list_hash": "78cc176004895590",
+            "items": [{ "index": 0, "track_id": b_id }],
+        })),
+    )
+    .await;
+    assert_eq!(st_rm, StatusCode::OK, "{rm_res}");
+    assert_eq!(rm_res["local_list_hash"], "4568ba18181c9895");
+    let remaining_ids: Vec<i64> = rm_res["local_tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(remaining_ids, vec![c_id]);
+}
+
+#[tokio::test]
+async fn batch_remove_local_returns_hash_and_allows_unselected_large_track_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = dir.path().join("music");
+    std::fs::create_dir(&music).unwrap();
+    write_wav(&music.join("big.wav"), "Local Big", None);
+    write_wav(&music.join("small.wav"), "Local Small", None);
+    let db = dir.path().join("lib.sqlite");
+    let make_settings = || NodeSettings {
+        name: "t".into(),
+        version: "0".into(),
+        db_path: db.clone(),
+        scan_folders: vec![music.clone()],
+        art_dir: dir.path().join("art"),
+        mirror_dir: dir.path().join("homeserver"),
+        pipeline: PipelineConfig::default(),
+        token: None,
+        subsonic_user: "pubky".into(),
+        pubky: Default::default(),
+        public_url: "http://127.0.0.1:7788".into(),
+        upnp: false,
+        cast: false,
+        slimproto_port: 0,
+        session_secret_path: None,
+        tidal: Default::default(),
+        spotify: Default::default(),
+        acoustid_key: String::new(),
+        jamendo: Default::default(),
+    };
+    let outputs1 = OutputRegistry::new();
+    outputs1.register(Arc::new(NullOutput::new()));
+    let s1 = NodeState::new(make_settings(), Library::open(&db).unwrap(), outputs1);
+    let app1 = router(s1.clone());
+
+    let (st, _) = call(&app1, "POST", "/v1/library/scan", Some(serde_json::json!({}))).await;
+    assert_eq!(st, StatusCode::OK);
+    wait_for_scan_done(&s1).await;
+    drop(app1);
+    drop(s1);
+
+    let big_id: i64 = 9_007_199_254_740_993; // 2^53 + 1: JSON.parse rounds this to 9007199254740992
+    let small_id: i64 = 102;
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        for (title, new_id) in [("Local Big", big_id), ("Local Small", small_id)] {
+            let old_id: i64 = conn
+                .query_row("SELECT id FROM tracks WHERE title = ?1", [title], |r| r.get(0))
+                .unwrap();
+            conn.execute("UPDATE tracks SET id = ?1 WHERE id = ?2", [new_id, old_id])
+                .unwrap();
+            conn.execute(
+                "UPDATE track_artists SET track_id = ?1 WHERE track_id = ?2",
+                [new_id, old_id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE files SET track_id = ?1 WHERE track_id = ?2",
+                [new_id, old_id],
+            )
+            .unwrap();
+        }
+    }
+
+    let outputs2 = OutputRegistry::new();
+    outputs2.register(Arc::new(NullOutput::new()));
+    let s2 = NodeState::new(make_settings(), Library::open(&db).unwrap(), outputs2);
+    let app = router(s2);
+
+    let (st_made, made) = call(
+        &app,
+        "POST",
+        "/v1/playlists",
+        Some(serde_json::json!({
+            "name": "Large Unselected Id",
+            "track_ids": [big_id, small_id],
+        })),
+    )
+    .await;
+    assert_eq!(st_made, StatusCode::OK, "{made}");
+    let id = made["summary"]["id"].as_str().unwrap().to_string();
+
+    let (_, detail) = call(&app, "GET", &format!("/v1/playlists/{id}"), None).await;
+    let list_hash = detail["local_list_hash"]
+        .as_str()
+        .expect("PlaylistDetail includes local_list_hash")
+        .to_string();
+    assert_eq!(list_hash, "511d7f25fd93b14c");
+
+    // Recomputing the hash from JS-rounded 9007199254740992 yields 41127132d80b6467 -> 409.
+    let (st_rounded, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id}/local/remove"),
+        Some(serde_json::json!({
+            "list_hash": "41127132d80b6467",
+            "items": [{ "index": 1, "track_id": small_id }],
+        })),
+    )
+    .await;
+    assert_eq!(st_rounded, StatusCode::CONFLICT);
+
+    // Passing the node's opaque local_list_hash unchanged succeeds for small selected ID 102.
+    let (st_ok, rm_res) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id}/local/remove"),
+        Some(serde_json::json!({
+            "list_hash": list_hash,
+            "items": [{ "index": 1, "track_id": small_id }],
+        })),
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::OK, "{rm_res}");
+    assert_eq!(rm_res["local_list_hash"], "b28c40e58db1a4f1");
+    let remaining_ids: Vec<i64> = rm_res["local_tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(remaining_ids, vec![big_id]);
+}

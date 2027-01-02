@@ -345,6 +345,7 @@ ui-head-play-spins.js head-play-spins-shots
 ui-login-passport.js login-passport-shots
 ui-smart-summary.js smart-summary-shots
 ui-songs-shuffle.js songs-shuffle-shots
+ui-page-head-size.js page-head-size-shots
 ui-late-start.js late-start-shots
 ui-phone-songs-shuffle.js phone-songs-shuffle-shots
 ui-songs-load-focus.js songs-load-focus-shots
@@ -445,6 +446,7 @@ ui-phone-free-sources.js phone-free-sources-shots
 ui-collection-author-names.js collection-author-names-shots
 ui-shared-list-author-link.js shared-list-author-link-shots
 ui-collection-menu-queue.js collection-menu-queue-shots
+ui-tags-like-app.js tags-like-app-shots
 ui-phone-radio-sources.js phone-radio-sources-shots
 ui-phone-np-tags-redraw-wrap.js phone-np-tags-redraw-wrap-shots
 ui-podcasts.js podcasts-shots
@@ -488,3 +490,6 @@ ui-tag-at-once.js tag-at-once-shots
 ui-tag-head-text-zoom.js tag-head-text-zoom-shots
 ui-search-recent.js search-recent-shots
 ui-one-page.js one-page-shots
+ui-connect-leave.js connect-leave-shots
+ui-collection-local-select.js collection-local-select-shots
+ui-phone-search-select-gap.js phone-search-select-gap-shots

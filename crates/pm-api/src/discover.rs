@@ -253,7 +253,9 @@ pub(crate) fn also_on_rows(links: &[pm_pubky::pinakes::AlsoOn]) -> Vec<Version> 
             let site = a.site.clone().unwrap_or_else(|| "link".into());
             Version {
                 page: None,
-                source: site_slug(&site),
+                source: crate::song_sources::service_of(&a.uri)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| site_slug(&site)),
                 id: a.id.clone().unwrap_or_default(),
                 label: site.clone(),
                 url: a.uri.clone(),
@@ -3024,7 +3026,15 @@ pub(crate) fn playable_uri(url: &str) -> Option<String> {
 /// card has no links yet.
 pub(crate) async fn hub_versions(s: &Arc<NodeState>, hub: &str) -> Vec<Version> {
     match crate::pinakes_reader::card(s, hub).await {
-        crate::pinakes_reader::Card::Found(r) => also_on_rows(r.also_on()),
+        crate::pinakes_reader::Card::Found(r) => {
+            if let Ok(MusicUri::Isrc { isrc }) = MusicUri::parse(hub.trim()) {
+                let lib = s.library.lock().expect("library poisoned");
+                if !crate::song_identity::isrc_resource_fits(&lib, &isrc.to_string(), &r) {
+                    return Vec::new();
+                }
+            }
+            also_on_rows(r.also_on())
+        }
         _ => Vec::new(),
     }
 }
@@ -3034,10 +3044,26 @@ pub(crate) async fn also_on_versions(s: &NodeState, key: &str, cache_key: &str) 
     let Some(d) = s.discovery() else {
         return Vec::new();
     };
+    let isrc_key = key.split_once(':').and_then(|(kind, code)| {
+        (kind == "isrc")
+            .then(|| pm_pubky::song_identity::validated_isrc(code))
+            .flatten()
+    });
     // (without `from`: kept by a version that took probable links for sure ones)
     let kept = crate::tidal::cache_get_ttl(s, cache_key, 24 * 3600);
     if let Some(v) = kept.filter(|v| v.iter().all(|v| v.from.is_some())) {
-        return v;
+        let allowed = v.is_empty()
+            || match &isrc_key {
+                Some(code) => {
+                    let lib = s.library.lock().expect("library poisoned");
+                    let sure = crate::song_identity::sure_recording(&lib, code);
+                    crate::song_identity::isrc_pinakes_links_fit(&lib, "pinakes-key", code, sure.as_deref())
+                }
+                None => true,
+            };
+        if allowed {
+            return v;
+        }
     }
     let page = match d
         .pinakes()
@@ -3090,19 +3116,22 @@ pub(crate) async fn also_on_versions(s: &NodeState, key: &str, cache_key: &str) 
             });
         }
     }
-    crate::tidal::cache_put(s, cache_key, &out);
     let song = match key.split_once(':') {
-        Some(("mbid", m)) => format!("https://musicbrainz.org/recording/{m}"),
-        Some(("isrc", i)) => format!("https://musicbrainz.org/isrc/{i}"),
-        _ => return out,
+        Some(("mbid", m)) => Some(format!("https://musicbrainz.org/recording/{m}")),
+        Some(("isrc", i)) => Some(format!("https://musicbrainz.org/isrc/{i}")),
+        _ => None,
     };
-    // (the probable links of the song's cards too, marked as that)
-    crate::song_identity::keep_song_links(
-        &s.library.lock().expect("library poisoned"),
-        &song,
-        "pinakes-key",
-        crate::song_identity::links_of_cards(&page.items),
-    );
+    if let Some(song) = song {
+        let accepted = {
+            let lib = s.library.lock().expect("library poisoned");
+            crate::song_identity::keep_key_cards(&lib, &song, &page.items)
+        };
+        if !accepted {
+            crate::tidal::cache_put(s, cache_key, &[]);
+            return Vec::new();
+        }
+    }
+    crate::tidal::cache_put(s, cache_key, &out);
     out
 }
 
