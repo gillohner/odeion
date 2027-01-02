@@ -40,7 +40,7 @@ No build and no node are needed for the first two steps.
 **1. Static checks, about 10 s together** (CI job `web-ui`):
 
 ```sh
-node tools/design-lint.js        # button classes, icons, tokens, Odeion's words
+node tools/design-lint.js        # button classes, icons, tokens, Odeion's words, no CSS for ids the page never draws
 node tools/palette-contrast.js   # every colour pair at WCAG AA, both themes
 node tools/tag-colour-check.js   # tag colours are pubky.app's
 node tools/pwa-check.js          # manifest, icons, routes, the worker's lists

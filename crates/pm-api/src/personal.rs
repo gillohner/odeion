@@ -35,11 +35,20 @@ use std::time::{Duration, Instant};
 /// What a listener approves so the node may keep their bookmarks and collections on their own
 /// homeserver: those folders, nothing else.
 pub const PERSONAL_CAPABILITIES: &str =
-    "/priv/social/v1/bookmarks/:rw,/priv/social/v1/posts/:rw,/pub/social/v1/posts/:rw,/pub/social/v1/tags/:rw";
+    "/priv/social/v1/bookmarks/:rw,/priv/social/v1/posts/:rw,/pub/social/v1/posts/:rw,/pub/social/v1/tags/:rw,/priv/pubky.music/prefs.json:rw,/priv/music/v1/posts/:rw,/pub/music/v1/posts/:rw";
 
 /// The part of [`PERSONAL_CAPABILITIES`] asked for since listeners can tag. A grant from before
 /// has not got it and stays good for bookmarks and collections; their first tag asks again.
 const TAGS_CAPABILITY: &str = "/pub/social/v1/tags/:rw";
+
+/// The part of [`PERSONAL_CAPABILITIES`] asked for since listeners have smart collections. A grant
+/// from before stays good for bookmarks, collections, and tags; smart collections ask again.
+pub(crate) const PREFS_CAPABILITY: &str = "/priv/pubky.music/prefs.json:rw";
+
+/// The part of [`PERSONAL_CAPABILITIES`] asked for since listeners keep synced listen posts on
+/// their homeserver. Pre-existing grants stay good for bookmarks, collections, tags, and smart
+/// collections; changing listen history settings or moving visibility asks again.
+pub(crate) const LISTENS_CAPABILITY: &str = "/priv/music/v1/posts/:rw,/pub/music/v1/posts/:rw";
 
 /// How long one call to a listener's homeserver may take before the node answers from its copy.
 const CALL_LIMIT: Duration = Duration::from_secs(8);
@@ -124,6 +133,18 @@ pub trait PersonalHomeserver: Send + Sync {
     /// Whether the grant of `key` has the public tags folder (`TAGS_CAPABILITY`).
     async fn may_tag(&self, _key: &str) -> bool {
         true
+    }
+    /// Whether the grant of `key` has `prefs.json` (`PREFS_CAPABILITY`).
+    async fn may_prefs(&self, _key: &str) -> bool {
+        true
+    }
+    /// Whether the grant of `key` has the music posts folders (`LISTENS_CAPABILITY`).
+    async fn may_listens(&self, _key: &str) -> bool {
+        true
+    }
+    /// Whether an already-connected grant is from an earlier build missing optional capabilities.
+    async fn older_grant(&self, _key: &str) -> bool {
+        false
     }
 }
 
@@ -258,10 +279,21 @@ impl Grants {
     /// asks for now ([`may_keep`]). One that doesn't fit (kept by an earlier build that asked for
     /// more) is removed, so the node holds no key wider than it uses; they connect again.
     fn may_hold(&self, key: &str, approver: &str, granted: &[String]) -> Result<(), PersonalError> {
-        // (from before listeners could tag: good for the rest, [`Self::may_tag`] says no)
-        let mut with_tags = granted.to_vec();
-        with_tags.push(TAGS_CAPABILITY.to_string());
-        let Err(why) = may_keep(key, approver, &with_tags) else {
+        // (from before listeners could tag or use smart collections: good for the rest;
+        // [`Self::may_tag`] and [`Self::may_prefs`] ask when those are used)
+        let mut with_optional = granted.to_vec();
+        for cap in [
+            TAGS_CAPABILITY,
+            PREFS_CAPABILITY,
+            "/priv/music/v1/posts/:rw",
+            "/pub/music/v1/posts/:rw",
+        ] {
+            if pm_pubky::homeserver::missing_capabilities(&with_optional, cap).is_empty() {
+                continue;
+            }
+            with_optional.push(cap.to_string());
+        }
+        let Err(why) = may_keep(key, approver, &with_optional) else {
             return Ok(());
         };
         sessions().lock().expect("sessions").remove(key);
@@ -400,6 +432,36 @@ impl PersonalHomeserver for Grants {
             // (away: the call that follows says so; a grant found wrong is gone by now)
             Err(_) => self.connected(key),
         }
+    }
+
+    async fn may_prefs(&self, key: &str) -> bool {
+        match self.session(key).await {
+            Ok((session, _)) => pm_pubky::homeserver::missing_capabilities(
+                &pm_pubky::homeserver::session_capabilities(&session),
+                PREFS_CAPABILITY,
+            )
+            .is_empty(),
+            Err(_) => self.connected(key),
+        }
+    }
+
+    async fn may_listens(&self, key: &str) -> bool {
+        match self.session(key).await {
+            Ok((session, _)) => pm_pubky::homeserver::missing_capabilities(
+                &pm_pubky::homeserver::session_capabilities(&session),
+                LISTENS_CAPABILITY,
+            )
+            .is_empty(),
+            Err(_) => self.connected(key),
+        }
+    }
+
+    async fn older_grant(&self, key: &str) -> bool {
+        let Some(session) = sessions().lock().expect("sessions").get(key).cloned() else {
+            return false;
+        };
+        let caps = pm_pubky::homeserver::session_capabilities(&session);
+        !pm_pubky::homeserver::missing_capabilities(&caps, PERSONAL_CAPABILITIES).is_empty()
     }
 
     async fn list(&self, key: &str, dir: &str, expected: bool) -> Result<Vec<String>, PersonalError> {
@@ -561,10 +623,39 @@ fn save_guarded(
 ) -> Result<(), ApiError> {
     // Restore and revocation hold the same roster guard. The authenticated generation check
     // and this synchronous write are one commit, even when music remains enabled by restore.
+    save_setting_guarded(
+        s,
+        key,
+        &copy_key(key),
+        &serde_json::to_string(c).expect("serializes"),
+        started,
+        _roster,
+    )
+}
+
+pub(crate) fn save_setting_guarded(
+    s: &NodeState,
+    key: &str,
+    setting_key: &str,
+    val: &str,
+    started: u64,
+    _roster: &tokio::sync::MutexGuard<'_, ()>,
+) -> Result<(), ApiError> {
     require_access(s, key, started)?;
     let lib = s.library.lock().expect("library poisoned");
-    lib.set_setting(&copy_key(key), &serde_json::to_string(c).expect("serializes"))?;
+    lib.set_setting(setting_key, val)?;
     Ok(())
+}
+
+pub(crate) async fn save_setting(
+    s: &NodeState,
+    key: &str,
+    setting_key: &str,
+    val: &str,
+    started: u64,
+) -> Result<(), ApiError> {
+    let roster = s.roster.lock().await;
+    save_setting_guarded(s, key, setting_key, val, started, &roster)
 }
 
 async fn save(s: &NodeState, key: &str, c: &Copy, started: u64) -> Result<(), ApiError> {
@@ -736,6 +827,7 @@ pub(crate) async fn bookmark_uris(
         lost: c.lost,
         pending: c.pending.len(),
         stale,
+        older_grant: false,
     };
     Ok((items.into_iter().map(|i| i.uri).collect(), state))
 }
@@ -1239,16 +1331,23 @@ pub(crate) async fn status(
     axum::Extension(c): axum::Extension<crate::accounts::Caller>,
 ) -> Result<Json<PersonalState>, ApiError> {
     let key = listener_key(&c)?;
-    let connected = backend(&s).connected(&key);
+    let b = backend(&s);
+    let connected = b.connected(&key);
     let copy = load(&s, &key)?;
     Ok(Json(PersonalState {
         connected,
         lost: connected && copy.lost,
         pending: copy.pending.len()
             + crate::personal_collections::pending(&s, &key)?
-            + crate::personal_tags::pending(&s, &key)?,
+            + crate::personal_tags::pending(&s, &key)?
+            + crate::personal_smart::pending(&s, &key)?
+            + crate::personal_listens::pending(&s, &key)?,
         stale: connected
-            && (crate::personal_collections::behind(&s, &key)? || crate::personal_tags::behind(&s, &key)?),
+            && (crate::personal_collections::behind(&s, &key)?
+                || crate::personal_tags::behind(&s, &key)?
+                || crate::personal_smart::behind(&s, &key)?
+                || crate::personal_listens::behind(&s, &key)?),
+        older_grant: connected && !copy.lost && b.older_grant(&key).await,
     }))
 }
 
@@ -1277,8 +1376,11 @@ pub(crate) async fn disconnect(
         lost: false,
         pending: copy.pending.len()
             + crate::personal_collections::pending(&s, &key)?
-            + crate::personal_tags::pending(&s, &key)?,
+            + crate::personal_tags::pending(&s, &key)?
+            + crate::personal_smart::pending(&s, &key)?
+            + crate::personal_listens::pending(&s, &key)?,
         stale: false,
+        older_grant: false,
     }))
 }
 
@@ -1823,20 +1925,44 @@ mod tests {
         let k = "o3ftkuxjd9k6zgnc4hhbhbg5jusubr4zqyb1dtzi8hhm3hf5wbmy";
         let file = grant_file(dir.path(), k).unwrap();
         crate::imports::write_private(&file, b"fixture-secret").unwrap();
-        let before: Vec<String> = PERSONAL_CAPABILITIES
+        let before_tags: Vec<String> = PERSONAL_CAPABILITIES
             .split(',')
-            .filter(|c| *c != TAGS_CAPABILITY)
+            .filter(|c| {
+                *c != TAGS_CAPABILITY
+                    && *c != PREFS_CAPABILITY
+                    && !LISTENS_CAPABILITY.split(',').any(|l| l == *c)
+            })
             .map(String::from)
             .collect();
-        assert_eq!(before.len(), 3);
+        assert_eq!(before_tags.len(), 3);
         assert!(
-            g.may_hold(k, k, &before).is_ok(),
-            "bookmarks and collections go on"
+            g.may_hold(k, k, &before_tags).is_ok(),
+            "bookmarks and collections go on without tags, prefs, or listens"
+        );
+        let before_prefs: Vec<String> = PERSONAL_CAPABILITIES
+            .split(',')
+            .filter(|c| *c != PREFS_CAPABILITY && !LISTENS_CAPABILITY.split(',').any(|l| l == *c))
+            .map(String::from)
+            .collect();
+        assert_eq!(before_prefs.len(), 4);
+        assert!(
+            g.may_hold(k, k, &before_prefs).is_ok(),
+            "bookmarks, collections, and tags go on without prefs or listens"
+        );
+        let before_listens: Vec<String> = PERSONAL_CAPABILITIES
+            .split(',')
+            .filter(|c| !LISTENS_CAPABILITY.split(',').any(|l| l == *c))
+            .map(String::from)
+            .collect();
+        assert_eq!(before_listens.len(), 5);
+        assert!(
+            g.may_hold(k, k, &before_listens).is_ok(),
+            "bookmarks, collections, tags, and smart collections go on without listens"
         );
         assert!(file.exists());
         assert!(
-            may_keep(k, k, &before).is_err(),
-            "a new approval needs every folder"
+            may_keep(k, k, &before_listens).is_err(),
+            "a new approval needs every folder including listens"
         );
     }
 

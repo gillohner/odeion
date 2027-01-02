@@ -342,7 +342,8 @@
               favs += fFavs; tags += fTags; pls += fPl; if (r.kind !== 'playlist' || plOn) unknown += r.not_identified || 0; // (a playlist with collections off: that is why, not its songs)
               const kind = { tracks: 'Tracks', albums: 'Albums', playlist: `Playlist “${r.name || f.name}”` }[r.kind] || r.kind;
               const did = [fFavs ? `${fFavs} bookmark${fFavs === 1 ? '' : 's'}${dry ? ' to add' : ''}` : '', fTags ? `${fTags} tag${fTags === 1 ? '' : 's'}${dry ? ' to put on Pubky' : ''}` : '', r.playlist ? `collection made with ${countOf(r.playlist.imported, 'songs')}${r.playlist.kept ? ` and ${countOf(r.playlist.kept, 'links')} to match by hand` : ''}` : '', r.not_identified ? `${r.not_identified} need identifying first` : ''].filter(Boolean).join(' · ');
-              const row = `<div class="roonfile"><div class="name">${esc(f.name)} <span class="muted small">${esc(kind)}</span></div><p class="small">${fmtCount(r.matched)} of ${fmtCount(r.rows)} matched this library${did ? ' · ' + esc(did) : ''}</p>`
+              const plLink = r.playlist && r.playlist.id ? `<a class="lnk" href="${esc(pathFor('playlist', r.playlist.id))}" data-roon-pl="${esc(r.playlist.id)}">Open collection</a>` : '';
+              const row = `<div class="roonfile"><div class="name">${esc(f.name)} <span class="muted small">${esc(kind)}</span></div><p class="small">${fmtCount(r.matched)} of ${fmtCount(r.rows)} matched this library${did ? ' · ' + esc(did) : ''}${plLink ? ' · ' + plLink : ''}</p>`
                 + (dry && roonLost.has(upKey(f)) ? maybeLine : '')
                 + (r.tags_found.length ? `<p class="muted small">Roon tags: ${r.tags_found.slice(0, 12).map(([l, c]) => `${esc(l)} (${c})`).join(', ')}${r.tags_found.length > 12 ? '…' : ''}</p>` : '')
                 + (r.misses.length ? `<details class="small"><summary>${r.unmatched + r.not_identified} not moved, and why</summary><ul class="misses">${r.misses.map((m) => `<li><strong>${esc(m.what)}</strong>: ${esc(m.reason)}</li>`).join('')}</ul></details>` : '') + '</div>';
@@ -375,6 +376,7 @@
             : importFailed.length ? `Imported ${didSum}, except ${countOf(importFailed.length, 'files')}.` : `Imported: ${didSum}.`;
         out.innerHTML = (dry ? `<p class="muted small" data-roonstate>${failed ? 'Not every file could be checked; nothing changed yet. <button class="lnk" data-roon-again>Check again</button>' : 'Checked: nothing changed yet.'}</p>`
           : `<p class="small" data-roonstate>${importSaid}${leftWords}${remaining.length ? ` <button class="lnk" data-roon-again>${againWord}</button>` : ''}</p>`) + parts.join('');
+        $$('[data-roon-pl]', out).forEach((a) => { a.onclick = inAppClick(() => setView('playlist', a.dataset.roonPl)); });
         const again = $('[data-roon-again]', out); if (again) again.onclick = () => roonRun(dry || dryFailed.length > 0 || !retryMatched);
         go.disabled = !anyOpt || (dry ? (!matched || roonDone) : !retryMatched);
         const nothing = dry && !matched && !failed;
@@ -407,7 +409,8 @@
       ['#roonfiles', '#roongo', '#roonout'].forEach((q) => { $(q).onkeydown = heldKey; });
   };
   // The chosen tab's content, as the tab panel the tabs control
-  const libPanel = (tab, html) => `<div id="libpanel" role="tabpanel" aria-labelledby="libtab-${tab}">${html}</div>`;
+  // (a listener's page has no tabs: then the panel is a plain box, not a tab panel named by a tab that isn't there)
+  const libPanel = (tab, html) => (isOwner() ? `<div id="libpanel" role="tabpanel" aria-labelledby="libtab-${tab}">${html}</div>` : `<div id="libpanel">${html}</div>`);
   // "Saved · 2 min ago": where saving to the homeserver stands, in a few words
   const savedWords = (sv, pk) => (!sv ? ''
     : pk && pk.sync && pk.sync.running ? `<span class="spin"></span> ${esc(pk.sync.step || 'Saving')}…`

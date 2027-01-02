@@ -337,6 +337,18 @@ pub(crate) fn load_user(s: &NodeState, who: &Who) -> Option<UserSession> {
         .and_then(|j| serde_json::from_str(&j).ok())
 }
 
+/// Stable short tag identifying `who`'s active Spotify session (for cache isolation).
+pub(crate) fn account_tag(lib: &pm_library::Library, who: &Who) -> Option<String> {
+    let u: UserSession = who
+        .get(lib, USER_KEY)
+        .and_then(|j| serde_json::from_str(&j).ok())?;
+    let mut h = blake3::Hasher::new();
+    h.update(u.user_id.as_deref().unwrap_or_default().as_bytes());
+    h.update(b"|");
+    h.update(u.access_token.as_bytes());
+    Some(h.finalize().to_hex()[..16].to_string())
+}
+
 fn store_user(s: &NodeState, who: &Who, u: Option<&UserSession>) -> Result<(), ApiError> {
     let raw = u.map(|u| serde_json::to_string(u).expect("serializes"));
     who.put(
@@ -752,13 +764,14 @@ impl StreamingService for Spotify {
     fn info(&self, s: &NodeState) -> SourceInfo {
         let app = creds(s);
         let c = app.configured();
-        let u = load_user(s, &crate::accounts::asking());
+        let who = crate::accounts::asking();
+        let u = load_user(s, &who);
         SourceInfo {
             id: SOURCE_ID.into(),
             name: "Spotify".into(),
             description: "Catalogue with ISRC/UPC, your library and playlists imported by ISRC, playback on your Spotify Connect devices (no audio enters the node: DRM)".into(),
             status: {
-                let soloist = crate::soloist::running();
+                let soloist = who.is_owner() && crate::soloist::running();
                 if !c {
                     if soloist {
                         "ready: Soloist plays on this machine; set up your Spotify app for search and import".into()
@@ -859,6 +872,7 @@ impl StreamingService for Spotify {
                 url: spotify_url("album", a),
                 tracks,
                 library_album_id: None,
+                ..Default::default()
             });
         }
         let t = valid_id(id.strip_prefix("track:").unwrap_or(id))?;
@@ -875,6 +889,7 @@ impl StreamingService for Spotify {
             url: spotify_url("track", t),
             tracks: source_track(&v, 1).into_iter().collect(),
             library_album_id: None,
+            ..Default::default()
         })
     }
 
@@ -1429,12 +1444,18 @@ pub(crate) async fn import_playlist(
         match canonical_track(&it["track"]) {
             Some(u) => {
                 uris.push(u.to_url());
-                sources.push(keep.then(|| it["track"]["id"].as_str()).flatten().map(|tid| {
-                    pm_pubky::ItemSource {
-                        service: SOURCE_ID.into(),
-                        uri: Some(format!("https://open.spotify.com/track/{tid}")),
-                    }
-                }));
+                sources.push(Some(
+                    keep.then(|| it["track"]["id"].as_str())
+                        .flatten()
+                        .map(|tid| pm_pubky::ItemSource {
+                            service: SOURCE_ID.into(),
+                            uri: Some(format!("https://open.spotify.com/track/{tid}")),
+                        })
+                        .unwrap_or_else(|| pm_pubky::ItemSource {
+                            service: "auto".into(),
+                            uri: None,
+                        }),
+                ));
             }
             // A local file in the playlist (no Spotify id): kept as a search for its words. An
             // episode or anything else unnamed is left out (it isn't a recording to search for)
@@ -1476,7 +1497,9 @@ pub(crate) async fn import_playlist(
         imported,
         skipped,
         kept,
+        omitted: 0,
         playlist: Some(detail),
+        ..Default::default()
     }))
 }
 
@@ -1491,6 +1514,7 @@ fn version(kind: &str, v: &Value) -> Option<Version> {
         label: format!("Spotify · {}", v["name"].as_str().unwrap_or("")),
         url: spotify_url(kind, id),
         uri: None,
+        ..Default::default()
     })
 }
 

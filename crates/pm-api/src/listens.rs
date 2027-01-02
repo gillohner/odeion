@@ -33,13 +33,15 @@
 // TODO(pinakes): other people's public listens ("who played this", a friend's history) come from
 // Pinakes, which indexes `/pub/music/v1/posts/`; the node does not read them from homeservers.
 
+use crate::accounts::{Caller, Who};
 use crate::playlists::store;
 use crate::state::NodeState;
 use crate::types::*;
 use crate::{ApiError, ApiResult};
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
-use axum::Json;
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use pm_library::{Library, MusicPostRow, PlayEntry};
 use pm_model::{MusicUri, Track};
 use pm_pubky::schemas::post::TYPE_ACTIVITY;
@@ -401,7 +403,13 @@ fn back_up_settings(s: &Arc<NodeState>) {
 // ---- handlers ----
 
 /// `GET /v1/me/listens/settings`.
-pub(crate) async fn get_settings(State(s): State<Arc<NodeState>>) -> ApiResult<ListenSettings> {
+pub(crate) async fn get_settings(
+    State(s): State<Arc<NodeState>>,
+    Extension(c): Extension<Caller>,
+) -> ApiResult<ListenSettings> {
+    if let Who::Listener(key) = Who::of(&c) {
+        return crate::personal_listens::get_settings(&s, &key).await;
+    }
     let lib = s.library.lock().expect("library poisoned");
     let (private, public) = lib.music_post_counts(TYPE_ACTIVITY)?;
     Ok(Json(ListenSettings {
@@ -414,22 +422,30 @@ pub(crate) async fn get_settings(State(s): State<Arc<NodeState>>) -> ApiResult<L
 /// `PUT /v1/me/listens/settings {history}`: where new listens go. Older ones stay where they are.
 pub(crate) async fn put_settings(
     State(s): State<Arc<NodeState>>,
+    Extension(c): Extension<Caller>,
     Json(body): Json<SetListenSettings>,
-) -> ApiResult<ListenSettings> {
+) -> Result<Response, ApiError> {
+    if let Who::Listener(key) = Who::of(&c) {
+        return crate::personal_listens::put_settings(&s, &key, body).await;
+    }
     {
         let lib = s.library.lock().expect("library poisoned");
         let v = serde_json::to_value(body.history).expect("serializes");
         lib.set_setting(SETTING, v.as_str().unwrap_or("private"))?;
     }
     back_up_settings(&s);
-    get_settings(State(s)).await
+    Ok(get_settings(State(s), Extension(c)).await?.into_response())
 }
 
 /// `GET /v1/me/listens?limit=&before=`.
 pub(crate) async fn list(
     State(s): State<Arc<NodeState>>,
+    Extension(c): Extension<Caller>,
     Query(q): Query<ListenPage>,
 ) -> ApiResult<ListenPageResult> {
+    if let Who::Listener(key) = Who::of(&c) {
+        return crate::personal_listens::list(&s, &key, q).await;
+    }
     let lib = s.library.lock().expect("library poisoned");
     Ok(Json(page(&lib, q.before, q.limit.unwrap_or(50))?))
 }
@@ -437,6 +453,7 @@ pub(crate) async fn list(
 /// `GET /v1/me/listens/stats?period=week|month|year|all&limit=`.
 pub(crate) async fn get_stats(
     State(s): State<Arc<NodeState>>,
+    Extension(c): Extension<Caller>,
     Query(q): Query<ListenStatsQuery>,
 ) -> ApiResult<ListenStats> {
     let period = q.period.unwrap_or_else(|| "month".into()).to_ascii_lowercase();
@@ -453,6 +470,9 @@ pub(crate) async fn get_stats(
     };
     let since = days.map(|d: i64| pm_pubky::ids::now_micros() - d * 86_400_000_000);
     let limit = q.limit.unwrap_or(10).clamp(1, 100) as usize;
+    if let Who::Listener(key) = Who::of(&c) {
+        return crate::personal_listens::get_stats(&s, &key, &period, since, limit).await;
+    }
     let lib = s.library.lock().expect("library poisoned");
     Ok(Json(stats(&lib, &period, since, limit)?))
 }
@@ -460,8 +480,12 @@ pub(crate) async fn get_stats(
 /// `POST /v1/me/listens/visibility {public}`: move the whole history under `/pub/` or `/priv/`.
 pub(crate) async fn move_all(
     State(s): State<Arc<NodeState>>,
+    Extension(c): Extension<Caller>,
     Json(body): Json<MoveListens>,
-) -> ApiResult<MovedListens> {
+) -> Result<Response, ApiError> {
+    if let Who::Listener(key) = Who::of(&c) {
+        return crate::personal_listens::move_all(&s, &key, body).await;
+    }
     let to = if body.public { "public" } else { "private" };
     let moved = s
         .library
@@ -469,15 +493,19 @@ pub(crate) async fn move_all(
         .expect("library poisoned")
         .set_music_posts_visibility(TYPE_ACTIVITY, to)?;
     s.notify_library();
-    Ok(Json(MovedListens { moved }))
+    Ok(Json(MovedListens { moved }).into_response())
 }
 
 /// `DELETE /v1/me/listens?local=`: delete the history here and, with the next sync, on the
 /// homeserver (and listens other nodes wrote before now when the sync finds them).
 pub(crate) async fn delete_all(
     State(s): State<Arc<NodeState>>,
+    Extension(c): Extension<Caller>,
     Query(q): Query<DeleteListens>,
-) -> ApiResult<DeletedListens> {
+) -> Result<Response, ApiError> {
+    if let Who::Listener(key) = Who::of(&c) {
+        return crate::personal_listens::delete_all(&s, &key, q).await;
+    }
     let now = pm_pubky::ids::now_micros();
     let (deleted, plays_cleared) = {
         let lib = s.library.lock().expect("library poisoned");
@@ -495,7 +523,8 @@ pub(crate) async fn delete_all(
     Ok(Json(DeletedListens {
         deleted,
         plays_cleared,
-    }))
+    })
+    .into_response())
 }
 
 #[cfg(test)]

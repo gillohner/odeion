@@ -22,8 +22,8 @@ at once; nothing is imported.
 
 ## Home
 
-Home is yours: everything you already listen to, collected or follow, in the browser and in the
-app without a node:
+Home is yours: everything you already listen to, collected or follow, on your node (as the owner or a
+listener) and in the app without a node:
 
 - **Listening now** (on a node): other people listening on the node's speakers.
 - **Recently played**: albums and songs you played lately (on a node, your library; on a phone
@@ -44,6 +44,15 @@ With no service or library music yet, Home says where to connect or add music.
 **Shuffle my music** (top of Home, beside Edit Home; on a phone the shuffle icon) plays your own
 songs and the songs you saved on TIDAL and Qobuz, shuffled.
 
+## Recent searches
+
+With the search box empty, **Recent** lists what you opened or played from a search and the searches you ran,
+newest first, at most ten: in the empty Search page, and under the box on every other page. Tap one to open or
+run it again; while you type, earlier searches that match come first. A search counts once you press Enter;
+links, Pubky keys, invites and codes are never kept. **×** and **Clear all** can be undone. The list stays in
+this browser or app, is not sent to the node or your homeserver, and goes when you log out. Switch it off under
+**Settings › Account › Remember searches**, which also clears it.
+
 ## Discover
 
 **Discover** (both `/discover` and **Search** before you type) is for finding music you don't
@@ -59,7 +68,10 @@ already own or bookmark, on a node and in the app without a node:
   (on a node), **Podcasts**, and **New on Pubky**.
 
 Songs already in your library or bookmarks (including your saved songs on TIDAL and Qobuz) are left
-out of the new-music rows on Discover, while **Yours on Pubky** on Home keeps them. Change what
+out of the new-music rows on Discover, while **Yours on Pubky** on Home keeps them. Smart collections,
+tag pages, and **Bookmarks** show one row per song across matching MusicBrainz recordings and ISRCs
+(with the winning source's badge, cover, and album in your play order, and other sources under **⋯ › Sources…**),
+while hand-made collections keep each entry as you added it and note when a song is already in the collection. Change what
 shows on Discover with **Edit Discover** (`discover_layout`, starting from your existing Home row
 order and hidden rows when Discover hasn't been arranged separately). Setting **Make my Home the
 default for everyone** in Settings › This node copies both your Home and Discover layouts.

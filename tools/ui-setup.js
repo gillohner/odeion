@@ -604,10 +604,11 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
     check(/Being added/.test(mineText) && mineText.includes('new.flac'), 'a file the library hasn’t read yet shows by its own name');
     check(/Saved · 2 min ago/.test(await p.textContent('#libsaved')) && (await p.textContent('#sync')).trim() === 'Save now', 'the save status in a few words, with Save now');
     await p.click('#main [data-mmore]');
+    await p.waitForSelector('.popover.menu:not([hidden])');
     const mItems = await p.$$eval('.popover.menu:not([hidden]) .pop-item', (els) => els.map((e) => e.textContent.trim()));
-    check(['Edit tags…', 'Download', 'Delete from my homeserver'].every((x) => mItems.includes(x)), `a song’s ⋯: edit, download, delete (${mItems.join(', ')})`);
-    // Edit tags: on the node, the file untouched; then back to the file's tags
-    await p.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Edit tags…' }).click();
+    check(['Edit song info…', 'Download', 'Delete from my homeserver'].every((x) => mItems.includes(x)), `a song’s ⋯: edit, download, delete (${mItems.join(', ')})`);
+    // Edit song info: on the node, the file untouched; then back to the file's info
+    await p.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Edit song info…' }).click();
     await p.waitForSelector('dialog[open] [data-k="title"]');
     check(await p.inputValue('dialog[open] [data-k="title"]') === '' && await p.getAttribute('dialog[open] [data-k="title"]', 'placeholder') === lt0.title, 'the edit dialog shows what the file says (an empty field keeps it)');
     await p.fill('dialog[open] [data-k="title"]', 'Edited by ui-setup'); await p.click('dialog[open] [data-save]');
@@ -616,7 +617,7 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
     const ed = await api('GET', `/library/tracks/${lt0.id}/edit`);
     check(ed.edit && ed.edit.title === 'Edited by ui-setup' && !ed.edit.artist && !ed.edit.album, `only the changed field is pinned (${JSON.stringify(ed.edit)})`);
     await api('DELETE', `/library/tracks/${lt0.id}/edit`);
-    check((await api('GET', `/library/tracks/${lt0.id}`)).title === lt0.title, 'and it goes back to the file’s tags');
+    check((await api('GET', `/library/tracks/${lt0.id}`)).title === lt0.title, 'and it goes back to the file’s info');
     // Delete a file from the homeserver, after asking
     await p.goto(BASE + '/library'); await p.waitForSelector('#main [data-mdel]');
     await p.click('#main [data-mdel]'); await choose('Delete'); await p.waitForTimeout(400);
@@ -862,12 +863,13 @@ const GROUPABLE = OUTS.filter((o) => o.group_by || o.caps.groupable).map((o) => 
     // (the node's own answer is the owner's, `can` included: a person's list goes with the role)
     c = await ctx(); p = await c.newPage();
     await p.route(/\/v1\/me$/, async (r) => { const res = await r.fetch(); const j = await res.json(); return r.fulfill({ json: { ...j, role: 'listener', zones: null, can: ['artwork', 'session', 'library', 'zone_list', 'zone_use', 'collections', 'own', 'own_play', 'own_sign_in_state', 'own_sign_in'] } }); });
-    await p.goto(BASE + '/library'); await p.waitForSelector('#main [data-libtab]');
-    check(JSON.stringify(await p.$$eval('#main [data-libtab]', (els) => els.map((e) => e.textContent.trim()))) === '["My music"]' && !(await p.$('#libadd')), 'a listener gets My music only, without Add music');
+    // (one section, so no tabs: a row of one tab switches to nothing)
+    await p.goto(BASE + '/library'); await p.waitForSelector('#libpanel');
+    check(await p.locator('#main [data-libtab]').count() === 0 && !(await p.$('#libadd')), 'a listener gets My music only (no tabs), without Add music');
     await p.goto(BASE + '/tracks'); await p.waitForSelector('.track'); await p.hover('.track'); await p.click('.track [data-act="more"]');
     await p.waitForSelector('.popover.menu:not([hidden]) .pop-item');
     const lItems = await p.$$eval('.popover.menu:not([hidden]) .pop-item', (els) => els.map((e) => e.textContent.trim()));
-    check(lItems.includes('Play next') && !lItems.includes('Edit tags…') && !lItems.includes('Remove from library'), `no edit controls for a listener (${lItems.join(', ')})`);
+    check(lItems.includes('Play next') && !lItems.includes('Edit song info…') && !lItems.includes('Remove from library'), `no edit controls for a listener (${lItems.join(', ')})`);
     await shut(c);
     // ---- Search: groups, facets, tag:, keyboard ----
     // A mocked /v1/search stream (the real sources are pm-api's tests): the page groups, narrows

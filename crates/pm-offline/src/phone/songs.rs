@@ -89,6 +89,75 @@ impl Song {
             "canonical": self.canonical.as_ref().map(|u| json!({ "url": u })),
         })
     }
+
+    /// The song as [`pm_model::Track`] for `DiscoverItem.in_library`.
+    pub(crate) fn to_model_track(&self) -> pm_model::Track {
+        let parsed = self
+            .canonical
+            .as_deref()
+            .and_then(|u| pm_model::MusicUri::parse(u).ok());
+        let (recording_mbid, isrc, canonical) = match parsed {
+            Some(pm_model::MusicUri::Recording { mbid }) => (
+                Some(mbid),
+                None,
+                Some((
+                    pm_model::MusicUri::Recording { mbid },
+                    pm_model::Confidence::TaggedMbid,
+                )),
+            ),
+            Some(pm_model::MusicUri::Isrc { isrc }) => (
+                None,
+                Some(isrc.clone()),
+                Some((
+                    pm_model::MusicUri::Isrc { isrc },
+                    pm_model::Confidence::TaggedIsrc,
+                )),
+            ),
+            Some(other) => (None, None, Some((other, pm_model::Confidence::ConfirmedByUser))),
+            None => (None, None, None),
+        };
+        pm_model::Track {
+            id: Some(pm_model::TrackId(self.id)),
+            title: self.title.clone(),
+            artists: self
+                .artists
+                .iter()
+                .map(|a| pm_model::Artist {
+                    id: Some(id_of(a)),
+                    name: a.clone(),
+                    mbid: None,
+                })
+                .collect(),
+            album: self.album.as_ref().map(|t| pm_model::Album {
+                id: self.album_id(),
+                title: t.clone(),
+                album_artist: self.album_artist.clone(),
+                release_mbid: None,
+                release_group_mbid: None,
+                year: self.year,
+                upc: None,
+                total_discs: None,
+            }),
+            track_no: self.track_no,
+            disc_no: self.disc_no,
+            duration_ms: self.duration_ms.filter(|&d| d > 0),
+            file: pm_model::AudioFile {
+                path: PathBuf::from(&self.file),
+                size_bytes: self.bytes,
+                mtime_unix: 0,
+                container: self.container.clone(),
+                format: self.format,
+                duration_ms: self.duration_ms.filter(|&d| d > 0),
+            },
+            recording_mbid,
+            isrc,
+            acoustid: None,
+            canonical,
+            replaygain_track_gain_db: None,
+            replaygain_album_gain_db: None,
+            genres: Vec::new(),
+        }
+    }
 }
 
 /// An upload on its way.
@@ -237,6 +306,17 @@ impl Songs {
         name: &str,
         fallback_duration_ms: Option<u64>,
     ) -> Result<Song, String> {
+        self.store_with_isrc(part, name, fallback_duration_ms)
+            .map(|(song, _)| song)
+    }
+
+    /// Like [`Self::store_with_duration`], also returning any valid ISRC read from the file's tags.
+    pub(crate) fn store_with_isrc(
+        &self,
+        part: &FsPath,
+        name: &str,
+        fallback_duration_ms: Option<u64>,
+    ) -> Result<(Song, Option<String>), String> {
         let fallback_duration_ms = fallback_duration_ms.filter(|&d| d > 0);
         let _one = self.adding.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(why) = &self.unreadable {
@@ -263,17 +343,18 @@ impl Songs {
                             }
                             if self.save(&next).is_ok() {
                                 *index = next;
-                                return Ok(index
+                                let updated = index
                                     .iter()
                                     .find(|s| s.id == existing.id)
                                     .cloned()
-                                    .unwrap_or(existing));
+                                    .unwrap_or(existing);
+                                return Ok((updated, None));
                             }
                         }
                     }
                 }
             }
-            return Ok(existing);
+            return Ok((existing, None));
         }
         let path = self.dir.join(&file);
         std::fs::rename(part, &path).map_err(|e| e.to_string())?;
@@ -337,7 +418,11 @@ impl Songs {
             ));
         }
         *index = new;
-        Ok(song)
+        let isrc = tags
+            .isrc
+            .as_ref()
+            .and_then(|i| pm_pubky::song_identity::validated_isrc(i.as_str()));
+        Ok((song, isrc))
     }
 
     /// Whether any song on a readable list has a missing or zero length that can be repaired.
@@ -630,7 +715,7 @@ async fn write_part(
     let stored = tokio::task::spawn_blocking(move || {
         // Whole: exactly the size the upload said
         match std::fs::metadata(&part).map(|m| m.len()) {
-            Ok(n) if n == size => p2.songs.store(&part, &name),
+            Ok(n) if n == size => p2.songs.store_with_isrc(&part, &name, None),
             _ => {
                 let _ = std::fs::remove_file(&part);
                 Err("the file arrived incomplete: add it again".into())
@@ -642,8 +727,13 @@ async fn write_part(
     let mut ups = p.songs.uploads.lock().unwrap_or_else(|e| e.into_inner());
     let u = ups.get_mut(&id).expect("this upload");
     match stored {
-        Ok(s) => {
+        Ok((s, probed_isrc)) => {
             tracing::info!(song = s.id, "phone mode: a song added");
+            if let Some(isrc) = probed_isrc {
+                p.isrc_cache.record_song_probe(s.id, Some(isrc));
+            } else {
+                super::song_ids::schedule_song_probes(&p, vec![s]);
+            }
             u.state = "stored".into();
             // To the homeserver too, when that is on
             super::files::copy_soon(&p);

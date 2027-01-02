@@ -2463,7 +2463,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       const hostZ = makeZone('host-room', 'Host Room', 'upnp:host', 'playing', makeSong(80, 'Host'));
       const ownZ = makeZone('own-room', 'Own Room', 'upnp:own', 'paused', makeSong(81, 'Own'));
       let releaseZones = null;
-      let rejectPres = null;
+      const rejectPres = [];
       let trDuringPending = 0;
       const { context: cPend, page: pPend } = await fx.create(browser, 390, {
         mobile: true,
@@ -2480,7 +2480,7 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await cPend.route(/\/v1\/(presence|zones)/, async (r) => {
         const u = new URL(r.request().url());
         if (u.pathname === '/v1/presence') {
-          return new Promise((res) => { rejectPres = () => res(r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'down' }) })); });
+          return new Promise((res) => { rejectPres.push(() => res(r.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'down' }) }))); });
         }
         if (u.pathname === '/v1/zones') {
           if (releaseZones) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([hostZ, ownZ]) });
@@ -2496,12 +2496,12 @@ const makeZone = (id, name, output, transport = 'playing', song = makeSong(1, 'I
       await until(() => !!releaseZones, 2500);
       await pPend.click('#toggle');
       releaseZones();
-      await until(() => !!rejectPres, 2500);
+      await until(() => rejectPres.length >= 1 && pPend.evaluate(() => !!document.querySelector('#h-listenwrap')), 2500);
       await sleep(80);
-      rejectPres();
+      rejectPres[0]();
       const landedOwn = await until(() => pPend.evaluate(() => document.querySelector('#zonename')?.textContent === 'Own Room'), 2500);
-      check(!!landedOwn && trDuringPending === 0 && !await pPend.evaluate(() => localStorage.getItem('pm.zoneGone')),
-        `FIX5 Low 3/review [${ENGINE}]: transport press while alongPending does not clear state.zone before failed /presence recovers to alongHome (tr=${trDuringPending})`);
+      check(!!landedOwn && rejectPres.length === 1 && trDuringPending === 0 && !await pPend.evaluate(() => localStorage.getItem('pm.zoneGone')),
+        `FIX5 Low 3/review [${ENGINE}]: transport press while alongPending does not clear state.zone before failed /presence recovers to alongHome (pres=${rejectPres.length}, tr=${trDuringPending})`);
       await cPend.close();
 
       // Settings [data-zone-del] removes active group -> Pick a zone (not BROWSER), and Log out clears pm.zoneGone via ACCOUNT_KEYS

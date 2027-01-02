@@ -59,13 +59,16 @@ const PAGES = ['/', '/library', '/albums', '/artists', '/genres', '/tracks', '/p
       const nav = await page.evaluate(() => [...document.querySelectorAll('.sidebar .nav-item')].map((b) => b.innerText.trim()));
       check(nav.includes('Home') && nav.includes('Discover') && nav.includes('Collections') && nav.includes('Library') && nav.includes('Zones') && nav.includes('Settings'), `${at}: the side menu has the unified places (${nav.join(', ')})`);
     }
-    await fx.go(page, '/albums'); await sleep(300);
+    // (each page once it is drawn, 10 s at most: on a busy machine 300 ms was too short)
+    const drawn = (fn, arg) => page.waitForFunction(fn, arg, { timeout: 10000 }).then(() => true, () => false);
+    const headed = (word) => drawn((w) => document.querySelector('#main h2, #main h1')?.innerText.trim().startsWith(w) && document.title.includes(w), word);
+    await fx.go(page, '/albums'); await drawn(() => document.querySelectorAll('#main .libnav .chip, #main .libnav button').length > 0);
     const chips = await page.evaluate(() => [...document.querySelectorAll('#main .libnav .chip, #main .libnav button')].map((b) => b.innerText.trim()));
     check(chips.includes('Bookmarks') && !chips.includes('Favourites') && !chips.includes('Playlists'), `${at}: the library's chips say Bookmarks (${chips.join(' · ')})`);
-    await fx.go(page, '/favourites'); await sleep(300);
-    check(await page.evaluate(() => document.querySelector('#main h2, #main h1').innerText.trim().startsWith('Bookmarks')) && /Bookmarks/.test(await page.title()), `${at}: the page and its tab are named Bookmarks (${await page.title()})`);
-    await fx.go(page, '/playlists'); await sleep(300);
-    check(await page.evaluate(() => document.querySelector('#main h2, #main h1').innerText.trim().startsWith('Collections')) && /Collections/.test(await page.title()), `${at}: the page and its tab are named Collections (${await page.title()})`);
+    await fx.go(page, '/favourites');
+    check(await headed('Bookmarks'), `${at}: the page and its tab are named Bookmarks (${await page.title()})`);
+    await fx.go(page, '/playlists');
+    check(await headed('Collections'), `${at}: the page and its tab are named Collections (${await page.title()})`);
     await page.screenshot({ path: path.join(SHOTS, `collections-${width}.png`) });
     check(found.length === 0, `${at}: no page says Favourites or Playlists (${found.length ? found.slice(0, 12).join(' | ') : 'none'})`);
     check(!state.errors.length, `${at}: no page error (${state.errors.join(' | ') || 'none'})`);

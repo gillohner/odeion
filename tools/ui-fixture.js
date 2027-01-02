@@ -81,7 +81,7 @@ async function create(browser, width, opts={}) {
   // holds it until the test lets it go, whatever the machine's speed
   const wait=typeof state.delay==='function'?state.delay(v,m):state.delay; if(wait) await (wait.then?wait:new Promise(res=>setTimeout(res,wait)));
   if(state.fixtures?.[v]) return json(r,state.fixtures[v].body,state.fixtures[v].status||200);
-  if(v==='/info') return json(r,{name:'Fixture node',offline:state.offline,library:{tracks:state.tracks?.length??1,albums:1,artists:2,files:1,missing_files:0}});
+  if(v==='/info') return json(r,{name:'Fixture node',offline:state.offline,collection_undo:true,library:{tracks:state.tracks?.length??1,albums:1,artists:2,files:1,missing_files:0}});
   if(v==='/me') return json(r,{role:state.role,key:null,zones:null});
   if(v==='/pubky') return json(r,{user:null});
   if(['/outputs','/zones','/sources','/presence','/smart','/shared/following','/library/albums','/library/artists','/library/genres'].includes(v)) return json(r,[]);
@@ -106,7 +106,7 @@ async function create(browser, width, opts={}) {
   if(v==='/cards') return json(r,{uri:u.searchParams.get('uri'),status:'found',kind:'Article',name:'Liner notes',site:'example.com',description:'How it was made'});
   if(v==='/storage') return json(r,{homeserver:{mode:'none'}});
   if(v==='/smart/preview') return json(r,{tracks:[],matched:0});
-  if(m==='GET'&&v==='/tags'&&!u.search) return json(r,{tags:[]}); // all of the owner's Pubky tags (tags.rs list): none yet
+  if(m==='GET'&&v==='/tags'&&(!u.search||u.search==='?include_pending=1')) return json(r,{tags:[]}); // all of the owner's Pubky tags (tags.rs list): none yet
   if(v==='/offline/downloads') return json(r,{tracks:state.tracks||[track],playlists:[{id:'c1',name:summary.name,track_ids:[1],total:1}],favourites:{track_ids:[1]}});
   if(/^\/library\/albums\/\d+\/cover$/.test(v)) return r.fulfill({status:404,body:''}); // no artwork kept
   // pm-offline's GET /v1/offline answer (crates/pm-offline/src/server.rs).

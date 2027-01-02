@@ -72,6 +72,8 @@ async fn every_page_path_serves_the_page() {
         "/discover",
         "/discover/a/b",
         "/collections",
+        "/bookmarks",
+        "/home",
         "/search",
     ] {
         paths.push(p.to_string());
@@ -156,6 +158,8 @@ async fn web_ui_paths_serve_the_app() {
         "/artist/mb-0383dadf-2a4e-4d10-a46a-e9e041da8eb3",
         "/search?q=cro%20bad%20chick",
         "/discover",
+        "/bookmarks",
+        "/home",
         "/settings",
         "/settings/backup",
         "/sources/tidal",

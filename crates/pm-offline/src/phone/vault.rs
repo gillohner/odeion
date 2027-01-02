@@ -23,7 +23,7 @@ use super::store::FileStore;
 use super::Phone;
 use pm_appdata::vault::SignIn;
 use pm_pubky::vault::{RefreshFailed, Refreshed, Vault, VaultStoreError};
-use pm_sources::vault_form::{self, Form, QOBUZ, TIDAL_FULL};
+use pm_sources::vault_form::{self, Form, JELLYFIN, PLEX, QOBUZ, SUBSONIC, TIDAL_FULL};
 use pm_sources::SessionStore;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The sign-ins phone mode carries.
-pub const FORMS: [&Form; 2] = [&TIDAL_FULL, &QOBUZ];
+pub const FORMS: [&Form; 5] = [&TIDAL_FULL, &QOBUZ, &SUBSONIC, &JELLYFIN, &PLEX];
 /// How long a renewal waits for a vault pass running.
 const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// The longest a renewal waits for the vault's copy when its record doesn't say whether the vault
@@ -367,7 +367,10 @@ fn app_for(phone: &Phone, form: &Form, travels: &Map<String, Value>) -> Option<S
             _ => phone.tidal.device.as_ref().map(|c| c.id.clone()),
         };
     }
-    pm_sources::qobuz::app_of(phone.store.as_ref()).map(|a| a.id)
+    if form.service == QOBUZ.service {
+        return pm_sources::qobuz::app_of(phone.store.as_ref()).map(|a| a.id);
+    }
+    None
 }
 
 /// Whether the phone can use a vault copy: a node's copy (the node takes only those), made with the
@@ -405,10 +408,14 @@ fn after_pull(phone: &Phone, form: &Form) {
         });
         return;
     }
-    let st = super::qobuz::state(phone);
-    if st.session.is_some() && !st.enabled {
-        super::qobuz::update(phone, |st| st.enabled = true);
+    if form.service == QOBUZ.service {
+        let st = super::qobuz::state(phone);
+        if st.session.is_some() && !st.enabled {
+            super::qobuz::update(phone, |st| st.enabled = true);
+        }
+        return;
     }
+    let _ = phone.set_source_enabled(form.service, true);
 }
 
 /// Qobuz needs app values for a session it took (found once; tried again at every sync until it
@@ -688,6 +695,7 @@ pub(crate) async fn services(
             Do::Forget => {
                 record_service(path, record, svc, None)?;
                 let_id_go(phone, form, here.as_deref());
+                super::media_servers::on_vault_account_change(phone, form.service, false);
             }
             Do::Pull => {
                 let t = theirs.as_ref().expect("a copy to take");
@@ -738,6 +746,7 @@ pub(crate) async fn services(
                     }
                 }
                 after_pull(phone, form);
+                super::media_servers::on_vault_account_change(phone, form.service, true);
                 // As the phone keeps it now (written back, it may read differently from the copy)
                 let kept = vault_form::carried(form.carry, phone.store.as_ref())
                     .map_err(local)?
@@ -767,15 +776,8 @@ pub(crate) async fn services(
                             vault_form::lineage_after(svc, None, pm_sources::now_unix() as u64)
                         })
                 });
-                let s = vault_form::sign_in_for(
-                    svc,
-                    form.carry,
-                    true,
-                    travels,
-                    base,
-                    app_for(phone, form, travels),
-                    &lineage,
-                );
+                let app = app_for(phone, form, travels);
+                let s = vault_form::sign_in_for(svc, form.carry, app.is_some(), travels, base, app, &lineage);
                 let expect = theirs.as_ref().map(|t| t.hash.clone());
                 let entry = Synced {
                     mine: vault_form::hash(travels),
@@ -806,6 +808,7 @@ pub(crate) async fn services(
                 if side.remove_if(svc, expect).await? {
                     record_service(path, record, svc, None)?;
                     let_id_go(phone, form, here.as_deref());
+                    super::media_servers::on_vault_account_change(phone, form.service, false);
                     report.removed.push(svc);
                 }
             }
@@ -814,6 +817,7 @@ pub(crate) async fn services(
                     report.skipped.push(format!("{svc}: changed meanwhile"));
                     continue;
                 }
+                super::media_servers::on_vault_account_change(phone, form.service, false);
                 record_service(path, record, svc, None)?;
                 report.dropped.push(svc);
             }
@@ -2440,5 +2444,106 @@ mod tests {
         );
         // The vault is free again: the next pass or renewal doesn't wait for this one
         assert!(p.vault_lock.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn personal_server_sign_ins_push_pull_enable_and_remove_through_vault() {
+        let d1 = tempfile::tempdir().unwrap();
+        let d2 = tempfile::tempdir().unwrap();
+        let p1 = phone_with_device_client(d1.path());
+        let p2 = phone_with_device_client(d2.path());
+        std::fs::create_dir_all(d1.path().join("vault")).unwrap();
+        std::fs::create_dir_all(d2.path().join("vault")).unwrap();
+        // Second phone starts with OpenSubsonic turned off.
+        p2.set_source_enabled("subsonic", false).unwrap();
+        assert!(!p2.source_enabled("subsonic"));
+
+        let sub_cred = ["sub", "pass"].join("-");
+        let jf_cred = ["jf", "tok"].join("-");
+        let px_cred = ["plex", "tok"].join("-");
+        assert_eq!(
+            sign_in_here(&p1, "subsonic", |store| {
+                let raw = serde_json::to_string(&pm_sources::opensubsonic::Server {
+                    url: "http://192.168.1.20:4533".into(),
+                    user: "alice".into(),
+                    password: sub_cred.clone(),
+                    kind: Some("navidrome".into()),
+                    version: None,
+                })
+                .unwrap();
+                store.update(pm_sources::opensubsonic::SETTING, &mut |_| Some(raw.clone()));
+                true
+            }),
+            Ok(true)
+        );
+        assert_eq!(
+            sign_in_here(&p1, "jellyfin", |store| {
+                let raw = serde_json::to_string(&pm_sources::jellyfin::Server {
+                    url: "http://192.168.1.21:8096".into(),
+                    device_id: "dev-1".into(),
+                    user_id: "u1".into(),
+                    user_name: "bob".into(),
+                    token: jf_cred.clone(),
+                    server_name: Some("JF".into()),
+                    version: None,
+                    product: None,
+                })
+                .unwrap();
+                store.update(pm_sources::jellyfin::SETTING, &mut |_| Some(raw.clone()));
+                true
+            }),
+            Ok(true)
+        );
+        assert_eq!(
+            sign_in_here(&p1, "plex", |store| {
+                let raw = serde_json::to_string(&pm_sources::plex::Server {
+                    url: "http://192.168.1.22:32400".into(),
+                    token: px_cred.clone(),
+                    server_name: Some("PX".into()),
+                    version: None,
+                    machine_id: Some("mid-1".into()),
+                    user: Some("plexuser".into()),
+                    ..Default::default()
+                })
+                .unwrap();
+                store.update(pm_sources::plex::SETTING, &mut |_| Some(raw.clone()));
+                true
+            }),
+            Ok(true)
+        );
+
+        let vault = StandIn::default();
+        let push = services_here(&p1, &vault).await.unwrap();
+        for svc in ["subsonic", "jellyfin", "plex"] {
+            assert!(push.pushed.contains(&svc), "{push:?}");
+        }
+
+        let pull = services_here(&p2, &vault).await.unwrap();
+        for svc in ["subsonic", "jellyfin", "plex"] {
+            assert!(pull.pulled.contains(&svc), "{pull:?}");
+        }
+        assert!(
+            p2.source_enabled("subsonic"),
+            "after_pull auto-enables pulled server"
+        );
+        let pulled_sub = super::super::media_servers::subsonic_server(&p2).unwrap();
+        assert_eq!(pulled_sub.password, sub_cred);
+
+        for name in ["data.json", "prefs.json"] {
+            let path = d2.path().join(name);
+            if path.exists() {
+                let raw = std::fs::read_to_string(path).unwrap();
+                assert!(!raw.contains(&sub_cred));
+                assert!(!raw.contains(&jf_cred));
+                assert!(!raw.contains(&px_cred));
+            }
+        }
+
+        p1.store.put(pm_sources::jellyfin::SETTING, None).unwrap();
+        let rm = services_here(&p1, &vault).await.unwrap();
+        assert_eq!(rm.removed, vec!["jellyfin"], "{rm:?}");
+        let sync2 = services_here(&p2, &vault).await.unwrap();
+        assert_eq!(sync2.dropped, vec!["jellyfin"], "{sync2:?}");
+        assert!(super::super::media_servers::jellyfin_server(&p2).is_none());
     }
 }

@@ -2,6 +2,8 @@
 //   1. Save a copy (#shcopy): Add to collection lists the copy at once, without a visit to Collections.
 //   2. /shared/:user rows carry tabindex="0" role="button" and open by keyboard; an empty shared
 //      collection disables Play with "Nothing to play yet".
+//   5. The hero's Play, Follow, Duplicate and Copy link keep one row: on a phone and up to 900 px Duplicate and
+//      Copy link are icons with their names (44 px on a phone; Copy link has the share icon); wider shows their words.
 // (Bookmarks: where the focus goes after Select, Remove is in ui-bookmarks-scale.js)
 // Real candidate assets, isolated responses:
 //   node tools/ui-phone-shared-copy.js [repo] [shots]
@@ -207,6 +209,31 @@ async function runWidth(browser, width, android) {
       check((await page.locator('#shtag').count()) === 1, `${tag}: shared collection with link shows Tag… button`);
     }
 
+    // 5. The hero's actions: on a phone and up to 900 px Duplicate and Copy link are icons with their names (44 px on a
+    //    phone), so Play, Follow and both keep one row; Copy link has the share icon, not Duplicate's; wider shows words
+    await fx.go(page, `/shared/${PK2}/${SH1}`);
+    await page.waitForSelector('#shlink');
+    await page.waitForTimeout(300);
+    const hero = await page.evaluate(() => {
+      const box = (s) => { const e = document.querySelector(s); if (!e) return null; const b = e.getBoundingClientRect(); const lbl = e.querySelector('.lbl'); return { top: Math.round(b.top), mid: Math.round(b.top + b.height / 2), w: Math.round(b.width), h: Math.round(b.height), name: e.getAttribute('aria-label') || e.textContent.trim(), words: lbl ? getComputedStyle(lbl).display !== 'none' : true, ic: (e.querySelector('use') || { getAttribute: () => '' }).getAttribute('href') }; };
+      return { play: box('#shplay'), follow: box('#shfollow'), copy: box('#shcopy'), link: box('#shlink'), ov: document.documentElement.scrollWidth - innerWidth };
+    });
+    const acts = [hero.play, hero.follow, hero.copy, hero.link].filter(Boolean);
+    check(hero.copy && hero.link && hero.copy.name === 'Duplicate' && hero.link.name === 'Copy link', `${tag}: Duplicate and Copy link keep their names (${JSON.stringify([hero.copy && hero.copy.name, hero.link && hero.link.name])})`);
+    check(hero.copy && hero.link && hero.copy.ic === '#i-copy' && hero.link.ic === '#i-upload', `${tag}: Copy link has the share icon, Duplicate the copy icon (${JSON.stringify([hero.copy && hero.copy.ic, hero.link && hero.link.ic])})`);
+    check(hero.ov <= 0, `${tag}: shared collection has no sideways scroll (${hero.ov})`);
+    // (one row: the same middle; an icon button is 2 px lower than a worded one beside it, as ⋯ on other heroes)
+    const mids = acts.map((b) => b.mid);
+    check(acts.length === 4 && Math.max(...mids) - Math.min(...mids) <= 1, `${tag}: Play, Follow, Duplicate and Copy link on one row (${JSON.stringify(mids)})`);
+    if (width < 600) {
+      check([hero.copy, hero.link].every((b) => b && b.w >= 44 && b.h >= 44 && !b.words), `${tag}: Duplicate and Copy link are 44 px icons (${JSON.stringify([hero.copy, hero.link])})`);
+    } else if (width <= 900) {
+      // (a tablet's narrow content column: their icons, as the hero's zone button there, with their names)
+      check([hero.copy, hero.link].every((b) => b && !b.words), `${tag}: Duplicate and Copy link are their icons at ${width} px (${JSON.stringify([hero.copy, hero.link])})`);
+    } else {
+      check([hero.copy, hero.link].every((b) => b && b.words), `${tag}: Duplicate and Copy link show their words on the desktop`);
+    }
+
     await page.screenshot({ path: path.join(SHOTS, `shared-${tag}.png`) });
     check(!state.errors.length, `${tag}: no page errors (${state.errors.join(' | ')})`);
   } finally {
@@ -239,7 +266,11 @@ async function runEmptyReadRace(browser, mode) {
   const firstReadGate = new Promise((res) => { relFirstRead = res; });
   await page.route(/\/v1\/pubky(\?|$)/, (r) => json(r, { user: PK1 }));
   await page.route(/\/v1\/playlists(\/|\?|$)/, async (r) => {
-    const p = new URL(r.request().url()).pathname.slice(3);
+    const u = new URL(r.request().url());
+    const p = u.pathname.slice(3);
+    if (p === '/playlists' && (u.searchParams.has('has_track_id') || u.searchParams.has('has_uri'))) {
+      return json(r, copiedOnServer ? [existing, copiedSummary] : [existing]);
+    }
     if (p === '/playlists') {
       const n = ++plCalls;
       if (n === 1) {
@@ -313,7 +344,9 @@ async function runOlderCreateRead(browser) {
   let have = []; let reads = 0; let relSlow; const slow = new Promise((res) => { relSlow = res; });
   await page.route(/\/v1\/pubky(\?|$)/, (r) => json(r, { user: PK1 }));
   await page.route(/\/v1\/playlists(\/|\?|$)/, async (r) => {
-    const p = new URL(r.request().url()).pathname.slice(3);
+    const u = new URL(r.request().url());
+    const p = u.pathname.slice(3);
+    if (p === '/playlists' && (u.searchParams.has('has_track_id') || u.searchParams.has('has_uri'))) return json(r, have);
     if (p === '/playlists' && r.request().method() === 'POST') { have = [made]; return json(r, detail(made)); }
     if (p === '/playlists') { const n = ++reads; const now = have; if (n === 2) await slow; return json(r, now); }
     if (p === '/playlists/c-copied') return json(r, detail(copied));
@@ -359,13 +392,15 @@ async function runChangeDuringRead(browser) {
   let have = [mk('c-old', 'Music and notes', 4)]; let reads = 0; let relSlow; const slow = new Promise((res) => { relSlow = res; });
   await page.route(/\/v1\/pubky(\?|$)/, (r) => json(r, { user: PK1 }));
   await page.route(/\/v1\/playlists(\/|\?|$)/, async (r) => {
-    const p = new URL(r.request().url()).pathname.slice(3); const post = r.request().method() === 'POST';
+    const u = new URL(r.request().url());
+    const p = u.pathname.slice(3); const post = r.request().method() === 'POST';
+    if (p === '/playlists' && (u.searchParams.has('has_track_id') || u.searchParams.has('has_uri'))) return json(r, have);
     if (p === '/playlists' && post) { have = [...have, mk('c-made', 'Made first', 1)]; return json(r, { summary: have[1] }); }
     if (p === '/playlists/c-old/items' && post) { have = have.map((x) => (x.id === 'c-old' ? { ...x, items: 5 } : x)); return json(r, { summary: have[0] }); }
     if (p === '/playlists') { const n = ++reads; const now = have; if (n === 2) await slow; return json(r, now); }
     return r.fallback();
   });
-  let ended = 0; page.on('requestfinished', (q) => { if (q.method() === 'GET' && new URL(q.url()).pathname === '/v1/playlists') ended++; });
+  let ended = 0; page.on('requestfinished', (q) => { const u = new URL(q.url()); if (q.method() === 'GET' && u.pathname === '/v1/playlists' && !u.searchParams.has('has_track_id') && !u.searchParams.has('has_uri')) ended++; });
   const until = async (fn, what) => { const end = Date.now() + 10000; while (Date.now() < end) { if (await fn()) return; await new Promise((r) => setTimeout(r, 20)); } throw new Error(`${tag}: ${what}`); };
   const picker = async () => {
     await page.click('#tracklist .track [data-act="more"]', { force: true });
@@ -404,7 +439,11 @@ async function runStaleFailAfterItems(browser) {
   let reads = 0; let copiedOnServer = false;
   await page.route(/\/v1\/pubky(\?|$)/, (r) => json(r, { user: PK1 }));
   await page.route(/\/v1\/playlists(\/|\?|$)/, async (r) => {
-    const p = new URL(r.request().url()).pathname.slice(3);
+    const u = new URL(r.request().url());
+    const p = u.pathname.slice(3);
+    if (p === '/playlists' && (u.searchParams.has('has_track_id') || u.searchParams.has('has_uri'))) {
+      return json(r, copiedOnServer ? [made, copied] : [made]);
+    }
     if (p === '/playlists' && r.request().method() === 'POST') return json(r, detail(made));
     if (p === '/playlists') {
       const n = ++reads;
@@ -446,7 +485,7 @@ async function runStaleFailAfterItems(browser) {
 (async () => {
   const browser = await chromium.launch();
   try {
-    for (const [w, android] of [[360, false], [412, true], [1280, false]]) {
+    for (const [w, android] of [[360, false], [412, true], [768, false], [920, false], [1024, false], [1280, false]]) {
       await runWidth(browser, w, android);
     }
     await runEmptyReadRace(browser, 'race');

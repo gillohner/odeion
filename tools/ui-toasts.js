@@ -94,7 +94,8 @@ const ADDED = /^Added to (favourites|Bookmarks)/;
     const where = await page.evaluate(() => { const t = document.getElementById('toast'); const r = t.getBoundingClientRect(); const d = t.closest('dialog'); return { inDialog: !!d && d.open, modal: !!d && d.matches(':modal'), onScreen: r.width > 40 && r.height > 10 && r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth, bottomHalf: r.top > innerHeight / 2, opacity: getComputedStyle(t).opacity }; });
     check(!!inDlg && where.inDialog && where.modal && where.onScreen && where.bottomHalf, `${at}: with a dialog open, the error's toast is inside the dialog, on screen, where toasts are (${JSON.stringify(where)})`);
     await page.screenshot({ path: path.join(SHOTS, `toast-over-dialog-${width}.png`) });
-    await page.keyboard.press('Escape'); await page.evaluate(() => { for (const d of document.querySelectorAll('dialog[open]')) d.close(); }); await sleep(300);
+    await page.keyboard.press('Escape'); await page.evaluate(() => { for (const d of document.querySelectorAll('dialog[open]')) d.close(); });
+    await until(async () => page.evaluate(() => { const t = document.getElementById('toast'); return !!t && t.parentElement === document.body; }), 4000);
     const home = await page.evaluate(() => { const t = document.getElementById('toast'); return { there: !!t, inBody: !!t && t.parentElement === document.body, ones: document.querySelectorAll('#toast').length }; });
     check(home.there && home.inBody && home.ones === 1, `${at}: with the dialog closed the toast is back in the page (${JSON.stringify(home)})`);
     zoneError('And again');
@@ -153,7 +154,7 @@ const ADDED = /^Added to (favourites|Bookmarks)/;
         const el = document.getElementById('toast');
         return {
           shown: !!el && el.classList.contains('show'),
-          t: el.getBoundingClientRect(),
+          t: el ? el.getBoundingClientRect() : null,
           vh: innerHeight,
           vw: innerWidth,
           controls: [
@@ -259,11 +260,14 @@ const ADDED = /^Added to (favourites|Bookmarks)/;
             npSock.ws.send(JSON.stringify({ type: 'zone_event', seq: ++npSock.seq, zone: 'kitchen', event: { type: 'error', message: 'Dialog over NP' } }));
             await until(async () => { const t = await now(npFx.page); return t.shown && /Dialog over NP/.test(t.text) ? t : null; }, 4000);
             await npFx.page.evaluate(() => { for (const d of document.querySelectorAll('dialog[open]')) { d.close(); d.remove(); } });
-            await sleep(100);
+            await until(async () => npFx.page.evaluate(() => {
+              const el = document.getElementById('toast');
+              return !!el && el.parentElement === document.body && el.classList.contains('show') && !document.querySelector('#nowplaying .np-bsheet:not([hidden])');
+            }), 4000);
             const afterDlgSnap = await npFx.page.evaluate(npRects);
-            const afterDlgOver = hitsAny(afterDlgSnap);
-            check(afterDlgSnap.shown && !afterDlgOver.length && afterDlgSnap.t.bottom < afterDlgSnap.controls.find((c) => c.name === 'title').top,
-              `390px Now playing dialog closed: shown toast lifts clear of controls (${JSON.stringify({ shown: afterDlgSnap.shown, tTop: Math.round(afterDlgSnap.t.top), tBottom: Math.round(afterDlgSnap.t.bottom), afterDlgOver })})`);
+            const afterDlgOver = afterDlgSnap.t ? hitsAny(afterDlgSnap) : [];
+            check(afterDlgSnap.shown && !!afterDlgSnap.t && !afterDlgOver.length && afterDlgSnap.t.bottom < afterDlgSnap.controls.find((c) => c.name === 'title').top,
+              `390px Now playing dialog closed: shown toast lifts clear of controls (${JSON.stringify({ shown: afterDlgSnap.shown, tTop: afterDlgSnap.t ? Math.round(afterDlgSnap.t.top) : null, tBottom: afterDlgSnap.t ? Math.round(afterDlgSnap.t.bottom) : null, afterDlgOver })})`);
           }
           check(!npFx.state.errors.length, `${nw}x${nh} Now playing toast check: no page error (${npFx.state.errors.join(' | ') || 'none'})`);
         } finally { await npFx.context.close(); }

@@ -2,7 +2,7 @@
 //   1. Person page: Copy the whole key (.icon-btn.sm) keeps its 28 px look while reaching >= 44 px
 //      to tap on phones (both touch screens and Layout > Phone), without overlapping other buttons;
 //      desktop keeps its compact 28 px hit box.
-//   2. Shared collection: the author's short Pubky key (.eyebrow code) stays on one line at 320 px. Where it
+//   2. Shared collection: the author's name or short Pubky key (#shauthor > span) stays on one line at 320 px. Where it
 //      has no room (200% Android text zoom) it goes on in a second line of its own box, never cut off.
 //   3. Item page "In collections" (#icollections): a long collection name truncates with an ellipsis
 //      while keeping the "Yours" pill inside the row and viewport, the author's short key stays on
@@ -84,7 +84,7 @@ const fixtures = {
 
 // How the author's key in a shared collection's header is drawn: its box, its lines, and whether some of it is cut off or runs out
 const authorKey = (page, words) => page.evaluate((w) => {
-  const c = document.querySelector('.eyebrow code');
+  const c = document.querySelector('.eyebrow :is(code, #shauthor > span)');
   if (w) c.textContent = w;
   const range = document.createRange(); range.selectNodeContents(c);
   return {
@@ -415,6 +415,41 @@ async function checkPerson(browser, width, opts, label) {
           count: document.querySelectorAll('[data-funfollow]').length,
         }), linkB);
         check(endFocus.link === linkD && endFocus.hasB && endFocus.count === 3, `${label}: concurrent Unfollow C focuses live neighbour D without clobbering sibling B (${JSON.stringify(endFocus)})`);
+
+        // Moving keyboard focus onto another control inside the same tile (e.g. its play button)
+        // while its Unfollow request is in flight still advances focus to the next tile instead of body.
+        const uncheckedPair = [0, 1].map((i) => ({
+          user: PK2,
+          id: `0035WKVKQDHR${i}`,
+          link: `pubky://${PK2}/pub/social/v1/posts/0035WKVKQDHR${i}`,
+          name: `Unchecked ${i}`,
+          items: 2,
+          covers: [],
+          unchecked: true,
+        }));
+        const [uLink0, uLink1] = uncheckedPair.map((x) => x.link);
+        let relU0;
+        uriGates.set(uLink0, { p: new Promise((res) => { relU0 = res; }), rel: relU0 });
+        followed = uncheckedPair;
+        await fx.go(page, '/playlists');
+        await page.waitForSelector(`[data-funfollow][data-link="${uLink1}"]`);
+        await page.locator(`[data-funfollow][data-link="${uLink0}"]`).focus();
+        await page.keyboard.press('Enter');
+        await page.waitForFunction((u) => document.querySelector(`[data-funfollow][data-link="${u}"]`)?.getAttribute('aria-busy') === 'true', uLink0);
+        await page.keyboard.press('Shift+Tab');
+        const movedInTile = await page.evaluate((u) => {
+          const a = document.activeElement;
+          return !!a && !a.hasAttribute('data-funfollow') && (a.dataset?.link === u || a.closest('[data-followed]')?.dataset?.link === u);
+        }, uLink0);
+        check(movedInTile, `${label}: Shift+Tab moves focus onto another control inside the unfollowed tile before DELETE finishes`);
+        relU0();
+        await page.waitForFunction((u) => !document.querySelector(`[data-followed][data-link="${u}"]`), uLink0, { timeout: 4000 });
+        const sameTileFocus = await page.evaluate(() => ({
+          tag: document.activeElement?.tagName || null,
+          link: document.activeElement?.dataset?.link || null,
+          isTile: document.activeElement?.hasAttribute('data-followed') || false,
+        }));
+        check(sameTileFocus.isTile && sameTileFocus.link === uLink1, `${label}: focus on another control in the unfollowed tile moves to next tile (${JSON.stringify(sameTileFocus)})`);
         await context.unroute('**/v1/bookmarks*');
         await context.unroute('**/v1/shared/following*');
       }
@@ -428,11 +463,13 @@ async function checkSharedAndItem(browser, width, zoom, label, mobile = true) {
   try {
     if (mobile) await page.setViewportSize({ width, height: 780 });
     await fx.go(page, `/shared/${PK2}/${SHID}`);
-    await page.waitForSelector('.eyebrow code');
+    await page.waitForSelector('.eyebrow :is(code, #shauthor > span)');
     if (zoom > 1) { await textZoom(page, zoom); await sleep(250); }
     const whole = (k) => k.rects === 1 && !k.cut && !k.overflow && k.right <= k.heroRight + 0.5;
     const eb = await authorKey(page);
     check(whole(eb) && eb.lines <= (zoom > 1 ? 2 : 1), `${label} Shared: author key whole on ${zoom > 1 ? 'at most two lines' : 'one line'} inside the header (${JSON.stringify(eb)})`);
+    const underlined = await page.evaluate(() => getComputedStyle(document.querySelector('#shauthor > span')).textDecorationLine.includes('underline'));
+    check(underlined, `${label} Shared: author link (#shauthor > span) is underlined at rest`);
     await page.screenshot({ path: path.join(SHOTS, `shared-${label}.png`) });
     if (width <= 360) {
       const longKey = await authorKey(page, 'unshortenedkeyexample12345678901234567890');
@@ -498,6 +535,7 @@ async function checkSharedAndItem(browser, width, zoom, label, mobile = true) {
     await checkSharedAndItem(browser, 320, 1, '320-z100', true);
     await checkSharedAndItem(browser, 360, 2, '360-z200', true);
     await checkSharedAndItem(browser, 412, 1, '412-z100', true);
+    await checkSharedAndItem(browser, 768, 1, '768-tablet', false);
     await checkSharedAndItem(browser, 1280, 1, '1280-desktop', false);
   } finally { await browser.close(); }
   console.log(`\n${passed} ok, ${failed} failed`);

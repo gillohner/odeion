@@ -61,21 +61,41 @@ homeserver, so a node you add later has it too.
 
 - **Settings › Music services:** sign in to TIDAL (Sign in with TIDAL, or a code on
   link.tidal.com) and to Qobuz (on Qobuz's own page in your browser), or use **Audius**, the
-  **Internet Archive**, and **Jamendo** (shown when the build includes a Jamendo client id, and
-  omitted everywhere on the phone otherwise) with no account. Every source has its own on/off switch;
-  turning one off hides it from Search, Home and item pages so nothing asks it again until you turn it
-  back on. Your TIDAL and Qobuz sign-ins go to your
+  **Internet Archive**, **Podcasts**, **Internet radio**, and **Jamendo** (shown when the build
+  includes a Jamendo client id, and omitted everywhere on the phone otherwise) with no account.
+  Podcasts lets you subscribe by RSS address, refresh feeds, resume newest episodes, and mark
+  episodes played or unplayed; Internet radio links to the Radio page with featured channels
+  (Radio Paradise and SomaFM) and station search. You can also connect your own
+  **OpenSubsonic** (Navidrome, Airsonic, Gonic, Ampache, LMS, or another Odeion node),
+  **Jellyfin / Emby**, or **Plex** media server (either by *Sign in with Plex* or server address and
+  token). Remote servers must use `https://` so your address and sign-in stay encrypted; plain
+  `http://` is allowed only for local addresses on your network (`localhost`, `.local`, or a private
+  IP); when roaming onto another network with a saved plain `http://` server, Settings › Music services
+  asks you to confirm the network before sending credentials or playing. Server sign-ins stay on the phone and sync between your devices only through the encrypted
+  sources vault on your homeserver. On Android release APKs (excluded from Google Play `.aab`
+  builds), **YouTube** is available as an opt-in unofficial audio-only source, off by default behind
+  a plain warning (no Google account, no cookies, no Data API key needed; updates from official
+  `yt-dlp` GitHub releases with `SHA2-256SUMS` verification only when you tap *Update yt-dlp*). Every
+  source has its own on/off switch; turning one off hides it from Search, Home and item pages so
+  nothing asks it again until you turn it back on. Your
+  TIDAL and Qobuz sign-ins go to your
   sources vault on your homeserver, encrypted, and your nodes can use them. A sign-in you already made on
   your node shows up on the phone the same way, when the node made it with the same app (the built-in
   one, not a TIDAL client of your own).
-- **Search** finds songs, albums and artists on TIDAL, Qobuz, Jamendo and among your own songs; choose
-  the Internet Archive or Audius chip to search them without slowing down everyday search. Their pages,
-  bookmarks, collections and queue work as on a node, and you can download recordings from Internet
-  Archive items (and songs from TIDAL and Qobuz) to keep on this phone.
+- **Search** finds songs, albums and artists on TIDAL, Qobuz, Jamendo, your connected personal
+  servers (OpenSubsonic, Jellyfin, Plex), and among your own songs; choose
+  the Internet Archive, Audius, Podcasts or Internet radio chip to search them without slowing down
+  everyday search. Their pages, bookmarks, collections and queue work as on a node, and you can
+  download podcast episodes, recordings from Internet Archive items, and songs from TIDAL, Qobuz,
+  and your personal servers (OpenSubsonic, Jellyfin, Plex) to keep on this phone (live internet radio
+  is never downloaded). You can also import playlists from OpenSubsonic and Jellyfin into private
+  Pubky collections.
 - **Bookmarks** and **listens** are written to your homeserver as your node writes them, and so is the
   streaming quality you choose. Listens follow the listen history setting you chose on your node (off,
-  private or public). What you change while offline goes up at the next sync once the phone is online again: within
-  15 minutes, or at once with your next change.
+  private or public). Songs with the same MusicBrainz recording or ISRC appear once across Search, tag
+  pages, smart collections, and Bookmarks (showing the winning source in your play order), with
+  per-link ISRCs kept in a permanent cache (`isrc-cache.json`). What you change while offline goes up at
+  the next sync once the phone is online again: within 15 minutes, or at once with your next change.
 - **My songs** (the Library tab on a phone, Library or My songs in the sidebar) lists the songs on the phone.
   **Add songs** opens the phone's file picker. The files are copied into the app's own storage, and
   nothing else on the phone sees them. A song you added can be bookmarked, and its plays kept as listens,
@@ -91,7 +111,7 @@ homeserver, so a node you add later has it too.
   from LRCLIB (lrclib.net). It is asked only when you open *Lyrics*, with the song's title,
   artist, album and length. What it found stays on the phone and shows without a network.
 
-Not in phone mode: your node's library, zones and smart collections, reviews and other services. Your node takes in what the phone wrote when it next syncs with your homeserver (when it
+Not in phone mode: your node's library and zones, reviews and other services (smart collections still sync with your homeserver, and rules that need your node's library or play history stay with the collection until opened on a node). Your node takes in what the phone wrote when it next syncs with your homeserver (when it
 starts, after a change of its own, or Save now in Your library). Each
 person who uses phone mode on the phone has their own folder in the app. A TIDAL song is fetched into the
 app's cache while it plays, and the cache keeps the last three.

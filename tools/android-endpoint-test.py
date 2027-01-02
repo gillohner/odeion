@@ -375,6 +375,42 @@ class NotRespondingTests(unittest.TestCase):
         self.assertFalse([c for c in adb.call_args_list if c.args[:3] == ("shell", "input", "tap")])
 
 
+class DumpCrashTests(unittest.TestCase):
+    """`uiautomator dump` can crash by itself (nightly run 52662450447: "Bad file descriptor" in
+    UiAutomation after the dump was written, exit code not 0)."""
+
+    def read(self, crashes, said="UI hierchary dumped to: /sdcard/ui.xml"):
+        dumps = []
+
+        def fake_adb(*args, check=True):
+            if args[:3] == ("shell", "uiautomator", "dump"):
+                dumps.append(args)
+                if len(dumps) <= crashes:
+                    raise RuntimeError(f"adb shell uiautomator dump /sdcard/ui.xml: {said}")
+            return '<node text="Library" bounds="[0,0][10,10]" />' if args[:2] == ("exec-out", "cat") else ""
+
+        with patch.object(ep, "adb", side_effect=fake_adb), patch.object(ep, "log"), patch.object(ep.time, "sleep"):
+            try:
+                return len(dumps), ep.ui_nodes(), len(dumps)
+            except RuntimeError as e:
+                return None, e, len(dumps)
+
+    def test_one_crash_is_read_again(self):
+        _, nodes, dumps = self.read(1)
+        self.assertEqual(dumps, 2)
+        self.assertIn("Library", "".join(nodes))
+
+    def test_a_second_crash_is_an_error(self):
+        _, error, dumps = self.read(2)
+        self.assertEqual(dumps, 2)
+        self.assertIsInstance(error, RuntimeError)
+
+    def test_any_other_failure_is_not_read_again(self):
+        _, error, dumps = self.read(1, said="device offline")
+        self.assertEqual(dumps, 1)
+        self.assertIn("device offline", str(error))
+
+
 class VolumeKeyTests(unittest.TestCase):
     """press_volume_up(): one press, and only with the app's window in front."""
     APP = f"mCurrentFocus=Window{{8e2b11 u0 {ep.PKG}/{ep.PKG}.MainActivity}}"
@@ -1103,6 +1139,54 @@ class FailureDiagnosticsTests(unittest.TestCase):
                     patch.object(ep.time, "sleep"):
                 with self.assertRaises(ep.AppNotResponding):
                     ep.media_controls("phone-z", {"id": 1, "title": "Tone"})
+
+
+class SystemKillTests(unittest.TestCase):
+    """until_alive() and registered(since=...) for Play services kills."""
+
+    def test_until_alive_breaks_immediately_on_system_kill(self):
+        kill = (f"01-01 00:00:05.000 I/ActivityManager(  100): Killing 4123:{ep.PKG}/u0a191 (adj 0): "
+                "depends on provider com.google.android.gms/.fonts.provider.FontsProvider in dying proc com.google.android.gms.persistent\n")
+        now = [0.0]
+
+        def sleep(secs):
+            now[0] += secs
+
+        with patch.object(ep, "logcat", return_value=kill), \
+                patch.object(ep.time, "time", side_effect=lambda: now[0]), \
+                patch.object(ep.time, "sleep", side_effect=sleep):
+            with self.assertRaisesRegex(RuntimeError, "FontsProvider"):
+                ep.until_alive("playback", lambda: None, seen=0, timeout=30)
+        self.assertEqual(now[0], 0.0, "must not wait out the 30 s timeout when Android killed the app")
+
+    def test_until_alive_times_out_when_no_kill_and_preserves_anr(self):
+        now = [0.0]
+
+        def sleep(secs):
+            now[0] += secs
+
+        with patch.object(ep, "logcat", return_value=""), \
+                patch.object(ep.time, "time", side_effect=lambda: now[0]), \
+                patch.object(ep.time, "sleep", side_effect=sleep):
+            with self.assertRaisesRegex(RuntimeError, "timed out waiting for playback"):
+                ep.until_alive("playback", lambda: None, seen=0, timeout=5)
+        self.assertGreater(now[0], 5.0)
+
+        with patch.object(ep, "logcat", return_value=""), \
+                patch.object(ep.time, "time", side_effect=lambda: now[0]), \
+                patch.object(ep.time, "sleep", side_effect=sleep):
+            def raise_anr():
+                raise ep.AppNotResponding("Odeion isn't responding")
+            with self.assertRaises(ep.AppNotResponding):
+                ep.until_alive("playback", raise_anr, seen=0, timeout=30)
+
+    def test_registered_since_ignores_pre_kill_registration(self):
+        first = "INFO player registered with the node address=10.0.2.16:7790 outputs=1\n"
+        second = "INFO player registered with the node address=10.0.2.17:7790 outputs=1\n"
+        with patch.object(ep, "logcat", return_value=first):
+            self.assertIsNone(ep.registered(since=len(first)))
+        with patch.object(ep, "logcat", return_value=first + second):
+            self.assertEqual(ep.registered(since=len(first)), (True, "10.0.2.17:7790"))
 
 
 if __name__ == "__main__":

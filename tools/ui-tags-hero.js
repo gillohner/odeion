@@ -71,7 +71,7 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
         });
       }
       // ---- the mocked node ----
-      let pages = {}; let own = {}; let pub = {}; let uris = {}; let failPut = null; let pubHold = null; let pubFail = false; let me = null; let ownFail = null; let putHold = null;
+      let pages = {}; let own = {}; let pub = {}; let uris = {}; let failPut = null; let pubHold = null; let pubFail = false; let me = null; let ownFail = null; let putHold = null; let oneSong = null;
       const writes = []; const asked = [];
       // Every change asked for, counted as it arrives (refused ones and ones held back too)
       const tries = [];
@@ -90,7 +90,7 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
         if (m === 'PUT' && putHold) await putHold;
         if (m === 'PUT' && k === failPut) return r.fulfill({ status: 502, json: { error: 'homeserver: 502' } });
         if (m === 'PUT') { writes.push({ m, k, label: b.label }); own[k] = [...(own[k] || []).filter((t) => t.label !== b.label), { label: b.label, synced: false }]; }
-        if (m === 'DELETE') { writes.push({ m, k, label: b.label }); own[k] = (own[k] || []).filter((t) => t.label !== b.label); }
+        if (m === 'DELETE') { writes.push({ m, k, label: b.label }); for (const at of oneSong && !b.exact ? oneSong : [k]) own[at] = (own[at] || []).filter((t) => t.label !== b.label); }
         return r.fulfill({ json: { uri: k.includes('://') ? k : uris[k] || null, tags: own[k] || [] } });
       });
       await page.route(/\/v1\/discover\/uri(\?.*)?$/, async (r) => {
@@ -196,9 +196,11 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       failPut = CANON; const n = writes.length;
       await sheetRow('link', 'rawstyle').locator('[data-tsheet-move]').click(); await sleep(500);
       assert.equal(writes.length, n, 'a refused move deletes nothing'); assert.ok(own[LINK].some((t) => t.label === 'rawstyle'));
-      failPut = null;
+      // (the node has learned meanwhile that both are one song: × on one takes a tag off both, a move must not)
+      failPut = null; oneSong = [CANON, LINK];
       await sheetRow('link', 'rawstyle').locator('[data-tsheet-move]').click(); await sleep(600);
       assert.deepEqual(writes.slice(-2), [{ m: 'PUT', k: CANON, label: 'rawstyle' }, { m: 'DELETE', k: LINK, label: 'rawstyle' }]);
+      assert.ok(own[CANON].some((t) => t.label === 'rawstyle') && !own[LINK].some((t) => t.label === 'rawstyle'), 'moved, not lost'); oneSong = null;
       // A chip in Tag sheet opens the tag (keyboard)
       await sheetRow('song', 'frenchcore').locator('[data-tsheet-open="frenchcore"]').focus(); await page.keyboard.press('Enter');
       await page.waitForURL(/\/tag\/frenchcore/);
@@ -339,12 +341,16 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       await page.locator('#main h1, #main h2').filter({ hasText: /Confirm matches/ }).first().waitFor(); await sleep(500);
       assert.equal(await page.locator('#toast').textContent(), '', 'no second message');
       assert.equal(await page.evaluate(() => !!(document.activeElement && document.activeElement.closest && document.activeElement.closest('.idalbum'))), false, 'no second jump to the folder');
-      // Its folder further down the list: the page says how to get there
+      // Its folder further down the list (or nowhere in it): its songs' own Match songs page in that
+      // page's place, with their open options and a search (tools/ui-album-match-way-on.js); before, a
+      // note to look further down
       folders = [folder('a', 300), folder('b', 400)];
+      await page.route(/\/v1\/library\/identify\/fix(\?.*)?$/, (r) => r.fulfill({ json: { albums: [{ ...folder('Frenchcore Worldwide 05', 501), songs: [{ ...folder('x', 501).songs[0], current: null, status: 'none' }] }], songs: 1, total_albums: 1, offset: 0, next: null } }));
       await go('/album/lib-137'); await page.locator('#hmatch [data-htag-match]').click();
-      await page.locator('#main h1, #main h2').filter({ hasText: /Confirm matches/ }).first().waitFor(); await sleep(400);
-      // (said on the page, at the top of the list: a toast floated over the rows)
-      assert.match(await page.locator('#main .idnote').textContent(), /Show more/);
+      await page.locator('#main .page-head h2').filter({ hasText: /Match songs/ }).first().waitFor(); await sleep(400);
+      assert.equal(await page.locator('#main form[data-find="501"]').count(), 1, 'a MusicBrainz search for its song');
+      assert.equal(await page.locator('#main .idpick input[type=radio]').count() >= 3, true, 'its open option, Not matched and No change');
+      await page.unroute(/\/v1\/library\/identify\/fix(\?.*)?$/);
       folders = null;
       // A matched library album: the node's URI for its tags, and on_pubky about exactly that one (no second lookup)
       pages['album/lib-7'] = item('album', 'lib-7', { target: { album_id: 7 }, on_pubky: { uri: RELEASE, indexed: true, tags: [['gabber', 5]], taggers: 5, faces: { gabber: [P[2]] } } });
@@ -373,6 +379,12 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       // On a library album: Pubky says which URI (matched: its tags, read-only; not matched: the note, no button)
       await go('/album/lib-7'); await chip('gabber').waitFor();
       assert.doesNotMatch(await page.locator('#htags').innerText(), /Not matched/);
+      // Their tag moved while their homeserver can't be reached: it can still refuse the new one, so the old one stays
+      own = { [CANON]: [], [LINK]: [{ label: 'waits', synced: true }] };
+      await go('/song/tidal-a'); await chip('waits').waitFor(); await openSheet(); await sheetRow('link', 'waits').locator('[data-tsheet-move]').click();
+      await page.waitForFunction(() => /so it stays here too/.test(document.querySelector('#toast.show')?.textContent || ''), null, { timeout: 10000 });
+      assert.deepEqual(writes.at(-1), { m: 'PUT', k: CANON, label: 'waits' }); assert.ok(own[LINK].some((t) => t.label === 'waits'), 'not taken off the link');
+      await closeSheet();
       own = { 'album:137': 'needs_match' }; // (the node says so to a listener too)
       await go('/album/lib-137'); await page.locator('#htags .hnote').waitFor();
       assert.equal(await group('song').count(), 0);

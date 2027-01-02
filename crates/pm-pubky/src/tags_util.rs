@@ -157,20 +157,35 @@ pub fn make_tag_url(url: &str, label: &str) -> Result<(PubkySocialTag, String), 
     Ok((tag, id))
 }
 
-/// The label a person means among those they `have`: as written, else in small letters, else
-/// without a leading `#` (other apps, and older versions, may have kept one).
+/// Match `asked` against `have`: as written, else in small letters, else without a leading `#`
+/// (other apps, and older versions, may have kept one).
 pub fn stored_label<'a>(have: impl Iterator<Item = &'a str>, asked: &str) -> Result<String, String> {
+    stored_label_with_fallback(have, std::iter::empty(), asked)
+}
+
+/// Match `asked` tier-by-tier (`as_is`, `lower`, `plain` without `#`) across `(primary, fallback)`,
+/// checking `primary` before `fallback` within each tier, else falling back to the normalized
+/// plain label. Checking each tier across both sets keeps an exact legacy spelling in `fallback`
+/// from being shadowed by a normalized `plain` spelling in `primary`.
+pub fn stored_label_with_fallback<'a>(
+    primary: impl Iterator<Item = &'a str>,
+    fallback: impl Iterator<Item = &'a str>,
+    asked: &str,
+) -> Result<String, String> {
     let as_is = asked.trim();
     let lower = as_is.to_lowercase();
     let plain = lower.trim_start_matches('#').trim();
     if plain.is_empty() {
         return Err("label is required".into());
     }
-    let have: HashSet<&str> = have.collect();
-    let found = [as_is, lower.as_str(), plain]
-        .into_iter()
-        .find(|l| have.contains(l));
-    Ok(found.unwrap_or(plain).to_string())
+    let p: HashSet<&str> = primary.collect();
+    let f: HashSet<&str> = fallback.collect();
+    for cand in [as_is, lower.as_str(), plain] {
+        if p.contains(cand) || f.contains(cand) {
+            return Ok(cand.to_string());
+        }
+    }
+    Ok(plain.to_string())
 }
 
 /// The labels a rename or merge into `to` takes the place of.
@@ -179,13 +194,30 @@ pub fn source_labels<'a>(
     sources: &[String],
     to: &str,
 ) -> Result<HashSet<String>, String> {
-    let have: HashSet<&str> = have.collect();
+    source_labels_with_fallback(have, std::iter::empty(), sources, to)
+}
+
+/// The labels a rename or merge into `to` takes the place of, resolving each source against
+/// `primary` with `fallback` so an exact legacy `#label` on a non-editable item is not shadowed
+/// by a normalized `label` on an editable item.
+pub fn source_labels_with_fallback<'a>(
+    primary: impl Iterator<Item = &'a str>,
+    fallback: impl Iterator<Item = &'a str>,
+    sources: &[String],
+    to: &str,
+) -> Result<HashSet<String>, String> {
+    let primary: HashSet<&str> = primary.collect();
+    let fallback: HashSet<&str> = fallback.collect();
     let mut from = HashSet::new();
     for asked in sources
         .iter()
         .filter(|x| !x.trim().trim_start_matches('#').trim().is_empty())
     {
-        from.insert(stored_label(have.iter().copied(), asked)?);
+        from.insert(stored_label_with_fallback(
+            primary.iter().copied(),
+            fallback.iter().copied(),
+            asked,
+        )?);
     }
     if from.is_empty() {
         return Err("at least one source tag is required".into());
@@ -234,9 +266,21 @@ pub fn plan_rename_or_merge<'a>(
     from_labels: &[String],
     to_label: &str,
 ) -> Result<RenamePlan, String> {
+    plan_rename_or_merge_with_fallback(rows, std::iter::empty(), from_labels, to_label)
+}
+
+/// Like [`plan_rename_or_merge`], resolving source spellings against `rows`' labels with
+/// `fallback` labels (e.g., non-editable or read-only tags).
+pub fn plan_rename_or_merge_with_fallback<'a>(
+    rows: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+    fallback: impl Iterator<Item = &'a str>,
+    from_labels: &[String],
+    to_label: &str,
+) -> Result<RenamePlan, String> {
     let to = normal_label(to_label)?;
     let collected: Vec<(&'a str, &'a str, &'a str)> = rows.into_iter().collect();
-    let sources = source_labels(collected.iter().map(|(_, _, l)| *l), from_labels, &to)?;
+    let sources =
+        source_labels_with_fallback(collected.iter().map(|(_, _, l)| *l), fallback, from_labels, &to)?;
     let existing_to_uris: HashSet<&str> = collected
         .iter()
         .filter(|(_, _, l)| *l == to)
@@ -288,6 +332,51 @@ mod tests {
         assert_eq!(clean_suggested_label("supercalifragilisticgenre", &[]), None);
         // Invalid social tag chars like ':' or ',' are dropped
         assert_eq!(clean_suggested_label("bad:tag", &[]), None);
+    }
+
+    #[test]
+    fn stored_label_with_fallback_prefers_primary_then_fallback_before_plain() {
+        assert!(stored_label(["chill"].into_iter(), "  ").is_err());
+
+        // Primary miss falls back to secondary (keeping legacy `#` or case spelling when present there)
+        assert_eq!(
+            stored_label_with_fallback(["ambient"].into_iter(), ["#chill"].into_iter(), "#chill").unwrap(),
+            "#chill"
+        );
+        // Exact tier in fallback is not shadowed by normalized plain spelling in primary
+        assert_eq!(
+            stored_label_with_fallback(["chill"].into_iter(), ["#chill"].into_iter(), "#chill").unwrap(),
+            "#chill"
+        );
+        // When both lack `#chill`, normalized plain spelling in primary matches
+        assert_eq!(
+            stored_label_with_fallback(["chill"].into_iter(), ["ambient"].into_iter(), "#chill").unwrap(),
+            "chill"
+        );
+        // Neither matching falls back to normalized plain label
+        assert_eq!(
+            stored_label_with_fallback(["ambient"].into_iter(), ["focus"].into_iter(), "#Chill").unwrap(),
+            "chill"
+        );
+    }
+
+    #[test]
+    fn source_labels_and_plan_with_fallback_keep_legacy_hash_from_shadowing_editable_plain() {
+        let sources = vec!["#chill".to_string()];
+        let resolved =
+            source_labels_with_fallback(["chill"].into_iter(), ["#chill"].into_iter(), &sources, "ambient")
+                .unwrap();
+        assert_eq!(resolved, HashSet::from(["#chill".to_string()]));
+
+        let plan = plan_rename_or_merge_with_fallback(
+            [("id1", "https://tidal.com/track/1", "chill")],
+            ["chill", "#chill"].into_iter(),
+            &sources,
+            "ambient",
+        )
+        .unwrap();
+        assert!(plan.adds.is_empty());
+        assert!(plan.deletes.is_empty());
     }
 
     #[test]

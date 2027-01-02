@@ -111,7 +111,9 @@ pub(crate) async fn admin(
     }
     let resp = rb.send().await.map_err(|e| unreachable(e.without_url()))?;
     let status = resp.status();
-    let text = resp.text().await.map_err(|e| unreachable(e.without_url()))?;
+    let text = crate::capped::text(resp, crate::capped::SERVICE_JSON_MAX)
+        .await
+        .map_err(unreachable)?;
     if status == StatusCode::UNAUTHORIZED {
         return Err(ApiError::new(
             StatusCode::BAD_GATEWAY,
@@ -304,5 +306,23 @@ mod tests {
         assert_eq!(st.icann_domain.as_deref(), Some("music.example.org"));
         assert!(is_signup_token("AB12-CD34-EF56"));
         assert!(!is_signup_token("AB12CD34EF56") && !is_signup_token("AB12-CD34-EF5/"));
+    }
+
+    #[tokio::test]
+    async fn oversized_admin_answer_is_refused() {
+        let base = crate::capped::test_http::serve(|_| crate::capped::test_http::MockReply::Oversized {
+            status: "200 OK",
+            content_type: "application/json",
+            stated_len: true,
+            prefix: br#"{"ok":true"#,
+            suffix: b"}",
+            total_len: crate::capped::SERVICE_JSON_MAX + 1,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        s.set_bundled_homeserver(AdminEndpoint::new(&base, "pw").unwrap());
+        let err = admin(&s, reqwest::Method::GET, "/info", None).await.unwrap_err();
+        let needle = format!("longer than {} KiB", crate::capped::SERVICE_JSON_MAX >> 10);
+        assert!(err.message.contains(&needle), "{}", err.message);
     }
 }

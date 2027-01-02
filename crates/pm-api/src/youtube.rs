@@ -210,7 +210,7 @@ impl StreamingService for YouTube {
         SourceInfo {
             id: SOURCE_ID.into(),
             name: "YouTube".into(),
-            description: "YouTube and YouTube Music play in This browser, in YouTube's own player; its ads and terms apply. Search with your own YouTube Data API key".into(),
+            description: "YouTube and YouTube Music play in This browser, in YouTube's own player; its ads and terms apply. Search works with yt-dlp (unofficial) or your own YouTube Data API key".into(),
             status: format!(
                 "browser{}{}",
                 if api_key(s).is_some() { " + search" } else { "" },
@@ -220,6 +220,23 @@ impl StreamingService for YouTube {
     }
 
     async fn search(&self, s: &NodeState, term: &str, limit: u32) -> Result<Vec<SourceHit>, ApiError> {
+        if api_key(s).is_none() {
+            if crate::ytdlp::zones_on(s) {
+                if let Some((bin, _)) = crate::ytdlp::binary() {
+                    let q = term.to_string();
+                    return tokio::task::spawn_blocking(move || {
+                        crate::ytdlp::search_blocking(&bin, &q, limit)
+                    })
+                    .await
+                    .map_err(|_| ApiError::new(StatusCode::BAD_GATEWAY, "yt-dlp search stopped"))?
+                    .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e));
+                }
+            }
+            return Err(ApiError::new(
+                StatusCode::PRECONDITION_FAILED,
+                "YouTube search needs your YouTube Data API key or unofficial mode turned on (Settings › Music services)",
+            ));
+        }
         let v = get(
             s,
             "search",
@@ -269,11 +286,25 @@ impl StreamingService for YouTube {
     }
 
     async fn item(&self, s: &NodeState, id: &str) -> Result<SourceItem, ApiError> {
-        let vid = valid_video(id.strip_prefix("video:").unwrap_or(id))?;
+        let vid = valid_video(id.strip_prefix("video:").unwrap_or(id))?.to_string();
+        if api_key(s).is_none() {
+            if crate::ytdlp::zones_on(s) {
+                if let Some((bin, _)) = crate::ytdlp::binary() {
+                    return tokio::task::spawn_blocking(move || crate::ytdlp::item_blocking(&bin, &vid))
+                        .await
+                        .map_err(|_| ApiError::new(StatusCode::BAD_GATEWAY, "yt-dlp lookup stopped"))?
+                        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e));
+                }
+            }
+            return Err(ApiError::new(
+                StatusCode::PRECONDITION_FAILED,
+                "YouTube lookup needs your YouTube Data API key or unofficial mode turned on (Settings › Music services)",
+            ));
+        }
         let v = get(
             s,
             "videos",
-            &[("part", "snippet,contentDetails".into()), ("id", vid.into())],
+            &[("part", "snippet,contentDetails".into()), ("id", vid.clone())],
         )
         .await?;
         let i = v["items"]
@@ -291,18 +322,19 @@ impl StreamingService for YouTube {
             description: None,
             licence: None,
             image: thumb(i),
-            url: watch_url(vid),
+            url: watch_url(&vid),
             tracks: vec![SourceTrack {
                 title,
                 track_no: None,
                 disc_no: None,
                 duration_ms: i["contentDetails"]["duration"].as_str().and_then(iso_duration_ms),
                 format: "YouTube (in This browser)".into(),
-                url: video_uri(vid),
+                url: video_uri(&vid),
                 artist: channel_artist(i),
                 ..Default::default()
             }],
             library_album_id: None,
+            ..Default::default()
         })
     }
 }

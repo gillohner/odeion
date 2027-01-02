@@ -19,7 +19,9 @@ pub mod home;
 pub mod item;
 pub mod library;
 pub mod lyrics;
+pub mod media_servers;
 pub mod qobuz;
+pub mod radio_podcasts;
 pub mod search;
 pub mod smart;
 pub mod song_ids;
@@ -33,6 +35,7 @@ pub mod tags;
 pub mod tidal;
 pub mod ui;
 pub mod vault;
+pub mod youtube;
 
 #[cfg(test)]
 mod stalled;
@@ -54,6 +57,8 @@ pub const CAPABILITIES: &[&str] = &[
     "search",
     "items",
     "sources",
+    "radio",
+    "podcasts",
     "bookmarks",
     "collections",
     "tags",
@@ -67,6 +72,7 @@ pub const CAPABILITIES: &[&str] = &[
     "lyrics",
     "suggested-tags",
     "ai",
+    "collection-undo",
 ];
 
 pub(crate) fn err(status: StatusCode, msg: &str) -> Response {
@@ -118,6 +124,23 @@ pub struct Config {
     pub tidal: TidalConf,
 }
 
+type NetworkProbe = Arc<dyn Fn() -> NetworkIdentity + Send + Sync>;
+
+/// Coarse OS network identity used to gate plain `http://` personal media servers across roaming.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NetworkIdentity {
+    /// Stable per-network fingerprint when the OS can distinguish networks (`Some`), else `None`.
+    pub fingerprint: Option<String>,
+    /// Coarse OS network handle or epoch so ephemeral trust on an unidentifiable network resets on switch.
+    pub handle: Option<String>,
+}
+
+impl From<(Option<String>, Option<String>)> for NetworkIdentity {
+    fn from((fingerprint, handle): (Option<String>, Option<String>)) -> Self {
+        Self { fingerprint, handle }
+    }
+}
+
 pub struct Phone {
     pub(crate) dir: PathBuf,
     key: String,
@@ -133,6 +156,8 @@ pub struct Phone {
     pub(crate) songs: songs::Songs,
     /// Cached names of bookmarked links (`bookmark-names.json`, separate from `data.json`).
     pub(crate) names: describe::NameCache,
+    /// Permanent per-link ISRC and recording cache (`isrc-cache.json`).
+    pub(crate) isrc_cache: song_ids::IsrcCache,
     /// Cached lyrics from LRCLIB.
     pub(crate) lyrics: lyrics::Cache,
     /// The TIDAL and Qobuz artists looked at lately, with their songs (in memory only).
@@ -189,19 +214,81 @@ pub struct Phone {
     listen_port: std::sync::atomic::AtomicU16,
     /// Waiting Qobuz browser sign-in (one at a time, in memory only).
     pub(crate) qobuz_pending: std::sync::Mutex<Option<qobuz::PhonePending>>,
+    /// Pending Plex PIN sign-ins keyed by PIN id, owning the single baseline and gated HTTP
+    /// client created in `plex_start_pin`.
+    pub(crate) plex_pins: std::sync::Mutex<Vec<(u64, media_servers::PendingPlexPin)>>,
     nexus_notice: std::sync::RwLock<Option<pm_pubky::NexusNotice>>,
     sources_lock: std::sync::Mutex<()>,
+    network_probe: std::sync::RwLock<NetworkProbe>,
+    network_probe_set: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    pub(crate) gate_all_plain_http: std::sync::atomic::AtomicBool,
+    pub(crate) ephemeral_net_trust: std::sync::Mutex<std::collections::HashMap<String, Option<String>>>,
+    media_net: std::sync::Mutex<MediaNetPool>,
     pub(crate) archive_base: std::sync::RwLock<String>,
     pub(crate) audius_base: std::sync::RwLock<String>,
     pub(crate) jamendo: pm_sources::jamendo::SharedEndpoints,
+    pub(crate) podcasts_lock: std::sync::Mutex<()>,
+    pub(crate) radio_dir_base: std::sync::RwLock<String>,
+    pub(crate) somafm_url: std::sync::RwLock<String>,
+    pub(crate) itunes_base: std::sync::RwLock<String>,
     pub(crate) test_origins: pm_sources::guarded::TestAllow,
     pub(crate) guarded_http: reqwest::Client,
+    pub(crate) guarded_radio_http: reqwest::Client,
     guarded_blocking_http: GuardedBlockingClient,
+    pub(crate) plex_tv_base: std::sync::RwLock<String>,
+    youtube_backend: std::sync::RwLock<Option<Arc<dyn pm_sources::youtube::Backend>>>,
+    youtube_bases: std::sync::RwLock<pm_sources::youtube::SearchBases>,
+    pub(crate) youtube_update_lock: tokio::sync::Mutex<()>,
+    youtube_ops: std::sync::Mutex<Vec<(u64, pm_sources::youtube::Cancel)>>,
+    youtube_op_seq: std::sync::atomic::AtomicU64,
+    pub(crate) collection_restore_ops: pm_pubky::collections_util::RestoreOpCache<Value>,
+    /// Per-instance cached Home/Discover responses (`/v1/home/{section}`).
+    pub(crate) home_cache: std::sync::Mutex<home::KeptCache>,
+}
+
+pub(crate) struct YoutubeOpGuard<'a> {
+    phone: &'a Phone,
+    id: u64,
+}
+
+impl Drop for YoutubeOpGuard<'_> {
+    fn drop(&mut self) {
+        let mut ops = self.phone.youtube_ops.lock().unwrap_or_else(|e| e.into_inner());
+        ops.retain(|(id, _)| *id != self.id);
+    }
 }
 
 /// Offloads `reqwest::blocking::Client::drop` (`h.join()`) off Tokio async worker threads.
 #[derive(Default)]
 struct GuardedBlockingClient(std::sync::OnceLock<reqwest::blocking::Client>);
+
+#[derive(Default)]
+struct MediaNetPool {
+    generation: u64,
+    last_net: Option<NetworkIdentity>,
+    async_clients: std::collections::HashMap<(String, u64), reqwest::Client>,
+    blocking_clients: std::collections::HashMap<(String, u64), reqwest::blocking::Client>,
+}
+
+fn drop_blocking_clients(clients: Vec<reqwest::blocking::Client>) {
+    if clients.is_empty() {
+        return;
+    }
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::spawn(move || drop(clients));
+    } else {
+        drop(clients);
+    }
+}
+
+impl Drop for MediaNetPool {
+    fn drop(&mut self) {
+        self.async_clients.clear();
+        let clients: Vec<_> = self.blocking_clients.drain().map(|(_, c)| c).collect();
+        drop_blocking_clients(clients);
+    }
+}
 
 impl Drop for GuardedBlockingClient {
     fn drop(&mut self) {
@@ -215,13 +302,19 @@ impl Drop for GuardedBlockingClient {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ActiveSources {
     pub tidal: bool,
     pub qobuz: bool,
     pub jamendo: bool,
     pub audius: bool,
     pub archive: bool,
+    pub subsonic: bool,
+    pub jellyfin: bool,
+    pub plex: bool,
+    pub podcasts: bool,
+    pub radio: bool,
+    pub youtube: bool,
 }
 
 impl ActiveSources {
@@ -232,22 +325,44 @@ impl ActiveSources {
             "jamendo" => self.jamendo,
             "audius" => self.audius,
             "archive" => self.archive,
+            "subsonic" => self.subsonic,
+            "jellyfin" => self.jellyfin,
+            "plex" => self.plex,
+            "podcasts" => self.podcasts,
+            "radio" => self.radio,
+            "youtube" => self.youtube,
             _ => false,
         }
     }
 
     pub(crate) fn any(&self) -> bool {
-        self.tidal || self.qobuz || self.jamendo || self.audius || self.archive
+        self.tidal
+            || self.qobuz
+            || self.jamendo
+            || self.audius
+            || self.archive
+            || self.subsonic
+            || self.jellyfin
+            || self.plex
+            || self.podcasts
+            || self.radio
+            || self.youtube
     }
 
     pub(crate) fn cache_key(&self) -> String {
         format!(
-            "{}{}{}{}{}",
+            "{}{}{}{}{}{}{}{}{}{}{}",
             u8::from(self.tidal),
             u8::from(self.qobuz),
             u8::from(self.jamendo),
             u8::from(self.audius),
-            u8::from(self.archive)
+            u8::from(self.archive),
+            u8::from(self.subsonic),
+            u8::from(self.jellyfin),
+            u8::from(self.plex),
+            u8::from(self.podcasts),
+            u8::from(self.radio),
+            u8::from(self.youtube)
         )
     }
 }
@@ -276,6 +391,15 @@ static OPEN: std::sync::Mutex<Vec<(PathBuf, std::sync::Weak<Phone>)>> = std::syn
 const SET_ASIDE_TOLD: &str = "phone.set_aside_told";
 
 impl Phone {
+    pub(crate) fn guarded_blocking_client(&self) -> &reqwest::blocking::Client {
+        self.guarded_blocking_http.0.get_or_init(|| {
+            pm_sources::guarded::blocking_client(
+                std::time::Duration::from_secs(120),
+                self.test_origins.clone(),
+            )
+        })
+    }
+
     /// Phone mode for the person whose folder is `c.dir`. While a backend for that folder is still
     /// alive (phone mode was left, and a renewal, a sync step or a request of it still runs), that
     /// one comes back: one backend per folder, so two never hold their own copies of the sign-ins
@@ -301,6 +425,7 @@ impl Phone {
         let streams = stream::Streams::open(&c.cache)?;
         let songs = songs::Songs::open(&c.dir)?;
         let names = describe::NameCache::open(&c.dir);
+        let isrc_cache = song_ids::IsrcCache::open(&c.dir);
         let lyrics = lyrics::Cache::open(&c.dir);
         let http = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(10))
@@ -310,6 +435,7 @@ impl Phone {
         let test_origins = pm_sources::guarded::TestAllow::default();
         let guarded_http =
             pm_sources::guarded::async_client(Some(std::time::Duration::from_secs(30)), test_origins.clone());
+        let guarded_radio_http = pm_sources::guarded::async_client(None, test_origins.clone());
         let p = Arc::new(Self {
             dir: c.dir,
             key: new_key(),
@@ -322,6 +448,7 @@ impl Phone {
             downloads: Default::default(),
             songs,
             names,
+            isrc_cache,
             lyrics,
             artists: Default::default(),
             lrclib_base: std::sync::RwLock::new(pm_sources::lrclib::DEFAULT_BASE.into()),
@@ -354,14 +481,34 @@ impl Phone {
             hs_override: std::sync::OnceLock::new(),
             listen_port: std::sync::atomic::AtomicU16::new(0),
             qobuz_pending: std::sync::Mutex::new(None),
+            plex_pins: std::sync::Mutex::new(Vec::new()),
             nexus_notice: std::sync::RwLock::new(None),
             sources_lock: std::sync::Mutex::new(()),
+            network_probe: std::sync::RwLock::new(Arc::new(NetworkIdentity::default)),
+            network_probe_set: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            gate_all_plain_http: std::sync::atomic::AtomicBool::new(false),
+            ephemeral_net_trust: Default::default(),
+            media_net: Default::default(),
             archive_base: std::sync::RwLock::new(pm_sources::archive::DEFAULT_BASE.into()),
             audius_base: std::sync::RwLock::new(String::new()),
             jamendo: Default::default(),
+            podcasts_lock: std::sync::Mutex::new(()),
+            radio_dir_base: std::sync::RwLock::new(pm_sources::radio::DEFAULT_DIRECTORY.into()),
+            somafm_url: std::sync::RwLock::new(pm_sources::radio::DEFAULT_SOMAFM.into()),
+            itunes_base: std::sync::RwLock::new(pm_sources::podcasts::DEFAULT_ITUNES.into()),
             test_origins,
             guarded_http,
+            guarded_radio_http,
             guarded_blocking_http: Default::default(),
+            plex_tv_base: std::sync::RwLock::new(pm_sources::plex::PLEX_TV.into()),
+            youtube_backend: Default::default(),
+            youtube_bases: Default::default(),
+            youtube_update_lock: Default::default(),
+            youtube_ops: Default::default(),
+            youtube_op_seq: Default::default(),
+            collection_restore_ops: Default::default(),
+            home_cache: Default::default(),
         });
         if p.songs.needs_repair() {
             // Songs kept before their length could be read (they showed 0:00): worked out beside
@@ -416,17 +563,8 @@ impl Phone {
         if g.base != next {
             g.epoch = g.epoch.saturating_add(1);
             g.base = next;
-            home::clear_cache();
+            home::clear_cache_for(self);
         }
-    }
-
-    pub(crate) fn guarded_blocking_client(&self) -> &reqwest::blocking::Client {
-        self.guarded_blocking_http.0.get_or_init(|| {
-            pm_sources::guarded::blocking_client(
-                std::time::Duration::from_secs(120),
-                self.test_origins.clone(),
-            )
-        })
     }
 
     pub fn set_archive_base(&self, base: &str) {
@@ -446,11 +584,102 @@ impl Phone {
         g.creds.client_id = client_id.trim().to_string();
     }
 
+    pub fn set_radio_bases(&self, dir_base: &str, somafm_url: &str) {
+        self.test_origins.allow_origin(dir_base);
+        self.test_origins.allow_origin(somafm_url);
+        *self.radio_dir_base.write().unwrap() = dir_base.trim().trim_end_matches('/').to_string();
+        *self.somafm_url.write().unwrap() = somafm_url.trim().to_string();
+    }
+
+    pub fn set_itunes_base(&self, base: &str) {
+        self.test_origins.allow_origin(base);
+        *self.itunes_base.write().unwrap() = base.trim().to_string();
+    }
+
+    pub fn set_plex_tv(&self, base: &str) {
+        *self.plex_tv_base.write().unwrap() = base.trim().trim_end_matches('/').to_string();
+    }
+
+    pub fn set_youtube_backend(&self, backend: Option<Arc<dyn pm_sources::youtube::Backend>>) {
+        self.cancel_youtube_ops();
+        self.names.set_youtube_available(backend.is_some());
+        *self.youtube_backend.write().unwrap() = backend;
+    }
+
+    pub(crate) fn register_youtube_op(&self, cancel: &pm_sources::youtube::Cancel) -> YoutubeOpGuard<'_> {
+        let id = self
+            .youtube_op_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.youtube_ops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id, cancel.clone()));
+        // Serialize with `Phone::close`: `close` marks `life.closed = true` before locking
+        // `youtube_ops`, so checking `self.closed()` after inserting guarantees either `close`
+        // cancels this token or we cancel it here.
+        if self.closed() {
+            cancel.cancel();
+        }
+        YoutubeOpGuard { phone: self, id }
+    }
+
+    pub(crate) fn cancel_youtube_ops(&self) {
+        let ops: Vec<pm_sources::youtube::Cancel> = self
+            .youtube_ops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(_, c)| c.clone())
+            .collect();
+        for c in ops {
+            c.cancel();
+        }
+    }
+
+    pub fn set_youtube_bases(&self, bases: pm_sources::youtube::SearchBases) {
+        if let Some(u) = &bases.music_base {
+            self.test_origins.allow_origin(u);
+        }
+        if let Some(u) = &bases.web_base {
+            self.test_origins.allow_origin(u);
+        }
+        if let Some(u) = &bases.watch_base {
+            self.test_origins.allow_origin(u);
+        }
+        if let Some(u) = &bases.releases_base {
+            self.test_origins.allow_origin(u);
+        }
+        *self.youtube_bases.write().unwrap() = bases;
+    }
+
+    pub fn youtube_override_path(&self) -> PathBuf {
+        youtube::override_zip_path(self)
+    }
+
+    pub fn test_origins(&self) -> &pm_sources::guarded::TestAllow {
+        &self.test_origins
+    }
+
+    pub(crate) fn youtube_available(&self) -> bool {
+        self.youtube_backend.read().unwrap().is_some()
+    }
+
+    pub(crate) fn youtube_backend(&self) -> Option<Arc<dyn pm_sources::youtube::Backend>> {
+        self.youtube_backend.read().unwrap().clone()
+    }
+
+    pub(crate) fn youtube_bases(&self) -> pm_sources::youtube::SearchBases {
+        self.youtube_bases.read().unwrap().clone()
+    }
+
     pub(crate) fn jamendo_configured(&self) -> bool {
         self.jamendo.read().unwrap().creds.configured()
     }
 
     pub(crate) fn source_enabled(&self, id: &str) -> bool {
+        if id == pm_sources::youtube::SOURCE_ID {
+            return youtube::is_enabled(self);
+        }
         if !PHONE_SOURCES.contains(&id) {
             return false;
         }
@@ -461,6 +690,11 @@ impl Phone {
     }
 
     pub(crate) fn set_source_enabled(&self, id: &str, enabled: bool) -> Result<(), pm_sources::SourceError> {
+        if id == pm_sources::youtube::SOURCE_ID {
+            youtube::set_enabled(self, enabled)?;
+            home::clear_cache_for(self);
+            return Ok(());
+        }
         if !PHONE_SOURCES.contains(&id) {
             return Err(pm_sources::SourceError::not_found(format!("unknown source {id}")));
         }
@@ -485,7 +719,10 @@ impl Phone {
                 pm_sources::SourceError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
             })?;
         }
-        home::clear_cache();
+        if !enabled && id == pm_sources::plex::SOURCE_ID {
+            self.plex_pins.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
+        home::clear_cache_for(self);
         Ok(())
     }
 
@@ -493,6 +730,11 @@ impl Phone {
         if id == pm_sources::jamendo::SOURCE_ID && !self.jamendo_configured() {
             return Err(pm_sources::SourceError::not_found(
                 "this build has no built-in Jamendo app",
+            ));
+        }
+        if id == pm_sources::youtube::SOURCE_ID && !self.youtube_available() {
+            return Err(pm_sources::SourceError::not_found(
+                "YouTube runtime is not included in this build",
             ));
         }
         if self.source_enabled(id) {
@@ -512,7 +754,10 @@ impl Phone {
             "tidal" => tidal::streams(self),
             "qobuz" => qobuz::streams(self),
             "jamendo" => self.jamendo_configured(),
-            "audius" | "archive" => true,
+            "subsonic" => media_servers::subsonic_streams(self),
+            "jellyfin" => media_servers::jellyfin_streams(self),
+            "plex" => media_servers::plex_streams(self),
+            "audius" | "archive" | "podcasts" | "radio" | "youtube" => true,
             _ => false,
         }
     }
@@ -524,6 +769,12 @@ impl Phone {
             jamendo: self.is_source_active("jamendo"),
             audius: self.is_source_active("audius"),
             archive: self.is_source_active("archive"),
+            subsonic: self.is_source_active("subsonic"),
+            jellyfin: self.is_source_active("jellyfin"),
+            plex: self.is_source_active("plex"),
+            podcasts: self.is_source_active("podcasts"),
+            radio: self.is_source_active("radio"),
+            youtube: self.is_source_active("youtube"),
         }
     }
 
@@ -534,8 +785,125 @@ impl Phone {
             "jamendo" => self.jamendo_configured().then(|| jamendo_source_row(self)),
             "audius" => Some(audius_source_row(self)),
             "archive" => Some(archive_source_row(self)),
+            "subsonic" => Some(media_servers::subsonic_source_row(self)),
+            "jellyfin" => Some(media_servers::jellyfin_source_row(self)),
+            "plex" => Some(media_servers::plex_source_row(self)),
+            "podcasts" => Some(radio_podcasts::podcasts_source_row(self)),
+            "radio" => Some(radio_podcasts::radio_source_row(self)),
+            "youtube" => self.youtube_available().then(|| youtube::source_row(self)),
             _ => None,
         }
+    }
+
+    /// Wire an OS network fingerprint probe (Android `LinkProperties` or test mock).
+    pub fn set_network_probe<F>(&self, f: F)
+    where
+        F: Fn() -> NetworkIdentity + Send + Sync + 'static,
+    {
+        *self.network_probe.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(f);
+        self.network_probe_set
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn has_network_probe(&self) -> bool {
+        self.network_probe_set.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gate_all_plain_http_for_test(&self, on: bool) {
+        self.gate_all_plain_http
+            .store(on, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn current_network_identity_and_gen(&self) -> (NetworkIdentity, u64) {
+        let probe = self
+            .network_probe
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let id = probe();
+        let (changed, gen) = {
+            let mut pool = self.media_net.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = pool.last_net.clone();
+            let changed = if prev.as_ref() != Some(&id) {
+                pool.last_net = Some(id.clone());
+                if prev.is_some() {
+                    pool.generation = pool.generation.saturating_add(1);
+                    pool.async_clients.clear();
+                    let clients: Vec<_> = pool.blocking_clients.drain().map(|(_, c)| c).collect();
+                    drop_blocking_clients(clients);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            (changed, pool.generation)
+        };
+        if changed {
+            media_servers::on_network_change_with_identity(self, &id);
+        }
+        (id, gen)
+    }
+
+    pub(crate) fn current_network_identity(&self) -> NetworkIdentity {
+        self.current_network_identity_and_gen().0
+    }
+
+    /// Invoked immediately by the OS network callback (or on explicit transition) to bump the
+    /// connection generation, evict all pooled plain-`http://` clients, and cancel any active
+    /// transfers on now-untrusted networks.
+    pub fn on_network_change(&self) {
+        let probe = self
+            .network_probe
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let id = probe();
+        {
+            let mut pool = self.media_net.lock().unwrap_or_else(|e| e.into_inner());
+            pool.last_net = Some(id.clone());
+            pool.generation = pool.generation.saturating_add(1);
+            pool.async_clients.clear();
+            let clients: Vec<_> = pool.blocking_clients.drain().map(|(_, c)| c).collect();
+            drop_blocking_clients(clients);
+        }
+        media_servers::on_network_change_with_identity(self, &id);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn net_generation(&self) -> u64 {
+        self.media_net
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation
+    }
+
+    pub(crate) fn cached_async_media_client(
+        &self,
+        key: (String, u64),
+        build: impl FnOnce() -> reqwest::Client,
+    ) -> reqwest::Client {
+        let mut pool = self.media_net.lock().unwrap_or_else(|e| e.into_inner());
+        pool.async_clients.entry(key).or_insert_with(build).clone()
+    }
+
+    pub(crate) fn cached_blocking_media_client(
+        &self,
+        key: (String, u64),
+        build: impl FnOnce() -> reqwest::blocking::Client,
+    ) -> reqwest::blocking::Client {
+        let mut pool = self.media_net.lock().unwrap_or_else(|e| e.into_inner());
+        pool.blocking_clients.entry(key).or_insert_with(build).clone()
+    }
+
+    pub(crate) fn evict_media_http_pools(&self) {
+        let mut pool = self.media_net.lock().unwrap_or_else(|e| e.into_inner());
+        pool.generation = pool.generation.saturating_add(1);
+        pool.async_clients.clear();
+        let clients: Vec<_> = pool.blocking_clients.drain().map(|(_, c)| c).collect();
+        drop_blocking_clients(clients);
     }
 
     /// Override the AI upstream request timeout (for integration tests).
@@ -550,6 +918,10 @@ impl Phone {
     pub fn close(&self) {
         self.life.lock().unwrap_or_else(|e| e.into_inner()).closed = true;
         *self.qobuz_pending.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.isrc_cache.flush();
+        self.plex_pins.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.cancel_youtube_ops();
+        self.streams.cancel_source(pm_sources::youtube::SOURCE_ID);
         // A sync waiting for its next pass sees it now
         self.sync_now.notify_one();
     }
@@ -624,6 +996,9 @@ impl Phone {
         for (key, name) in [
             (pm_sources::tidal::full::STATE_KEY, "TIDAL"),
             (pm_sources::qobuz::STATE_KEY, "Qobuz"),
+            (pm_sources::opensubsonic::SETTING, "OpenSubsonic server"),
+            (pm_sources::jellyfin::SETTING, "Jellyfin"),
+            (pm_sources::plex::SETTING, "Plex"),
         ] {
             if let Some(k) = pm_sources::SessionStore::get(self.store.as_ref(), &store::set_aside_key(key)) {
                 names.push(name);
@@ -809,6 +1184,14 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/playlists/{id}/items", post(collections::add_items))
         .route("/v1/collections/{id}/items", post(collections::add_items))
         .route(
+            "/v1/playlists/{id}/items/restore",
+            post(collections::restore_items),
+        )
+        .route(
+            "/v1/collections/{id}/items/restore",
+            post(collections::restore_items),
+        )
+        .route(
             "/v1/playlists/{id}/items/{index}",
             delete(collections::remove_item),
         )
@@ -966,6 +1349,96 @@ pub fn router(phone: Arc<Phone>) -> Router {
         .route("/v1/sources/jamendo/stream/{id}", get(stream::jamendo))
         .route("/v1/sources/audius/stream/{id}", get(stream::audius))
         .route("/v1/sources/archive/stream/{id}", get(stream::archive))
+        .route("/v1/sources/radio/stream/{id}", get(stream::radio))
+        .route("/v1/sources/podcasts/stream/{id}", get(stream::podcasts))
+        .route(
+            "/v1/sources/youtube/unofficial",
+            get(youtube::get_status).put(youtube::put_status),
+        )
+        .route(
+            "/v1/sources/youtube/unofficial/ytdlp",
+            post(youtube::install_update).delete(youtube::remove_update),
+        )
+        .route("/v1/sources/youtube/stream/{id}", get(stream::youtube))
+        .route(
+            "/v1/sources/subsonic/server",
+            get(media_servers::subsonic_get)
+                .put(media_servers::subsonic_set)
+                .delete(media_servers::subsonic_forget),
+        )
+        .route("/v1/sources/subsonic/stream/{id}", get(stream::subsonic))
+        .route(
+            "/v1/sources/subsonic/cover/{id}",
+            get(media_servers::subsonic_cover),
+        )
+        .route(
+            "/v1/sources/subsonic/playlists",
+            get(media_servers::subsonic_playlists),
+        )
+        .route(
+            "/v1/sources/subsonic/playlists/{id}/import",
+            post(media_servers::subsonic_import_playlist),
+        )
+        .route(
+            "/v1/sources/jellyfin/server",
+            get(media_servers::jellyfin_get)
+                .put(media_servers::jellyfin_sign_in)
+                .delete(media_servers::jellyfin_sign_out),
+        )
+        .route("/v1/sources/jellyfin/stream/{id}", get(stream::jellyfin))
+        .route(
+            "/v1/sources/jellyfin/cover/{id}",
+            get(media_servers::jellyfin_cover),
+        )
+        .route(
+            "/v1/sources/jellyfin/playlists",
+            get(media_servers::jellyfin_playlists),
+        )
+        .route(
+            "/v1/sources/jellyfin/playlists/{id}/import",
+            post(media_servers::jellyfin_import_playlist),
+        )
+        .route(
+            "/v1/sources/plex/server",
+            get(media_servers::plex_get)
+                .put(media_servers::plex_connect)
+                .delete(media_servers::plex_disconnect),
+        )
+        .route("/v1/sources/plex/pin", post(media_servers::plex_start_pin))
+        .route("/v1/sources/plex/pin/{id}", get(media_servers::plex_poll_pin))
+        .route("/v1/sources/plex/stream/{id}", get(stream::plex))
+        .route(
+            "/v1/sources/plex/cover/{id}/{ver}",
+            get(media_servers::plex_cover),
+        )
+        .route(
+            "/v1/sources/{source}/trust-network",
+            axum::routing::post(media_servers::trust_network),
+        )
+        .route("/v1/radio/search", get(radio_podcasts::radio_search))
+        .route("/v1/radio/curated", get(radio_podcasts::radio_curated))
+        .route("/v1/radio/countries", get(radio_podcasts::radio_countries))
+        .route("/v1/radio/tags", get(radio_podcasts::radio_tags))
+        .route(
+            "/v1/radio/stations",
+            get(radio_podcasts::radio_saved).put(radio_podcasts::radio_save),
+        )
+        .route("/v1/radio/stations/{id}", delete(radio_podcasts::radio_remove))
+        .route("/v1/podcasts/search", get(radio_podcasts::podcasts_search))
+        .route(
+            "/v1/podcasts/subscriptions",
+            get(radio_podcasts::podcasts_subscriptions).post(radio_podcasts::podcasts_subscribe),
+        )
+        .route(
+            "/v1/podcasts/subscriptions/{id}",
+            get(radio_podcasts::podcasts_subscription).delete(radio_podcasts::podcasts_unsubscribe),
+        )
+        .route("/v1/podcasts/new", get(radio_podcasts::podcasts_newest))
+        .route("/v1/podcasts/refresh", post(radio_podcasts::podcasts_refresh))
+        .route(
+            "/v1/podcasts/progress/{episode}",
+            put(radio_podcasts::podcasts_set_progress),
+        )
         .route("/v1/ai/settings", get(ai::get_settings).put(ai::put_settings))
         .route("/v1/ai/test", post(ai::test_settings))
         .route("/v1/ai/status", get(ai::status))
@@ -1086,13 +1559,17 @@ async fn info(State(p): State<Arc<Phone>>) -> Json<Value> {
     let sync_error = p.sync_error.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let missing_capabilities = p.missing_caps.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let sync_pending = data::load(&p).map_or(0, |l| l.pending.len());
+    let mut capabilities: Vec<&'static str> = CAPABILITIES.to_vec();
+    if p.youtube_available() {
+        capabilities.push("youtube-stream");
+    }
     Json(json!({
         "id": Value::Null,
         "name": "This phone",
         "version": p.version,
         "api": "v1",
         "mode": "phone",
-        "capabilities": CAPABILITIES,
+        "capabilities": capabilities,
         "offline": false,
         "sync_pending": sync_pending,
         "sync_error": sync_error,
@@ -1114,8 +1591,13 @@ async fn me(State(p): State<Arc<Phone>>) -> Json<Value> {
 
 const PLAY_ORDER_KEY: &str = "phone.play_order";
 const SOURCES_OFF_KEY: &str = "sources.off";
-const PHONE_SOURCES: [&str; 5] = ["tidal", "qobuz", "jamendo", "audius", "archive"];
-const DEFAULT_PLAY_ORDER: [&str; 5] = ["tidal", "qobuz", "jamendo", "audius", "archive"];
+const PHONE_SOURCES: [&str; 11] = [
+    "tidal", "qobuz", "jamendo", "audius", "archive", "subsonic", "jellyfin", "plex", "podcasts", "radio",
+    "youtube",
+];
+const DEFAULT_PLAY_ORDER: [&str; 9] = [
+    "tidal", "qobuz", "jamendo", "audius", "archive", "subsonic", "jellyfin", "plex", "youtube",
+];
 
 pub(crate) fn stored_play_order(store: &store::FileStore) -> Vec<String> {
     let mut out = Vec::new();
@@ -1139,6 +1621,9 @@ pub(crate) fn stored_play_order(store: &store::FileStore) -> Vec<String> {
 pub(crate) fn visible_play_order(p: &Phone, mut order: Vec<String>) -> Vec<String> {
     if !p.jamendo_configured() {
         order.retain(|id| id != pm_sources::jamendo::SOURCE_ID);
+    }
+    if !p.youtube_available() {
+        order.retain(|id| id != pm_sources::youtube::SOURCE_ID);
     }
     order
 }
@@ -1176,7 +1661,7 @@ async fn put_play_order(State(p): State<Arc<Phone>>, Json(body): Json<SetPlayOrd
         if !DEFAULT_PLAY_ORDER.contains(&id.as_str()) {
             return err(
                 StatusCode::BAD_REQUEST,
-                "phone mode has TIDAL, Qobuz, Jamendo, Audius and Internet Archive",
+                "phone mode has TIDAL, Qobuz, Jamendo, Audius, Internet Archive, and your own servers",
             );
         }
         if !order.contains(&id) {
@@ -1195,7 +1680,7 @@ async fn put_play_order(State(p): State<Arc<Phone>>, Json(body): Json<SetPlayOrd
     if let Err(e) = p.store.put(PLAY_ORDER_KEY, Some(&json_val)) {
         return err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string());
     }
-    home::clear_cache();
+    home::clear_cache_for(&p);
     Json(play_order_json(&p, order)).into_response()
 }
 
@@ -1657,16 +2142,16 @@ mod tests {
         let initial = play_order(State(Arc::clone(&phone))).await.0;
         let has_jam_env = pm_sources::jamendo::built_in_client_id().is_some();
         let expected_initial = if has_jam_env {
-            json!(["tidal", "qobuz", "jamendo", "audius", "archive"])
+            json!(["tidal", "qobuz", "jamendo", "audius", "archive", "subsonic", "jellyfin", "plex"])
         } else {
-            json!(["tidal", "qobuz", "audius", "archive"])
+            json!(["tidal", "qobuz", "audius", "archive", "subsonic", "jellyfin", "plex"])
         };
         assert_eq!(initial["order"], expected_initial);
         phone.set_jamendo("http://127.0.0.1:9", "unit-key");
         let with_jam = play_order(State(Arc::clone(&phone))).await.0;
         assert_eq!(
             with_jam["order"],
-            json!(["tidal", "qobuz", "jamendo", "audius", "archive"])
+            json!(["tidal", "qobuz", "jamendo", "audius", "archive", "subsonic", "jellyfin", "plex"])
         );
         let resp = put_play_order(
             State(Arc::clone(&phone)),
@@ -1683,7 +2168,7 @@ mod tests {
         let after = play_order(State(Arc::clone(&reloaded))).await.0;
         assert_eq!(
             after["order"],
-            json!(["qobuz", "tidal", "jamendo", "audius", "archive"])
+            json!(["qobuz", "tidal", "jamendo", "audius", "archive", "subsonic", "jellyfin", "plex"])
         );
         let bad = put_play_order(
             State(Arc::clone(&reloaded)),
@@ -1694,5 +2179,34 @@ mod tests {
         .await;
         assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
         reloaded.close();
+    }
+
+    #[tokio::test]
+    async fn register_youtube_op_after_close_cancels_token_and_reopen_works() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::open(config(dir.path())).unwrap();
+        let open_tok = pm_sources::youtube::Cancel::new();
+        {
+            let _g = p.register_youtube_op(&open_tok);
+            assert!(!open_tok.is_cancelled());
+        }
+        p.close();
+        let late_tok = pm_sources::youtube::Cancel::new();
+        let _late_guard = p.register_youtube_op(&late_tok);
+        assert!(
+            late_tok.is_cancelled(),
+            "registering a YouTube op after Phone::close must cancel its token"
+        );
+        drop(_late_guard);
+
+        let (_addr, task) = serve(p.clone()).await.unwrap();
+        let reopened_tok = pm_sources::youtube::Cancel::new();
+        let _reopened_guard = p.register_youtube_op(&reopened_tok);
+        assert!(
+            !reopened_tok.is_cancelled(),
+            "reopening phone mode via serve must allow fresh YouTube ops"
+        );
+        task.abort();
+        p.close();
     }
 }

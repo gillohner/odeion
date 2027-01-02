@@ -350,14 +350,24 @@ async function runCase(browser, label, width, { mobile = false, android = false 
         await page.fill('dialog[open] [data-field]', '');
         check(await page.locator('dialog[open] .choice.primary').isDisabled(), `${label} /tags: Rename is off while its box is empty`);
         await page.fill('dialog[open] [data-field]', '###');
+        await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
         await page.click('dialog[open] .choice.primary');
-        const renInvalid = await page.evaluate(() => ({
-          open: !!document.querySelector('dialog[open]'),
-          toast: document.querySelector('#toast')?.textContent || '',
-          onField: document.activeElement === document.querySelector('dialog[open] [data-field]'),
-        }));
-        check(renInvalid.open && /Enter a tag/.test(renInvalid.toast) && renInvalid.onField,
-          `${label} /tags: Rename rejects #-only tag without closing (${JSON.stringify(renInvalid)})`);
+        const renInvalid = await page.evaluate(() => {
+          const d = document.querySelector('dialog[open]');
+          const p = d?.querySelector('p.muted[role="alert"]');
+          const r = p ? p.getBoundingClientRect() : null;
+          const cs = p ? getComputedStyle(p) : null;
+          return {
+            open: !!d,
+            msg: p?.textContent?.trim() || '',
+            visible: !!(r && r.width > 0 && r.height > 0 && cs && cs.visibility !== 'hidden' && cs.display !== 'none'),
+            described: !!(p?.id && (d.getAttribute('aria-describedby') || '').split(/\s+/).includes(p.id)),
+            toast: document.querySelector('#toast')?.textContent?.trim() || '',
+            onField: document.activeElement === d?.querySelector('[data-field]'),
+          };
+        });
+        check(renInvalid.open && renInvalid.visible && renInvalid.described && /Enter a tag\./.test(renInvalid.msg) && /All items with this tag get the new tag before the old tag is removed\./.test(renInvalid.msg) && !renInvalid.toast && renInvalid.onField,
+          `${label} /tags: Rename rejects #-only tag without closing and keeps explanation (${JSON.stringify(renInvalid)})`);
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
 
@@ -366,15 +376,24 @@ async function runCase(browser, label, width, { mobile = false, android = false 
         await page.click('#ytmerge');
         await page.waitForSelector('dialog[open] [data-field]');
         await page.fill('dialog[open] [data-field]', '  #  ');
-        await page.evaluate(() => { document.querySelector('#toast').textContent = ''; }); // (Rename said the same words)
+        await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
         await page.click('dialog[open] .choice.primary');
-        const mergeInvalid = await page.evaluate(() => ({
-          open: !!document.querySelector('dialog[open]'),
-          toast: document.querySelector('#toast')?.textContent || '',
-          onField: document.activeElement === document.querySelector('dialog[open] [data-field]'),
-        }));
-        check(mergeInvalid.open && /Enter a tag/.test(mergeInvalid.toast) && mergeInvalid.onField,
-          `${label} /tags: Merge rejects #-only tag without closing (${JSON.stringify(mergeInvalid)})`);
+        const mergeInvalid = await page.evaluate(() => {
+          const d = document.querySelector('dialog[open]');
+          const p = d?.querySelector('p.muted[role="alert"]');
+          const r = p ? p.getBoundingClientRect() : null;
+          const cs = p ? getComputedStyle(p) : null;
+          return {
+            open: !!d,
+            msg: p?.textContent?.trim() || '',
+            visible: !!(r && r.width > 0 && r.height > 0 && cs && cs.visibility !== 'hidden' && cs.display !== 'none'),
+            described: !!(p?.id && (d.getAttribute('aria-describedby') || '').split(/\s+/).includes(p.id)),
+            toast: document.querySelector('#toast')?.textContent?.trim() || '',
+            onField: document.activeElement === d?.querySelector('[data-field]'),
+          };
+        });
+        check(mergeInvalid.open && mergeInvalid.visible && mergeInvalid.described && /Enter a tag\./.test(mergeInvalid.msg) && /This can’t be undone\./.test(mergeInvalid.msg) && !mergeInvalid.toast && mergeInvalid.onField,
+          `${label} /tags: Merge rejects #-only tag without closing and keeps warning (${JSON.stringify(mergeInvalid)})`);
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => !document.querySelector('dialog[open]'));
 

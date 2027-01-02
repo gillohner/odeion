@@ -407,6 +407,25 @@ pub(crate) fn load_user(s: &NodeState, who: &Who) -> Option<UserSession> {
     load_user_from(&s.library.lock().expect("library poisoned"), who)
 }
 
+/// Stable short tag identifying `who`'s active TIDAL session (for cache isolation).
+pub(crate) fn account_tag(lib: &pm_library::Library, who: &Who) -> Option<String> {
+    let mut h = blake3::Hasher::new();
+    if let Some(u) = load_user_from(lib, who) {
+        h.update(b"official|");
+        h.update(u.user_id.as_deref().unwrap_or_default().as_bytes());
+        h.update(b"|");
+        h.update(u.access_token.as_bytes());
+        return Some(h.finalize().to_hex()[..16].to_string());
+    }
+    let mode = crate::tidal_unofficial::load(lib, who);
+    let sess = mode.session.filter(|_| mode.enabled)?;
+    h.update(b"unofficial|");
+    h.update(sess.user_id.as_deref().unwrap_or_default().as_bytes());
+    h.update(b"|");
+    h.update(sess.access_token.as_bytes());
+    Some(h.finalize().to_hex()[..16].to_string())
+}
+
 fn store_user(s: &NodeState, who: &Who, u: Option<&UserSession>) -> Result<(), ApiError> {
     let raw = u.map(|u| serde_json::to_string(u).expect("session serializes"));
     who.put(
@@ -1008,6 +1027,7 @@ impl StreamingService for Tidal {
                 url: tidal_url("track", tid),
                 tracks: vec![track],
                 library_album_id: None,
+                ..Default::default()
             });
         }
         let Some(aid) = id.strip_prefix("album:") else {
@@ -1094,6 +1114,7 @@ impl StreamingService for Tidal {
             url: tidal_url("album", aid),
             tracks,
             library_album_id,
+            ..Default::default()
         })
     }
 }
@@ -1876,6 +1897,12 @@ pub struct ImportReport {
     /// (TASK-pinakes-social-ux.md B4).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub kept: usize,
+    /// Entries beyond the per-import limit that were omitted.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted: usize,
+    /// True when entries past the per-import limit were omitted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playlist: Option<PlaylistDetail>,
 }
@@ -1998,6 +2025,51 @@ pub(crate) async fn track_isrc(s: &NodeState, id: &str) -> Option<String> {
         .await
         .ok()?;
     v["data"]["attributes"]["isrc"].as_str().map(str::to_string)
+}
+
+/// Full detail + ISRC for a TIDAL track via the node's TIDAL app.
+pub(crate) async fn track_detail(s: &NodeState, id: &str) -> Option<(SourceItem, Option<String>)> {
+    if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) || !endpoints(s).creds.configured() {
+        return None;
+    }
+    let v = get_json(
+        s,
+        &format!("/tracks/{id}"),
+        &[
+            ("countryCode", country(s)),
+            ("include", "artists,albums,albums.coverArt".into()),
+        ],
+    )
+    .await
+    .ok()?;
+    let inc = included(&v);
+    let t = &v["data"];
+    let isrc = t["attributes"]["isrc"].as_str().map(str::to_string);
+    let album = rel_ids(t, "albums")
+        .into_iter()
+        .next()
+        .and_then(|(aid, _)| inc.get(&("albums".to_string(), aid)).copied());
+    let track = source_track(&inc, t, Some(1), None);
+    let item = SourceItem {
+        source: SOURCE_ID.into(),
+        id: format!("track:{id}"),
+        title: track.title.clone(),
+        creator: track.artist.clone(),
+        year: album.and_then(|a| year_of(a["attributes"]["releaseDate"].as_str())),
+        description: album
+            .and_then(|a| a["attributes"]["title"].as_str())
+            .map(|t| format!("From {t}")),
+        licence: None,
+        image: track
+            .image
+            .clone()
+            .or_else(|| album.and_then(|a| artwork_url(&inc, a))),
+        url: tidal_url("track", id),
+        tracks: vec![track],
+        library_album_id: None,
+        ..Default::default()
+    };
+    Some((item, isrc))
 }
 
 /// The canonical identity of a TIDAL track: its ISRC, else the TIDAL link.
@@ -2464,9 +2536,16 @@ pub(crate) async fn import_playlist(
             match inc.get(&key).and_then(|t| canonical_track(t)) {
                 Some(u) => {
                     uris.push(u.to_url());
-                    sources.push((keep && key.0 == "tracks").then(|| pm_pubky::ItemSource {
-                        service: SOURCE_ID.into(),
-                        uri: Some(tidal_url("track", &key.1)),
+                    sources.push(Some(if keep && key.0 == "tracks" {
+                        pm_pubky::ItemSource {
+                            service: SOURCE_ID.into(),
+                            uri: Some(tidal_url("track", &key.1)),
+                        }
+                    } else {
+                        pm_pubky::ItemSource {
+                            service: "auto".into(),
+                            uri: None,
+                        }
                     }));
                 }
                 None => skipped += 1,
@@ -2558,6 +2637,7 @@ pub(crate) async fn album_versions(s: &NodeState, album: &pm_model::Album) -> Re
                         label: format!("TIDAL · {}", format_label(al).trim_end_matches(" (TIDAL)")),
                         url: tidal_url("album", id),
                         uri: None,
+                        ..Default::default()
                     })
                 })
                 .collect()
@@ -2576,6 +2656,14 @@ pub(crate) async fn track_versions(s: &NodeState, track: &pm_model::Track) -> Re
         return Ok(Vec::new());
     };
     isrc_versions(s, &isrc.to_string()).await
+}
+
+/// What [`isrc_versions`] kept, asking nobody. `None`: never looked up.
+pub(crate) fn isrc_kept_versions(s: &NodeState, isrc: &str) -> Option<Vec<Version>> {
+    if !creds(s).configured() {
+        return Some(Vec::new());
+    }
+    cache_get(s, &format!("tidal.version.isrc.{}.{isrc}", country(s)))
 }
 
 /// TIDAL tracks with this ISRC (cached per ISRC and country: catalogues differ, so one person's
@@ -2608,6 +2696,7 @@ pub(crate) async fn isrc_versions(s: &NodeState, isrc: &str) -> Result<Vec<Versi
                         label: format!("TIDAL · {}", format_label(t).trim_end_matches(" (TIDAL)")),
                         url: tidal_url("track", id),
                         uri: Some(track_uri(id)),
+                        ..Default::default()
                     })
                 })
                 .collect()

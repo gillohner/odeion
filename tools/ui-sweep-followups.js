@@ -6,7 +6,7 @@
 //   * A10: touch layouts give a playlist's Move and Remove, a song row's actions, Select and the
 //     play-from order's grips 40 px (up to 820 px Move and Remove are in the row's ⋯, also 40 px);
 //   * A16: an album's and a playlist's hero buttons stay on one row on touch screens, and a
-//     playlist's Delete is in its ⋯ menu up to 1024 px;
+//     playlist's Delete is in its ⋯ menu everywhere;
 //   * A17: phones have the back link only, the desktop layout (tablets too) the trail; a song opened
 //     from its album of the same name says Back on a phone;
 //   * A19: a tablet's Now playing tabs all show, and its sound pill keeps its words;
@@ -42,12 +42,12 @@ const boxes = (p, sel) => p.$$eval(sel, (els) => els.filter((e) => e.offsetParen
       if (plid) {
         await p.goto(`${BASE}/playlist/${encodeURIComponent(plid)}`); await p.waitForSelector('#plsongs .srow', { timeout: 20000 });
         const hero = await p.$$eval('.hero .actions > .btn', (bs) => bs.filter((b) => b.offsetParent).map((b) => Math.round(b.getBoundingClientRect().top)));
+        check(!(await p.locator('#pldel').isVisible()), `${w}: no Delete button beside Play`);
+        await p.click('#plmore'); await p.waitForSelector('.popover.menu:not([hidden]) .pop-item');
+        check(await p.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Delete collection' }).count() === 1, `${w}: Delete collection… is in ⋯`);
+        await p.keyboard.press('Escape'); await sleep(200);
         if (touch(w)) {
           check(hero.length >= 3 && new Set(hero).size === 1, `${w}: the collection's hero buttons are one row (${JSON.stringify(hero)})`);
-          check(!(await p.locator('#pldel').isVisible()), `${w}: no Delete button beside Play`);
-          await p.click('#plmore'); await p.waitForSelector('.popover.menu:not([hidden]) .pop-item');
-          check(await p.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Delete collection' }).count() === 1, `${w}: Delete collection… is in ⋯`);
-          await p.keyboard.press('Escape'); await sleep(200);
           const q = await boxes(p, '#plsongs .q-actions .icon-btn');
           if (w > 820) check(q.length && q.every(([bw, bh]) => bw >= 40 && bh >= 40), `${w}: Move and Remove are 40 px (${JSON.stringify(q.slice(0, 3))})`);
           else if (w >= 600) {
@@ -69,7 +69,7 @@ const boxes = (p, sel) => p.$$eval(sel, (els) => els.filter((e) => e.offsetParen
           }
           const sel = await boxes(p, '[data-selstart]');
           check(sel.length && sel.every(([, bh]) => bh >= 40), `${w}: Select is 40 px tall (${JSON.stringify(sel)})`);
-        } else check(await p.locator('#pldel').isVisible(), `${w}: the desktop keeps Delete beside Play`);
+        }
       }
 
       check(errors.length === 0, `${w}: no page errors so far${errors.length ? ': ' + errors.join(' | ') : ''}`);

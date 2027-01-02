@@ -22,6 +22,7 @@ const SHOTS = path.resolve(process.argv[3] || path.join(process.env.TMPDIR || '.
 fs.mkdirSync(SHOTS, { recursive: true });
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
+const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
 
 const artists = [{ id: 31, name: 'Calvin Russell' }];
 const TITLES = ['Crossroad', 'Nothing Can Save Me', 'Rats and Roaches', 'This Is Your World', 'Baby I Love You', 'Little Stars'];
@@ -104,7 +105,7 @@ const songsHead = () => {
 const visible = (page, sel) => page.evaluate((s) => { const e = document.querySelector(s); if (!e) return false; const r = e.getBoundingClientRect(); const st = getComputedStyle(e); return r.width > 0 && r.height > 0 && st.display !== 'none' && st.visibility !== 'hidden' && !e.closest('[hidden]'); }, sel);
 
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ args: ZOOM_ARGS });
   const widths = [600, 700, 820, 1024, 1101, 1180, 1280, 1366, 1600, 1920];
   for (const w of widths) {
     for (const [orient, h] of [['portrait', Math.round(w * 4 / 3)], ['landscape', Math.round(w * 3 / 4)]]) {
@@ -235,8 +236,7 @@ const visible = (page, sel) => page.evaluate((s) => { const e = document.querySe
     check(vol && !b.overlaps.length && !b.outside.length, `offline at ${w}: the volume slider is in the bar and the bar fits${b.overlaps.length || b.outside.length ? ': ' + [...b.overlaps, ...b.outside].slice(0, 4).join('; ') : ''}`);
     await context.close();
   }
-  // A playlist's Delete follows the window (#269 review): beside Play in a wide desktop window, in
-  // ⋯ otherwise, also after a resize without reopening the page
+  // A collection's Delete is in ⋯ everywhere, also after a resize without reopening the page
   for (const widths of [[1280, 800, 1280], [800, 1280]]) {
     const { page, context, state } = await open(browser, widths[0], 800);
     await fx.go(page, '/playlist/c1'); await page.waitForSelector('#plplay'); await page.waitForTimeout(300);
@@ -249,8 +249,7 @@ const visible = (page, sel) => page.evaluate((s) => { const e = document.querySe
     for (const w of widths) {
       await page.setViewportSize({ width: w, height: 800 }); await page.waitForTimeout(300);
       const beside = await visible(page, '#pldel'); const inMenu = await menuHasDelete();
-      const wide = w > 1024;
-      check(beside === wide && inMenu === !wide, `collection opened at ${widths[0]}, at ${w}: Delete ${wide ? 'beside Play, not in ⋯' : 'in ⋯, not beside Play'} (beside ${beside}, in ⋯ ${inMenu})`);
+      check(!beside && inMenu, `collection opened at ${widths[0]}, at ${w}: Delete in ⋯, not beside Play (beside ${beside}, in ⋯ ${inMenu})`);
     }
     check(!state.errors.length, `collection resize: no page errors${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
     await context.close();
@@ -292,6 +291,78 @@ const visible = (page, sel) => page.evaluate((s) => { const e = document.querySe
     await page.waitForTimeout(200);
     const rangeResize = await page.evaluate(() => document.documentElement.dataset.shell);
     check(!state.errors.length && beforeKb === 'desktop' && duringKb.shell === 'desktop' && duringKb.active === 'search' && afterBlur === 'phone' && rangeResize === 'phone', `small tablet 853×533 touch: keyboard shrink keeps desktop while text input focused, flips on blur or non-text range input (${JSON.stringify({ beforeKb, duringKb, afterBlur, rangeResize })})`);
+    await context.close();
+  }
+  // 768×1024 coarse-pointer tablet Now playing at 200% text size: song and album links ellipsize
+  // cleanly without clipping against #npheart, and .np-sheet-foot button wraps inside the side sheet.
+  {
+    const zLong = {
+      ...zone,
+      now_playing: {
+        ...zone.now_playing,
+        item: {
+          ...zone.now_playing.item,
+          artist: 'Al',
+          album: 'Crossroad: Unplugged Live at the Royal Albert Hall',
+          album_id: 7,
+        },
+      },
+    };
+    const ctxOpts = { viewport: { width: 768, height: 1024 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce' };
+    const orig = browser.newContext.bind(browser);
+    const b2 = Object.create(browser); b2.newContext = (o) => orig({ ...o, ...ctxOpts });
+    const { page, context, state } = await fx.create(b2, 768, { fixtures: { '/zones': { body: [zLong] }, '/item/album/lib-7': { body: albumPage }, '/item/album/lib-7/extras': { body: { collections: [], related: [], concerts: [], similar: [] } } } });
+    await context.routeWebSocket(/\/v1\/events/, (ws) => { ws.onMessage(() => {}); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zLong] })); });
+    await context.addInitScript(([z]) => { localStorage.setItem('pm.zone', z); }, [zLong.id]);
+    await fx.go(page, '/album/lib-7');
+    await page.addStyleTag({ content: 'html { -webkit-text-size-adjust: 200%; text-size-adjust: 200%; }' });
+    await page.waitForSelector('#npart');
+    await page.click('#npart');
+    await page.waitForSelector('#nowplaying:not([hidden]) .np-titlerow');
+    await page.waitForSelector('#npqfull');
+    await page.waitForTimeout(200);
+    const np = await page.evaluate(() => {
+      const titles = document.querySelector('#nowplaying .np-titles');
+      const h1 = document.querySelector('#nowplaying .np-titles h1');
+      const songLnk = h1.querySelector('a.lnk[data-np-song]');
+      const artistEl = document.querySelector('#nowplaying .np-titles .artist');
+      const artistSpan = artistEl.querySelector('span:not(.np-sep)');
+      const albumLnk = artistEl.querySelector('a.lnk[data-np-album]');
+      const heart = document.querySelector('#npheart');
+      const body = document.querySelector('#nowplaying .np-sheet-body');
+      const qfull = document.querySelector('#npqfull');
+      const tr = titles.getBoundingClientRect();
+      const sr = songLnk.getBoundingClientRect();
+      const ar = albumLnk.getBoundingClientRect();
+      const hr = heart.getBoundingClientRect();
+      const br = body.getBoundingClientRect();
+      const qr = qfull.getBoundingClientRect();
+      const scs = getComputedStyle(songLnk);
+      const acs = getComputedStyle(albumLnk);
+      const textBounds = (el) => {
+        const nodes = [...el.childNodes].filter((n) => n.nodeType === 3 && n.textContent.trim());
+        if (!nodes.length) return el.getBoundingClientRect();
+        const r = document.createRange();
+        r.setStart(nodes[0], 0);
+        r.setEnd(nodes.at(-1), nodes.at(-1).length);
+        return r.getBoundingClientRect();
+      };
+      const qtr = textBounds(qfull);
+      return {
+        titlesOv: Math.round(titles.scrollWidth - titles.clientWidth),
+        songRightGap: Math.round(hr.left - sr.right),
+        songFits: sr.right <= tr.right + 0.5 && songLnk.clientWidth <= titles.clientWidth + 0.5,
+        songEllipsis: scs.textOverflow === 'ellipsis' && scs.overflowX === 'hidden' && songLnk.scrollWidth > songLnk.clientWidth,
+        artistWhole: !!artistSpan && artistSpan.scrollWidth <= artistSpan.clientWidth + 1,
+        albumFits: artistEl.classList.contains('has-album') && ar.right <= tr.right + 0.5 && ar.width >= 60,
+        albumEllipsis: acs.textOverflow === 'ellipsis' && acs.overflowX === 'hidden' && albumLnk.scrollWidth > albumLnk.clientWidth,
+        qfullFits: qr.right <= br.right + 0.5 && qtr.right <= qr.right + 0.5 && qfull.scrollHeight >= 44,
+        pageOv: Math.round(document.documentElement.scrollWidth - innerWidth),
+      };
+    });
+    check(!state.errors.length && np.titlesOv <= 1 && np.songFits && np.songEllipsis && np.songRightGap >= 4 && np.artistWhole && np.albumFits && np.albumEllipsis && np.qfullFits && np.pageOv <= 0,
+      `touch 768×1024 at 200% text zoom Now playing: song & album links ellipsize cleanly and sheet button fits (${JSON.stringify(np)})`);
+    await page.screenshot({ path: path.join(SHOTS, 'tablet-768x1024-touch-zoom200-np.png') });
     await context.close();
   }
   await browser.close();

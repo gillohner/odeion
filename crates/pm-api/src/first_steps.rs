@@ -66,14 +66,18 @@ fn has_entries(dir: &std::path::Path) -> bool {
     std::fs::read_dir(dir).is_ok_and(|mut d| d.next().is_some())
 }
 
-pub(crate) fn first_steps(s: &NodeState, role: Role) -> Result<FirstSteps, ApiError> {
-    let (tracks, played, hidden) = {
+pub(crate) fn first_steps(s: &NodeState, role: Role, key: Option<&str>) -> Result<FirstSteps, ApiError> {
+    let (tracks, owner_played, hidden) = {
         let lib = s.library.lock().expect("library poisoned");
         (
             lib.stats()?.tracks,
             !lib.history(1)?.is_empty(),
             lib.get_setting(HIDDEN_KEY)?.is_some_and(|v| v == "1"),
         )
+    };
+    let played = match role {
+        Role::Listener => key.is_some_and(|k| crate::personal_listens::has_played(s, k)),
+        _ => owner_played,
     };
     let step = |id, done, optional| Step { id, done, optional };
     let mut steps = Vec::new();
@@ -125,7 +129,7 @@ pub(crate) async fn get(
     // Off the request's task: the person asking goes along (their sign-ins count as music)
     let who = crate::accounts::asking();
     let out = tokio::task::spawn_blocking(move || {
-        crate::accounts::ASKING.sync_scope(who, || first_steps(&st, c.role))
+        crate::accounts::ASKING.sync_scope(who, || first_steps(&st, c.role, c.key.as_deref()))
     })
     .await
     .map_err(|e| ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))??;

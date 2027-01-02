@@ -176,8 +176,13 @@
   // The browser takes over a queue at a song and a position; paused stays paused.
   const browserResumeAt = (index, posMs, paused) => {
     const it = state.browserQueue[index]; if (!it) { state.browserIndex = -1; renderBar(); return; }
-    if (ytOf(it.uri)) { browserPlay(index); return; } // YouTube's player starts from the top
+    if (!ytStreamHere() && ytOf(it.uri)) { browserPlay(index); return; } // YouTube's player starts from the top
     if (state.ytOn) { yt.stop(); state.ytOn = false; ytPanel(null); }
+    state.browserIndex = index;
+    if (ytStreamHere() && ytOf(it.uri) && !ytEnabledHere()) {
+      mediaSessionUpdate(it); renderBar();
+      return;
+    }
     if (!paused) {
       // The seek is for this song only: a later song (this one never loaded) is not moved
       audio.addEventListener('loadedmetadata', () => { if (state.browserIndex !== index) return; try { if (posMs > 1000) audio.currentTime = posMs / 1000; } catch { /* not seekable */ } renderBar(); }, { once: true });
@@ -192,7 +197,7 @@
     mediaSessionUpdate(it); renderBar();
   };
   // Whether this browser can play a queue item: a library file, a stream it reaches, YouTube
-  const browserCanPlay = (it) => !!it && (/^track:\d+$/.test(it.uri || '') || !!ytOf(it.uri) || !!streamUrlFor(it.uri));
+  const browserCanPlay = (it) => !!it && (/^track:\d+$/.test(it.uri || '') || (!!ytOf(it.uri) && (!ytStreamHere() || ytEnabledHere())) || !!streamUrlFor(it.uri));
   // Move what plays to another device (owner, 2026-10-29): the song at its position, the queue,
   // repeat and radio; paused stays paused. Zone to zone is the node's transfer. This browser is no
   // zone of the node's, so out of it the target loads the browser's queue (POST /zones/{id}/load)
@@ -200,7 +205,7 @@
   // is the node's: it does not come along). The node's errors (403: a zone not open to listeners;
   // 400: an empty queue) show in the menu when it is open, else as a toast.
   let queueSaving = false; // one Save as collection at a time (shared by Collections and Queue)
-  const saveQueueCollection = async (zid, { name, verb = 'Saved', refresh = true, rethrow = false } = {}) => {
+  const saveQueueCollection = async (zid, { name, verb = 'Saved', refresh = true, rethrow = false, open = false } = {}) => {
     if (queueSaving) { toast('Still saving the queue as a collection…', 'wait'); return null; }
     const browserUris = zid === BROWSER ? state.browserQueue.map((it) => it.uri) : null;
     if (zid === BROWSER && !browserUris.length) { toast('Nothing in the queue yet', 'error'); return null; }
@@ -215,11 +220,40 @@
       else keepMade(summary);
       const skipped = (r.skipped && r.skipped.length) || 0;
       const savedName = (summary && summary.name) || name || 'Queue';
+      const showOpen = typeof open === 'function' ? open() : open;
+      // (saved from Queue, or when a Collections dialog closed while saving: the page stays, so the message has the way to the new collection)
       toast(skipped
         ? `Saved “${savedName}”; ${countOf(skipped, 'songs')} left out: not matched to a song yet`
-        : `${verb} “${savedName}”`);
+        : `${verb} “${savedName}”`, '', showOpen && summary && summary.id ? openCollectionAct(summary) : null);
       return summary || null;
     } catch (e) { if (rethrow) throw e; toast(e.message, 'error'); return null; } finally { queueSaving = false; }
+  };
+  // Queue › Save as collection and Collections › New › From the queue: one job, one way. Both ask
+  // for the name first, filled in with "Queue · <where it plays>" (saved without asking, every save
+  // was another collection of that same name, renamed later on its own page). A save the node
+  // refuses keeps the dialog and what is typed in it. `saved(summary, closed)` runs when the node
+  // has answered: closed, the dialog was closed (Back) before that.
+  const saveQueueNamed = async (zid, { verb = 'Saved', refresh = true, open = false, saved = null } = {}) => {
+    if (queueSaving) { toast('Still saving the queue as a collection…', 'wait'); return null; }
+    if (zid !== BROWSER && !needZone(zid)) return null;
+    if (zid === BROWSER && !state.browserQueue.length) { toast('Nothing in the queue yet', 'error'); return null; }
+    const z = zid === BROWSER ? null : state.zones[zid];
+    const def = zid === BROWSER ? `Queue · ${hereName().toLowerCase()}` : `Queue · ${(z && z.name) || 'zone'}`;
+    let summary = null; let closed = false;
+    const r = await choiceDialog({
+      title: 'New collection from the queue',
+      field: { label: 'Name', value: def, required: true },
+      choices: [{ label: 'Create', value: 'create', primary: true }],
+      onPick: async ({ text, focusField }) => {
+        if (!text) { focusField(); return false; }
+        const openArg = typeof open === 'function' ? () => open(closed) : open;
+        summary = await saveQueueCollection(zid, { name: text, verb, refresh, rethrow: true, open: openArg });
+        if (!summary) return false;
+        if (saved) saved(summary, closed);
+      },
+    });
+    closed = true;
+    return r ? summary : null;
   };
   let moving = false; // one move at a time (review: a second Move here sent the same queue twice)
   let moveTarget = null; // where that move goes: its Move here still says "Moving…" when the menu is drawn again
@@ -268,7 +302,7 @@
         resume = null;
         clearPreload();
         if (state.ytOn) { yt.stop(); state.ytOn = false; ytPanel(null); } useNative(false); audioEl.removeAttribute('src'); audioEl.load(); releaseActiveBlob();
-        state.browserQueue = []; state.browserIndex = -1; try { localStorage.removeItem('pm.browserAt'); } catch { /* storage unavailable */ }
+        state.browserQueue = []; state.browserIndex = -1; if (typeof markBrowserQueue === 'function') markBrowserQueue(); try { localStorage.removeItem('pm.browserAt'); } catch { /* storage unavailable */ }
       } else if (target === BROWSER) {
         const z = await api('GET', `/zones/${encodeURIComponent(from)}`);
         if (!z.queue || !z.queue.length) throw new Error('Nothing to move: the queue is empty');
@@ -280,6 +314,7 @@
         await api('DELETE', `/zones/${encodeURIComponent(from)}/queue`);
         if (state.zones[from]) { state.zones[from] = { ...state.zones[from], queue: [], now_playing: null, transport: 'stopped' }; }
         state.browserQueue = z.queue.map((it, k) => { const m = /^track:(\d+)$/.exec(it.uri || ''); return { id: Date.now() + k, uri: it.uri, track_id: m ? Number(m[1]) : undefined, stream: m ? null : streamUrlFor(it.uri) || it.uri, title: it.title, artist: it.artist, album: it.album, album_id: it.album_id || null, duration_ms: it.duration_ms, image: it.image || null, limit: it.limit || null }; });
+        if (typeof markBrowserQueue === 'function') markBrowserQueue();
         try { localStorage.setItem('pm.repeat', z.repeat || 'off'); } catch { /* storage unavailable */ }
         // (shuffle comes along; the zone's original order isn't in its state, so the play order stands for it)
         state.browserQueue.forEach((it, k) => { it.ord = k; }); setBrowserShuffle(!!z.shuffle);

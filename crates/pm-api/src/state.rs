@@ -69,6 +69,17 @@ pub struct NodeSettings {
     pub jamendo: crate::jamendo::JamendoCredentials,
 }
 
+pub(crate) const CLEAR_UNDO_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+#[derive(Debug, Clone)]
+pub(crate) struct SavedClearedQueue {
+    pub cleared_at: std::time::Instant,
+    pub zone_instance: u64,
+    pub cleared: pm_zones::ClearedQueue,
+    pub restored: bool,
+    pub restored_version: Option<u64>,
+}
+
 pub struct NodeState {
     /// The config file the node was started with (a backup carries it, encrypted).
     config_file: Mutex<Option<PathBuf>>,
@@ -91,6 +102,15 @@ pub struct NodeState {
     /// Zones a listener changed last (queue or transport): their plays are not the owner's
     /// listens until the owner changes the zone again (listens.rs).
     pub(crate) zones_in_listeners_hands: Mutex<std::collections::HashSet<String>>,
+    /// Bounded idempotency cache for collection item Undo (`POST /playlists/{id}/items/restore`).
+    pub(crate) collection_restore_ops:
+        pm_pubky::collections_util::RestoreOpCache<crate::types::RestorePlaylistResult>,
+    /// Last cleared queue per zone (in memory only, short TTL) for atomic Clear-queue Undo.
+    pub(crate) cleared_queues: Mutex<HashMap<String, SavedClearedQueue>>,
+    /// Serializes Undo per zone so concurrent duplicate requests cannot race.
+    pub(crate) zone_undo_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Whether the background TTL eviction task for `cleared_queues` is currently scheduled.
+    pub(crate) clear_undo_gc: std::sync::atomic::AtomicBool,
     /// The static sign-in return page for the project's apps (`[auth] return_page`).
     return_page: std::sync::RwLock<String>,
     /// What the last scan did (shown when it ends, and in Settings).
@@ -732,6 +752,10 @@ impl NodeState {
             music_uploads: Default::default(),
             sync_activity: Mutex::new(Default::default()),
             zones_in_listeners_hands: Mutex::new(Default::default()),
+            collection_restore_ops: Default::default(),
+            cleared_queues: Mutex::new(Default::default()),
+            zone_undo_locks: Mutex::new(Default::default()),
+            clear_undo_gc: Default::default(),
             return_page: std::sync::RwLock::new(crate::project_apps::RETURN_PAGE.to_string()),
             last_scan: Mutex::new(None),
             known_tokens: std::sync::RwLock::new(None),
@@ -901,24 +925,31 @@ impl NodeState {
                         }
                         if let pm_zones::ZoneEvent::TrackStarted { item, .. } = &event {
                             last_started = Some(item.id);
-                            record_play(&library, &id, &item.uri);
                             if let Some(n) = node.upgrade() {
                                 on_zone_track_started(&n, &id.0, item);
-                            }
-                            // A listen only when the play is the owner's (listens.rs)
-                            if let Some(n) = node.upgrade() {
+                                if let Some(listener) =
+                                    crate::personal_listens::zone_listener_of(&n, &id.0, item)
+                                {
+                                    crate::personal_listens::record_zone_play(&n, &listener, &id.0, item);
+                                } else if item.by.is_none()
+                                    && (crate::party::open_on(&n, &id.0)
+                                        || !n
+                                            .zones_in_listeners_hands
+                                            .lock()
+                                            .expect("zone hands")
+                                            .contains(&id.0))
+                                {
+                                    // Preserve base SQLite play-count recording for unmarked party
+                                    // plays (even after a listener controlled the zone) while
+                                    // keeping owner listen posts and scrobbles suppressed.
+                                    record_play(&library, &id, &item.uri);
+                                }
                                 if crate::listens::play_is_the_owners(&n, &id.0, item) {
                                     crate::listens::record_zone_play(
                                         &library.lock().expect("library poisoned"),
                                         &item.uri,
                                         item.duration_ms,
                                     );
-                                }
-                            }
-                            // Scrobbles too: a listener's or a party's plays never go to the owner's
-                            // Last.fm or ListenBrainz
-                            if let Some(n) = node.upgrade() {
-                                if crate::listens::play_is_the_owners(&n, &id.0, item) {
                                     crate::listenbrainz::track_started(
                                         &n,
                                         zone_for_radio.clone(),
@@ -926,6 +957,8 @@ impl NodeState {
                                     );
                                     crate::lastfm::track_started(&n, zone_for_radio.clone(), item.clone());
                                 }
+                            } else {
+                                record_play(&library, &id, &item.uri);
                             }
                         }
                         if let pm_zones::ZoneEvent::TrackEnded { item, .. } = &event {
@@ -1038,14 +1071,16 @@ impl NodeState {
 
     /// Put the saved queue back into a freshly created zone (no playback).
     pub(crate) fn restore_queue(&self, zone: &Arc<Zone>) {
-        let json = {
+        let saved = {
             let lib = self.library.lock().expect("library poisoned");
-            lib.get_setting(&queue_key(zone.id())).ok().flatten()
+            let json = lib.get_setting(&queue_key(zone.id())).ok().flatten();
+            json.and_then(|j| serde_json::from_str::<SavedQueue>(&j).ok())
+                .map(|mut saved| {
+                    crate::song_identity::name_queue_items(&lib, &mut saved.items);
+                    saved
+                })
         };
-        let Some(json) = json else {
-            return;
-        };
-        let Ok(saved) = serde_json::from_str::<SavedQueue>(&json) else {
+        let Some(saved) = saved else {
             return;
         };
         if saved.items.is_empty() || !zone.queue().is_empty() {
@@ -1073,6 +1108,14 @@ impl NodeState {
 
     pub fn remove_zone(&self, id: &ZoneId) -> Option<Arc<Zone>> {
         let z = self.zones.remove(id)?;
+        self.cleared_queues
+            .lock()
+            .expect("cleared queues poisoned")
+            .retain(|k, v| k != &id.0 && v.cleared_at.elapsed() < CLEAR_UNDO_TTL);
+        self.zone_undo_locks
+            .lock()
+            .expect("zone undo locks poisoned")
+            .remove(&id.0);
         // Two zones on the same speakers share the group entry: it goes with the last of them
         let out = z.output().id();
         if self.zones.for_output(&out).is_none() {
@@ -1281,6 +1324,7 @@ impl NodeState {
                 let _ = lib.delete_setting(crate::suggested_tags::HOUR_BUDGET_KEY);
                 let _ = lib.delete_setting(crate::suggested_tags::SOURCE_SIG_KEY);
                 let _ = lib.clear_pinakes_cache();
+                crate::song_identity::forget_pinakes_links(&lib);
                 self.pinakes_reader.clear(new_epoch);
                 crate::home::forget_tag_cache();
             } else {
@@ -1732,6 +1776,7 @@ impl NodeState {
         let out = Arc::new(
             pm_out_upnp::UpnpOutput::new(r.clone(), pull.clone(), self.pull_url(&name))
                 .with_stream_kind(kind.clone())
+                .with_dsd(&sinks)
                 .with_describe(self.describe_for_renderers()),
         );
         if !self.add_found_output(out.clone()) {
@@ -2675,6 +2720,22 @@ impl NodeState {
         }
     }
 
+    pub(crate) fn active_owner_z32(&self) -> Option<String> {
+        if let Some(sync) = self.sync_handle() {
+            return Some(crate::sync::raw_key(sync.z32()).to_string());
+        }
+        if let Some(k) = self.test_owner_z32() {
+            return Some(crate::sync::raw_key(&k).to_string());
+        }
+        self.library
+            .lock()
+            .expect("library poisoned")
+            .get_setting(crate::sync::OWNER_Z32_KEY)
+            .ok()
+            .flatten()
+            .map(|k| crate::sync::raw_key(&k).to_string())
+    }
+
     pub fn set_sync(&self, sync: Option<Arc<crate::sync::PubkySync>>) {
         let derived = sync.as_ref().map(|s| profile_url(s.z32()));
         // The same, as nodes before 2026-12-14 derived it (with the SDK's `pubky` prefix)
@@ -2726,6 +2787,27 @@ impl NodeState {
         if loads {
             if let Err(e) = crate::accounts::keep_current_owner_sessions(self) {
                 tracing::warn!("ending another identity's browser sessions failed: {}", e.message);
+            }
+            if let Some(owner) = self
+                .sync_handle()
+                .map(|h| crate::sync::raw_key(h.z32()).to_string())
+            {
+                let lib = self.library.lock().expect("library poisoned");
+                if let Err(e) = crate::smart::switch_active_owner_storage_lib(&lib, &owner) {
+                    tracing::warn!("switching owner smart collections failed: {}", e.message);
+                }
+                if let Err(e) = crate::prefs::switch_active_owner_storage_lib(&lib, &owner) {
+                    tracing::warn!("switching owner preferences failed: {}", e.message);
+                }
+                if lib
+                    .get_setting(crate::sync::OWNER_Z32_KEY)
+                    .ok()
+                    .flatten()
+                    .as_deref()
+                    != Some(owner.as_str())
+                {
+                    let _ = lib.set_setting(crate::sync::OWNER_Z32_KEY, &owner);
+                }
             }
         }
         // The owner's pubky.app profile is a public URL that reaches them,

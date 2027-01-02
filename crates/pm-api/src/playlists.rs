@@ -12,7 +12,7 @@
 use crate::state::NodeState;
 use crate::types::*;
 use crate::{ApiError, ApiResult};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
 use pm_library::{Library, MusicPostRow};
@@ -120,6 +120,7 @@ pub(crate) fn summary_of(id: &str, p: &Playlist, visibility: &str, synced: bool)
         covers: Vec::new(),
         layout: p.layout.clone().unwrap_or_else(|| "list".into()),
         tracks_only: p.is_tracks_only(),
+        already_has: false,
     }
 }
 
@@ -397,6 +398,7 @@ pub(crate) fn detail_of(lib: &Library, id: &str, p: &Playlist, public: bool, syn
         tracks: p.items.iter().map(|it| resolve(lib, it)).collect(),
         entries: entries(lib, p),
         local_tracks: Vec::new(),
+        already_in: 0,
     }
 }
 
@@ -413,6 +415,7 @@ fn detail(lib: &Library, row: &MusicPostRow, p: &Playlist) -> PlaylistDetail {
         tracks,
         entries: entries(lib, p),
         local_tracks,
+        already_in: 0,
     }
 }
 
@@ -438,14 +441,115 @@ fn save_edit(
 
 // ---- handlers ----
 
-pub(crate) async fn list(State(s): State<Arc<NodeState>>) -> ApiResult<Vec<PlaylistSummary>> {
-    let lib = s.library.lock().expect("library poisoned");
-    Ok(Json(summaries(&lib)?))
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+pub(crate) struct ListQuery {
+    #[serde(default)]
+    pub has_track_id: Option<i64>,
+    #[serde(default)]
+    pub has_uri: Option<String>,
 }
 
-/// Every playlist of the node's, as the list shows them (search lists them too).
-pub(crate) fn summaries(lib: &Library) -> Result<Vec<PlaylistSummary>, ApiError> {
-    summaries_where(lib, |_| true, usize::MAX)
+fn keys_for_song_ref(
+    lib: &Library,
+    track_id: Option<i64>,
+    uri: Option<&str>,
+) -> pm_pubky::song_identity::SongKeys {
+    if let Some(tid) = track_id {
+        if let Ok(Some(t)) = lib.get_track(TrackId(tid)) {
+            let mut k = crate::song_identity::keys_for_entry(
+                lib,
+                &t.publishable_uri()
+                    .map(|u| u.to_url())
+                    .unwrap_or_else(|| format!("library:track:{tid}")),
+                t.isrc.as_ref().map(|i| i.to_string()).as_deref(),
+                t.recording_mbid.as_ref().map(|m| m.to_string()).as_deref(),
+                None,
+            );
+            k.urls.push(format!("lib:{tid}"));
+            return k;
+        }
+    }
+    if let Some(u) = uri.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(tid) = u
+            .strip_prefix("track:")
+            .or_else(|| u.strip_prefix("library:track:"))
+            .and_then(|s| s.parse::<i64>().ok())
+        {
+            return keys_for_song_ref(lib, Some(tid), None);
+        }
+        return crate::song_identity::keys_for_entry(lib, u, None, None, None);
+    }
+    Default::default()
+}
+
+fn song_keys_match(a: &pm_pubky::song_identity::SongKeys, b: &pm_pubky::song_identity::SongKeys) -> bool {
+    if let (Some(ra), Some(rb)) = (&a.recording, &b.recording) {
+        if ra != rb {
+            return false;
+        }
+    }
+    let sa = a.to_strings();
+    let sb = b.to_strings();
+    sa.iter().any(|k| sb.contains(k))
+}
+
+pub(crate) fn collection_item_keys(
+    lib: &Library,
+    p: &Playlist,
+    local: &[i64],
+) -> Vec<pm_pubky::song_identity::SongKeys> {
+    let mut out = Vec::with_capacity(p.items.len() + local.len());
+    for it in &p.items {
+        out.push(keys_for_song_ref(lib, None, Some(&it.uri)));
+    }
+    for &tid in local {
+        out.push(keys_for_song_ref(lib, Some(tid), None));
+    }
+    out
+}
+
+pub(crate) fn collection_has_song(lib: &Library, p: &Playlist, local: &[i64], q: &ListQuery) -> bool {
+    if q.has_track_id.is_none() && q.has_uri.as_deref().map(str::trim).is_none_or(str::is_empty) {
+        return false;
+    }
+    let target = keys_for_song_ref(lib, q.has_track_id, q.has_uri.as_deref());
+    collection_item_keys(lib, p, local)
+        .iter()
+        .any(|k| song_keys_match(&target, k))
+}
+
+pub(crate) fn count_already_in(
+    lib: &Library,
+    existing_playlist: &Playlist,
+    existing_local: &[i64],
+    added_items: &[PlaylistItem],
+    added_local: &[i64],
+) -> usize {
+    let mut pool = collection_item_keys(lib, existing_playlist, existing_local);
+    let mut dupes = 0usize;
+    for it in added_items {
+        let k = keys_for_song_ref(lib, None, Some(&it.uri));
+        if pool.iter().any(|existing| song_keys_match(&k, existing)) {
+            dupes += 1;
+        }
+        pool.push(k);
+    }
+    for &tid in added_local {
+        let k = keys_for_song_ref(lib, Some(tid), None);
+        if pool.iter().any(|existing| song_keys_match(&k, existing)) {
+            dupes += 1;
+        }
+        pool.push(k);
+    }
+    dupes
+}
+
+pub(crate) async fn list(
+    State(s): State<Arc<NodeState>>,
+    Query(q): Query<ListQuery>,
+) -> ApiResult<Vec<PlaylistSummary>> {
+    let lib = s.library.lock().expect("library poisoned");
+    Ok(Json(summaries_where(&lib, |_| true, usize::MAX, Some(&q))?))
 }
 
 /// The playlists whose name contains `needle` (lowercase), at most `max`: the name is checked
@@ -455,13 +559,14 @@ pub(crate) fn summaries_named(
     needle: &str,
     max: usize,
 ) -> Result<Vec<PlaylistSummary>, ApiError> {
-    summaries_where(lib, |name| name.to_lowercase().contains(needle), max)
+    summaries_where(lib, |name| name.to_lowercase().contains(needle), max, None)
 }
 
 fn summaries_where(
     lib: &Library,
     keep: impl Fn(&str) -> bool,
     max: usize,
+    query: Option<&ListQuery>,
 ) -> Result<Vec<PlaylistSummary>, ApiError> {
     let mut out = Vec::new();
     for row in lib.list_music_posts(Some(TYPE_PLAYLIST))? {
@@ -473,23 +578,48 @@ fn summaries_where(
             if !keep(&sm.name) {
                 continue;
             }
-            sm.items += local_ids(lib, &row.id).len();
+            let local = local_ids(lib, &row.id);
+            sm.items += local.len();
             sm.covers = covers(lib, &row.id, &p);
+            if let Some(q) = query {
+                sm.already_has = collection_has_song(lib, &p, &local, q);
+            }
             out.push(sm);
         }
     }
     Ok(out)
 }
 
+pub(crate) async fn resolve_uris_for_save(
+    s: &Arc<NodeState>,
+    uris: &[String],
+    sources: &[Option<pm_pubky::ItemSource>],
+) -> Result<Vec<PlaylistItem>, ApiError> {
+    let _ = parse_uris(uris)?;
+    let resolved =
+        crate::song_identity::resolve_save_targets_bounded(s, uris, std::time::Duration::from_secs(4)).await;
+    let mut items = Vec::with_capacity(resolved.len());
+    for (idx, res) in resolved.into_iter().enumerate() {
+        let mut parsed = pm_pubky::collections_util::parse_item_uris(std::slice::from_ref(&res.url))
+            .map_err(ApiError::bad_request)?;
+        if let Some(mut it) = parsed.pop() {
+            it.source = match sources.get(idx).and_then(Clone::clone) {
+                Some(s) if s.service.trim().eq_ignore_ascii_case("auto") => None,
+                Some(s) => Some(s),
+                None => res.pin,
+            };
+            items.push(it);
+        }
+    }
+    Ok(items)
+}
+
 pub(crate) async fn create(
     State(s): State<Arc<NodeState>>,
     Json(body): Json<CreatePlaylist>,
 ) -> ApiResult<PlaylistDetail> {
+    let mut items = resolve_uris_for_save(&s, &body.uris, &body.sources).await?;
     let lib = s.library.lock().expect("library poisoned");
-    let mut items = parse_uris(&body.uris)?;
-    for (it, src) in items.iter_mut().zip(&body.sources) {
-        it.source = src.clone();
-    }
     let (more, local) = split_tracks(&lib, &body.track_ids)?;
     items.extend(more);
     let mut playlist = Playlist::new(body.name, body.description, body.image, items);
@@ -562,10 +692,27 @@ fn canonical_for_queue_uri(lib: &Library, uri: &str) -> Option<MusicUri> {
 /// identity are reported in `skipped` rather than failing the whole save.
 pub(crate) async fn from_queue(
     State(s): State<Arc<NodeState>>,
+    axum::Extension(caller): axum::Extension<crate::accounts::Caller>,
     Json(body): Json<PlaylistFromQueue>,
-) -> ApiResult<PlaylistFromQueueResult> {
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
+    let listener_key = (caller.role == crate::accounts::Role::Listener)
+        .then_some(caller.key.as_deref())
+        .flatten()
+        .map(str::to_string);
+    if caller.role == crate::accounts::Role::Listener && listener_key.is_none() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "listener identity missing"));
+    }
     let (entries, default_name): (Vec<(String, String)>, String) = match &body.zone {
         Some(z) => {
+            if caller.role == crate::accounts::Role::Listener
+                && !crate::accounts::may_use_zone(&s, &caller, z)
+            {
+                return Err(ApiError::new(
+                    StatusCode::FORBIDDEN,
+                    "the owner has not opened that zone to listeners",
+                ));
+            }
             let zone = s
                 .zones
                 .get(&ZoneId::new(z))
@@ -581,24 +728,60 @@ pub(crate) async fn from_queue(
             "Queue".to_string(),
         ),
     };
-    let lib = s.library.lock().expect("library poisoned");
-    let mut items = Vec::with_capacity(entries.len());
-    let mut skipped = Vec::new();
-    let mut local = Vec::new();
-    for (uri, label) in &entries {
-        match canonical_for_queue_uri(&lib, uri) {
-            Some(m) => items.push(PlaylistItem::new(&m)),
-            // A library song not identified yet stays in the playlist on this node
-            None => match uri
-                .strip_prefix(crate::sources::TRACK_SCHEME)
-                .and_then(|r| r.parse::<i64>().ok())
-                .filter(|n| lib.get_track(TrackId(*n)).ok().flatten().is_some())
-            {
-                Some(n) => local.push(n),
-                None => skipped.push(label.clone()),
-            },
+    let (pending_remote, sync_items, local, mut skipped) = {
+        let lib = s.library.lock().expect("library poisoned");
+        let mut sync_items: Vec<(usize, PlaylistItem)> = Vec::new();
+        let mut pending_remote: Vec<(usize, String)> = Vec::new();
+        let mut skipped = Vec::new();
+        let mut local = Vec::new();
+        for (idx, (uri, label)) in entries.iter().enumerate() {
+            let is_local =
+                uri.starts_with(crate::sources::TRACK_SCHEME) || std::path::Path::new(uri).is_absolute();
+            if is_local {
+                match canonical_for_queue_uri(&lib, uri) {
+                    Some(m) => sync_items.push((idx, PlaylistItem::new(&m))),
+                    // A library song not identified yet stays in the playlist on this node (owner only).
+                    None => {
+                        if listener_key.is_none() {
+                            if let Some(n) = uri
+                                .strip_prefix(crate::sources::TRACK_SCHEME)
+                                .and_then(|r| r.parse::<i64>().ok())
+                                .filter(|n| lib.get_track(TrackId(*n)).ok().flatten().is_some())
+                            {
+                                local.push(n);
+                                continue;
+                            }
+                        }
+                        skipped.push(label.clone());
+                    }
+                }
+            } else {
+                pending_remote.push((idx, uri.clone()));
+            }
+        }
+        (pending_remote, sync_items, local, skipped)
+    };
+    let mut all_indexed: Vec<(usize, PlaylistItem)> = sync_items;
+    if !pending_remote.is_empty() {
+        let remote_uris: Vec<String> = pending_remote.iter().map(|(_, u)| u.clone()).collect();
+        let resolved = crate::song_identity::resolve_save_targets_bounded(
+            &s,
+            &remote_uris,
+            std::time::Duration::from_secs(4),
+        )
+        .await;
+        for ((idx, _), res) in pending_remote.into_iter().zip(resolved) {
+            if let Ok(m) = MusicUri::parse(&res.url) {
+                let mut it = PlaylistItem::new(&m);
+                it.source = res.pin;
+                all_indexed.push((idx, it));
+            } else if let Some((_, label)) = entries.get(idx) {
+                skipped.push(label.clone());
+            }
         }
     }
+    all_indexed.sort_by_key(|(idx, _)| *idx);
+    let items: Vec<PlaylistItem> = all_indexed.into_iter().map(|(_, it)| it).collect();
     if items.is_empty() && local.is_empty() {
         return Err(ApiError::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -610,6 +793,19 @@ pub(crate) async fn from_queue(
         ));
     }
     let name = body.name.filter(|n| !n.trim().is_empty()).unwrap_or(default_name);
+    if let Some(key) = listener_key {
+        let resp = crate::personal_collections::create_with_items(&s, &key, name, items, local).await?;
+        if resp.status() != StatusCode::OK {
+            return Ok(resp);
+        }
+        let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+            .await
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        let d: PlaylistDetail = serde_json::from_slice(&bytes)
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        return Ok(Json(PlaylistFromQueueResult { playlist: d, skipped }).into_response());
+    }
+    let lib = s.library.lock().expect("library poisoned");
     let playlist = Playlist::new(name, None, None, items);
     let post = MusicPost::new(MusicContent::Playlist(playlist));
     let id = post.create_id();
@@ -621,7 +817,7 @@ pub(crate) async fn from_queue(
     let d = detail(&lib, &row, &p);
     drop(lib);
     s.notify_library();
-    Ok(Json(PlaylistFromQueueResult { playlist: d, skipped }))
+    Ok(Json(PlaylistFromQueueResult { playlist: d, skipped }).into_response())
 }
 
 pub(crate) async fn get(
@@ -667,26 +863,28 @@ pub(crate) async fn add_items(
     Path(id): Path<String>,
     Json(body): Json<AddPlaylistItems>,
 ) -> ApiResult<PlaylistDetail> {
+    let mut items = resolve_uris_for_save(&s, &body.uris, &body.sources).await?;
     let lib = s.library.lock().expect("library poisoned");
     let (row, mut p) = load(&lib, &id)?;
-    let mut items = parse_uris(&body.uris)?;
     let (more, local) = split_tracks(&lib, &body.track_ids)?;
     items.extend(more);
     if items.is_empty() && local.is_empty() {
         return Err(ApiError::bad_request("nothing to add"));
     }
+    let mut existing_local = local_ids(&lib, &id);
+    let already_in = count_already_in(&lib, &p, &existing_local, &items, &local);
     if !local.is_empty() {
-        let mut ids = local_ids(&lib, &id);
-        ids.extend(local);
-        set_local_ids(&lib, &id, &ids)?;
+        existing_local.extend(local);
+        set_local_ids(&lib, &id, &existing_local)?;
     }
-    let d = if items.is_empty() {
+    let mut d = if items.is_empty() {
         detail(&lib, &row, &p)
     } else {
         let at = body.at.unwrap_or(p.items.len()).min(p.items.len());
         p.items.splice(at..at, items);
         save_edit(&lib, &id, p, &row)?
     };
+    d.already_in = already_in;
     drop(lib);
     s.notify_library();
     Ok(Json(d))
@@ -706,6 +904,105 @@ pub(crate) async fn remove_item(
     drop(lib);
     s.notify_library();
     Ok(Json(d))
+}
+
+/// `POST /v1/playlists/{id}/items/restore`: put back removed items (and node-only tracks) in
+/// their original places with their source pins in one edit.
+pub(crate) async fn restore_items(
+    State(s): State<Arc<NodeState>>,
+    Path(id): Path<String>,
+    Json(body): Json<RestorePlaylistItems>,
+) -> ApiResult<RestorePlaylistResult> {
+    if body.items.is_empty() && body.local.is_empty() {
+        return Err(ApiError::bad_request("nothing to restore"));
+    }
+    let op_key = body
+        .op_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|o| !o.is_empty())
+        .map(|o| format!("owner:{id}:{o}"));
+    if let Some(ref k) = op_key {
+        if let Some(cached) = s.collection_restore_ops.get(k) {
+            return Ok(Json(cached));
+        }
+    }
+    let lib = s.library.lock().expect("library poisoned");
+    let (row, mut p) = load(&lib, &id)?;
+    let outcome = pm_pubky::collections_util::restore_items_into(&mut p, &body.items, Some(&id));
+    let mut restored = outcome.restored;
+    let mut already_present = outcome.already_present;
+    let mut failed = outcome.failed;
+
+    let mut local_restored = 0usize;
+    if !body.local.is_empty() {
+        let mut ids = local_ids(&lib, &id);
+        let mut ordered: Vec<(usize, &pm_pubky::collections_util::RestoreLocalSpec)> =
+            body.local.iter().enumerate().collect();
+        ordered.sort_by_key(|(pos, s)| (s.index, *pos));
+        let mut seen_local: std::collections::HashMap<i64, usize> = std::collections::HashMap::new();
+        for (_, loc) in ordered {
+            if let Some(after) = loc.after_copies {
+                let handled = *seen_local.get(&loc.track_id).unwrap_or(&0);
+                let cur = ids.iter().filter(|&&tid| tid == loc.track_id).count();
+                if cur > after + handled {
+                    already_present += 1;
+                    *seen_local.entry(loc.track_id).or_default() += 1;
+                    continue;
+                }
+            }
+            if lib.get_track(TrackId(loc.track_id))?.is_none() {
+                failed.push(pm_pubky::collections_util::RestoreFailureSpec {
+                    kind: "local".into(),
+                    uri: None,
+                    track_id: Some(loc.track_id),
+                    reason: "not in this library any more".into(),
+                });
+                continue;
+            }
+            let at = loc.index.min(ids.len());
+            ids.insert(at, loc.track_id);
+            local_restored += 1;
+            restored += 1;
+            *seen_local.entry(loc.track_id).or_default() += 1;
+        }
+        if local_restored > 0 {
+            set_local_ids(&lib, &id, &ids)?;
+        }
+    }
+
+    let d = if outcome.restored > 0 {
+        save_edit(&lib, &id, p, &row)?
+    } else if local_restored > 0 {
+        promote_local(&lib, &id)?;
+        let (row, p) = load(&lib, &id)?;
+        detail(&lib, &row, &p)
+    } else {
+        detail(&lib, &row, &p)
+    };
+    if local_restored > 0 && outcome.restored > 0 {
+        promote_local(&lib, &id)?;
+    }
+    let d = if local_restored > 0 && outcome.restored > 0 {
+        let (row, p) = load(&lib, &id)?;
+        detail(&lib, &row, &p)
+    } else {
+        d
+    };
+    drop(lib);
+    if restored > 0 {
+        s.notify_library();
+    }
+    let result = RestorePlaylistResult {
+        detail: d,
+        restored,
+        already_present,
+        failed,
+    };
+    if let Some(k) = op_key {
+        s.collection_restore_ops.insert(k, result.clone());
+    }
+    Ok(Json(result))
 }
 
 /// `DELETE /v1/playlists/{id}/local/{index}`: take a node-only song out of the playlist.

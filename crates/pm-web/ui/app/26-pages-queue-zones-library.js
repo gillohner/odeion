@@ -48,7 +48,7 @@
             return true;
           };
           const forDrawn = (f) => (...a) => (zoneMoved() ? undefined : f(...a));
-          main.innerHTML = pageHead('Queue', z ? z.name : (state.zonesSeen && !isBrowser() && (state.zone || state.zoneChoice.gone) ? (state.zoneChoice.gone ? 'No zone selected' : 'Zone unavailable') : ''), `<button class="btn sm" id="qask" ${aiReady() ? '' : 'hidden'}>${icon('ai')} Ask</button><button class="btn ghost sm" id="qundo" ${aiUndoAvailable(drawnZone) ? '' : 'hidden'}>Undo</button><button class="btn sm" id="qtag" ${aiReady() && q.length && canTag() ? '' : 'hidden'}>${icon('tag')} Tag these</button><button class="btn ghost sm" id="qtagundo" ${aiTagUndoAvailable() ? '' : 'hidden'}>Undo tags</button>` + (isBrowser() || !z ? '' : `<button class="btn ${z && z.radio ? 'primary' : ''}" id="qradio" title="When the queue ends, keep playing similar music from the library">${icon('radio')} Radio ${z && z.radio ? 'on' : 'off'}</button>`) + (q.length > 1 ? `<button class="btn" id="qshuffle" data-repeat aria-pressed="false">${icon('shuffle')} Shuffle</button>` : '') + (q.length && zoneList().filter((o) => o.id !== state.zone).length ? `<button class="btn" id="qtransfer" title="Move this queue, the song where it is, repeat and radio to another device">${icon('zone')} Move to…</button>` : '') + (q.length && !isListener() && offers('collections') ? `<button class="btn" id="qsave" title="A new private collection from this queue">${icon('playlist')} Save as collection</button>` : '') + (q.length && !isBrowser() ? `<button class="btn" id="qclear">${icon('trash')} Clear</button>` : '') + (q.length && (zoneList().some((o) => o.id !== state.zone) || (!isListener() && offers('collections')) || !isBrowser()) ? `<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="qmenu" title="More" aria-label="More for this queue">${icon('more')}</button>` : ''))
+          main.innerHTML = pageHead('Queue', z ? z.name : (state.zonesSeen && !isBrowser() && (state.zone || state.zoneChoice.gone) ? (state.zoneChoice.gone ? 'No zone selected' : 'Zone unavailable') : ''), `<button class="btn sm" id="qask" ${aiReady() ? '' : 'hidden'}>${icon('ai')} Ask</button><button class="btn ghost sm" id="qundo" ${aiUndoAvailable(drawnZone) ? '' : 'hidden'}>Undo</button><button class="btn sm" id="qtag" ${aiReady() && q.length && canTag() ? '' : 'hidden'}>${icon('tag')} Tag these</button><button class="btn ghost sm" id="qtagundo" ${aiTagUndoAvailable() ? '' : 'hidden'}>Undo tags</button>` + (isBrowser() || !z ? '' : `<button class="btn ${z && z.radio ? 'primary' : ''}" id="qradio" title="When the queue ends, keep playing similar music from the library">${icon('radio')} Radio ${z && z.radio ? 'on' : 'off'}</button>`) + (q.length > 1 ? `<button class="btn" id="qshuffle" data-repeat aria-pressed="false">${icon('shuffle')} Shuffle</button>` : '') + (q.length && zoneList().filter((o) => o.id !== state.zone).length ? `<button class="btn" id="qtransfer" title="Move this queue, the song where it is, repeat and radio to another device">${icon('zone')} Move to…</button>` : '') + (q.length && (can('collections') || can('owner_music')) && offers('collections') ? `<button class="btn" id="qsave" title="A new private collection from this queue">${icon('playlist')} Save as collection</button>` : '') + (q.length ? `<button class="btn" id="qclear">${icon('trash')} Clear</button>` : '') + (q.length ? `<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="qmenu" title="More" aria-label="More for this queue">${icon('more')}</button>` : ''))
             + (q.length ? `<div class="list queue">${q.map((it, i) => { const alb = !it.reason && it.album ? albumPageIdOf(it) : null; const sub = [it.artist ? esc(it.artist) : '', it.reason ? esc(it.reason) : (it.album ? (alb ? `<a class="lnk" data-qalbum="${i}"${hrefAttr(pathFor('item', { kind: 'album', id: alb }))}${rowLinkTab()}>${esc(it.album)}</a>` : esc(it.album)) : '')].filter(Boolean).join(' · '); return `<div class="list-row ${z && z.queue_index === i ? 'cur' : ''}" data-qrow="${i}"${z && z.queue_index === i ? ' aria-current="true"' : ''}><span class="qgrip" data-qgrip="${i}" role="button" tabindex="0" aria-label="${esc(rowWords.drag(itemName(it)))}" title="Drag to reorder">⋮⋮</span><button class="icon-btn" data-qi="${i}" ${it.id != null ? `data-qid="${esc(it.id)}" ` : ''}title="Play from here" aria-label="${esc(rowWords.play(itemName(it)))}">${z && z.queue_index === i ? icon('play') : `<span class="num">${i + 1}</span>`}</button><div class="grow"><div class="name">${esc(itemName(it))}</div><div class="sub">${sub}</div></div><span class="muted small">${it.duration_ms ? fmt(it.duration_ms) : ''}</span><span class="row-actions q-actions"><button class="icon-btn" data-qup="${i}" title="Move up" aria-label="${esc(rowWords.up(itemName(it)))}" ${i === 0 ? 'disabled' : ''}>${icon('chevron', 'ic up')}</button><button class="icon-btn" data-qdown="${i}" title="Move down" aria-label="${esc(rowWords.down(itemName(it)))}" ${i === q.length - 1 ? 'disabled' : ''}>${icon('chevron')}</button><button class="icon-btn" data-qrm="${i}" title="Remove" aria-label="${esc(rowWords.unqueue(itemName(it)))}">${icon('close')}</button></span><button aria-haspopup="menu" aria-expanded="false" class="icon-btn qmore" data-qmore="${i}" title="More" aria-label="More for ${esc(itemName(it))}">${icon('more')}</button></div>`; }).join('')}</div>` : !isBrowser() && state.zonesSeen && !z && (state.zone || state.zoneChoice.gone) ? failedHtml({ message: state.zoneChoice.gone && !state.zone ? `${state.zoneChoice.gone} ended. Pick a zone to see its queue.` : `${state.zoneChoice.name || 'That zone'} isn’t available right now.` }) : !isBrowser() && state.queueError && state.queueZone !== state.zone ? failedHtml({ message: `Couldn’t read the queue: ${state.queueError.message}` }) /* (not known to be empty) */ : emptyState('queue', 'The queue is empty', 'Play an album, or add a song from its ⋯\u00a0menu.', canShuffleMine() && queueEmpty(state.zone) ? { id: 'qmine', label: 'Shuffle my music' } : null, true));
           $$('[data-qalbum]', main).forEach((a) => a.onclick = (e) => { e.stopPropagation(); if (opensElsewhere(e)) return; e.preventDefault(); const it = q[Number(a.dataset.qalbum)]; const alb = it && albumPageIdOf(it); if (alb) setView('item', { kind: 'album', id: alb }); });
           $$('[data-qi]', main).forEach((b) => b.onclick = forDrawn(() => {
@@ -95,6 +95,7 @@
                 if (c === i) state.browserIndex = j; else if (i < c && c <= j) state.browserIndex = c - 1; else if (j <= c && c < i) state.browserIndex = c + 1;
               }
               state.qOptimistic = true;
+              markBrowserQueue();
               clearPreload(); maybePreloadNext();
               render(); return;
             }
@@ -143,10 +144,11 @@
               e.preventDefault();
               const from = Number(g.dataset.qgrip);
               const rows = $$('.list.queue .list-row', main); const row = rows[from]; if (!row) return;
-              g.setPointerCapture(e.pointerId);
+              try { g.setPointerCapture(e.pointerId); } catch {}
               const startY = e.clientY; const startScroll = main.scrollTop; let to = from; let lastY = e.clientY; let raf = null;
               const rest = rows.map((r) => { const b = r.getBoundingClientRect(); return b.top + b.height / 2; });
               row.classList.add('qdragging'); document.body.classList.add('qdrag-active');
+              if (e.pointerType !== 'mouse') haptic('drag_start');
               const place = () => {
                 const dy = lastY - startY + (main.scrollTop - startScroll);
                 row.style.transform = `translateY(${dy}px)`;
@@ -247,17 +249,38 @@
             const page = npPageId(it.uri) || (it.page ? idOf(it.page) : null);
             const streamUri = (page ? uriOf('song', page) : null) || (it.uri && /^(https?:\/\/|pubky:\/\/)/.test(it.uri) ? it.uri : null);
             const tid = it.track_id ?? trackIdOf(it);
-            const addToColRun = tid != null
-              ? forDrawn(() => pickTrackCollection(tid, itemName(it)))
-              : streamUri ? forDrawn(() => uriMenu(live() || b, [streamUri], itemName(it))) : null;
+            const signed = !signedOut() && !accountForgotten;
+            const hasColCap = can('collections') || can('owner_music');
+            const canCol = signed && hasColCap && offers('collections') && (tid != null || !!streamUri);
             const tagTarget = tid != null ? { track_id: tid } : streamUri ? { uri: streamUri } : null;
+            const favTarget = tid != null ? { track_id: tid } : streamUri ? { uri: streamUri } : null;
+            const canBm = signed && hasColCap && offers('bookmarks') && !!favTarget;
+            const favRow = favTarget ? { ...(tid != null ? { track_id: tid } : {}), ...(streamUri ? { uri: streamUri } : {}), ...(page ? { id: page, page } : {}) } : null;
             const albPage = albumPageIdOf(it);
-            const plain = () => { const at = live(); if (at) showMenu(at, [...head, ...(offers('collections') && addToColRun ? [{ label: 'Add to collection…', icon: 'playlist', run: addToColRun }] : []), ...(canTag() && tagTarget ? [{ label: 'Tag…', icon: 'tag', own: true, run: forDrawn(() => openTagDialog(tagTarget, itemName(it))) }] : []), ...(page ? [{ label: 'Go to song page', icon: 'compass', run: forDrawn(() => setView('item', { kind: 'song', id: page })) }] : []), ...(albPage ? [{ label: 'Go to album', icon: 'disc', run: forDrawn(() => setView('item', { kind: 'album', id: albPage })) }] : []), ...(head.length > 1 || page || albPage ? [] : editsAt(Number(at.dataset.qmore), (at === b ? q : state.qDrawn || q).length))]); };
+            const plain = () => {
+              const at = live(); if (!at) return;
+              const keep = (fn) => keepMenuRowFocus(at, { tid, qkey: qkey(it) }, fn);
+              const favOn = !!(favRow && isItemFaved(favRow));
+              const hasNavOrAct = page || albPage || canCol || (canTag() && tagTarget) || canBm;
+              showMenu(at, [
+                ...head,
+                ...(canCol ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keep(forDrawn(() => (tid != null ? pickTrackCollection(tid, itemName(it), { uri: streamUri }) : uriMenu(at, [streamUri], itemName(it))))) }] : []),
+                ...(canTag() && tagTarget ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keep(forDrawn(() => openTagDialog(tagTarget, itemName(it), { onDone: redrawAfterTag() }))) }] : []),
+                ...(canBm ? [{ label: favOn ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: favOn ? 'bookmark-fill' : 'bookmark', run: () => keep(forDrawn(async () => { try { const meta = favMeta({ title: itemName(it), artist: it.artist || '', image: it.image || null, kind: 'track', site: serviceOfUrl(streamUri || it.uri || '') }); const ok = favOn ? await removeFavourites(removeFavRefsOf(favRow), true, false, meta) : await setFavourite(favTarget, true, true, false, meta); if (ok) paintHearts(); } catch (er) { toast(er.message, 'error'); } })) }] : []),
+                ...(page ? [{ label: 'Go to song page', icon: 'compass', run: forDrawn(() => setView('item', { kind: 'song', id: page })) }] : []),
+                ...(albPage ? [{ label: 'Go to album', icon: 'disc', run: forDrawn(() => setView('item', { kind: 'album', id: albPage })) }] : []),
+                ...(head.length > 1 || hasNavOrAct ? [] : editsAt(Number(at.dataset.qmore), (at === b ? q : state.qDrawn || q).length)),
+              ]);
+            };
             // (the song's own items too are for the zone the page shows: the zone can change while the
             // menu is open, and Play next, Add to queue or Start radio then do nothing, not add to or
             // replace the other zone's queue)
+            const favWait = canBm ? ensureFavourites() : null;
             const full = (async () => {
-              const t = tid != null ? await api('GET', `/library/tracks/${tid}`).catch(() => null) : null;
+              const [t] = await Promise.all([
+                tid != null && canReadLibraryTrack() ? api('GET', `/library/tracks/${tid}`).catch(() => null) : Promise.resolve(null),
+                favWait || Promise.resolve(),
+              ]);
               if (t && !shown && tap === state.qMenuTap) await trackMenu(b, [t], { head, live, guard: forDrawn, qkey: qkey(it) });
             })().catch(() => {}).then(plain);
             // (the ⋯ shows its progress until its menu opens, or another ⋯ is tapped. It waits at most
@@ -309,9 +332,180 @@
           { const fr = $('[data-failed] [data-retry]', main); if (fr) fr.onclick = (ev) => busy(fr, () => retryPage(render, null, fr.closest('[data-failed]') || fr), ev); }
           const moveItems = () => zoneList().filter((o) => o.id !== drawnZone).map((o) => ({ label: o.name, icon: 'zone', note: deviceWords(o), run: forDrawn(() => moveTo(o.id)) }));
           // (for the zone the page was drawn for; one save at a time, a second tap while the first is
-          // on its way made a second playlist, and one the node hasn't answered yet says so)
-          const saveQueue = (zid) => saveQueueCollection(zid);
-          const clearQueue = async (zid) => { try { await zoneOp(zid, (t) => api('DELETE', `/zones/${encodeURIComponent(zid)}/queue`, undefined, { signal: t.signal })); refreshQueue(); } catch (e) { toast(e.message, 'error'); } };
+          // on its way made a second playlist, and one the node hasn't answered yet says so. Named
+          // first, as from Collections; the page stays, and the message opens the new collection.)
+          const saveQueue = (zid) => saveQueueNamed(zid, { open: true });
+          const canUndoClear = () => !!(state.info && (state.info.queue_undo || (Array.isArray(state.info.capabilities) && state.info.capabilities.includes('queue-undo'))));
+          const focusAfterQueueRestore = (hadToastFocus, zid) => {
+            if (!hadToastFocus || !focusLeft() || state.view !== 'queue' || state.zone !== zid) return;
+            const vis = (el) => el && el.getClientRects().length > 0;
+            const qcNow = $('#qclear', main); const qmNow = $('#qmenu', main); const h2Now = $('.page-head h2', main);
+            const to = vis(qcNow) ? qcNow : vis(qmNow) ? qmNow : h2Now;
+            if (to) { if (to === h2Now) to.tabIndex = -1; to.focus(); }
+          };
+          const restoreBrowserClearedQueue = async (snap) => {
+            const hadToastFocus = focusLeft();
+            const res = restoreBrowserQueueSnapshot(snap);
+            if (!res.ok) {
+              if (state.view === 'queue' && isBrowser()) {
+                state.qOptimistic = true;
+                await render();
+              }
+              renderBar();
+              if (hadToastFocus && focusLeft() && state.view === 'queue' && isBrowser()) {
+                const fall = $('#qmine', main) || $('.page-head h2', main);
+                if (fall) { if (fall.matches('h2')) fall.tabIndex = -1; fall.focus(); }
+              }
+              toast(`Couldn’t put ${snap.count ? countOf(snap.count, 'songs') : 'the cleared songs'} back: the queue changed meanwhile`, 'error');
+              return;
+            }
+            if (state.view === 'queue' && isBrowser()) {
+              state.qOptimistic = true;
+              await render();
+            } else {
+              refreshQueue();
+            }
+            renderBar();
+            if (!$('#nowplaying').hidden) renderNowPlaying();
+            focusAfterQueueRestore(hadToastFocus, BROWSER);
+            toast(snap.count ? `Restored ${countOf(snap.count, 'songs')} to queue` : 'Restored queue');
+          };
+          const restoreClearedQueue = async (zid, expectedCount = 0, retryAt = 0) => {
+            const hadToastFocus = focusLeft();
+            if (!needZone(zid)) return;
+            const waitMsg = 'Restoring queue…';
+            let waitTimer = setTimeout(() => { waitTimer = null; toast(waitMsg, 'wait'); }, 400);
+            try {
+              const waitMs = retryAt > Date.now() ? Math.min(60000, retryAt - Date.now()) : 0;
+              if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
+              let ev0 = 0;
+              const st = await zoneOp(zid, async (t) => {
+                ev0 = evOf(zid);
+                const res = await api('POST', `/zones/${encodeURIComponent(zid)}/queue/undo`, undefined, { signal: t.signal });
+                applyAnswer(res, ev0);
+                return res;
+              });
+              if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; } else toastDone(waitMsg);
+              if (st && Array.isArray(st.queue) && state.zone === zid && evOf(zid) === ev0) {
+                invalidateQueueReads();
+                state.queue = st.queue;
+                state.queueZone = zid;
+                state.queueError = null;
+                if (state.view === 'queue') state.qOptimistic = true;
+              }
+              await (state.view === 'queue' && state.zone === zid ? render() : refreshQueue());
+              renderBar();
+              focusAfterQueueRestore(hadToastFocus, zid);
+              const n = (st && Array.isArray(st.queue) && st.queue.length) || expectedCount;
+              toast(n ? `Restored ${countOf(n, 'songs')} to queue` : 'Restored queue');
+            } catch (e) {
+              if (waitTimer) { clearTimeout(waitTimer); waitTimer = null; } else toastDone(waitMsg);
+              if (e && e.status === 409) {
+                await (state.view === 'queue' && state.zone === zid ? render() : refreshQueue());
+                renderBar();
+                if (hadToastFocus && focusLeft() && state.view === 'queue' && state.zone === zid) {
+                  const fall = $('#qmine', main) || $('#qradio', main) || $('.page-head h2', main);
+                  if (fall) { if (fall.matches('h2')) fall.tabIndex = -1; fall.focus(); }
+                }
+                const why = e.raw && /no longer kept|nothing to undo/i.test(e.raw)
+                  ? e.message
+                  : `Couldn’t put ${expectedCount ? countOf(expectedCount, 'songs') : 'the cleared songs'} back: the queue changed meanwhile`;
+                toast(why, 'error');
+                return;
+              }
+              const retryable = !e || !e.status || e.status === 0 || e.status === 408 || e.status === 429 || e.status >= 500;
+              const nextRetryAt = e && e.retryAfterMs ? Date.now() + e.retryAfterMs : 0;
+              const ub = toast(`Couldn’t restore the queue: ${e.message}`, 'error', retryable ? {
+                label: 'Try again',
+                run: () => restoreClearedQueue(zid, expectedCount, nextRetryAt),
+              } : null);
+              if (hadToastFocus && ub) focusUndo(ub);
+            }
+          };
+          const clearQueue = async (zid) => {
+            if (zid === BROWSER) {
+              const snap = clearBrowserQueue();
+              if (state.view === 'queue' && state.zone === BROWSER) {
+                state.qOptimistic = true;
+                await render();
+              } else {
+                refreshQueue();
+              }
+              renderBar();
+              if (!$('#nowplaying').hidden) renderNowPlaying();
+              const ub = toast(snap.count > 0 ? `Cleared ${countOf(snap.count, 'songs')} from queue` : 'Cleared queue', '', {
+                label: 'Undo',
+                run: () => restoreBrowserClearedQueue(snap),
+              });
+              focusUndo(ub);
+              return;
+            }
+            const zNow = state.zones[zid];
+            const hadCount = (state.queueZone === zid && state.queue.length) || (zNow && Array.isArray(zNow.queue) && zNow.queue.length) || 0;
+            const offerUndo = canUndoClear();
+            const showCleared = async (count) => {
+              const ub = offerUndo
+                ? toast(count > 0 ? `Cleared ${countOf(count, 'songs')} from queue` : 'Cleared queue', '', {
+                  label: 'Undo',
+                  run: () => restoreClearedQueue(zid, count),
+                })
+                : null;
+              await (state.view === 'queue' && state.zone === zid ? render() : refreshQueue());
+              renderBar();
+              focusUndo(ub);
+            };
+            const checkOrRetryClear = async (origErr) => {
+              try {
+                const curQ = await api('GET', `/zones/${encodeURIComponent(zid)}/queue`);
+                if (Array.isArray(curQ) && curQ.length === 0) {
+                  await showCleared(hadCount);
+                  return;
+                }
+                if (Array.isArray(curQ) && curQ.length > 0) {
+                  if (state.zone === zid) {
+                    state.queue = curQ;
+                    state.queueZone = zid;
+                    state.queueError = null;
+                  }
+                  await (state.view === 'queue' && state.zone === zid ? render() : refreshQueue());
+                  renderBar();
+                  toast('The queue isn’t empty; check it before clearing again');
+                  return;
+                }
+              } catch (reErr) {
+                toast(`Couldn’t clear the queue: ${reErr.message}`, 'error', {
+                  label: 'Try again',
+                  run: () => checkOrRetryClear(origErr || reErr),
+                });
+                return;
+              }
+              toast((origErr && origErr.message) || 'Couldn’t clear the queue', 'error');
+            };
+            try {
+              let clearedCount = null;
+              await zoneOp(zid, (t) => api('DELETE', `/zones/${encodeURIComponent(zid)}/queue`, undefined, {
+                signal: t.signal,
+                onHeaders: (h) => {
+                  const c = h.get('x-cleared-count');
+                  if (c != null && c !== '') clearedCount = Number(c);
+                },
+              }));
+              if (offerUndo && clearedCount === 0) {
+                await (state.view === 'queue' && state.zone === zid ? render() : refreshQueue());
+                renderBar();
+                toast('The queue is already empty');
+                return;
+              }
+              await showCleared(Number.isFinite(clearedCount) ? clearedCount : hadCount);
+            } catch (e) {
+              const lostAnswer = offerUndo && (!e || !e.status || e.status === 0 || e.status === 408 || e.status >= 500);
+              if (lostAnswer) {
+                await checkOrRetryClear(e);
+                return;
+              }
+              toast(e.message, 'error');
+            }
+          };
           const qaskBtn = $('#qask'); if (qaskBtn) qaskBtn.onclick = () => openAskDialog();
           const qundoBtn = $('#qundo'); if (qundoBtn) qundoBtn.onclick = forDrawn((ev) => busy(qundoBtn, () => undoAiQueue(drawnZone), ev));
           const qtagBtn = $('#qtag'); if (qtagBtn) qtagBtn.onclick = () => openTagProposalsDialog(q, { scope: 'queue', title: 'Queue' });
@@ -570,7 +764,8 @@
           const askAdd = state.libAsk; state.libAsk = false;
           const focusUpload = state.libUploadFocus; state.libUploadFocus = false;
           const tab = !owner ? 'mine' : state.viewArg === 'node' || state.viewArg === 'import' ? state.viewArg : 'mine';
-          const tabsHtml = `<div class="chips libtabs" role="tablist" aria-label="Your library">${[['mine', 'My music'], ...(owner ? [['node', 'Node library'], ['import', 'Import']] : [])].map(([k, l]) => `<button class="chip ${tab === k ? 'on' : ''}" role="tab" aria-selected="${tab === k}" aria-controls="libpanel" id="libtab-${k}" data-libtab="${k}">${l}</button>`).join('')}</div>`;
+          // Tabs only for the owner: a listener has My music alone, and one tab switches to nothing
+          const tabsHtml = !owner ? '' : `<div class="chips libtabs" role="tablist" aria-label="Your library">${[['mine', 'My music'], ['node', 'Node library'], ['import', 'Import']].map(([k, l]) => `<button class="chip ${tab === k ? 'on' : ''}" role="tab" aria-selected="${tab === k}" aria-controls="libpanel" id="libtab-${k}" data-libtab="${k}">${l}</button>`).join('')}</div>`;
           const head = pageHead('Your library', null, (appDl() ? `<button class="btn" data-dlgo>${icon('download')} Downloads</button>` : '') + (owner ? `<button class="btn primary" id="libadd">${icon('plus')} Add music</button>` : '')) + tabsHtml;
           if (tab === 'mine') {
             if (!owner) {
@@ -703,7 +898,7 @@
             const acidSaid = again ? acidSays($('#acidout', main)) : null;
             const scanErrsOpen = again && !!$('#scanerrs', main)?.open;
             const oldFix = again ? $('#fixout', main) : null;
-            main.innerHTML = head + libPanel(tab, `<div class="libstatus lsline" role="status"><span class="lsrow">${scanLine.map((t) => lsPart(t)).join('')}${unsureSlot(idUnsure(idSt.st))}</span></div><p class="muted small">Edit a song’s tags or take it out of the library from its ⋯\u00a0menu, an album from the album’s ⋯\u00a0menu. Edits stay on this node; files are never changed.</p>`
+            main.innerHTML = head + libPanel(tab, `<div class="libstatus lsline" role="status"><span class="lsrow">${scanLine.map((t) => lsPart(t)).join('')}${unsureSlot(idUnsure(idSt.st))}</span></div><p class="muted small">Edit a song’s info or take it out of the library from its ⋯\u00a0menu, an album from the album’s ⋯\u00a0menu. Edits stay on this node; files are never changed.</p>`
               + nodeLibraryHtml({ info, folders, ns, shares, drv })
               // (a hidden list it couldn't read says so: the songs taken out are still there to bring back)
               + (hidden.unread ? sGroup('Taken out of the library', unreadRow('the songs taken out of the library', hidden)) : hidden.length ? sGroup('Taken out of the library', hidden.map((h) => sRow(`<code class="path">${esc(h.path.split('/').slice(-2).join('/'))}</code>`, `Taken out ${ago(h.hidden_at)}; the file is still there.`, `<button class="btn sm ghost" data-unhide="${esc(h.path)}">Bring back</button>`)).join('')) : ''));

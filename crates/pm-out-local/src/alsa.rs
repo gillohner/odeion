@@ -124,6 +124,7 @@ impl AlsaOutput {
                 pcm_bits,
                 max_channels,
                 dsd,
+                dsd_note: None,
                 hw_volume,
                 standby: false,
                 source_switch: false,

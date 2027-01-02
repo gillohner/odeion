@@ -23,6 +23,9 @@ pub struct SearchHit {
     /// Queue URI when it streams.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uri: Option<String>,
+    /// Source-native item id (`album:...`, `track:...`) for services whose items open via `/sources/{src}/items/{id}`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_item: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,6 +94,7 @@ pub fn hit_of(h: &SourceHit, page_id: impl Fn(&str) -> String) -> Option<SearchH
         "album" | "item" => "album",
         "artist" => "artist",
         "playlist" => "playlist",
+        "podcast" => "podcast",
         _ => return None,
     };
     let mut keys = Vec::new();
@@ -103,8 +107,12 @@ pub fn hit_of(h: &SourceHit, page_id: impl Fn(&str) -> String) -> Option<SearchH
     let id = match (kind, h.library_track_id, h.library_album_id) {
         ("song", Some(t), _) => format!("lib-{t}"),
         ("album", _, Some(a)) => format!("lib-{a}"),
+        ("podcast", _, _) if !h.id.is_empty() => h.id.clone(),
         _ => page_id(&h.url),
     };
+    let source_item = (!h.id.is_empty()
+        && (h.url.is_empty() || h.url.starts_with("https://musicbrainz.org/release/")))
+    .then(|| h.id.clone());
     Some(SearchHit {
         kind: kind.into(),
         title: h.title.clone(),
@@ -113,6 +121,7 @@ pub fn hit_of(h: &SourceHit, page_id: impl Fn(&str) -> String) -> Option<SearchH
         id,
         page: Some(h.url.clone()),
         uri: h.uri.clone(),
+        source_item,
         track_id: h.library_track_id,
         duration_ms: h.duration_ms,
         year: h.year,

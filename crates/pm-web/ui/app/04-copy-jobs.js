@@ -24,7 +24,7 @@
   // An action here gives the keyboard's place on to the next control (Try again to Copy, Pause to
   // Resume, Leave to Play) while Enter may still be held: a held key presses nothing there. (at the
   // document, before the tree's own keys)
-  const HELD = '.copydlg, #pkcopyall, #mmlist, #jobpop, #dljob, #jobchip, .player-right, #npzone, #h-listenwrap, #along, #zonebtn, #toggle, [data-npt="toggle"], [data-zt="toggle"], #np, #npleave, #npclose, #pfollow, #plshare, #plunshare, [data-svcdlcancel], .selbar';
+  const HELD = '.copydlg, #pkcopyall, #mmlist, #jobpop, #dljob, #jobchip, .player-right, #npzone, #h-listenwrap, #along, #zonebtn, #toggle, [data-npt="toggle"], [data-zt="toggle"], #np, #npleave, #npclose, #pfollow, #plshare, [data-svcdlcancel], .selbar';
   // Everywhere else a held key presses only the control it went down on: a row that goes, or a page
   // drawn again, gives the keyboard's place to another control, and the key's next repeat would
   // press that one too (Play of another song, Cancel of the next download)
@@ -291,7 +291,9 @@
           }
           const r = e.target.closest('.ctrow'); if (!r || t.busy) return;
           t.waitFocus = null; moveFocus(r);
-          if (e.target.closest('[data-ccaret]')) toggleOpen(r.dataset.cpath); else tick(r.dataset.cpath);
+          // (a folder with no folders inside has no caret, only its spot: a tap there ticks it, as on the rest of the row)
+          const n = node(r.dataset.cpath);
+          if (e.target.closest('[data-ccaret]') && !(n && n.leaf)) toggleOpen(r.dataset.cpath); else tick(r.dataset.cpath);
         });
         box.addEventListener('keydown', treeKeys);
         if (!node(ROOT).kids && !node(ROOT).loading) loadLevel(ROOT); else drawTree();
@@ -435,7 +437,7 @@
     list.addEventListener('focusin', () => { st.moreFocus = false; });
     const match = (f) => { const q = st.q.toLowerCase(); return [f.name, f.song && f.song.title, f.song && f.song.artist, f.song && f.song.album].some((x) => x && String(x).toLowerCase().includes(q)); };
     const cover = (f) => (f.song.album_id ? `<img class="thumb" src="${esc(imgSrc(`/v1/library/albums/${f.song.album_id}/cover`))}" alt="" loading="lazy" data-err="hide">` : '<span class="thumb"></span>');
-    const songRow = (f, k) => `<div class="list-row mrow" data-mrow="${k}" data-mpath="${esc(f.path)}">${cover(f)}<button class="icon-btn" data-mplay="${f.song.id}" aria-label="Play ${esc(f.song.title)}" title="Play">${icon('play')}</button><div class="grow"><div class="name">${esc(f.song.title)}${f.song.edited ? ' <span class="pill" title="Tags edited on this node">edited</span>' : ''}</div><div class="sub">${esc([f.song.artist, f.song.album].filter(Boolean).join(' · '))}</div></div><span class="muted small">${f.song.duration_ms ? fmt(f.song.duration_ms) : ''}</span><span class="muted small msize">${fileSize(f.size)}</span><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-mmore="${k}" aria-label="More for ${esc(f.song.title)}" title="More">${icon('more')}</button></div>`;
+    const songRow = (f, k) => `<div class="list-row mrow" data-mrow="${k}" data-mpath="${esc(f.path)}">${cover(f)}<button class="icon-btn" data-mplay="${f.song.id}" aria-label="Play ${esc(f.song.title)}" title="Play">${icon('play')}</button><div class="grow"><div class="name">${esc(f.song.title)}${f.song.edited ? ' <span class="pill" title="Song info edited on this node">edited</span>' : ''}</div><div class="sub">${esc([f.song.artist, f.song.album].filter(Boolean).join(' · '))}</div></div><span class="muted small">${f.song.duration_ms ? fmt(f.song.duration_ms) : ''}</span><span class="muted small msize">${fileSize(f.size)}</span><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-mmore="${k}" aria-label="More for ${esc(f.song.title)}" title="More">${icon('more')}</button></div>`;
     const looseRow = (f, k) => `<div class="list-row mrow"><div class="grow"><div class="name">${esc(f.name)}</div><div class="sub">${f.removed ? 'Taken out of the library: Node library brings it back.' : 'Not in the library yet: it is read with the next scan.'}</div></div><span class="muted small msize">${fileSize(f.size)}</span><button class="btn sm ghost" data-mdel="${k}" aria-label="Delete ${esc(f.name)} from your homeserver">Delete</button></div>`;
     const delFile = async (f) => {
       const ok = await choiceDialog({ title: 'Delete from your homeserver?', text: `“${f.song ? f.song.title : f.name}” is deleted from your homeserver${ctx.bundled ? ' and leaves the library' : ''}. This can’t be undone.`, choices: [{ label: 'Delete', value: true, primary: true, danger: true }] });
@@ -483,7 +485,59 @@
         if (nb) { nb.classList.add('starting'); state.starting.anchor = nb; }
       }
       $$('[data-mdel]', list).forEach((b) => b.onclick = () => keepMenuRowFocus(b, {}, () => delFile(files[Number(b.dataset.mdel)])));
-      $$('[data-mmore]', list).forEach((b) => b.onclick = () => { const f = files[Number(b.dataset.mmore)]; showMenu(b, [{ title: f.song.title }, { label: 'Edit tags…', icon: 'notes', run: () => keepMenuRowFocus(b, {}, () => editTrackTags(f.song.id)) }, { label: 'Download', icon: 'download', run: () => { location.href = `/v1/library/tracks/${f.song.id}/download${tokenQ()}`; } }, ...(f.song.album_id ? [{ label: 'Go to album', icon: 'disc', run: () => setView('item', { kind: 'album', id: `lib-${f.song.album_id}` }) }] : []), { label: 'Delete from my homeserver', icon: 'trash', run: () => keepMenuRowFocus(b, {}, () => delFile(f)) }]); });
+      const loadMineTrack = async (id, libGen) => {
+        const cached = trackRead(id);
+        if (cached) return cached;
+        const t = await api('GET', `/library/tracks/${id}`).catch(() => null);
+        if (t && t.id != null) rememberTracks([t], libGen);
+        return t;
+      };
+      const queueMine = async (id, at) => {
+        const gen = navGen; const libGen = state.libGen || 0;
+        const zid = isBrowser() ? BROWSER : state.zone;
+        if (zid !== BROWSER && !needZone(zid, { play: true, gen })) return false;
+        const ask = askQueue(zid, true);
+        const run = async (o) => {
+          const sig = o.turn && o.turn.signal ? { signal: o.turn.signal } : undefined;
+          const t = trackRead(id) || await api('GET', `/library/tracks/${id}`, undefined, sig).catch((e) => {
+            if (e && e.name === 'AbortError') return null;
+            if (gen === navGen && !signedOut() && !accountForgotten) toast(e.message, 'error');
+            return null;
+          });
+          if (!t || gen !== navGen || signedOut() || accountForgotten) return false;
+          return playTracks([t], false, at, o);
+        };
+        return zid === BROWSER ? run({ gen, libGen, ask, turn: hereTurn() }) : withTurn(zid, { gen, libGen, ask }, run);
+      };
+      $$('[data-mmore]', list).forEach((b) => b.onclick = async () => {
+        const f = files[Number(b.dataset.mmore)];
+        const gen = navGen; const libGen = state.libGen || 0;
+        let t = trackRead(f.song.id) || null;
+        if (offers('bookmarks')) {
+          const favWait = ensureFavourites();
+          if (favWait || !t) {
+            t = await trackPendingMenu(b, busy(b, async () => { await favWait; return t || loadMineTrack(f.song.id, libGen); }));
+            b = liveMenuAnchor(b);
+            if (gen !== navGen || signedOut() || accountForgotten || !b || !b.isConnected) return;
+          }
+        }
+        const keepRowFocus = (fn) => keepMenuRowFocus(b, { tid: f.song.id }, fn);
+        const fav = isFav(t || { id: f.song.id });
+        const favItem = offers('bookmarks') ? [{ label: fav ? 'Remove from Bookmarks' : 'Add to Bookmarks', icon: fav ? 'bookmark-fill' : 'bookmark', run: () => keepRowFocus(async () => { try { const meta = trackFavMeta(t || { id: f.song.id, title: f.song.title, artists: f.song.artist ? [{ name: f.song.artist }] : [] }); const refs = fav ? trackFavRefs(t, f.song.id) : null; if (await (refs ? removeFavourites(refs, true, false, meta) : setFavourite({ track_id: f.song.id }, !fav, true, false, meta))) paintHearts(); } catch (e) { toast(e.message, 'error'); } }) }] : [];
+        showMenu(b, [
+          { title: f.song.title },
+          { label: 'Play next', icon: 'playnext', run: () => queueMine(f.song.id, 'next') },
+          { label: 'Add to queue', icon: 'plus', run: () => queueMine(f.song.id, 'end') },
+          ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepRowFocus(() => pickTrackCollection(f.song.id, f.song.title)) }] : []),
+          ...(canTag() ? [{ label: 'Tag…', icon: 'tag', own: true, run: () => keepRowFocus(() => openTagDialog({ track_id: f.song.id }, f.song.title)) }] : []),
+          { label: 'Download', icon: 'download', run: () => { location.href = `/v1/library/tracks/${f.song.id}/download${tokenQ()}`; } },
+          ...favItem,
+          { label: 'Go to song page', icon: 'compass', run: () => setView('item', { kind: 'song', id: `lib-${f.song.id}` }) },
+          ...(f.song.album_id ? [{ label: 'Go to album', icon: 'disc', run: () => setView('item', { kind: 'album', id: `lib-${f.song.album_id}` }) }] : []),
+          { label: 'Edit song info…', icon: 'notes', run: () => keepRowFocus(() => editTrackTags(f.song.id)) },
+          { label: 'Delete from my homeserver', icon: 'trash', run: () => keepRowFocus(() => delFile(f)) },
+        ]);
+      });
       const mm = $('[data-mmmore]', list); if (mm) mm.onclick = () => { st.moreFocus = keyedLast && document.activeElement === mm; st.moreAt = st.files.length; mm.disabled = true; mm.classList.add('is-busy', 'is-spinning'); load(true); };
       $$('[data-libup]', list).forEach((b) => b.onclick = openUploadBox);
       $$('[data-mmcopy]', list).forEach((b) => b.onclick = () => startUpload());

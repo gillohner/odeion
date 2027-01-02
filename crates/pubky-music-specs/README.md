@@ -17,6 +17,29 @@ The `session` and `listening` kinds of the earlier drafts are dropped: an old on
 unknown kind. Sharing what you listen to is a plain social post (a v1 note) with the song as its
 `embed`, which any Pubky app shows and indexes like any post.
 
+## Song addresses
+
+New public tags, bookmarks, collection items, and `music` post `embed`s use one shared song address
+when known within a short lookup wait, in this order:
+
+1. `https://musicbrainz.org/recording/<mbid>` — when the recording MBID is unambiguous (a single
+   MusicBrainz recording for the track or its ISRC). Keep the ISRC privately alongside the MBID so a
+   recording merge or MBID change in MusicBrainz does not strand saved items.
+2. `https://musicbrainz.org/isrc/<ISRC>` — when the ISRC is known and MusicBrainz has zero
+   recordings, multiple recordings (never pick one arbitrarily and never chain across recordings),
+   or did not answer in time.
+3. The normalized service URL — when no ISRC or recording MBID is available (tracks without an ISRC,
+   service offline/timeout) or for music without identifiers (SoundCloud sets/uploads, YouTube
+   videos, podcasts, radio streams).
+
+Existing public objects are never rewritten or deleted when resolving newer items.
+
+In collections, when a streaming track is saved under its canonical MusicBrainz or ISRC address, keep
+the picked version on the item using the existing `ext.music.source` field (`{ "service": ..., "uri": ... }`).
+Public social objects that have no per-item metadata field (tags, bookmarks) carry no Odeion-only
+cover, album, or version fields; apps keep picked version metadata and ISRC-next-to-MBID mappings in
+their private local cache.
+
 ## Feeds
 
 A music feed is a saved query for music, at `/{priv,pub}/music/v1/feeds/{id}.json`, modelled on
@@ -43,8 +66,8 @@ and leaves that part out; `MusicFeed::validate(id, strict: true)` is what a writ
 
 ## Test vectors
 
-`tests/vectors/feed-v1.json` holds music feeds: valid ones, ones only a reader keeps,
-refused ones, and the canonical tag form. `cargo test -p pubky-music-specs` checks
-this crate against them; another implementation can check itself the same way.
+`tests/vectors/feed-v1.json` holds music feeds and `tests/vectors/song-identity-v1.json` holds
+canonical song address and `ext.music.source` version-pin vectors. `cargo test -p pubky-music-specs`
+checks this crate against them; another implementation can check itself the same way.
 
 [pubky-social-specs]: https://github.com/pubky/pubky-social-specs

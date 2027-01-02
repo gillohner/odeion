@@ -1759,3 +1759,44 @@ async fn retirement_after_the_vault_predicate_prevents_the_compound_mutation() {
     assert_eq!(vault.envelope("tidal").await.unwrap().unwrap(), before);
     assert!(vault.remove_if("tidal", &|_| true).await.unwrap());
 }
+
+/// A sign-in or a device list cut short on the homeserver is read again before it is given up on;
+/// one that stays cut is an error, and nothing is written over it.
+#[tokio::test]
+async fn a_file_that_stays_cut_is_read_again_and_never_written_over() {
+    use pm_appdata::vault::INDEX_PATH;
+    let Some(a) = admin() else {
+        eprintln!("PM_BUNDLED_HS_ADMIN / PM_BUNDLED_HS_PASSWORD not set: skipped");
+        return;
+    };
+    let (_signer, sessions) = person_with_clients(&a, 1).await;
+    let secret = ClientSecret::generate();
+    let vault = Vault::new(&sessions[0], &secret);
+    vault.register("Fixture").await.unwrap();
+    vault.write_shared("tidal", &sign_in("kept")).await.unwrap();
+    let storage = sessions[0].storage();
+    let blob = blob_path("tidal").unwrap();
+    // The pauses between three reads: 100 and 200 ms
+    let paused = std::time::Duration::from_millis(300);
+    for (path, what) in [(blob.as_str(), "envelope"), (INDEX_PATH, "index.json")] {
+        let whole = storage.get(path).await.unwrap().bytes().await.unwrap();
+        let cut = whole.slice(..whole.len() - 40);
+        storage.put(path, cut.clone()).await.unwrap();
+        let started = std::time::Instant::now();
+        match vault.read("tidal").await {
+            Err(VaultStoreError::Vault(VaultError::Format(f))) => assert_eq!(f, what),
+            other => panic!("{path}: {other:?}"),
+        }
+        assert!(started.elapsed() >= paused, "{path} was read once only");
+        let written = match path {
+            INDEX_PATH => vault.register("Fixture").await,
+            _ => vault.write_shared("tidal", &sign_in("over it")).await.map(|_| ()),
+        };
+        assert!(written.is_err(), "{path} was written over");
+        let now = storage.get(path).await.unwrap().bytes().await.unwrap();
+        assert_eq!(now, cut, "{path}");
+        storage.put(path, whole).await.unwrap();
+    }
+    let kept = vault.read("tidal").await.unwrap().unwrap();
+    assert_eq!(kept.sign_in.tokens["access_token"], "kept");
+}

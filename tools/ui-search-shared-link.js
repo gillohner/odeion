@@ -72,7 +72,7 @@ async function run(browser, width, { phone, android }) {
     await fx.go(page, '/tracks'); await page.locator('.tracks .track').first().waitFor();
     if (phone) { await page.click('[data-bnav="search"]'); await until(() => where(page) === '/search'); }
     else await page.click('#search');
-    for (const [label, text] of [['pubky:// link', LINK], ['link without pubky://', `${KEY}/pub/social/v1/posts/${ID}`], ['link with pubky prefix and a trailing slash', `pubky${KEY}/pub/social/v1/posts/${ID}/`], ['link with the key in capitals', `pubky://${KEY.toUpperCase()}/pub/social/v1/posts/${ID}`], ['link with uppercase PUBKY:// prefix', `PUBKY://${KEY}/pub/social/v1/posts/${ID}`], ['pk: collection link', `pk:${KEY}/pub/social/v1/posts/${ID}`], ['collection link with ?query', `${LINK}?from=share`], ['collection link with #hash', `${LINK}#top`]]) {
+    for (const [label, text] of [['pubky:// link', LINK], ['link without pubky://', `${KEY}/pub/social/v1/posts/${ID}`], ['link with pubky prefix and a trailing slash', `pubky${KEY}/pub/social/v1/posts/${ID}/`], ['link with the key in capitals', `pubky://${KEY.toUpperCase()}/pub/social/v1/posts/${ID}`], ['link with uppercase PUBKY:// prefix', `PUBKY://${KEY}/pub/social/v1/posts/${ID}`], ['pk: collection link', `pk:${KEY}/pub/social/v1/posts/${ID}`], ['pubky.app/post link', `https://pubky.app/post/${KEY}/${ID}`], ['www.pubky.app/post link with slash and query', `https://www.pubky.app/post/${KEY}/${ID}/?from=share#top`], ['collection link with ?query', `${LINK}?from=share`], ['collection link with #hash', `${LINK}#top`]]) {
       const before = searched(state);
       await paste(page, text);
       check(await until(() => where(page) === `/shared/${KEY}/${ID}`), `${tag}: a pasted ${label} opens the shared collection (at ${where(page)})`);
@@ -108,8 +108,15 @@ async function run(browser, width, { phone, android }) {
       check(await until(() => searched(state) > n), `${tag}: a link with ${label} is searched as text`);
       check(await until(() => where(page) === '/search'), `${tag}: and stays on Search (at ${where(page)})`);
     }
+    // An invalid or non-canonical pubky.app/post link does not open /shared/
+    for (const [label, badPost] of [['pubky.app/post with extra path', `https://pubky.app/post/${KEY}/${ID}/extra`], ['pubky.app/post with bad id', `https://pubky.app/post/${KEY}/nope`], ['evilpubky.app/post link', `https://evilpubky.app/post/${KEY}/${ID}`]]) {
+      await paste(page, badPost);
+      check(await until(() => where(page).startsWith('/song/')), `${tag}: ${label} does not open /shared/ (at ${where(page)})`);
+      await page.goBack(); await until(() => !where(page).startsWith('/song/'));
+      if (!phone) await page.click('#search');
+    }
     // A link or key with words after it is searched as text, whatever stands before the words
-    for (const text of [`${LINK} and more`, `${LINK}/ and more`, `${LINK}?from=share and more`, `pk:${KEY}? and more`, `https://pubky.app/profile/${KEY}/ and more`]) {
+    for (const text of [`${LINK} and more`, `${LINK}/ and more`, `${LINK}?from=share and more`, `https://pubky.app/post/${KEY}/${ID} and more`, `pk:${KEY}? and more`, `https://pubky.app/profile/${KEY}/ and more`]) {
       await paste(page, text);
       check(await until(() => where(page) === '/search' && new URL(page.url()).searchParams.get('q') === text && searchedFor(state, text) === 1), `${tag}: a link with words after it is searched: ${text.replace(KEY, '<key>')} (at ${where(page)})`);
     }
@@ -152,6 +159,20 @@ async function run(browser, width, { phone, android }) {
       await paste(page, NOTPL_LINK);
       check(await until(() => state.hits.filter((h) => h.v === `/shared/${KEY}/playlists/${NOTPL}`).length > asked), `${tag}: 10 minutes later the post is asked for again`);
       check(await until(() => where(page) === '/search' && new URL(page.url()).searchParams.get('q') === NOTPL_LINK), `${tag}: and searched as text again (at ${where(page)})`);
+    }
+    // A pubky.app/post link to an ordinary post (422) falls back to text search and skips /song/ on repeat paste
+    await fresh();
+    {
+      const pubNotPl = `https://pubky.app/post/${KEY}/${NOTPL}`;
+      const n = searched(state);
+      await paste(page, pubNotPl);
+      check(await until(() => searched(state) > n && where(page) === '/search' && new URL(page.url()).searchParams.get('q') === pubNotPl), `${tag}: a non-collection pubky.app/post link falls back to text search (at ${where(page)})`);
+      const askedNow = state.hits.filter((h) => h.v === `/shared/${KEY}/playlists/${NOTPL}`).length;
+      await page.locator('#search').fill('');
+      await paste(page, pubNotPl);
+      check(await until(() => where(page) === '/search' && new URL(page.url()).searchParams.get('q') === pubNotPl), `${tag}: pasting that non-collection pubky.app/post link again searches as text instead of /song/ (at ${where(page)})`);
+      await sleep(300);
+      check(state.hits.filter((h) => h.v === `/shared/${KEY}/playlists/${NOTPL}`).length === askedNow, `${tag}: without re-asking for the post`);
     }
     // A reload of those results: searched again in the reload's own entry (no second one to go Back to)
     {
@@ -580,16 +601,22 @@ async function runSearchTagsAndRowRepeat(browser) {
       check(state.errors.length === 0, `${tag}: no page errors (${state.errors.join('; ')})`);
     } finally { await context.close(); }
   }
-  // On a phone without a node a Pubky profile URL opens the person too (never /song/u-...)
+  // On a phone without a node a Pubky profile URL or pubky.app/post collection URL opens directly (never /song/u-...)
   {
     const { context, page, state } = await fx.create(browser, 360, {
       mobile: true,
-      fixtures: { '/info': { body: { mode: 'phone', capabilities: ['search', 'items', 'sources'], name: 'This phone', api: 'v1', offline: false, library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 }, zones: 0, outputs: 0 } } },
+      fixtures: {
+        '/info': { body: { mode: 'phone', capabilities: ['search', 'items', 'sources', 'collections'], name: 'This phone', api: 'v1', offline: false, library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 }, zones: 0, outputs: 0 } },
+        [`/shared/${KEY}/playlists/${ID}`]: { body: shared },
+      },
     });
     try {
       await fx.go(page, '/search'); await page.locator('#search').waitFor();
       await paste(page, `https://pubky.app/profile/${KEY}`);
       check(await until(() => where(page) === `/person/${KEY}`) && searchedFor(state, `https://pubky.app/profile/${KEY}`) === 0, `360 phone without a node: Pubky profile link opens the person, not /song/ or a search (at ${where(page)})`);
+      await fx.go(page, '/search'); await page.locator('#search').waitFor();
+      await paste(page, `https://pubky.app/post/${KEY}/${ID}`);
+      check(await until(() => where(page) === `/shared/${KEY}/${ID}`) && searchedFor(state, `https://pubky.app/post/${KEY}/${ID}`) === 0, `360 phone without a node: pubky.app/post link opens the shared collection, not /song/ or a search (at ${where(page)})`);
       check(state.errors.length === 0, `360 phone without a node: no page errors (${state.errors.join('; ')})`);
     } finally { await context.close(); }
   }

@@ -199,6 +199,7 @@ async function runCase(browser, width, { mobile, android }) {
     });
     check(ms && ms.album === '90125' && ms.art[0] === cov1, `${tag} MediaSession metadata has song album and cover (${JSON.stringify(ms)})`);
 
+    await page.waitForFunction(() => !document.querySelector('.player .np-wait') && (document.querySelector('.player .np-title') || {}).textContent.includes('Owner of a Lonely Heart'), { timeout: 6000 });
     const barInfo = await page.$eval('.player', (p) => ({
       sub: (p.querySelector('.np-sub') || {}).textContent || '',
       img: p.querySelector('.art img')?.getAttribute('src') || null,
@@ -264,6 +265,8 @@ async function runCase(browser, width, { mobile, android }) {
     } else {
       await press(page.locator('#qsave'));
     }
+    // (named first, as from Collections › New › From the queue)
+    await press(page.locator('dialog[open] .choice.primary'));
     await qSaveResp;
     await page.waitForFunction(() => (document.querySelector('.toast')?.textContent || '').includes('Saved'), { timeout: 4000 });
     const qSaveHit = state.hits.slice(qSaveBefore).reverse().find((h) => h.v === '/playlists/from-queue' && h.m === 'POST');

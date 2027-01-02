@@ -32,8 +32,8 @@
 //!   hundred ppm, so the slips stay rare; they are counted per member in
 //!   `slipped_frames` and the zone's signal path carries a `sync` stage for
 //!   grouped outputs so no bit-perfect claim is made. Adaptive resampling
-//!   would be the audibly cleaner correction; it is not built. DSD groups
-//!   are not corrected.
+//!   would be the audibly cleaner correction; it is not built. A group
+//!   takes no DSD, which can't be corrected: it gets PCM.
 //!
 //! The measurement trusts each member's `buffer_level` to reflect what its
 //! hardware has consumed; a sink that reports nothing queued (the null
@@ -42,7 +42,7 @@
 use crate::sink::{check_block, AudioSink, BufferLevel, MemberStatus, Output, OutputId, SinkError};
 use async_trait::async_trait;
 use pm_model::{
-    AudioBlock, AudioFormat, DsdSupport, OutputCaps, QualityCeiling, SampleKind, Samples, Volume, VolumeKind,
+    AudioBlock, AudioFormat, OutputCaps, QualityCeiling, SampleKind, Samples, Volume, VolumeKind,
 };
 use std::sync::Arc;
 
@@ -141,13 +141,11 @@ pub fn intersect_caps<'a>(mut caps: impl Iterator<Item = &'a OutputCaps>) -> Out
         };
         out.pcm_bits.retain(|b| *b <= out.max_pcm_bits);
         out.max_channels = out.max_channels.min(c.max_channels);
-        out.dsd = match (&out.dsd, &c.dsd) {
-            (Some(DsdSupport::Native { max_rate: a }), Some(DsdSupport::Native { max_rate: b })) => {
-                Some(DsdSupport::Native { max_rate: *a.min(b) })
-            }
-            // Mixed native/DoP would need two framings of one stream: not one stream.
-            _ => None,
-        };
+        // Speakers playing together are kept in time frame by frame, which a 1-bit stream does not
+        // allow, and not all take DSD in one form: they get it as PCM
+        if out.dsd.take().is_some() || c.dsd.is_some() {
+            out.dsd_note = Some("speakers in a group play PCM".into());
+        }
         out.hw_volume = match (&out.hw_volume, &c.hw_volume) {
             (Some(VolumeKind::Db { .. }), Some(VolumeKind::Db { min, max, step })) => {
                 if let Some(VolumeKind::Db {
@@ -1231,6 +1229,11 @@ mod tests {
         assert_eq!(c.max_pcm_bits, 24);
         assert_eq!(c.pcm_bits, vec![16]);
         assert_eq!(c.dsd, None);
+        // Also when every member takes it: a group is kept in time, which DSD does not allow
+        let both = intersect_caps([&a, &a].into_iter());
+        assert_eq!(both.dsd, None);
+        assert_eq!(both.dsd_note.as_deref(), Some("speakers in a group play PCM"));
+        assert_eq!(intersect_caps([&b, &b].into_iter()).dsd_note, None);
         assert_eq!(c.fixed_latency_ms, Some(120));
         assert!(matches!(
             c.quality_ceiling,

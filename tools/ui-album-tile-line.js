@@ -1,5 +1,5 @@
 // An album tile's line under its title says who and when, with " · " only between two things:
-// an album with no album artist (untagged files, or the field cleared in Edit tags) reads "2020",
+// an album with no album artist (untagged files, or the field cleared in Edit song info) reads "2020",
 // not "· 2020", and one with an artist but no year reads just the artist.
 // Albums page at phone widths (and the Android app) and desktop.
 // Real candidate assets, isolated responses: node tools/ui-album-tile-line.js [repo] [shots]

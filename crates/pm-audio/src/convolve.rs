@@ -161,6 +161,23 @@ impl Convolver {
         &self.description
     }
 
+    /// Whether `other` has the same impulse response and gain.
+    pub fn same_filter(&self, other: &Self) -> bool {
+        let filters = other.states.iter().map(|s| &s.partitions);
+        (self.taps, self.gain) == (other.taps, other.gain)
+            && self.states.iter().map(|s| &s.partitions).eq(filters)
+    }
+
+    /// Forget the stream so far (a seek): the next frames are the first of a new one.
+    pub fn reset(&mut self) {
+        for st in &mut self.states {
+            st.history.iter_mut().for_each(|h| h.fill(Complex::new(0.0, 0.0)));
+            st.overlap.fill(0.0);
+        }
+        self.pending.clear();
+        (self.frames_in, self.frames_out) = (0, 0);
+    }
+
     /// Feed interleaved frames; returns convolved frames (delayed by one partition).
     pub fn push(&mut self, interleaved: &[f64]) -> Result<Vec<f64>, PipelineError> {
         self.frames_in += (interleaved.len() / self.channels) as u64;

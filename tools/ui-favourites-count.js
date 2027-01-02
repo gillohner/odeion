@@ -4,6 +4,8 @@
 // "From other services" items were not counted at all, so a page holding only those read
 // "0 albums · 0 songs · 0 artists" above them. Now: "1 song"; "1 album · 2 artists · 3 songs";
 // "2 from other services"; and an empty page shows no count (its empty state says it).
+// A page of one kind only has no section heading under that count (as a tag page): before, one bookmarked
+// song read "Bookmarks · 1 song" and then "Songs" over it. Two or more songs keep Select, at the head's end.
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-favourites-count.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -21,10 +23,12 @@ const song = (id) => ({ ...fx.track, id, title: `Song ${id}` });
 const OTHER = ['https://audius.co/sefa/one', 'https://archive.org/details/two'];
 const fav = (o) => ({ uris: [], albums: [], artists: [], tracks: [], other: [], ...o });
 const cases = [
-  { name: 'one-song', f: fav({ tracks: [song(1)] }), want: '1 song', heads: ['Songs'] },
+  { name: 'one-song', f: fav({ tracks: [song(1)] }), want: '1 song', heads: [] },
+  { name: 'two-songs', f: fav({ tracks: [song(1), song(2)] }), want: '2 songs', heads: [] },
+  { name: 'albums-only', f: fav({ albums: [album] }), want: '1 album', heads: [] },
   { name: 'all-kinds', f: fav({ albums: [album], artists: [{ id: 11, name: 'Sefa' }, { id: 22, name: 'Dr. Peacock' }], tracks: [song(1), song(2), song(3)] }), want: '1 album · 2 artists · 3 songs', heads: ['Albums', 'Artists', 'Songs'] },
   { name: 'albums-and-songs', f: fav({ albums: [album], tracks: [song(1)] }), want: '1 album · 1 song', heads: ['Albums', 'Songs'] },
-  { name: 'other-only', f: fav({ other: OTHER }), want: '2 from other services', heads: ['From other services'] },
+  { name: 'other-only', f: fav({ other: OTHER }), want: '2 from other services', heads: [] },
   { name: 'songs-and-other', f: fav({ tracks: [song(1)], other: OTHER.slice(0, 1) }), want: '1 song · 1 from other services', heads: ['Songs', 'From other services'] },
   { name: 'empty', f: fav({}), want: null, heads: [] },
 ];
@@ -48,11 +52,52 @@ const cases = [
           check(JSON.stringify(got.heads) === JSON.stringify(c.heads), `${w} ${c.name}: sections ${got.heads.join(', ') || 'none'} in the count's order`);
           check(!/\b0 (albums|songs|artists)\b/.test(got.count || ''), `${w} ${c.name}: no "0 …" in the count`);
           if (c.name === 'empty') check(got.empty, `${w} empty: the empty state says there is nothing yet`);
+          if (c.name === 'one-song') check(await page.evaluate(() => !document.querySelector('#favsongs > .section-head')), `${w} one-song: no empty head over the one song (Select has nothing to pick)`);
+          if (c.name === 'two-songs' || c.name === 'all-kinds') {
+            const sel = await page.evaluate(() => {
+              const b = document.querySelector('#favsongs > .section-head > [data-selstart]');
+              const sec = document.querySelector('#favsongs');
+              if (!b || !sec) return null;
+              const r = b.getBoundingClientRect(); const s = sec.getBoundingClientRect();
+              return { shown: getComputedStyle(b).visibility === 'visible' && r.width > 0, gap: Math.round(s.right - r.right) };
+            });
+            check(!!sel && sel.shown && Math.abs(sel.gap) <= 2, `${w} ${c.name}: Select is there, at the end of the songs' head (${JSON.stringify(sel)})`);
+          }
           await fx.cleanCopy(page);
           check(!state.errors.length, `${w} ${c.name}: no page errors ${state.errors.join('; ')}`);
           await page.screenshot({ path: path.join(shots, `favourites-${c.name}-${w}.png`) });
         } catch (e) { failed++; console.log(`FAIL ${w} ${c.name}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
       }
+    }
+    // Two songs, Select on, one taken out. Elsewhere, the page drawn again by a library change: the other's tick and
+    // the bar stay, as in a collection. By the bar's Remove: Select ends, and no empty head is left over the one song
+    for (const by of ['elsewhere', 'by the bar']) {
+      let left = [song(1), song(2)]; let socket = null;
+      const at = `1280 two songs, one removed ${by}`;
+      const { page, context, state } = await fx.create(browser, 1280, {});
+      try {
+        await context.route('**/v1/favourites*', (r) => {
+          if (r.request().method() === 'DELETE') left = [song(2)];
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(r.request().method() === 'DELETE' ? { ok: true } : fav({ tracks: left })) });
+        });
+        await context.routeWebSocket(/\/v1\/events/, (ws) => { socket = ws; ws.onMessage((m) => { let j; try { j = JSON.parse(m); } catch { return; } if (j.type === 'ping') ws.send(JSON.stringify({ type: 'pong', id: j.id })); }); ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [] })); });
+        await fx.go(page, '/favourites');
+        await page.click('#favsongs [data-selstart]', { timeout: 5000 });
+        await page.click(`#favsongs .selbox input[data-k="${by === 'elsewhere' ? 1 : 0}"]`, { timeout: 5000 });
+        if (by === 'elsewhere') { left = [song(2)]; socket.send(JSON.stringify({ type: 'library_changed' })); }
+        else await page.click('.selbar [data-sel="remove"]', { timeout: 5000 });
+        await page.waitForFunction(() => document.querySelectorAll('#favsongs .track').length === 1, null, { timeout: 5000 });
+        await page.waitForTimeout(400);
+        const got = await page.evaluate(() => ({
+          bar: document.querySelector('.selbar .selcount')?.textContent.trim() || null,
+          ticked: document.querySelectorAll('#favsongs .selbox input:checked').length,
+          pressed: document.querySelector('#favsongs [data-selstart]')?.getAttribute('aria-pressed') || null,
+          head: !!document.querySelector('#favsongs > .section-head'),
+        }));
+        if (by === 'elsewhere') check(got.bar === '1 song selected' && got.ticked === 1 && got.pressed === 'true', `${at}: the other stays ticked, with the bar and Select (${JSON.stringify(got)})`);
+        else check(!got.bar && !got.ticked && !got.head, `${at}: Select ended, no empty head left (${JSON.stringify(got)})`);
+        check(!state.errors.length, `${at}: no page errors ${state.errors.join('; ')}`);
+      } catch (e) { failed++; console.log(`FAIL ${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
     }
     // From other services: Add to collection… and Remove from Bookmarks in ⋯, keeping keyboard focus
     {
@@ -150,12 +195,27 @@ const cases = [
         mobile: true,
         fixtures: {
           '/favourites': { body: fav({ other: manyOther }) },
-          '/discover/describe': { body: manyOther.slice(0, 50).map((u, i) => ({ uri: u, page: u, title: `Other ${i + 1}`, site: 'audius.co', also_on: [], kind: 'track' })) },
         },
+      });
+      await page.route('**/v1/discover/describe', (r) => {
+        const body = JSON.parse(r.request().postData() || '{}');
+        const reqUris = body.uris || [];
+        return r.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify(reqUris.map((u, i) => ({
+            uri: u,
+            page: u,
+            title: body.cached_only ? null : `Other ${i + 1}`,
+            site: 'audius.co',
+            also_on: [],
+            kind: 'track',
+          }))),
+        });
       });
       try {
         await fx.go(page, '/favourites');
-        await page.waitForFunction(() => /Bookmarks/.test((document.querySelector('#main .page-head h2') || {}).textContent || ''));
+        await page.waitForFunction(() => /Bookmarks/.test((document.querySelector('#main .page-head h2') || {}).textContent || '') && document.querySelectorAll('#favother .list-row').length === 1000, null, { timeout: 10000 });
         const count = await page.evaluate(() => document.querySelector('#main .page-head h2 .count')?.textContent || null);
         check(count === '1,000 from other services', `360 phone 1000-other: count ${JSON.stringify(count)} (want "1,000 from other services")`);
         check(!state.errors.length, `360 phone 1000-other: no page errors ${state.errors.join('; ')}`);

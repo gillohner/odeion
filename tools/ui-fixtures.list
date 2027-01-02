@@ -18,6 +18,7 @@ ui-phone-mini-reach.js phone-mini-reach-shots
 ui-phone-along-chip.js phone-along-chip-shots
 ui-busy.js busy-shots
 ui-tag-page.js tag-page-shots
+ui-tag-page-unmatched-row.js tag-page-unmatched-row-shots
 ui-controls-search-check.js controls-search-shots
 ui-search-recovery.js search-recovery-shots
 ui-search-contact.js search-contact-shots
@@ -98,6 +99,7 @@ ui-library-sort.js library-sort-shots
 ui-artist-row-chevron.js artist-row-chevron-shots
 ui-list-redraw.js list-redraw-shots
 ui-song-links.js song-links-shots
+ui-song-identity-merge.js song-identity-merge-shots
 ui-phone-song-rows.js phone-song-rows-shots
 ui-playlist-remove-window.js playlist-remove-window-shots
 ui-playlist-menu-remove-focus.js playlist-menu-remove-focus-shots
@@ -113,6 +115,7 @@ ui-roon-import.js roon-import-shots
 ui-playlist-file-import.js playlist-file-import-shots
 ui-playlists-redraw.js playlists-redraw-shots
 ui-playlist-count.js playlist-count-shots
+ui-collection-tile-sync-word.js collection-tile-sync-word-shots
 ui-playlist-stale-draw.js playlist-stale-draw-shots 1
 ui-rows-search-sort.js rows-search-sort-shots
 ui-filter-none.js filter-none-shots
@@ -125,6 +128,7 @@ ui-album-tile-line.js album-tile-line-shots
 ui-home-album-line.js home-album-line-shots
 ui-list-head-tiles.js list-head-tiles-shots
 ui-empty-ways-in.js empty-ways-in-shots
+ui-album-match-way-on.js album-match-way-on-shots
 ui-item-redraw.js item-redraw-shots 3
 ui-songs-name.js songs-name-shots
 ui-song-row-album.js song-row-album-shots
@@ -136,6 +140,8 @@ ui-forced-focus-chosen.js forced-focus-chosen-shots
 ui-list-filter-ends.js list-filter-ends-shots
 ui-srow-click.js srow-click-shots 1
 ui-browser-start-title.js browser-start-title-shots 1
+ui-browser-queue-names.js browser-queue-names-shots
+ui-probable-links.js probable-links-shots
 ui-latest-press.js latest-press-shots
 ui-browser-source-toast.js browser-source-toast-shots
 ui-sticky-focus.js sticky-focus-shots 3
@@ -212,6 +218,7 @@ ui-toasts.js toasts-shots
 ui-dialog-keys.js dialog-keys-shots
 ui-dsd-modes.js dsd-modes-shots
 ui-playlist-local-only.js playlist-local-only-shots
+ui-empty-collection-way-on.js empty-collection-way-on-shots
 ui-songs-empty-az.js songs-empty-az-shots
 ui-play-all-look.js play-all-look-shots
 ui-job-close-focus.js job-close-focus-shots
@@ -259,6 +266,7 @@ ui-search-top-art.js search-top-art-shots
 ui-item-about-empty.js item-about-empty-shots
 ui-song-album-row.js song-album-row-shots
 ui-bookmarks-shuffle.js bookmarks-shuffle-shots
+ui-bookmarks-artist-rows.js bookmarks-artist-rows-shots
 ui-playlist-description.js playlist-description-shots
 ui-search-tile-wait.js search-tile-wait-shots
 ui-collection-gone.js collection-gone-shots
@@ -266,6 +274,10 @@ ui-row-baseline.js row-baseline-shots
 ui-menu-word-wrap.js menu-word-wrap-shots
 ui-menu-place.js menu-place-shots
 ui-person-no-profile.js person-no-profile-shots
+ui-person-empty-sections.js person-empty-sections-shots
+ui-person-tagged-song-rows.js person-tagged-song-rows-shots
+ui-person-follow-row.js person-follow-row-shots
+ui-open-shared-link-person.js open-shared-link-person-shots
 ui-node-library-unread.js node-library-unread-shots
 ui-comments-unread.js comments-unread-shots
 ui-comments-public.js comments-public-shots
@@ -293,12 +305,14 @@ ui-search-note-place.js search-note-place-shots
 ui-discover-save.js discover-save-shots
 ui-search-failure-place.js search-failure-place-shots
 ui-phone-line-actions.js phone-line-actions-shots
+ui-phone-haptics.js phone-haptics-shots
 ui-np-links.js np-links-shots
 ui-phone-setup-targets.js phone-setup-targets-shots
 ui-collection-picker-first.js collection-picker-first-shots
 ui-np-mute.js np-mute-shots
 ui-match-untitled.js match-untitled-shots
 ui-picker-long-names.js picker-long-names-shots
+ui-picker-collection-art.js picker-collection-art-shots
 ui-picker-unread.js picker-unread-shots
 ui-play-untitled.js play-untitled-shots
 ui-np-untitled.js np-untitled-shots
@@ -363,6 +377,7 @@ ui-phone-social-collections.js phone-social-collections-shots
 ui-phone-collection-select-and-sources.js phone-collection-select-and-sources-shots
 ui-collections-from-tags.js collections-from-tags-shots
 ui-tagging-one-tap.js tagging-one-tap-shots
+ui-collection-tag-songs.js collection-tag-songs-shots
 ui-phone-search-facets-and-top.js phone-search-facets-and-top-shots
 ui-phone-bookmarks-chips-hero.js phone-bookmarks-chips-hero-shots
 ui-phone-select-retry-and-tag-gap.js phone-select-retry-and-tag-gap-shots
@@ -382,8 +397,10 @@ ui-search-redraw-focus-and-review.js search-redraw-focus-review-shots
 ui-phone-track-menu-focus.js phone-track-menu-focus-shots
 ui-phone-sources-and-bulk-tag.js phone-sources-and-bulk-tag-shots
 ui-tag-retry-focus.js tag-retry-focus-shots
+ui-tag-dialog-one-song.js tag-dialog-one-song-shots
 ui-item-match-and-relretry-focus.js item-match-and-relretry-shots
 ui-phone-shared-discovery.js phone-shared-discovery-shots
+ui-phone-mode-copy-link.js phone-mode-copy-link-shots
 ui-phone-card-longpress-and-picker.js phone-card-longpress-and-picker-shots
 ui-phone-song-match-and-tag-focus.js phone-song-match-and-tag-focus-shots
 ui-phone-playlist-empty-and-shared.js phone-playlist-empty-and-shared-shots
@@ -416,12 +433,56 @@ ui-collection-scope.js collection-scope-shots
 ui-tag-ranking.js tag-ranking-shots
 ui-collection-suggestions.js collection-suggestions-shots
 ui-collection-suggestions-quiet.js collection-suggestions-quiet-shots
+ui-collection-suggestions-none.js collection-suggestions-none-shots
 ui-ai-ask.js ai-ask-shots
 ui-ai-tags.js ai-tags-shots
 ui-ai-library.js ai-library-shots
 ui-home-mine-and-discover.js home-mine-and-discover-shots
+ui-smart-everywhere.js smart-everywhere-shots
 ui-wake-sync.js wake-sync-shots
 ui-phone-free-sources.js phone-free-sources-shots
 ui-collection-author-names.js collection-author-names-shots
+ui-shared-list-author-link.js shared-list-author-link-shots
 ui-collection-menu-queue.js collection-menu-queue-shots
 ui-tags-like-app.js tags-like-app-shots
+ui-phone-radio-sources.js phone-radio-sources-shots
+ui-phone-np-tags-redraw-wrap.js phone-np-tags-redraw-wrap-shots
+ui-listener-home.js listener-home-shots
+ui-phone-webview-layers.js phone-webview-layers-shots
+ui-bookmarks-and-home-routes.js bookmarks-home-routes-shots
+ui-phone-server-sources.js phone-server-sources-shots
+ui-phone-youtube.js phone-youtube-shots
+ui-collection-select-and-shared-head.js collection-select-and-shared-head-shots
+ui-shared-hero-follow-and-discover-leftout.js shared-hero-follow-and-discover-leftout-shots
+ui-bookmarks-card-menu-and-tag-empty.js bookmarks-card-menu-and-tag-empty-shots
+ui-person-tag-select-and-local-tag.js person-tag-select-local-tag-shots
+ui-collection-delete-and-contrast.js collection-delete-contrast-shots
+ui-bookmarks-undo.js bookmarks-undo-shots
+ui-service-import-open.js service-import-open-shots
+ui-my-music-menu.js my-music-menu-shots
+ui-collection-remove-undo.js collection-remove-undo-shots
+ui-song-identity-save.js song-identity-save-shots
+ui-clear-queue-undo.js clear-queue-undo-shots
+ui-tag-redraw-views.js tag-redraw-views-shots
+ui-smart-edit-gone-and-tag-norm.js smart-edit-gone-and-tag-norm-shots
+ui-collection-suggestions-focus.js collection-suggestions-focus-shots
+ui-search-site-facet-and-shared-tags.js search-site-facet-shots
+ui-your-tags-empty-and-merge.js your-tags-empty-merge-shots
+ui-genres-tags-norm-and-uri-collection.js genres-tags-norm-uri-collection-shots
+ui-person-tags-shared-gone-and-vis.js person-tags-shared-gone-and-vis-shots
+ui-songs-select.js songs-select-shots
+ui-collection-undo-selbar-and-shared-focus.js collection-undo-selbar-shared-focus-shots
+ui-add-toast-open-collection.js add-toast-open-collection-shots
+ui-ai-dialog-scroll.js ai-dialog-scroll-shots
+ui-phone-bookmarks-local-and-connect.js phone-bookmarks-local-connect-shots
+ui-phone-item-menu-and-fav.js phone-item-menu-fav-shots
+ui-person-shared-tiles.js person-shared-tiles-shots
+ui-collection-hero-size.js collection-hero-size-shots
+ui-phone-collection-row-menu.js phone-collection-row-menu-shots
+ui-collection-song-covers.js collection-song-covers-shots
+ui-tag-notice-picks.js tag-notice-picks-shots
+ui-phone-tabs-text-zoom.js phone-tabs-text-zoom-shots
+ui-shared-smart-hero-size.js shared-smart-hero-size-shots
+ui-tag-at-once.js tag-at-once-shots
+ui-tag-head-text-zoom.js tag-head-text-zoom-shots
+ui-search-recent.js search-recent-shots
