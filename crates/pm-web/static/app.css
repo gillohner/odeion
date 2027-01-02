@@ -685,6 +685,10 @@ html[data-shell="phone"] #main .page-head:has(> .actions > #tagmkcol) { containe
   html[data-shell="phone"] .page-head > .actions:has(> #tagmkcol) > #tagplay { padding-left: var(--sp-2h); padding-right: var(--sp-2h); }
 }
 /* (and Songs' Play all is its word there, so the filter, Play all and + keep one row with a larger font size) */
+/* A page head's icon buttons (Songs' Shuffle and Add music, Collections' Ideas, below) are as tall as Play all and New beside
+   them: the 18 px icon is shorter than the words' line, so they were 2 px lower. One line (lh, so it follows the text size; the
+   px first for a browser without lh) plus the padding and border. No weight of its own: touch screens and phones keep theirs */
+:where(.page-head) .actions > .btn:where(:not(.sm)) { min-height: 38px; min-height: calc(1lh + var(--sp-2) * 2 + 2px); }
 /* Songs' Shuffle and Add music beside Play all: their icons under 900 px (as Play on…), so the head
    stays one row on a tablet with Select beside the title. */
 @media (max-width: 900px) {
@@ -695,11 +699,13 @@ html[data-shell="phone"] #main .page-head:has(> .actions > #tagmkcol) { containe
 }
 @media (max-width: 720px) {
   html:not([data-shell="phone"]) #plideas > .lbl { display: none; }
-  html:not([data-shell="phone"]) .page-head .actions > #plideas { min-width: 36px; padding-left: var(--sp-2); padding-right: var(--sp-2); justify-content: center; }
+  html:not([data-shell="phone"]) .page-head .actions > #plideas { min-width: 38px; min-width: calc(1lh + var(--sp-2) * 2 + 2px); padding-left: var(--sp-2); padding-right: var(--sp-2); justify-content: center; }
   html:not([data-shell="phone"]) .page-head:has(> .actions > #plideas) { gap: var(--sp-2); }
   html:not([data-shell="phone"]) .page-head:has(> .actions > #plideas) .count { margin-left: var(--sp-1h); }
   html:not([data-shell="phone"]) .page-head:has(> .actions > #plideas) .actions { gap: var(--sp-1h); flex-wrap: nowrap; }
 }
+/* (a touch screen's head buttons are 40 px tall: Ideas is as wide, so it stays round there too) */
+@media (max-width: 720px) and (pointer: coarse) { html:not([data-shell="phone"]) .page-head .actions > #plideas { min-width: 40px; } }
 /* A phone: a 44 px square icon. Its head keeps the filter, Play all, Shuffle and Add music on one row
    while the filter keeps 120 px to type; on a narrower head (a 320 px phone, a large font size) Shuffle
    steps out (the player's Shuffle is still there). Measured: the row needs 232 px + Play all, which is
