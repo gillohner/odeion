@@ -808,3 +808,114 @@ async fn lrclib_distinguishes_instrumental_errors_and_reasks_old_none_cache() {
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["text"], "Now found");
 }
+
+#[tokio::test]
+async fn lrclib_request_carries_no_contact() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen2 = seen.clone();
+    let mock = Router::new().route(
+        "/api/get",
+        get(
+            move |headers: axum::http::HeaderMap,
+                  Query(q): Query<std::collections::HashMap<String, String>>| {
+                let ua = headers
+                    .get(axum::http::header::USER_AGENT)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                seen2.lock().unwrap().push(ua);
+                let track = q.get("track_name").cloned().unwrap_or_default();
+                async move {
+                    (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "trackName": track,
+                            "artistName": "Artist",
+                            "duration": 180,
+                            "plainLyrics": "Hello words"
+                        })),
+                    )
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    s.set_lrclib_base(&format!("http://127.0.0.1:{port}"));
+    let app = router(s.clone());
+
+    // Without a contact set, LRCLIB still works and sends only the node User-Agent.
+    let (st, v) = call(
+        &app,
+        "GET",
+        "/v1/lyrics?title=Song&artist=Artist&duration_ms=180000",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+
+    // With a contact set, LRCLIB still receives no contact.
+    s.set_contact("owner@example.org").unwrap();
+    let (st, v) = call(
+        &app,
+        "GET",
+        "/v1/lyrics?title=Other&artist=Artist&duration_ms=180000",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+
+    let uas = seen.lock().unwrap().clone();
+    assert_eq!(uas.len(), 2, "{uas:?}");
+    for ua in &uas {
+        assert!(ua.starts_with("pubky-music-node/"), "{ua}");
+        assert!(
+            !ua.contains("owner@example.org"),
+            "contact leaked to LRCLIB: {ua}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn musicbrainz_proxy_carries_contact() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen2 = seen.clone();
+    let mbid = "056e4f3e-d505-4dad-8ec1-d04f521cbb56";
+    let mock = Router::new().route(
+        &format!("/artist/{mbid}"),
+        get(move |headers: axum::http::HeaderMap| {
+            let ua = headers
+                .get(axum::http::header::USER_AGENT)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            seen2.lock().unwrap().push(ua);
+            async move { Json(serde_json::json!({"id": mbid, "name": "Daft Punk"})) }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    s.set_contact("owner@example.org").unwrap();
+    *s.mb_base.write().unwrap() = format!("http://127.0.0.1:{port}");
+    let app = router(s.clone());
+    let (st, v) = call(&app, "GET", &format!("/mb/ws/2/artist/{mbid}"), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+
+    let uas = seen.lock().unwrap().clone();
+    assert_eq!(uas.len(), 1);
+    assert!(
+        uas[0].contains("owner@example.org"),
+        "expected contact in MusicBrainz UA: {}",
+        uas[0]
+    );
+    assert!(!s.user_agent().contains("owner@example.org"));
+    assert!(s.user_agent_with_contact().contains("owner@example.org"));
+}

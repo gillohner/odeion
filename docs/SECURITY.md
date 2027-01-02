@@ -47,6 +47,8 @@ the encrypted sign-ins are described in [VAULT.md](../crates/pm-appdata/VAULT.md
 | What a device on the network says about a UPnP speaker leads only to addresses a speaker has; its answers have a size and a time limit, a redirect stays on the same host | `crates/pm-out-upnp/src/guard.rs` |
 | The renderer sends an event only where its subscriber could send it itself | `crates/pm-renderer/src/lib.rs` (`addresses_for`) |
 | Reads of other people's public data follow no redirect and reach no local address but the node's own bundled homeserver | `crates/pm-pubky/src/public_reads.rs` |
+| Outbound contact (`User-Agent`) goes only to services that ask for one (MusicBrainz, Wikimedia, OpenStreetMap Nominatim, Pinakes, and Nexus); all other outbound node requests send `pubky-music-node/<version>` without contact | `crates/pm-api/src/state.rs` (`http_client`, `http_client_with_contact`), `crates/pm-pubky/` |
+| Android disables cloud backup and device-to-device data extraction for app storage (`allowBackup="false"`, `fullBackupContent`, `dataExtractionRules`), so tokens, sessions, and vault keys stay on that phone | `tools/release/android-patch.py`, `tools/release/android-backup-check.py` |
 | A token for a service is sent only to that service's own address | `crates/pm-api/src/sources.rs`, `tidal.rs`, `spotify.rs` |
 | Feeds, stations, pictures and similar answers are read up to a size | `crates/pm-api/src/capped.rs` |
 | The node keeps a hash of a person's sign-in, not the sign-in itself | `crates/pm-api/src/accounts.rs` |

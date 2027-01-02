@@ -1,6 +1,6 @@
 //! Lyrics from LRCLIB (lrclib.net, open and keyless) for songs whose files carry none and for
-//! streamed songs. Delegates lookup to `pm_sources::lrclib` while keeping the node's routes,
-//! contact requirement, and SQLite settings cache.
+//! streamed songs. Delegates lookup to `pm_sources::lrclib` while keeping the node's routes and
+//! SQLite settings cache; sends no personal contact.
 
 use crate::state::NodeState;
 use crate::types::Lyrics;
@@ -98,8 +98,7 @@ pub(crate) async fn find(
 ) -> Result<Outcome, LookupError> {
     let title = title.trim();
     let artist = artist.trim();
-    // Outside services hear who asks (the contact in the User-Agent); none set, none asked
-    if title.is_empty() || artist.is_empty() || s.contact().is_empty() {
+    if title.is_empty() || artist.is_empty() {
         return Ok(Outcome::NotFound);
     }
     let secs = duration_ms.map(|d| (d + 500) / 1000).unwrap_or(0);
