@@ -270,7 +270,7 @@
       return null;
     }
     toast.next = null; clearTimeout(toast.nextT);
-    toast.keep = kind === 'error' || action ? performance.now() + 2500 : 0;
+    toast.keep = kind === 'error' || kind === 'warn' || action ? performance.now() + 2500 : 0;
     // (an error interrupts a screen reader, as the errors written into the page do; the rest wait their turn)
     t.setAttribute('role', kind === 'error' ? 'alert' : 'status'); t.setAttribute('aria-live', kind === 'error' ? 'assertive' : 'polite');
     t.textContent = msg;
@@ -285,7 +285,7 @@
     clearTimeout(toast.h);
     // (a toast with an action waits while the pointer or the focus is on it: it goes 4 s after both left)
     // (a 'wait' toast stays until the next toast replaces it: the answer's, or its error)
-    const stay = kind === 'error' ? 6000 : action ? 8000 : 3800;
+    const stay = kind === 'error' || kind === 'warn' ? 6000 : action ? 8000 : 3800;
     const arm = (ms) => { clearTimeout(toast.h); toast.h = setTimeout(hide, ms); };
     if (kind !== 'wait') arm(stay);
     unhook();
@@ -373,13 +373,14 @@
     if (!mark) {
       mark = { ev, n: 0, was: [el.getAttribute('aria-busy'), el.getAttribute('aria-disabled')] };
       el.setAttribute('aria-busy', 'true'); if (ev) el.setAttribute('aria-disabled', 'true'); el.classList.add('is-busy');
-      // (no spinner while a dialog the press opened waits for you, Add to collection… or Edit tags…
+      // (no spinner while a dialog the press opened waits for you, Add to collection… or Edit song info…
       // from a ⋯: it is waiting on your choice, not the node; it turns again if work goes on after the
       // dialog. A dialog it sits in, or one open before the press, doesn't count. Taken off the page,
       // it is no longer looked at.)
+      const delay = ev && ev.type === 'redrawn' && ev.at != null ? Math.max(0, 150 - (Date.now() - ev.at)) : 150;
       const spin = () => { if (!el.isConnected) return; el.classList.toggle('is-spinning', !$$('dialog[open]').some((d) => !d.contains(el) && !dialogsBefore.includes(d))); mark.spin = setTimeout(spin, 150); };
-      mark.spin = setTimeout(spin, 150);
       BUSY.set(el, mark);
+      if (delay === 0) spin(); else mark.spin = setTimeout(spin, delay);
     }
     mark.n++;
     const done = () => {
@@ -408,7 +409,7 @@
     if (!t) return fn.call(self, e);
     if (t.closest('[data-repeat]')) return busy(t, () => fn.call(self, e)); // progress only: every press runs
     const was = BUSY.get(t);
-    if (was && was.ev && was.ev !== e && e.type !== 'change') { e.preventDefault(); return false; }
+    if (was && was.ev && was.ev !== e && e.type !== 'change' && !(e && e._supersede)) { e.preventDefault(); return false; }
     return busy(t, () => fn.call(self, e), e.type === 'change' ? null : e);
   };
   // For a container that handles its controls' events (addEventListener on the container)
@@ -435,7 +436,7 @@
   // Errors in people's words: what happened and what to do, in one line. The node's own wording
   // passes through; raw service answers ("…answered 403 Forbidden: …") are translated, and the raw
   // text stays on the error as `raw` (UX review: wording leaks internals).
-  const SVC_WORDS = { tidal: 'TIDAL', qobuz: 'Qobuz', soundcloud: 'SoundCloud', bandcamp: 'Bandcamp', spotify: 'Spotify', deezer: 'Deezer', jamendo: 'Jamendo', subsonic: 'Subsonic', jellyfin: 'Jellyfin', archive: 'The Internet Archive', audius: 'Audius', radio: 'The radio directory', pubky: 'Your homeserver', homeserver: 'Your homeserver', pinakes: 'Pinakes', listenbrainz: 'ListenBrainz', lastfm: 'Last.fm', youtube: 'YouTube' };
+  const SVC_WORDS = { tidal: 'TIDAL', qobuz: 'Qobuz', soundcloud: 'SoundCloud', bandcamp: 'Bandcamp', spotify: 'Spotify', deezer: 'Deezer', jamendo: 'Jamendo', subsonic: 'Subsonic', jellyfin: 'Jellyfin', plex: 'Plex', archive: 'The Internet Archive', audius: 'Audius', radio: 'The radio directory', pubky: 'Your homeserver', homeserver: 'Your homeserver', pinakes: 'Pinakes', listenbrainz: 'ListenBrainz', lastfm: 'Last.fm', youtube: 'YouTube' };
   const SVC_LEAD = { 'last.fm': 'lastfm', 'internet archive': 'archive', 'the internet archive': 'archive', 'youtube search': 'youtube', youtube: 'youtube', 'radio directory': 'radio', 'the radio directory': 'radio', 'your subsonic server': 'subsonic' };
   const NO_SVC_SETTINGS = new Set(['pubky', 'homeserver', 'pinakes', 'listenbrainz', 'lastfm', 'radio', 'archive', 'audius']);
   const isBusyError = (raw) => /answered 429|\b429\b|rate.?limit|too many|\bis busy\b/i.test(String(raw || ''));
@@ -470,10 +471,38 @@
   // A listing of someone's shared playlists that may miss some (x-partial)
   const SHARED_PARTIAL = "Some of their posts couldn't be read, so this list may miss some.";
   let libWrote = () => {}; // (the search's, below: forgetLibrarySearches)
+  // A tag just added is on the page from the tap on: an answer with a target's tags that was asked for before the tag
+  // was saved can't know it and gets it here; one asked for after that is right as it is. (`asked`, `at`: places in one count)
+  // { key: the target, label, at: saved (0: on its way), when: the time it was, off: refused, or removed since }
+  const tagAdds = []; let tagClock = 0; const tagsAsked = new WeakMap();
+  const tagTargetKey = (r) => ['uri', 'track_id', 'album_id', 'artist_id'].filter((k) => r[k] != null && r[k] !== '').map((k) => `${k}=${r[k]}`).join('&');
+  const tagAdding = (t) => !!(t && t.add && !t.add.at);
+  const withTagAdds = (ref, tags) => {
+    if (!tags) return tags;
+    const key = tagTargetKey(ref); const asked = tagsAsked.get(tags) || Infinity; const out = tags.filter((t) => !(t.add && t.add.off));
+    for (const a of tagAdds) if (!a.off && a.key === key && (!a.at || asked < a.at) && !out.some((t) => cleanTag(t.label) === a.label)) out.push({ label: a.label, uri: '', synced: false, add: a });
+    return out;
+  };
+  const tagJustAdded = (label) => tagAdds.some((a) => !a.off && a.label === cleanTag(label) && (!a.at || Date.now() - a.when < 60000));
+  const readTags = (p, query) => {
+    const asked = ++tagClock; const ref = Object.fromEntries(new URLSearchParams(query));
+    return p.then((r) => { if (!r || !Array.isArray(r.tags)) return r; tagsAsked.set(r.tags, asked); const tags = withTagAdds(ref, r.tags); tagsAsked.set(tags, asked); return { ...r, tags }; });
+  };
+  const watchTagWrite = (method, path, body, p) => {
+    if (method === 'PUT' && path === '/tags') {
+      const add = { key: tagTargetKey(body), label: cleanTag(body.label), at: 0, when: 0, off: false };
+      while (tagAdds.length > 50) tagAdds.shift();
+      tagAdds.push(add);
+      p.then(() => { add.at = ++tagClock; add.when = Date.now(); }, () => { add.off = true; });
+    } else if (method === 'DELETE' && path.startsWith('/tags?')) {
+      const label = cleanTag(new URLSearchParams(path.slice(6)).get('label'));
+      p.then(() => { for (const a of tagAdds) if (a.at && a.label === label) a.off = true; }, () => {});
+    } else p.then(() => { for (const a of tagAdds) if (a.at) a.off = true; }, () => {}); // (renamed, merged, undone)
+  };
   const api = (method, path, body, opts = {}) => {
     // Usage insights (usage.js) count only requests a press or a page the person opened made
     if (opts.usage === undefined) opts = { ...opts, usage: inHandler > 0 || pressing > 0 || !!opts.navRead };
-    if (method === 'GET') return apiSend(method, path, body, opts);
+    if (method === 'GET') return path.startsWith('/tags?') ? readTags(apiSend(method, path, body, opts), path.slice(6)) : apiSend(method, path, body, opts);
     // A tag written anywhere: an item page's kept Pubky tags are out of date (again once it lands: an
     // answer asked for while it was on its way may not have it yet)
     const tagWrite = /^\/(?:tags(\/|$)|ai\/tags\/(apply|undo)$)/.test(path.split('?')[0]); if (tagWrite) forgetHeroPub();
@@ -495,6 +524,7 @@
     // the next on the line still goes after the earlier ones)
     const prev = was ? was.settled : Promise.resolve();
     const entry = { ask: opts.repeat ? null : ask, p: was ? after(prev).then(send) : send() };
+    if (tagWrite) watchTagWrite(method, path, snap, entry.p);
     entry.settled = prev.then(() => entry.p.catch(() => {}));
     inFlight.set(line, entry);
     // (kept on its line until it and every earlier one there have settled, even when it was cut while
@@ -520,6 +550,7 @@
       });
     } catch (e) { if (opts.signal && opts.signal.aborted) throw opts.signal.why || e; told(0); linkHint(); throw new Error("Can't reach the node."); }
     told(r.status);
+    if (method === 'GET' && path === '/smart') state.smartNeedsConnect = r.headers.get('x-smart-needs-connect') === '1';
     // opts.onHeaders: a caller that reads a header of the answer (x-partial on a listing that may miss some)
     if (opts.onHeaders) opts.onHeaders(r.headers);
     // and again once the change has landed: a read that started meanwhile isn't kept either
@@ -533,8 +564,8 @@
     if (r.status === 401 && json && json.error === NODE_REFUSED) { sessionEnded(sent); throw new Error('Log in to use the node.'); }
     // A listener's collections are on their own homeserver: connect it (or approve it again), then the change goes
     // again (sent as it is: this one is still the change on its way, so api() would hand back this very answer)
-    if (r.status === 409 && json && json.needs_connect && /^\/(?:playlists|collections|tags|bookmarks|ai\/tags\/(apply|undo))\b/.test(path) && await homeserverDialog(!!json.lost)) return apiSend(method, path, body, opts);
-    if (!r.ok) { const hasErr = !!(json && json.error); const raw = hasErr ? json.error : htmlErr ? `The node answered ${r.status}` : `HTTP ${r.status}`; const msg = hasErr ? humanError(raw, path) : raw; if (json && json.detail) console.warn(`${method} ${path}: ${json.detail}`); else if (raw !== msg) console.warn(`${method} ${path}: ${raw}`); const err = new Error(msg); err.raw = raw; err.status = r.status; err.body = json; throw err; }
+    if (r.status === 409 && json && json.needs_connect && /^\/(?:playlists|collections|smart|tags|bookmarks|ai\/tags\/(apply|undo))\b/.test(path) && await homeserverDialog(!!json.lost)) return apiSend(method, path, body, opts);
+    if (!r.ok) { const hasErr = !!(json && json.error); const raw = hasErr ? json.error : htmlErr ? `The node answered ${r.status}` : `HTTP ${r.status}`; const msg = hasErr ? humanError(raw, path) : raw; if (json && json.detail) console.warn(`${method} ${path}: ${json.detail}`); else if (raw !== msg) console.warn(`${method} ${path}: ${raw}`); const err = new Error(msg); err.raw = raw; err.status = r.status; err.body = json; const ra = r.headers.get('retry-after'); if (ra) { const secs = Number(ra); const ms = Number.isFinite(secs) ? secs * 1000 : Date.parse(ra) - Date.now(); if (Number.isFinite(ms) && ms > 0) err.retryAfterMs = Math.min(60000, Math.ceil(ms)); } throw err; }
     return json;
   };
 

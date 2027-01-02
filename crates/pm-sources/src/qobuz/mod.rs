@@ -360,6 +360,17 @@ fn format_of(v: &Value) -> String {
     }
 }
 
+/// A song's or album's title with its version, which Qobuz keeps apart ("Prayer in C" and "Robin
+/// Schulz Remix"): without it a remix looks like the song.
+pub(crate) fn title_of(v: &Value) -> Option<String> {
+    let title = v["title"].as_str()?.trim();
+    let version = v["version"].as_str().map(str::trim).unwrap_or_default();
+    if version.is_empty() || title.to_lowercase().contains(&version.to_lowercase()) {
+        return Some(title.to_string());
+    }
+    Some(format!("{title} ({version})"))
+}
+
 pub(crate) fn track_hit(t: &Value) -> Option<SourceHit> {
     let id = t["id"].as_u64()?.to_string();
     let aid = t["album"]["id"]
@@ -370,7 +381,7 @@ pub(crate) fn track_hit(t: &Value) -> Option<SourceHit> {
         .or_else(|| t["album"]["id"].as_u64().map(|n| n.to_string()));
     Some(SourceHit {
         id: format!("track:{id}"),
-        title: t["title"].as_str()?.to_string(),
+        title: title_of(t)?,
         creator: artist_of(t),
         year: year_of(&t["album"]),
         downloads: None,
@@ -396,7 +407,7 @@ pub(crate) fn album_hit(a: &Value) -> Option<SourceHit> {
         .or_else(|| a["id"].as_u64().map(|n| n.to_string()))?;
     Some(SourceHit {
         id: format!("album:{id}"),
-        title: a["title"].as_str()?.to_string(),
+        title: title_of(a)?,
         creator: artist_of(a),
         year: year_of(a),
         downloads: None,
@@ -447,7 +458,7 @@ pub(crate) fn source_track(t: &Value, album: &Value) -> Option<SourceTrack> {
         .map(str::to_string)
         .or_else(|| album["id"].as_u64().map(|n| n.to_string()));
     Some(SourceTrack {
-        title: t["title"].as_str()?.to_string(),
+        title: title_of(t)?,
         track_no: t["track_number"].as_u64().map(|n| n as u32),
         disc_no: t["media_number"].as_u64().map(|n| n as u32),
         duration_ms: t["duration"].as_u64().map(|d| d * 1000),
@@ -1283,7 +1294,7 @@ pub async fn describe_item(
             )
             .await?;
             Ok(DescribeMeta {
-                title: t["title"].as_str().unwrap_or_default().to_string(),
+                title: title_of(&t).unwrap_or_default(),
                 artist: artist_of(&t),
                 image: image_of(&t["album"]),
             })
@@ -1298,7 +1309,7 @@ pub async fn describe_item(
             )
             .await?;
             Ok(DescribeMeta {
-                title: a["title"].as_str().unwrap_or_default().to_string(),
+                title: title_of(&a).unwrap_or_default(),
                 artist: artist_of(&a),
                 image: image_of(&a),
             })
@@ -1398,6 +1409,34 @@ pub async fn track_isrc(
     Ok(t["isrc"].as_str().map(str::to_string))
 }
 
+/// One `track:<id>` read returning its item metadata and optional ISRC in a single Qobuz request.
+pub async fn track_detail(
+    http: &reqwest::Client,
+    app: &App,
+    token: &str,
+    id: &str,
+) -> Result<(SourceItem, Option<String>), CallError> {
+    let tid = numeric(id.strip_prefix("track:").unwrap_or(id))?;
+    let t = get_json(http, app, token, "track/get", &[("track_id", tid.to_string())]).await?;
+    let isrc = t["isrc"].as_str().map(str::to_string);
+    let album = t["album"].clone();
+    let item = SourceItem {
+        source: SOURCE_ID.into(),
+        id: format!("track:{tid}"),
+        title: title_of(&t).unwrap_or_default(),
+        creator: artist_of(&t),
+        year: year_of(&album),
+        description: album["title"].as_str().map(|a| format!("From {a}")),
+        licence: None,
+        image: image_of(&album),
+        url: page_url("track", tid),
+        tracks: source_track(&t, &album).into_iter().collect(),
+        library_album_id: None,
+        ..Default::default()
+    };
+    Ok((item, isrc))
+}
+
 /// An album (`album:<id>`, its streamable tracks) or a track (`track:<id>`).
 pub async fn item(http: &reqwest::Client, app: &App, token: &str, id: &str) -> Result<SourceItem, CallError> {
     if let Some(pid) = id.strip_prefix("playlist:") {
@@ -1422,7 +1461,7 @@ pub async fn item(http: &reqwest::Client, app: &App, token: &str, id: &str) -> R
         return Ok(SourceItem {
             source: SOURCE_ID.into(),
             id: id.into(),
-            title: a["title"].as_str().unwrap_or_default().to_string(),
+            title: title_of(&a).unwrap_or_default(),
             creator: artist_of(&a),
             year: year_of(&a),
             description: a["label"]["name"].as_str().map(|l| format!("Label: {l}")),
@@ -1431,6 +1470,7 @@ pub async fn item(http: &reqwest::Client, app: &App, token: &str, id: &str) -> R
             url: page_url("album", aid),
             tracks,
             library_album_id: None,
+            ..Default::default()
         });
     }
     if let Some(tid) = id.strip_prefix("track:") {
@@ -1446,7 +1486,7 @@ pub async fn item(http: &reqwest::Client, app: &App, token: &str, id: &str) -> R
         return Ok(SourceItem {
             source: SOURCE_ID.into(),
             id: id.into(),
-            title: t["title"].as_str().unwrap_or_default().to_string(),
+            title: title_of(&t).unwrap_or_default(),
             creator: artist_of(&t),
             year: year_of(&album),
             description: album["title"].as_str().map(|a| format!("From {a}")),
@@ -1455,6 +1495,7 @@ pub async fn item(http: &reqwest::Client, app: &App, token: &str, id: &str) -> R
             url: page_url("track", tid),
             tracks: source_track(&t, &album).into_iter().collect(),
             library_album_id: None,
+            ..Default::default()
         });
     }
     Err(SourceError::bad_request("a Qobuz item is album:<id>, track:<id> or playlist:<id>").into())
@@ -1490,6 +1531,42 @@ pub async fn artist(
         albums,
         library_artist_id: None,
         catalogue: Some(catalogue),
+    })
+}
+
+/// What tells an album apart: its title, barcode, best quality, and its artist's name and page.
+#[derive(Debug, Clone, Default)]
+pub struct AlbumFacts {
+    pub title: String,
+    pub upc: Option<String>,
+    pub quality: Option<String>,
+    pub artist: Option<(String, String)>,
+}
+
+pub async fn album_facts(
+    http: &reqwest::Client,
+    app: &App,
+    token: &str,
+    id: &str,
+) -> Result<AlbumFacts, CallError> {
+    let query = [("album_id", album_id(id)?.to_string())];
+    let a = get_json(http, app, token, "album/get", &query).await?;
+    let title = title_of(&a)
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| SourceError::new(StatusCode::BAD_GATEWAY, "Qobuz album had no title"))?;
+    let quality = a["maximum_bit_depth"]
+        .as_u64()
+        .zip(a["maximum_sampling_rate"].as_f64())
+        .map(|(bits, khz)| format!("FLAC {bits}/{khz}"));
+    let by = &a["artist"];
+    Ok(AlbumFacts {
+        title,
+        upc: a["upc"].as_str().map(str::to_string),
+        quality,
+        artist: by["name"]
+            .as_str()
+            .zip(by["id"].as_u64())
+            .map(|(name, aid)| (name.to_string(), page_url("artist", &aid.to_string()))),
     })
 }
 
@@ -2062,5 +2139,61 @@ mod tests {
             };
             assert!(src.to_string().contains(&needle), "{prefix}: {src}");
         }
+    }
+
+    /// Qobuz keeps a remix's name apart from the title: it is part of the name, said once.
+    #[test]
+    fn a_title_has_its_version() {
+        let title = |v: Value| title_of(&v).unwrap();
+        let remix = serde_json::json!({"title": "Prayer in C ", "version": "Robin Schulz Remix"});
+        assert_eq!(title(remix), "Prayer in C (Robin Schulz Remix)");
+        let said = serde_json::json!({"title": "Time (Live)", "version": "live"});
+        assert_eq!(title(said), "Time (Live)");
+        for none in [serde_json::json!(null), serde_json::json!(" ")] {
+            assert_eq!(
+                title(serde_json::json!({"title": "Time", "version": none})),
+                "Time"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn album_facts_keeps_version_with_title() {
+        let _guard = API_TEST_LOCK.lock().await;
+        let app = axum::Router::new().route(
+            "/album/get",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "id": "99",
+                    "title": "A Night at the Opera",
+                    "version": "Deluxe Edition",
+                    "upc": "00602547288264",
+                    "maximum_bit_depth": 24,
+                    "maximum_sampling_rate": 96.0,
+                    "artist": { "id": 10, "name": "Queen" }
+                }))
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        set_api_base(&format!("http://{addr}"));
+        let app_creds = App {
+            id: "100".into(),
+            secret: "sec".into(),
+            from: "test".into(),
+            bundle_url: None,
+            private_key: None,
+        };
+        let facts = album_facts(&reqwest::Client::new(), &app_creds, "tok", "99")
+            .await
+            .unwrap();
+        assert_eq!(facts.title, "A Night at the Opera (Deluxe Edition)");
+        assert_eq!(facts.upc.as_deref(), Some("00602547288264"));
+        assert_eq!(facts.quality.as_deref(), Some("FLAC 24/96"));
+        assert_eq!(
+            facts.artist,
+            Some(("Queen".into(), "https://open.qobuz.com/artist/10".into()))
+        );
     }
 }

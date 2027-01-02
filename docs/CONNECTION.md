@@ -46,7 +46,8 @@ One WebSocket per controller carries every change. The REST API (`/v1/...`) carr
   a `zone` event, so every controller sees it.
 - When a socket falls behind (more than 1024 events queued), the node skips ahead and sends a fresh
   snapshot.
-- The node answers `{"type":"ping","id":n}` with `{"type":"pong","id":n}`. Pongs carry no `seq`.
+- The node answers `{"type":"ping","id":n}` with `{"type":"pong","id":n,"at":ms}` (`at` is the node's
+  steady monotonic clock in milliseconds). Pongs carry no `seq`.
 - On `{"type":"resync"}` the node sends a fresh snapshot.
 - The node sends a WebSocket ping every 20 s. A controller that has pinged at least once is dropped
   after 45 s of silence, so the half-open socket of a laptop that went to sleep does not linger.
@@ -94,9 +95,16 @@ Today a node is reached outside the LAN over HTTPS (the address it publishes on 
   - It writes the key into the private node record (`iroh`), and `/v1/info` shows it as `remote`.
   - `[remote] relay` is empty for n0's public relays, takes an `https://` URL for a self-hosted
     iroh-relay, or `none` for direct connections only.
-- **The app.** After a Ring sign-in or at start, it first tries the saved address, then the LAN by node
-  id. Then, when the record carried a key, it opens a tunnel: `http://127.0.0.1:<port>` on this device,
-  each connection one iroh stream.
+- **The app.** After a Ring sign-in or at start, it asks the saved address first. When that hasn't
+  answered after 0.25 s, it also dials the node by its key, when the record carried one, and (signed in
+  before) looks for it on the LAN by node id.
+  - The address keeps precedence until 1.2 s, so at home the connection is by address. After that,
+    whichever answers first is used. A refused sign-in, either way, isn't tried the other way.
+  - The LAN search counts only when neither answered, and the person is asked before a new address is used.
+  - Through the tunnel the node is shown at `http://127.0.0.1:<port>` on this device, each connection one
+    iroh stream. The port is kept in the app's settings for this node and person and used again at the
+    next start, so unchanged page files aren't sent again. The app takes it as it starts and holds it for
+    its whole run, with or without a tunnel; if something else has it, the page opens at a free one.
   - The webview shows the node through it. The web UI, the token, the event socket and its resync work
     unchanged, and every request still needs the token.
   - The built-in player is not registered while remote, because the node cannot reach it. At home

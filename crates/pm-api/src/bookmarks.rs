@@ -289,6 +289,14 @@ fn add_uri(lib: &Library, uri: &str) -> Result<BookmarkRow, pm_library::LibraryE
 
 /// Every bookmark, joined to the library where it is present.
 pub(crate) fn collect(lib: &Library) -> Result<Bookmarks, ApiError> {
+    collect_with(lib, None, &[])
+}
+
+fn collect_with(
+    lib: &Library,
+    acc: Option<&crate::discover::ServiceAccess>,
+    order: &[String],
+) -> Result<Bookmarks, ApiError> {
     promote_local(lib)?;
     let mut out = Bookmarks::default();
     for id in local_ids(lib) {
@@ -309,29 +317,83 @@ pub(crate) fn collect(lib: &Library) -> Result<Bookmarks, ApiError> {
             out.artists.push(a);
         }
     }
-    join(lib, lib.list_bookmarks()?.into_iter().map(|r| r.uri), &mut out)?;
+    join_with(
+        lib,
+        acc,
+        order,
+        lib.list_bookmarks()?.into_iter().map(|r| r.uri),
+        &mut out,
+    )?;
     Ok(out)
 }
 
 /// Bookmarked URIs (their stored form) joined to the library where it has them: songs, albums
-/// and artists; posts and the rest by their URI.
-fn join(lib: &Library, uris: impl Iterator<Item = String>, out: &mut Bookmarks) -> Result<(), ApiError> {
+/// Bookmarked URIs (their stored form) joined to the library where it has them: songs, albums
+/// and artists; posts and the rest merged by exact song identity and play order.
+pub(crate) fn join(
+    lib: &Library,
+    uris: impl Iterator<Item = String>,
+    out: &mut Bookmarks,
+) -> Result<(), ApiError> {
+    let order = crate::play_from::global_order(lib);
+    join_with(lib, None, &order, uris, out)
+}
+
+/// Bookmarked URIs (their stored form) joined to the library where it has them: songs, albums
+/// and artists; posts and the rest merged by exact song identity and play order.
+fn join_with(
+    lib: &Library,
+    acc: Option<&crate::discover::ServiceAccess>,
+    order: &[String],
+    uris: impl Iterator<Item = String>,
+    out: &mut Bookmarks,
+) -> Result<(), ApiError> {
+    use pm_pubky::song_identity::{IdentityGrouper, SongKeys};
+
+    struct PendingSong {
+        uris: Vec<String>,
+        lib_track: Option<pm_model::Track>,
+    }
+
+    let mut pending_songs: Vec<(SongKeys, PendingSong)> = Vec::new();
+    let lib_pos = order.iter().position(|s| s == "library").unwrap_or(usize::MIN);
     for stored in uris {
         out.uris.push(stored.clone());
         let Ok(uri) = MusicUri::parse(&stored) else {
             if pm_pubky::schemas::post_uri(&stored).is_some() {
                 out.posts.push(stored);
             } else {
-                out.other.push(stored);
+                let mut k = SongKeys::default();
+                k.add_url(&stored);
+                pending_songs.push((
+                    k,
+                    PendingSong {
+                        uris: vec![stored],
+                        lib_track: None,
+                    },
+                ));
             }
             continue;
         };
         match &uri {
             MusicUri::Recording { .. } | MusicUri::Isrc { .. } | MusicUri::Service(_) => {
-                match lib.tracks_by_canonical(&uri)?.into_iter().next() {
-                    Some(t) => out.tracks.push(t),
-                    None => out.other.push(stored),
+                let matched_track = crate::song_identity::matching_library_tracks(lib, &stored, None)
+                    .into_iter()
+                    .next();
+                let mut k = crate::song_identity::keys_for_entry(lib, &stored, None, None, None);
+                if let Some(tid) = matched_track.as_ref().and_then(|t| t.id) {
+                    let tk = format!("lib:{}", tid.0);
+                    if !k.svcs.contains(&tk) {
+                        k.svcs.push(tk);
+                    }
                 }
+                pending_songs.push((
+                    k,
+                    PendingSong {
+                        uris: vec![stored],
+                        lib_track: matched_track,
+                    },
+                ));
             }
             MusicUri::Release { mbid } => match lib.album_by_release_mbid(*mbid)? {
                 Some(a) => out.albums.push(a),
@@ -344,7 +406,139 @@ fn join(lib: &Library, uris: impl Iterator<Item = String>, out: &mut Bookmarks) 
             MusicUri::ReleaseGroup { .. } => out.other.push(stored),
         }
     }
+
+    if !pending_songs.is_empty() {
+        let mut grouper: IdentityGrouper<PendingSong> = IdentityGrouper::new();
+        for (k, ps) in pending_songs {
+            grouper.insert_with(&k, ps, |kept, mut inc| {
+                for u in inc.uris.drain(..) {
+                    if !kept.uris.contains(&u) {
+                        kept.uris.push(u);
+                    }
+                }
+                if kept.lib_track.is_none() {
+                    kept.lib_track = inc.lib_track;
+                }
+            });
+        }
+        let rank_url = |u: &str| -> (usize, usize) {
+            if let Some(a) = acc {
+                if let Some(l) = crate::discover::service_link(u, false) {
+                    let tier = match crate::discover::access(a, l.service) {
+                        crate::discover::Access::Full => 0usize,
+                        crate::discover::Access::External => 1usize,
+                        _ => 2usize,
+                    };
+                    let pos = order.iter().position(|o| o == l.service).unwrap_or(usize::MAX);
+                    return (tier, pos);
+                }
+            }
+            (3, usize::MAX)
+        };
+        let rank_entry = |u: &str, has_lib: bool| -> (usize, usize) {
+            if let Some(a) = acc {
+                if let Some(l) = crate::discover::service_link(u, false) {
+                    let access = crate::discover::access(a, l.service);
+                    let tier = match access {
+                        crate::discover::Access::Full => 0usize,
+                        crate::discover::Access::External => 1usize,
+                        _ => 2usize,
+                    };
+                    let pos = order.iter().position(|o| o == l.service).unwrap_or(usize::MAX);
+                    if has_lib && (!matches!(access, crate::discover::Access::Full) || pos >= lib_pos) {
+                        return (0, lib_pos);
+                    }
+                    return (tier, pos);
+                }
+            }
+            if has_lib {
+                (0, lib_pos)
+            } else {
+                (3, usize::MAX)
+            }
+        };
+        for mut g in grouper.finish() {
+            let mut ranked = g.uris.clone();
+            ranked.sort_by_key(|u| rank_url(u));
+            let best_url = ranked.into_iter().next().unwrap_or_default();
+            if best_url.is_empty() {
+                continue;
+            }
+            let lib_wins = if let Some(t) = &g.lib_track {
+                let (best_tier, best_pos) = rank_entry(&best_url, true);
+                let lib_key = (0usize, lib_pos);
+                let service_beats_lib = best_tier == 0
+                    && best_pos < lib_pos
+                    && crate::discover::service_link(&best_url, false).is_some_and(|l| {
+                        acc.is_some_and(|a| {
+                            crate::discover::access(a, l.service) == crate::discover::Access::Full
+                        })
+                    });
+                if !service_beats_lib || best_key_is_lib(lib_key, (best_tier, best_pos)) {
+                    let tid = t.id.map(|i| i.0);
+                    if !tid.is_some_and(|id| out.tracks.iter().any(|x| x.id.map(|i| i.0) == Some(id))) {
+                        out.tracks.push(t.clone());
+                    }
+                    if let Some(id) = tid {
+                        let group_uris = {
+                            let mut u = g.uris.clone();
+                            u.sort();
+                            u.dedup();
+                            u
+                        };
+                        if group_uris.len() > 1 {
+                            out.groups.insert(format!("track:{id}"), group_uris);
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if lib_wins {
+                continue;
+            }
+            g.uris.sort();
+            g.uris.dedup();
+            if g.uris.len() > 1 {
+                out.groups.insert(best_url.clone(), g.uris);
+            }
+            if !out.other.contains(&best_url) {
+                out.other.push(best_url);
+            }
+        }
+    }
     Ok(())
+}
+
+fn best_key_is_lib(lib_key: (usize, usize), other_key: (usize, usize)) -> bool {
+    lib_key <= other_key
+}
+
+/// Library track ids matching any track URI in `uris`.
+pub(crate) fn join_track_ids(
+    lib: &Library,
+    uris: &[String],
+) -> Result<std::collections::HashSet<i64>, ApiError> {
+    let mut ids = std::collections::HashSet::new();
+    for raw in uris {
+        let Ok(uri) = MusicUri::parse(raw) else {
+            continue;
+        };
+        if matches!(
+            uri,
+            MusicUri::Recording { .. } | MusicUri::Isrc { .. } | MusicUri::Service(_)
+        ) {
+            for t in crate::song_identity::matching_library_tracks(lib, raw, None) {
+                if let Some(id) = t.id {
+                    ids.insert(id.0);
+                }
+            }
+        }
+    }
+    Ok(ids)
 }
 
 /// What a listener's bookmark keeps: a post's link or the canonical URL. A song, album or artist
@@ -363,20 +557,80 @@ fn listener(c: &Caller) -> Option<&str> {
 
 /// `GET /v1/bookmarks` (and the deprecated `/v1/favourites`): the caller's own. A listener's
 /// come from their homeserver (personal.rs), with `homeserver` saying where they stand.
+#[derive(Debug, Default, serde::Deserialize)]
+pub(crate) struct BookmarksQuery {
+    #[serde(default)]
+    merge: Option<String>,
+}
+
+/// `GET /v1/bookmarks` and `GET /v1/favourites` (`?merge=1` coalesces duplicate entries).
 pub(crate) async fn list(
     State(s): State<Arc<NodeState>>,
     axum::Extension(c): axum::Extension<Caller>,
+    Query(q): Query<BookmarksQuery>,
 ) -> ApiResult<Bookmarks> {
+    let merge = matches!(q.merge.as_deref(), Some("1" | "true"));
+    let acc = crate::discover::service_access(&s);
     if let Some(key) = listener(&c) {
         let (uris, state) = crate::personal::bookmark_uris(&s, key).await?;
-        let lib = s.library.lock().expect("library poisoned");
-        let mut out = Bookmarks::default();
-        join(&lib, uris.into_iter(), &mut out)?;
-        out.homeserver = Some(state);
+        let mut out = {
+            let lib = s.library.lock().expect("library poisoned");
+            let order = crate::play_from::global_order(&lib);
+            let mut out = Bookmarks::default();
+            if merge {
+                join_with(&lib, Some(&acc), &order, uris.into_iter(), &mut out)?;
+            } else {
+                join_with(&lib, None, &order, uris.into_iter(), &mut out)?;
+                // Legacy unmerged view: expand any grouped `other` rows individually so old apps can delete each.
+                for (w, members) in std::mem::take(&mut out.groups) {
+                    if w.starts_with("track:") {
+                        continue;
+                    }
+                    for m in members {
+                        if !out.other.contains(&m) {
+                            out.other.push(m);
+                        }
+                    }
+                }
+            }
+            out.homeserver = Some(state);
+            out
+        };
+        let sched: Vec<String> = out
+            .uris
+            .iter()
+            .filter(|u| u.starts_with("http"))
+            .cloned()
+            .collect();
+        out.identity_pending = crate::song_identity::schedule_missing(&s, sched, false);
         return Ok(Json(out));
     }
-    let lib = s.library.lock().expect("library poisoned");
-    Ok(Json(collect(&lib)?))
+    let mut out = {
+        let lib = s.library.lock().expect("library poisoned");
+        let order = crate::play_from::global_order(&lib);
+        let mut out = collect_with(&lib, merge.then_some(&acc), &order)?;
+        if !merge {
+            for (w, members) in std::mem::take(&mut out.groups) {
+                if w.starts_with("track:") {
+                    continue;
+                }
+                for m in members {
+                    if !out.other.contains(&m) {
+                        out.other.push(m);
+                    }
+                }
+            }
+        }
+        out
+    };
+    let sched: Vec<String> = out
+        .uris
+        .iter()
+        .filter(|u| u.starts_with("http"))
+        .cloned()
+        .collect();
+    out.identity_pending = crate::song_identity::schedule_missing(&s, sched, false);
+    Ok(Json(out))
 }
 
 /// `PUT /v1/bookmarks {uri | track_id | album_id | artist_id}`.
@@ -400,6 +654,21 @@ pub(crate) async fn delete(
 /// A bookmark set or cleared: on the owner's (the library, then their sync), or on a
 /// listener's own homeserver.
 async fn change(s: &Arc<NodeState>, c: &Caller, r: &ItemRef, on: bool) -> Result<Response, ApiError> {
+    let resolved_ref =
+        if on && !r.verbatim && r.track_id.is_none() && r.album_id.is_none() && r.artist_id.is_none() {
+            if let Some(u) = r.uri.as_deref().filter(|u| !u.trim().is_empty()) {
+                let res = crate::song_identity::resolve_save_target(s, u).await;
+                Some(ItemRef {
+                    uri: Some(res.url),
+                    ..r.clone()
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+    let r = resolved_ref.as_ref().unwrap_or(r);
     if let Some(key) = listener(c) {
         let uri = listener_uri(&s.library.lock().expect("library poisoned"), r)?;
         if on {
@@ -671,6 +940,7 @@ mod tests {
                 album_id: None,
                 artist_id: None,
                 at: None,
+                verbatim: false,
             },
         )
         .unwrap_err();
@@ -680,6 +950,53 @@ mod tests {
             !err.message.contains("press the ?"),
             "stale ? hint in: {}",
             err.message
+        );
+    }
+
+    #[test]
+    fn join_track_ids_matches_service_and_isrc_uris_via_song_identity() {
+        let lib = Library::open_in_memory().unwrap();
+        let mbid: pm_model::Mbid = "41111111-1111-4111-8111-111111111101".parse().unwrap();
+        let mut t1 = crate::tests::untagged_track(
+            std::path::PathBuf::from("/music/song-a.flac"),
+            "Matched Song",
+            "Artist",
+        );
+        t1.isrc = Some("GBLST0000099".parse().unwrap());
+        t1.recording_mbid = Some(mbid);
+        let id1 = lib.upsert_track(&t1).unwrap().0;
+
+        let mut t2 = crate::tests::untagged_track(
+            std::path::PathBuf::from("/music/song-b.flac"),
+            "Matched Song",
+            "Artist",
+        );
+        t2.isrc = Some("GBLST0000099".parse().unwrap());
+        t2.recording_mbid = Some(mbid);
+        let id2 = lib.upsert_track(&t2).unwrap().0;
+
+        crate::song_identity::save_link_identity(
+            &lib,
+            "https://tidal.com/track/909",
+            Some("GBLST0000099"),
+            None,
+            None,
+        );
+        let matched = join_track_ids(
+            &lib,
+            &[
+                "https://tidal.com/track/909".to_string(),
+                "https://musicbrainz.org/isrc/GBLST0000099".to_string(),
+            ],
+        )
+        .unwrap();
+        assert!(
+            matched.contains(&id1),
+            "must include first library file: {matched:?}"
+        );
+        assert!(
+            matched.contains(&id2),
+            "must include second library file: {matched:?}"
         );
     }
 }

@@ -1,5 +1,6 @@
   // ---- templates -----------------------------------------------------------
   const isFav = (t) => { if (t.id != null && state.favUris.has(`track:${t.id}`)) return true; const c = t.canonical; const uri = Array.isArray(c) ? c[0] : c; const url = uri && typeof uri === 'object' ? canonicalUrl(uri) : null; return url ? state.favUris.has(url) : false; };
+  const entryUriRefs = (t) => (t && Array.isArray(t.entry_uris) && t.entry_uris.length > 1 ? t.entry_uris.map((u) => (/^track:(\d+)$/.test(u) ? { track_id: Number(u.slice(6)) } : { uri: u })) : null);
   const canonicalUrl = (u) => {
     if (!u) return null;
     // The node's shape: { kind: 'recording', mbid } (fresh-eyes review: every library track
@@ -137,13 +138,18 @@
   // "Wrong match?" (owner, 2026-11-11): the Confirm matches view for songs that have a match, each
   // with its match now, the options it was chosen from, a MusicBrainz search and "Not matched".
   // Nothing changes until Save; a choice names the match the page showed (409: reload).
-  const renderFixMatches = async (ids) => {
+  // Songs none of which has a match (an unmatched album's Match): the same page, named Match songs.
+  const renderFixMatches = async (ids, unmatched = false) => {
     const gen = state.idGen = (state.idGen || 0) + 1;
     const live = () => state.view === 'identify' && state.idGen === gen;
-    main.innerHTML = pageHead('Wrong match?', null) + '<p class="muted small idloading" role="status">Loading the songs’ matches…</p>';
+    let title = unmatched ? 'Match songs' : 'Wrong match?';
+    main.innerHTML = pageHead(title, null) + '<p class="muted small idloading" role="status">Loading the songs’ matches…</p>';
     let page; let st;
-    try { [page, st] = await Promise.all([api('GET', `/library/identify/fix?tracks=${ids.map(Number).join(',')}`), api('GET', '/library/identify').catch(() => null)]); } catch (e) { if (live()) main.innerHTML = pageHead('Wrong match?', null) + emptyState('search', 'Couldn’t load these songs', e.message); return; }
+    try { [page, st] = await Promise.all([api('GET', `/library/identify/fix?tracks=${ids.map(Number).join(',')}`), api('GET', '/library/identify').catch(() => null)]); } catch (e) { if (live()) main.innerHTML = pageHead(title, null) + emptyState('search', 'Couldn’t load these songs', e.message); return; }
     if (!live()) return;
+    const noneMatched = page.albums.every((a) => a.songs.every((g) => !g.current));
+    // (it stays Match songs after a Save there, when the songs now have their matches)
+    if (page.albums.length) title = unmatched || noneMatched ? 'Match songs' : 'Wrong match?';
     const files = !st ? '' : st.write_ids ? '"Write IDs into my files" is on: the file’s IDs are replaced or removed (its tags are backed up first).' : 'Your files stay as they are ("Write IDs into my files" is off).';
     const how = (o) => (o.source === 'fingerprint' ? 'audio fingerprint' : o.source === 'album' ? 'the folder as an album' : 'search');
     const recOf = (o) => o.recording_mbid || o.recording;
@@ -163,7 +169,7 @@
       // None of the songs is in the library now (Back or a reload brings the page back for songs
       // removed since; the node leaves missing songs out): say so, and the way on, not a bare intro
       if (!page.albums.length) {
-        main.innerHTML = pageHead('Wrong match?', null) + emptyState('search', 'These songs are no longer in your library', 'They were removed, or moved to another folder. If one was moved, find it in Songs and choose Wrong match? in its menu again.', { id: 'fxsongs', label: 'Open Songs' });
+        main.innerHTML = pageHead(title, null) + emptyState('search', 'These songs are no longer in your library', `They were removed, or moved to another folder. If one was moved, find it in Songs and choose ${title === 'Match songs' ? 'Which song is this?' : 'Wrong match?'} in its menu.`, { id: 'fxsongs', label: 'Open Songs' });
         $('#fxsongs', main).onclick = () => setView('tracks');
         return;
       }
@@ -173,12 +179,12 @@
       const on = focusSel && !lostFocus() && !document.activeElement.closest(fallbackSel) ? document.activeElement : null;
       const spot = (el) => { const f = el.closest('[data-find]'); const r = el.closest('.idrow[data-track]'); return !main.contains(el) ? null : f ? `[data-find="${f.dataset.find}"] ${el.tagName.toLowerCase()}` : el.id ? `#${CSS.escape(el.id)}` : el.matches('a.idmb[href]') && r ? `.idrow[data-track="${CSS.escape(r.dataset.track)}"] a.idmb[href="${CSS.escape(el.getAttribute('href'))}"]` : el.dataset.fixsave != null ? `[data-fixsave="${el.dataset.fixsave}"]` : el.matches('summary') ? 'details.idhow > summary' : null; };
       const elsewhere = on ? { sel: spot(on), s: on.selectionStart, e: on.selectionEnd } : null;
-      const say = `Pick the right recording, search MusicBrainz for it, or choose Not matched. The match you replace is never picked again for this song. ${esc(files)} Tags you already published on Pubky for the old match stay on it.`;
+      const say = title === 'Match songs' ? `Pick the right recording, search MusicBrainz for it, or choose Not matched. ${esc(files)}` : `Pick the right recording, search MusicBrainz for it, or choose Not matched. The match you replace is never picked again for this song. ${esc(files)} Tags you already published on Pubky for the old match stay on it.`;
       // (on a phone it folds under the title, as Confirm matches' does, so the first choice is on the first screen)
       const opened = !!$('#main details.idhow[open]'); // (a search redraws the page: an opened fold stays open)
-      const intro = shellMode() === 'phone' ? `<details class="idhow small"${opened ? ' open' : ''}><summary class="muted">How fixing a match works</summary><p class="muted idintro">${say}</p></details>` : `<p class="muted small idintro">${say}</p>`;
+      const intro = shellMode() === 'phone' ? `<details class="idhow small"${opened ? ' open' : ''}><summary class="muted">${title === 'Match songs' ? 'How matching works' : 'How fixing a match works'}</summary><p class="muted idintro">${say}</p></details>` : `<p class="muted small idintro">${say}</p>`;
       const albumHtml = (a, ai) => `<section class="section idalbum" data-album="${ai}"><div class="section-head"><h3>${esc(a.album || a.key.split('/').filter(Boolean).slice(-1)[0] || 'Library')}${a.artist ? ` <span class="muted small">${esc(a.artist)}</span>` : ''}</h3><span class="muted small">${countOf(a.songs.length, 'songs')}</span></div><div class="list">${a.songs.map(songHtml).join('')}</div><div class="actions idconfirm"><button class="btn primary" type="button" data-fixsave="${ai}">Save</button><span class="small muted" role="status" data-fixout="${ai}"></span></div></section>`;
-      main.innerHTML = pageHead('Wrong match?', page.songs) + intro + page.albums.map(albumHtml).join('');
+      main.innerHTML = pageHead(title, page.songs) + intro + page.albums.map(albumHtml).join('');
       $$('[data-find]', main).forEach((el) => { if (prevFinds[el.dataset.find]) el.q.value = prevFinds[el.dataset.find]; });
       $$('.idrow input[type=radio]', main).forEach((r) => r.onchange = () => chosen.set(Number(r.name.slice(3)), r.value));
       $$('[data-find]', main).forEach((f) => f.onsubmit = async (e) => {
@@ -215,11 +221,12 @@
           const body = v === 'none' ? { none: true, expect: cur } : v === 'keep' ? { recording_mbid: cur, expect: cur } : { recording_mbid: v, release_mbid: (input && input.dataset.rel) || null, expect: cur };
           try { const r = await api('POST', `/library/tracks/${g.track.id}/match`, body); done++; if (r.files && !r.files.written) notWritten++; } catch (e) { failed = e.message; break; }
         }
-        toast(`${countOf(done, 'songs')} corrected${notWritten ? `; IDs not written into ${countOf(notWritten, 'files')}` : ''}${failed ? `; stopped: ${failed}` : ''}`, failed || notWritten ? 'error' : '');
+        const word = todo.every((g) => !g.current) ? 'matched' : 'corrected';
+        toast(`${countOf(done, 'songs')} ${word}${notWritten ? `; IDs not written into ${countOf(notWritten, 'files')}` : ''}${failed ? `; stopped: ${failed}` : ''}`, failed || notWritten ? 'error' : '');
         if (!live()) return;
         // What was saved is the page's now; a stale choice shows as it stands
-        if (failed) { await renderFixMatches(ids); return; }
-        await renderFixMatches(ids);
+        if (failed) { await renderFixMatches(ids, title === 'Match songs'); return; }
+        await renderFixMatches(ids, title === 'Match songs');
       });
       if (elsewhere) {
         const to = elsewhere.sel && $(elsewhere.sel, main);
@@ -291,19 +298,31 @@
   // (a song's row as the list has it now: in its place, else wherever it is)
   const trackRowNow = (tid, k) => { const s = `.track[data-tid="${CSS.escape(String(tid))}"]`; return $(`${s}[data-i="${k}"]`, main) || $(s, main); };
   const pendingMenus = new Set();
+  let pendingMenusObserved = false;
+  const ensurePendingMenuObserver = () => {
+    if (pendingMenusObserved || typeof main === 'undefined' || !main) return;
+    pendingMenusObserved = true;
+    new MutationObserver(() => {
+      for (const m of pendingMenus) {
+        if (m.done || m.gen !== navGen) { pendingMenus.delete(m); continue; }
+        const next = liveMenuAnchor(m.cur);
+        if (!next || next === m.cur || !next.isConnected) continue;
+        m.cur = next;
+        busy(next, () => m.p, { type: 'redrawn' });
+      }
+    }).observe(main, { childList: true, subtree: true });
+  };
+  const trackPendingMenu = (btn, promise) => {
+    if (!promise || typeof promise.then !== 'function') return promise;
+    ensurePendingMenuObserver();
+    const m = { cur: btn, gen: navGen, done: false, p: null };
+    m.p = Promise.resolve(promise).finally(() => { m.done = true; pendingMenus.delete(m); });
+    pendingMenus.add(m);
+    return m.p;
+  };
   const bindTrackRows = (container, pageLists) => {
     rowLists = pageLists; if (rowsBound) return; rowsBound = true;
-    if (typeof main !== 'undefined' && main) {
-      new MutationObserver(() => {
-        for (const m of pendingMenus) {
-          if (m.done || m.gen !== navGen) { pendingMenus.delete(m); continue; }
-          const next = liveMenuAnchor(m.cur);
-          if (!next || next === m.cur || !next.isConnected) continue;
-          m.cur = next;
-          busy(next, () => m.p, { type: 'redrawn' });
-        }
-      }).observe(main, { childList: true, subtree: true });
-    }
+    ensurePendingMenuObserver();
     // A song row's second click of a double click selects no word of it (the first one plays). This
     // stays on every row: a word selected on the next row would hold that row's click
     container.addEventListener('mousedown', (e) => { if (e.detail > 1 && e.target.closest('[data-list] .track') && !e.target.closest('a, button, input, select, textarea, label')) e.preventDefault(); });
@@ -378,18 +397,24 @@
           const found = seed && seed.id != null ? nowList.find((t) => t && t.id === seed.id) : null;
           return [found || seed];
         };
-        const m = { cur: btn, gen: navGen, done: false, p: null };
-        m.p = trackMenu(btn, [seed], {
+        return trackPendingMenu(btn, trackMenu(btn, [seed], {
           tracksNow,
           live: () => { const a = liveMenuAnchor(btn); return a && a.isConnected ? a : null; },
-        }).finally(() => { m.done = true; pendingMenus.delete(m); });
-        pendingMenus.add(m);
-        return m.p;
+        }));
       }
       else if (act === 'fav') {
         const on = btn.classList.contains('on');
-        try { if (await setFavourite({ track_id: tracks[i].id }, !on)) setHeart(btn, !on, tracks[i].title); }
-        catch (er) { toast(er.message, 'error'); }
+        const t = tracks[i];
+        try {
+          const meta = trackFavMeta(t);
+          const refs = on ? trackFavRefs(t) : null;
+          if (refs) {
+            await removeFavourites(refs, true, false, meta);
+            setHeart(btn, isFav(t), t.title);
+          } else if (await setFavourite({ track_id: t.id }, !on, true, false, meta)) {
+            setHeart(btn, !on, t.title);
+          }
+        } catch (er) { toast(er.message, 'error'); }
       }
     });
   };
@@ -397,7 +422,7 @@
   // to the new Try again, else to the first group of releases or the page's heading (retryPage)
   const bindRelRetry = () => {
     const rr = $('#irelretry', main); if (!rr) return;
-    rr.onclick = () => retryPage(() => { state.viewArg.tries = 0; state.viewArg.refresh = 1; render(); return latestDraw(navGen); },
+    rr.onclick = () => retryPage(() => { state.viewArg.tries = 0; state.viewArg.aboutTries = 0; state.viewArg.refresh = 1; render(); return latestDraw(navGen); },
       () => $('#irelretry', main) || ($('[data-gone]', main) && $('[data-back]', main)) || $('#ialbums .relsec h3', main), rr);
   };
   const fmtOf = (id) => (state.formats && state.formats.get(id)) || null;
@@ -405,7 +430,7 @@
   // A tile's line under its title in a span of its own, so a long artist name is what is shortened
   // with "…" and the quality badge after it stays whole (app.css .tile .a > .at)
   const tileLine = (text) => (text ? `<span class="at">${esc(text)}</span>` : '');
-  const tile = (a) => `<button class="tile" data-album="${a.id}" title="${esc(a.title)}">${art(a.id, a.title, '', 'library', true, `<span class="tile-play" data-tileplay="${a.id}" role="button" title="Play album">${icon('play')}</span>`)}<div class="t">${esc(a.title)}${dlAlbum(a.id) ? dlMark() : ''}</div><div class="a">${tileLine([a.album_artist, a.year].filter(Boolean).join(' · '))}${fmtBadge(a.id)}</div>${coverFrom('library')}</button>`;
+  const tile = (a) => `<button class="tile" data-album="${a.id}"${a.release_mbid ? ` data-mbid="${esc(a.release_mbid)}"` : ''}${a.release_group_mbid ? ` data-rgmbid="${esc(a.release_group_mbid)}"` : ''} title="${esc(a.title)}">${art(a.id, a.title, '', 'library', true, `<span class="tile-play" data-tileplay="${a.id}" role="button" title="Play album">${icon('play')}</span>`)}<div class="t">${esc(a.title)}${dlAlbum(a.id) ? dlMark() : ''}</div><div class="a">${tileLine([a.album_artist, a.year].filter(Boolean).join(' · '))}${fmtBadge(a.id)}</div>${coverFrom('library')}</button>`;
   // People on Pubky (STEWARD-UX-PEOPLE.md): profiles from Nexus via the node, cached here too.
   const profileCache = new Map();
   const loadProfiles = async (ids) => {
@@ -472,7 +497,7 @@
   // bookmarks, collections and public tags folders, nothing else. Resolves true once the node holds it.
   const homeserverDialog = (lost) => new Promise((resolve) => {
     const d = document.createElement('dialog'); d.className = 'dialog';
-    d.innerHTML = `<h2>${lost ? 'Approve this node again' : 'Connect your homeserver'}</h2><p class="muted">${lost ? 'Your homeserver no longer lets this node in (it was revoked in Pubky Ring, say). Approve it again to keep your bookmarks, collections and tags there.' : 'Your bookmarks, collections and tags are kept on your own homeserver, not the node’s. Approve this node once in Pubky Ring, for those folders only. Tags are public.'}</p><div id="hsbody"><p class="loginwait"><span class="spin" aria-hidden="true"></span>Starting…</p></div><div class="dialog-actions"><button class="btn ghost" data-hsclose>Not now</button></div>`;
+    d.innerHTML = `<h2>${lost ? 'Approve this node again' : 'Connect your homeserver'}</h2><p class="muted">${lost ? 'Your homeserver no longer lets this node in (it was revoked in Pubky Ring, say). Approve it again to keep your bookmarks, collections, smart collections and tags there.' : 'Your bookmarks, collections, smart collections and tags are kept on your own homeserver, not the node’s. Approve this node once in Pubky Ring, for those folders only. Tags are public.'}</p><div id="hsbody"><p class="loginwait"><span class="spin" aria-hidden="true"></span>Starting…</p></div><div class="dialog-actions"><button class="btn ghost" data-hsclose>Not now</button></div>`;
     document.body.appendChild(d);
     let timer = null; let ended = false;
     const tr = { open: () => d.open, close: (fromBack) => done(fromBack) };
@@ -500,7 +525,7 @@
           let p; try { p = await api('GET', `/me/homeserver/connect/poll?id=${encodeURIComponent(f.id)}`); } catch (e) { why = e.status === 502 ? e.message : why; timer = setTimeout(poll, 3000); return; } // (a failed approval is said once, then it has ended)
           if (ended) return;
           if (p.state === 'pending') { why = ''; timer = setTimeout(poll, 2000); return; }
-          if (p.state === 'ok') { state.followedCache = null; state.followedUnchecked = 0; state.followedReq = null; state.followedGen = (state.followedGen || 0) + 1; toast('Your homeserver is connected: your bookmarks, collections and tags are kept there'); done(false, true); return; }
+          if (p.state === 'ok') { state.followedCache = null; state.followedUnchecked = 0; state.followedReq = null; state.followedGen = (state.followedGen || 0) + 1; state.smartNeedsConnect = false; toast('Your homeserver is connected: your bookmarks, collections, smart collections and tags are kept there'); done(false, true); return; }
           if (p.state === 'denied') { setBody(`<p class="notice warn" role="alert">Not kept: ${esc(p.reason || 'Pubky Ring didn’t approve it')}. Approve it with your own identity, for every folder it asks.</p><button class="btn sm again" type="button" data-hsagain>Try again</button>`); return; }
           // (ended long before its 10 minutes: asked again in another tab, or the node started again. Asking by
           // itself here would end that tab's request, and that tab this one's, for as long as both are open)
@@ -644,22 +669,33 @@
   // "constructor" is a label, not something every object has)
   const facesOf = (pub, label) => { const f = pub && pub.faces; return f && Object.prototype.hasOwnProperty.call(f, label) && Array.isArray(f[label]) ? f[label] : []; };
   const cardOf = (id) => profileCache.get(id) || { id, name: shortKey(id), known: false };
+  // Your tags of a group, with the ones being added. When the source's link is the page's own song for the node too, it
+  // names the same tag (one address) for both: that is the song group's then, one chip for one person
+  const ownNow = (g) => withTagAdds(g.ref, g.own) || []; // (without one refused since they were read)
+  const sameTag = (a, b) => a.label === b.label && !!a.uri && a.uri === b.uri;
+  const heroOwnTags = (g, ht) => {
+    const own = ownNow(g); const pub = g.pub.tags || []; const song = g.scope === 'link' && ht.groups.find((x) => x.scope === 'song');
+    if (!song || !song.own) return { own, pub };
+    const both = new Set(own.filter((t) => song.own.some((x) => sameTag(x, t))).map((t) => t.label)); const me = state.me && (state.me.key || state.me.pubky);
+    return { own: own.filter((t) => !both.has(t.label)), pub: pub.map(([l, n]) => [l, both.has(l) && facesOf(g.pub, l).includes(me) ? n - 1 : n]).filter(([, n]) => n > 0) };
+  };
   const heroTagGroup = (g, ht, extraItems = '') => {
-    const pub = g.pub; const counts = new Map(pub.tags || []);
-    const mine = new Map((g.own || []).map((t) => [t.label, t]));
+    const pub = g.pub; const sh = heroOwnTags(g, ht); const counts = new Map(sh.pub);
+    const mine = new Map(sh.own.map((t) => [t.label, t]));
     const edit = ht.canEdit && !!g.own;
     const other = ht.groups.find((x) => x !== g);
     const moves = edit && other && !!other.own;
-    const list = [...new Set([...(pub.tags || []).map(([l]) => l), ...mine.keys()])]
+    const list = [...new Set([...sh.pub.map(([l]) => l), ...mine.keys()])]
       .map((label, i) => ({ label, count: Math.max(counts.get(label) || 0, mine.has(label) ? 1 : 0), own: mine.get(label), i }))
       .sort((a, b) => b.count - a.count || a.i - b.i);
     const items = list.map((t) => {
       const ids = facesOf(pub, t.label);
-      const move = t.own && moves ? `<button class="chipx" data-htag-move="${g.scope}" data-label="${esc(t.label)}" aria-label="Move ${esc(t.label)} ${esc(lower1(other.name))}" title="${g.scope === 'link' ? `Put it on the ${esc(ht.kind)} instead` : `Keep it on the ${esc(ht.linkName)} link only`}">${icon(g.scope === 'link' ? 'compass' : 'disc')}</button>` : '';
-      const chip = tagChip(t.label, { count: t.count, own: !!t.own, attrs: `data-htag-open="${esc(t.label)}"`, title: `${t.own ? `Your tag${t.own.synced ? '' : ', not pushed yet'}` : `${t.count} ${t.count === 1 ? 'person' : 'people'}`} · open ${t.label}`, del: t.own && edit ? `data-htag-del="${g.scope}" data-label="${esc(t.label)}"` : null, extra: move });
+      const saving = tagAdding(t.own); // (no × and no move until it is saved)
+      const move = t.own && !t.own.add && moves && !other.own.some((x) => sameTag(x, t.own)) ? `<button class="chipx" data-htag-move="${g.scope}" data-label="${esc(t.label)}" aria-label="Move ${esc(t.label)} ${esc(lower1(other.name))}" title="${g.scope === 'link' ? `Put it on the ${esc(ht.kind)} instead` : `Keep it on the ${esc(ht.linkName)} link only`}">${icon(g.scope === 'link' ? 'compass' : 'disc')}</button>` : '';
+      const chip = tagChip(t.label, { count: t.count, own: !!t.own, attrs: `data-htag-${saving ? 'adding' : 'open'}="${esc(t.label)}"`, title: `${t.own ? `Your tag${t.own.synced ? '' : ', not pushed yet'}` : `${t.count} ${t.count === 1 ? 'person' : 'people'}`} · open ${t.label}`, del: t.own && edit && !saving ? `data-htag-del="${g.scope}" data-label="${esc(t.label)}"` : null, extra: move });
       const wait = t.own && t.own.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : '';
       const who = ids.length ? `<button class="faces tagfaces" data-htag-faces="${g.scope}" data-label="${esc(t.label)}" aria-label="Who tagged ${esc(t.label)}" title="Who tagged ${esc(t.label)}">${tagFaces(ids.map(cardOf), t.count)}</button>` : '';
-      return `<span class="tagitem" data-label="${esc(t.label)}">${chip}${wait}${who}</span>`;
+      return `<span class="tagitem" data-label="${esc(t.label)}"${t.own && tagJustAdded(t.label) ? ' data-just-added' : ''}>${chip}${wait}${who}</span>`;
     }).join('');
     const unread = ht.canEdit && !g.own && g.unread;
     const pubFailed = pub.state === 'error';
@@ -682,8 +718,24 @@
       const more = $('[data-htag-more]', gr); if (!more) return;
       const items = $$('.tagitem', gr); items.forEach((it) => { it.hidden = false; }); more.hidden = true;
       const shown = () => [...items.filter((it) => !it.hidden), ...$$('.tgroup-name, [data-htag-more]:not([hidden]), [data-htag-plus]:not([hidden]), input[data-htag-add], .tag-hint, .tgroup > .muted.small, [data-htag-retry], [data-htag-pubretry]', gr)].filter((el) => el.getClientRects().length);
-      for (let k = items.length - 1; k > 0 && rows(shown()) > 2; k--) { items[k].hidden = true; more.hidden = false; more.textContent = `+${items.length - k} more`; }
+      // (one just added stays in sight)
+      let n = 0;
+      for (let k = items.length - 1; k > 0 && rows(shown()) > 2; k--) { if (items[k].dataset.justAdded != null) continue; items[k].hidden = true; more.hidden = false; more.textContent = `+${++n} more`; }
     });
+  };
+  // The chip of a tag at the tap, before the node has it: put in beside the others, so the box it was typed in stays.
+  // Gives back how to take it out again when it is refused (a page drawn again meanwhile leaves it out by itself)
+  const showHeroAdd = (box, ht, g, label) => {
+    const gr = $(`.tgroup[data-tag-scope="${g.scope}"]`, box); if (!gr || !gr.isConnected) return () => {};
+    const made = document.createElement('div'); made.innerHTML = heroTagGroup(g, ht);
+    const of = (root) => $(`.tagitem[data-label="${CSS.escape(label)}"]`, root);
+    const chip = of(made); const was = of(gr); if (!chip) return () => {};
+    const none = $$('.muted.small', gr).find((x) => x.textContent === 'No tags yet');
+    if (was) was.replaceWith(chip);
+    else ($$('.tagitem', gr).pop() || $('.tgroup-name', gr)).after(chip);
+    if (none) none.hidden = true;
+    $('[data-htag-adding]', chip).onclick = () => setView('discover', { tag: label });
+    return () => { if (was) chip.replaceWith(was); else chip.remove(); if (none) none.hidden = false; };
   };
   // Suggestions while adding: the labels on this page, then your own from everywhere (read once)
   const tagLabels = { mine: null };
@@ -767,8 +819,10 @@
       const sel = (root) => tagSuggsOf(root, label);
       const tok = {};
       const out = trackBusyJob(heroTagJobs, jobKey, sel, ev, async () => {
+        let takeOut = () => {};
         try {
-          await api('PUT', '/tags', { ...g.ref, label });
+          const saved = api('PUT', '/tags', { ...g.ref, label }); takeOut = showHeroAdd(box, ht, g, label);
+          await saved;
           markTagNoticeSeen(); invalidateTagCaches();
           if (!fromSugg) { heroSending.delete(jobKey); heroDraftFocus.delete(dk); }
           if (cleanTag(heroDrafts.get(dk)) === label) heroDrafts.delete(dk);
@@ -780,7 +834,7 @@
           const curJob = heroTagJobs.get(jobKey);
           if (curJob && curJob.tok === tok) heroTagJobs.delete(jobKey);
           if (!fromSugg) heroSending.delete(jobKey);
-          toast(er.message, 'error');
+          takeOut(); toast(er.message, 'error');
           if (suggEl.isConnected) {
             if (!fromSugg) { inp.readOnly = false; inp.removeAttribute('aria-busy'); inp.classList.remove('is-busy'); }
             if (!fromSugg && tr.active() && lostFocus()) inp.focus({ preventScroll: true });
@@ -812,9 +866,9 @@
     inp.onblur = () => setTimeout(() => { if (inp.isConnected && !inp.value.trim() && !inp.readOnly && !hasHeroJob(dk) && !pickingSugg && document.activeElement !== inp && !suggEl.contains(document.activeElement)) close(); pickingSugg = false; }, 220);
     suggEl.onkeydown = (e) => { if (!escKey(e)) return; e.preventDefault(); e.stopPropagation(); close(); b.focus(); };
     suggEl.addEventListener('focusout', inp.onblur);
-    const own = (g.own || []).map((t) => t.label);
-    const here = ht.groups.flatMap((x) => [...(x.pub.tags || []).map(([l]) => l), ...(x.own || []).map((t) => t.label)]);
-    const fill = () => { const dl = $(`#htagsugg-${g.scope}`, box); if (dl) dl.innerHTML = newTagsOnly({ mine: [...new Set([...here, ...(tagLabels.mine || [])])].map((label) => ({ label })) }, own).mine.slice(0, 200).map(({ label: l }) => `<option value="${esc(l)}"></option>`).join(''); };
+    const own = () => ownNow(g).filter((t) => !tagAdding(t)).map((t) => t.label); // (one being saved: its suggestion waits with it)
+    const here = ht.groups.flatMap((x) => [...(x.pub.tags || []).map(([l]) => l), ...ownNow(x).map((t) => t.label)]);
+    const fill = () => { const dl = $(`#htagsugg-${g.scope}`, box); if (dl) dl.innerHTML = newTagsOnly({ mine: [...new Set([...here, ...(tagLabels.mine || [])])].map((label) => ({ label })) }, own()).mine.slice(0, 200).map(({ label: l }) => `<option value="${esc(l)}"></option>`).join(''); };
     fill();
     if (!tagLabels.mine) { try { tagLabels.mine = [...new Set(((await api('GET', '/tags')).tags || []).map((t) => t.label))]; if (suggEl.isConnected) fill(); } catch { /* this page's labels will do */ } }
     if (suggEl.isConnected && canTag()) {
@@ -830,7 +884,7 @@
       if (suggEl.isConnected) {
         let focused = false;
         if (sug) {
-          suggEl.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, own));
+          suggEl.innerHTML = tagSuggestionsHtml(newTagsOnly(sug, own()));
           bindTagSuggestions(suggEl, (lbl, btn, ev) => submitLabel(lbl, true, btn, ev));
           reapplyBusyJobs(suggEl, heroTagJobs, (j) => j.dk === dk);
           if (suggFocus !== null && !acted && lostFocus()) {
@@ -858,7 +912,7 @@
   const bindHeroTags = (box, ht) => {
     const groupOf = (scope) => ht.groups.find((g) => g.scope === scope);
     const del = (ref, label) => api('DELETE', `/tags?${qsOf({ ...ref, label })}`);
-    $$('[data-htag-open]', box).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.htagOpen }));
+    $$('[data-htag-open], [data-htag-adding]', box).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.htagOpen || b.dataset.htagAdding }));
     $$('[data-htag-more]', box).forEach((b) => b.onclick = () => { ht.open.add(b.dataset.htagMore); const gr = b.closest('.tgroup'); const next = $('.tagitem[hidden] button', gr); $$('.tagitem', gr).forEach((it) => { it.hidden = false; }); b.remove(); if (next) next.focus(); });
     $$('[data-htag-faces]', box).forEach((b) => b.onclick = () => { const g = groupOf(b.dataset.htagFaces); const label = b.dataset.label; const ids = facesOf(g.pub, label); const cards = ids.map(cardOf); peopleMenu(b, label, cards, (new Map(g.pub.tags || []).get(label) || ids.length) - cards.length); });
     const noRepeat = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
@@ -882,7 +936,15 @@
       const idx = Math.max(0, $$(`[data-htag-move="${g.scope}"]`, box).filter(shown).indexOf(b));
       const tr = trackHeroFocus(b, ht.page); b.disabled = true;
       try {
-        await api('PUT', '/tags', { ...to.ref, label }); await del(g.ref, label); toast(`${label} is ${lower1(to.name)} now`); render().catch(() => {});
+        await api('PUT', '/tags', { ...to.ref, label });
+        // (kept under another address: both are one song for the node by now, and the tag stays as it is. Else off this one
+        // address only: a plain × takes it off all the song's, the one just written too)
+        const now = await api('GET', `/tags?${qsOf(to.ref)}`); const there = (now.tags || []).find((t) => t.label === label);
+        // (not there, or a listener's still on its way: their homeserver can refuse it yet, so the one here stays)
+        if (!there || (isListener() && !there.synced)) toast(`${label} isn’t saved ${lower1(to.name)} yet, so it stays here too. Try again in a moment.`, 'error');
+        else if (there.uri && to.ref.uri && there.uri !== to.ref.uri) toast(`The ${ht.linkName} link is this same ${ht.kind}: ${label} is on both`);
+        else { await del({ ...g.ref, exact: 1 }, label); toast(`${label} is ${lower1(to.name)} now`); }
+        render().catch(() => {});
         await latestDraw(tr.gen);
         tr.done((nb) => { const rest = $$(`[data-htag-move="${g.scope}"]`, nb).filter(shown); return rest[Math.min(idx, rest.length - 1)] || firstShown(`[data-htag-del="${g.scope}"]`, nb) || firstShown(`[data-htag-plus="${g.scope}"]`, nb) || firstShown(`[data-htag-move="${to.scope}"][data-label="${CSS.escape(label)}"]`, nb) || firstShown(`[data-htag-del="${to.scope}"][data-label="${CSS.escape(label)}"]`, nb); });
       } catch (er) {
@@ -1058,12 +1120,12 @@
     // no + (a listener), to its first tag
     // (a listener's group given the focus with nothing in it to press, below, keeps it too)
     const fb = document.activeElement;
-    const fbScope = box.contains(fb) && fb.matches('[data-htag-plus], [data-htag-retry], [data-htag-pubretry], [data-htag-del], [data-htag-move], [data-htag-open], [data-htag-more], [data-htag-faces], .tgroup[data-navfocus]') ? (fb.closest('.tgroup')?.dataset.tagScope || fb.dataset.tagScope) : null;
-    const fbPub = !!fbScope && fb.matches('[data-htag-pubretry], [data-htag-open], [data-htag-more], [data-htag-faces], .tgroup[data-navfocus]');
-    const fbSel = fbScope && fb.matches('[data-htag-del], [data-htag-move], [data-htag-open], [data-htag-more], [data-htag-faces]') ? (
+    const fbScope = box.contains(fb) && fb.matches('[data-htag-plus], [data-htag-retry], [data-htag-pubretry], [data-htag-del], [data-htag-move], [data-htag-open], [data-htag-adding], [data-htag-more], [data-htag-faces], .tgroup[data-navfocus]') ? (fb.closest('.tgroup')?.dataset.tagScope || fb.dataset.tagScope) : null;
+    const fbPub = !!fbScope && fb.matches('[data-htag-pubretry], [data-htag-open], [data-htag-adding], [data-htag-more], [data-htag-faces], .tgroup[data-navfocus]');
+    const fbSel = fbScope && fb.matches('[data-htag-del], [data-htag-move], [data-htag-open], [data-htag-adding], [data-htag-more], [data-htag-faces]') ? (
       fb.dataset.htagDel ? `[data-htag-del="${fb.dataset.htagDel}"][data-label="${CSS.escape(fb.dataset.label)}"]`
       : fb.dataset.htagMove ? `[data-htag-move="${fb.dataset.htagMove}"][data-label="${CSS.escape(fb.dataset.label)}"]`
-      : fb.dataset.htagOpen ? `.tgroup[data-tag-scope="${fbScope}"] [data-htag-open="${CSS.escape(fb.dataset.htagOpen)}"]`
+      : fb.dataset.htagOpen || fb.dataset.htagAdding ? ['open', 'adding'].map((x) => `.tgroup[data-tag-scope="${fbScope}"] [data-htag-${x}="${CSS.escape(fb.dataset.htagOpen || fb.dataset.htagAdding)}"]`).join(', ')
       : fb.dataset.htagMore ? `[data-htag-more="${fb.dataset.htagMore}"]`
       : `[data-htag-faces="${fb.dataset.htagFaces}"][data-label="${CSS.escape(fb.dataset.label)}"]`
     ) : null;
@@ -1084,7 +1146,7 @@
     // button above Play was "placed weirdly and very large"); other notes stay with the tags
     const slot = $('#hmatch');
     const matchRow = ht.note && ht.match && slot;
-    const existingSet = new Set(ht.groups.flatMap((g) => [...(g.pub.tags || []).map(([l]) => cleanTag(l)), ...(g.own || []).map((t) => cleanTag(t.label))]).filter(Boolean));
+    const existingSet = new Set(ht.groups.flatMap((g) => [...(g.pub.tags || []).map(([l]) => cleanTag(l)), ...ownNow(g).map((t) => cleanTag(t.label))]).filter(Boolean));
     const seenExtra = new Set(existingSet);
     const extraList = [];
     for (const t of (ht.suggested || [])) {

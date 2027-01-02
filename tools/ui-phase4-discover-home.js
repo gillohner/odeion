@@ -254,6 +254,40 @@ const shotFull = async (page, filePath) => {
         check(new URL(page.url()).pathname === `/shared/${BEN}/0000000000002`, `${tag}: keyboard Space on collection tile opens Shared collection`);
       }
 
+      // 1-click Play button on Discover & Tag page shared collection tiles plays in place without navigating
+      {
+        const libItem = { uri: genreTrack.canonical_uri, title: genreTrack.title, artist: genreTrack.album_artist, album: genreTrack.album.title, duration_ms: genreTrack.duration_ms, track_id: genreTrack.id, plays_from: { service: 'library', label: 'Your library' } };
+        state.fixtures[`/library/tracks/${genreTrack.id}`] = { body: genreTrack };
+        state.fixtures[`/shared/${BEN}/playlists/0000000000002`] = { body: { summary: benCol, entries: [{ kind: 'track', uri: libItem.uri }], play_from: { items: [libItem] } } };
+        state.fixtures[`/shared/${ANA}/playlists/0000000000001`] = { body: { summary: anaCol, entries: [{ kind: 'track', uri: libItem.uri }], play_from: { items: [libItem] } } };
+        state.fixtures['/home/tag'] = { body: { section: 'tag', items: [folItem], collections: [anaCol], tags: [['dub', 7]] } };
+        await fx.go(page, '/search');
+        const playBtn = page.locator('#ex-new-collections [data-hcol="0"] [data-hcolplay="0"]');
+        const hasBtn = await playBtn.waitFor({ state: 'attached', timeout: 3000 }).then(() => true, () => false);
+        check(hasBtn, `${tag}: Discover shared collection tile has 1-click Play button`);
+        if (hasBtn) {
+          const hits0 = state.hits.length;
+          await page.locator('#ex-new-collections [data-hcol="0"]').hover();
+          await playBtn.click();
+          await page.waitForFunction(() => (document.querySelector('#np')?.innerText || '').includes('Autobahn Groove'), null, { timeout: 5000 });
+          const fetched = state.hits.slice(hits0).some((h) => h.m === 'GET' && h.v === `/shared/${BEN}/playlists/0000000000002`);
+          check(fetched && new URL(page.url()).pathname === '/search', `${tag}: Discover shared collection Play starts playback without leaving /search`);
+        }
+        await fx.go(page, '/tag/dub');
+        const tagPlayBtn = page.locator('#tagbody [data-hcol="0"] [data-hcolplay="0"]');
+        const hasTagBtn = await tagPlayBtn.waitFor({ state: 'attached', timeout: 3000 }).then(() => true, () => false);
+        check(hasTagBtn, `${tag}: Tag page shared collection tile has 1-click Play button`);
+        if (hasTagBtn) {
+          const hits1 = state.hits.length;
+          await tagPlayBtn.focus();
+          await page.keyboard.press('Enter');
+          await page.waitForFunction(() => (document.querySelector('#np')?.innerText || '').includes('Autobahn Groove'), null, { timeout: 5000 });
+          const fetchedTag = state.hits.slice(hits1).some((h) => h.m === 'GET' && h.v === `/shared/${ANA}/playlists/0000000000001`);
+          check(fetchedTag && new URL(page.url()).pathname === '/tag/dub', `${tag}: Tag page shared collection Play activates on keyboard Enter without leaving /tag/dub`);
+        }
+        state.fixtures[`/shared/${BEN}/playlists/0000000000002`] = { body: { summary: benCol, play_from: { items: [] } } };
+      }
+
       // Person page #pfollow clears Home cache & sets aria-pressed cleanly
       await fx.go(page, `/person/${ANA}`);
       await page.locator('#pfollow').waitFor();
@@ -490,6 +524,21 @@ const shotFull = async (page, filePath) => {
       await page.locator('#ex-new-collections [data-hcol]').first().waitFor();
       await page.locator('#ex-similar-people .hperson-row').first().waitFor();
       check((await page.locator('#ex-similar-people [data-hfollow]').count()) === 0, `${tag}: listener sees no Follow buttons even when People row is populated`);
+      check(state.errors.length === 0, `${tag}: zero page errors`);
+      await context.close();
+    }
+
+    // 2b. Listener without `library` capability hides 1-click Play on shared collection tiles
+    {
+      const tag = 'listener without library';
+      const fixtures = {
+        ...homeAndExploreFixtures(),
+        '/me': { body: { id: 'listener-nolib', name: 'Listener', role: 'listener', key: 'rgjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo', can: ['session', 'zone_list', 'zone_use', 'collections', 'own'] } },
+      };
+      const { context, page, state } = await fx.create(browser, 1280, { tracks: [genreTrack], fixtures });
+      await fx.go(page, '/search');
+      await page.locator('#ex-new-collections [data-hcol]').first().waitFor();
+      check((await page.locator('#ex-new-collections [data-hcolplay]').count()) === 0, `${tag}: Discover shared collection tile hides Play without library capability`);
       check(state.errors.length === 0, `${tag}: zero page errors`);
       await context.close();
     }

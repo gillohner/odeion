@@ -209,8 +209,14 @@ const boxReach = (page, sel) => page.evaluate((s) => {
           await page.route('**/v1/playlists/c1/items/*', (r) => (r.request().method() === 'DELETE' ? r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }) : r.fallback()));
           await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
           await page.locator('.selbar [data-sel="remove"]').click();
-          const removed = await page.waitForFunction(() => { const t = document.querySelector('#toast').textContent.trim(); return /^Removed /.test(t) && t; }, null, { timeout: 8000 }).then((h) => h.jsonValue(), () => '');
-          check(removed === 'Removed 1 item', `${cfg.name}: removing a link says "Removed 1 item" (${removed})`);
+          const removed = await page.waitForFunction(() => {
+            const t = document.querySelector('#toast');
+            if (!t) return false;
+            const msg = [...t.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join('').trim();
+            const act = t.querySelector('button.toast-act');
+            return /^Removed /.test(msg) ? { msg, act: act ? act.textContent.trim() : '' } : false;
+          }, null, { timeout: 8000 }).then((h) => h.jsonValue(), () => null);
+          check(!!removed && removed.msg === 'Removed 1 item' && removed.act === 'Undo', `${cfg.name}: removing a link says "Removed 1 item" with Undo (${JSON.stringify(removed)})`);
         }
 
         // Check Bookmarks .track.seq .selbox

@@ -67,7 +67,7 @@ const genresPage = (page) => page.evaluate(() => {
           const g = await until(() => genresPage(page));
           check(!!g && !g.failed, `${what}: no failed notice`);
           check(!!g && /No tags yet/.test(g.text), `${what}: "No tags yet" when there are none (${g && g.text})`);
-          check(state.hits.some((x) => x.v === '/tags' && x.m === 'GET' && !x.q), `${what}: the page asked for the tags`);
+          check(state.hits.some((x) => x.v === '/tags' && x.m === 'GET' && x.q === '?include_pending=1'), `${what}: the page asked for the tags (including pending)`);
           check(!state.errors.length, `${what}: no page errors ${state.errors.join('; ')}`);
         } catch (e) { failed++; console.log(`FAIL ${what}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
       }

@@ -407,6 +407,17 @@ pub trait AudioSink: Send {
     /// Frames written so far, for position reporting.
     fn frames_written(&self) -> u64;
 
+    /// Frames played so far, for position reporting. Defaults to
+    /// `frames_written().saturating_sub(buffer_level().queued_frames)`.
+    fn frames_played(&self) -> u64 {
+        self.frames_written()
+            .saturating_sub(self.buffer_level().queued_frames)
+    }
+
+    /// Playback is active now (track start, resume, or seek while playing): a wall-clock sink
+    /// anchors its clock if unset, or drops any lag left over from a previous track.
+    fn sync_clock(&mut self) {}
+
     /// The output's settings changed since this sink opened (a phone's DAC switched between
     /// bit-perfect and shared): the zone closes it at the next song and opens afresh, so the change
     /// applies there even when the format stays the same.
@@ -420,9 +431,19 @@ pub trait AudioSink: Send {
     /// with it) is kept.
     fn gone_reported(&mut self) {}
 
+    /// All of the track is written: whether the zone is to ask again in a moment before it ends the
+    /// track. For a sink that gets each track as a file of its own, played out before the next, and
+    /// that may still turn out to refuse it: the zone takes commands meanwhile, which it can't in
+    /// [`Self::drain`]. Never for long.
+    fn ending(&mut self) -> bool {
+        false
+    }
+
     /// The sink may not carry on as it is with the next write (what it plays through changed
     /// under it). Whoever writes opens the output again in the same format first (planned as it
-    /// is now) and writes there.
+    /// is now) and writes there. When the output no longer takes that format (its
+    /// [`Output::live_caps_for`] says so: a renderer that refused DSD), the track is planned
+    /// again, from what was last heard.
     fn reopen_now(&self) -> bool {
         false
     }
@@ -772,6 +793,10 @@ pub trait Output: Send + Sync {
     fn device(&self) -> Option<OutputDevice> {
         None
     }
+
+    /// How many frames the stream the zone opens next is for (the rest of its track), when that is
+    /// known to the frame: an output that offers DSD as a file writes its sizes from this.
+    fn next_stream_frames(&self, _frames: Option<u64>) {}
 
     /// Open the output in exactly `fmt`. Implementations must not convert:
     /// if the device cannot take `fmt` as-is, return

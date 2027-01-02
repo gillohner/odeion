@@ -10,7 +10,7 @@
 //! - Never turns a failed lookup or 404 into "Untitled": sets `error` (and `gone` on 404) so the
 //!   UI says plainly what happened and retries on reopen or when back online.
 
-use super::item::{label as service_label, playable_uri, read_item, service_item_of_url};
+use super::item::{label as service_label, playable_uri, read_item, service_item_with_youtube};
 use super::{qobuz, tidal, ActiveSources, Phone};
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -19,8 +19,9 @@ use futures_util::future::join_all;
 use pm_sources::pages::site_of;
 use pm_sources::types::{DescribeMeta, DescribeRequest, DiscoverItem, PlaysFrom};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -42,6 +43,14 @@ pub(crate) struct CachedName {
     pub site: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isrc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     #[serde(default)]
     pub at: i64,
 }
@@ -56,6 +65,7 @@ struct NameCacheInner {
     path: PathBuf,
     entries: Mutex<BTreeMap<String, CachedName>>,
     write_lock: Mutex<()>,
+    youtube_available: AtomicBool,
 }
 
 fn cap_str(s: &str, max: usize) -> String {
@@ -102,8 +112,17 @@ impl NameCache {
                 path,
                 entries: Mutex::new(entries),
                 write_lock: Mutex::new(()),
+                youtube_available: AtomicBool::new(false),
             }),
         }
+    }
+
+    pub(crate) fn set_youtube_available(&self, available: bool) {
+        self.inner.youtube_available.store(available, Ordering::Relaxed);
+    }
+
+    fn youtube_available(&self) -> bool {
+        self.inner.youtube_available.load(Ordering::Relaxed)
     }
 
     pub fn get(&self, key: &str) -> Option<CachedName> {
@@ -157,9 +176,11 @@ impl NameCache {
             return;
         };
         let key = cache_key(uri);
-        let svc_info = service_item_of_url(&key).or_else(|| service_item_of_url(uri));
-        // The link says what it is. One this phone can't read (Spotify's, YouTube's, a shared
-        // collection's) stays "other", as without a name: the page then opens it where it belongs.
+        let yt_ok = self.youtube_available();
+        let svc_info =
+            service_item_with_youtube(&key, yt_ok).or_else(|| service_item_with_youtube(uri, yt_ok));
+        // The link says what it is. One this phone can't read (Spotify's, YouTube in `.aab`, a
+        // shared collection's) stays "other", as without a name: the page opens it outside.
         let resolved_kind = svc_info.as_ref().map_or("other", |(_, k, _)| *k).to_string();
         let resolved_site = clean_site(site)
             .or_else(|| site_of(&key))
@@ -174,6 +195,10 @@ impl NameCache {
                 kind: resolved_kind,
                 site: resolved_site,
                 playable,
+                album: None,
+                album_id: None,
+                isrc: None,
+                duration_ms: None,
                 at: pm_sources::now_unix(),
             },
         )])
@@ -256,10 +281,11 @@ fn access_fields(
     }
 }
 
-fn base_item(uri: &str, active: ActiveSources) -> DiscoverItem {
+fn base_item(uri: &str, active: ActiveSources, youtube_ok: bool) -> DiscoverItem {
     let key = cache_key(uri);
     let page = page_url(uri, &key);
-    let svc_info = service_item_of_url(&key).or_else(|| service_item_of_url(uri));
+    let svc_info =
+        service_item_with_youtube(&key, youtube_ok).or_else(|| service_item_with_youtube(uri, youtube_ok));
     let (kind, playable, plays_from, connect) = match &svc_info {
         Some((svc, k, id)) => {
             let (pf, conn) = access_fields(svc, k, id, &page, active);
@@ -279,20 +305,24 @@ fn base_item(uri: &str, active: ActiveSources) -> DiscoverItem {
     }
 }
 
-fn local_song_item(p: &Phone, uri: &str, key: &str, s: &super::songs::Song) -> DiscoverItem {
+fn local_song_item(p: &Phone, uri: &str, s: &super::songs::Song) -> DiscoverItem {
     let artist = (!s.artists.is_empty()).then(|| s.artists.join(", "));
     let image = s
         .album_id()
         .filter(|a| p.songs.cover(*a).is_some())
         .map(|a| format!("/v1/library/albums/{a}/cover"));
+    let page = s.canonical.clone().unwrap_or_else(|| format!("track:{}", s.id));
     DiscoverItem {
         uri: uri.to_string(),
         title: Some(s.title.clone()),
         artist,
+        album: s.album.clone(),
+        album_id: s.album_id().map(|a| a.to_string()),
         image,
+        in_library: Some(s.to_model_track()),
         kind: "track".into(),
         playable: Some(format!("track:{}", s.id)),
-        page: Some(key.to_string()),
+        page: Some(page),
         plays_from: Some(PlaysFrom {
             service: "library".into(),
             kind: "track".into(),
@@ -303,6 +333,102 @@ fn local_song_item(p: &Phone, uri: &str, key: &str, s: &super::songs::Song) -> D
         }),
         ..Default::default()
     }
+}
+
+fn uri_can_match_local_song(uri: &str, key: &str, yt_ok: bool) -> bool {
+    if pm_pubky::schemas::post_uri(key).is_some() || pm_pubky::schemas::post_uri(uri).is_some() {
+        return false;
+    }
+    if let Some((_, kind, _)) =
+        service_item_with_youtube(key, yt_ok).or_else(|| service_item_with_youtube(uri, yt_ok))
+    {
+        return kind == "track";
+    }
+    !matches!(
+        pm_model::MusicUri::parse(key.trim()),
+        Ok(pm_model::MusicUri::Release { .. }
+            | pm_model::MusicUri::ReleaseGroup { .. }
+            | pm_model::MusicUri::Artist { .. })
+    )
+}
+
+fn match_local_song<'a>(
+    p: &Phone,
+    local: super::song_ids::LocalSnapshot<'_>,
+    song_entries: &'a [(super::songs::Song, pm_pubky::song_identity::SongKeys)],
+    exact_by_canonical: &HashMap<String, Option<usize>>,
+    uri: &str,
+    key: &str,
+    yt_ok: bool,
+) -> Option<&'a super::songs::Song> {
+    if super::song_ids::is_ambiguous_isrc_uri(p, local, key)
+        || super::song_ids::is_ambiguous_isrc_uri(p, local, uri)
+    {
+        return None;
+    }
+    if let Some(slot) = exact_by_canonical.get(key) {
+        return slot.map(|idx| &song_entries[idx].0);
+    }
+    if song_entries.is_empty() || !uri_can_match_local_song(uri, key, yt_ok) {
+        return None;
+    }
+    let uri_keys = super::song_ids::keys_for_uri(p, local, key, None);
+    let mut matched: Option<&super::songs::Song> = None;
+    for (s, sk) in song_entries {
+        if super::song_ids::song_keys_match_uri_keys(p, local, s, sk, key, &uri_keys) {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(s);
+        }
+    }
+    matched
+}
+
+fn mb_or_isrc_item(
+    uri: &str,
+    key: &str,
+    resolved: &super::song_ids::ResolvedSong,
+    active: ActiveSources,
+    yt_ok: bool,
+    with_reason: bool,
+) -> DiscoverItem {
+    let win = resolved.winner().cloned();
+    let mut item = base_item(uri, active, yt_ok);
+    item.kind = "track".into();
+    item.title = resolved.meta.title.clone();
+    item.artist = resolved.meta.artist.clone();
+    item.album = resolved.meta.album.clone();
+    item.album_id = resolved.meta.album_id.clone();
+    item.image = resolved.meta.image.clone();
+    item.site = site_of(key).or_else(|| site_of(uri));
+    item.playable = win.as_ref().and_then(|w| w.stream_uri.clone());
+    item.plays_from = win.as_ref().map(|w| PlaysFrom {
+        service: w.service.clone(),
+        kind: "track".into(),
+        id: w
+            .stream_uri
+            .clone()
+            .unwrap_or_else(|| w.url.clone().unwrap_or_default()),
+        label: w.label.clone(),
+        url: w.url.clone(),
+        mode: w.mode.clone(),
+    });
+    if win.is_none() {
+        for s in &resolved.sources {
+            if !s.available
+                && matches!(s.service.as_str(), "tidal" | "qobuz")
+                && !item.connect.contains(&s.service)
+            {
+                item.connect.push(s.service.clone());
+            }
+        }
+        if with_reason || !item.connect.is_empty() {
+            item.reason = resolved.unavailable_reason(&active);
+        }
+    }
+    item.sources = resolved.sources.clone();
+    item
 }
 
 struct SavedMediaCache<'a> {
@@ -421,10 +547,12 @@ fn cached_item(
     c: &CachedName,
     active: ActiveSources,
     saved_media: &mut SavedMediaCache<'_>,
+    youtube_ok: bool,
 ) -> DiscoverItem {
     let key = cache_key(uri);
     let page = page_url(uri, &key);
-    let svc_info = service_item_of_url(&key).or_else(|| service_item_of_url(uri));
+    let svc_info =
+        service_item_with_youtube(&key, youtube_ok).or_else(|| service_item_with_youtube(uri, youtube_ok));
     if svc_info.is_none() {
         if let Some(mut resolved) = saved_media.resolve(uri, &key, active) {
             if resolved.title.is_none() {
@@ -443,16 +571,28 @@ fn cached_item(
         Some((svc, k, id)) => access_fields(svc, k, id, &page, active),
         None => (None, Vec::new()),
     };
+    let stale_yt_cache = !youtube_ok && c.playable.as_deref().is_some_and(|p| p.starts_with("youtube:"));
+    let kind = match &svc_info {
+        Some((_, k, _)) => (*k).to_string(),
+        None if stale_yt_cache => "other".to_string(),
+        None => c.kind.clone(),
+    };
     let playable = svc_info
         .as_ref()
         .and_then(|(svc, k, id)| playable_uri(svc, k, id))
-        .or_else(|| c.playable.clone());
+        .or_else(|| {
+            c.playable
+                .clone()
+                .filter(|p| youtube_ok || !p.starts_with("youtube:"))
+        });
     DiscoverItem {
         uri: uri.to_string(),
         title: Some(c.title.clone()),
         artist: c.artist.clone(),
+        album: c.album.clone(),
+        album_id: c.album_id.clone(),
         image: c.image.clone(),
-        kind: c.kind.clone(),
+        kind,
         site: clean_site(c.site.clone())
             .or_else(|| site_of(&key))
             .or_else(|| site_of(uri)),
@@ -464,12 +604,21 @@ fn cached_item(
     }
 }
 
+#[derive(Clone)]
+struct FetchedMeta {
+    meta: DescribeMeta,
+    album: Option<String>,
+    album_id: Option<String>,
+    isrc: Option<String>,
+    duration_ms: Option<u64>,
+}
+
 fn named_item(
     uri: &str,
     svc: &str,
     kind: &str,
     id: &str,
-    meta: DescribeMeta,
+    fetched: FetchedMeta,
     active: ActiveSources,
 ) -> (DiscoverItem, Option<(String, CachedName)>) {
     let key = cache_key(uri);
@@ -477,8 +626,13 @@ fn named_item(
     let (plays_from, connect) = access_fields(svc, kind, id, &page, active);
     let site = service_label(svc).to_string();
     let playable = playable_uri(svc, kind, id);
+    let meta = fetched.meta;
     let title = (!meta.title.trim().is_empty()).then_some(meta.title);
     let error = title.is_none().then(|| format!("{site} gave no title"));
+    let isrc = fetched
+        .isrc
+        .as_deref()
+        .and_then(pm_pubky::song_identity::validated_isrc);
     let cached = title.as_ref().map(|t| {
         (
             key,
@@ -489,6 +643,10 @@ fn named_item(
                 kind: kind.to_string(),
                 site: Some(site.clone()),
                 playable: playable.clone(),
+                album: fetched.album.clone(),
+                album_id: fetched.album_id.clone(),
+                isrc,
+                duration_ms: fetched.duration_ms,
                 at: pm_sources::now_unix(),
             },
         )
@@ -497,6 +655,8 @@ fn named_item(
         uri: uri.to_string(),
         title,
         artist: meta.artist,
+        album: fetched.album,
+        album_id: fetched.album_id,
         image: meta.image,
         kind: kind.to_string(),
         site: Some(site),
@@ -558,7 +718,7 @@ async fn fetch_service<F, Fut>(
 ) -> ServiceFetchResult
 where
     F: Fn(&'static str, &str) -> Fut,
-    Fut: std::future::Future<Output = Result<DescribeMeta, FetchErr>>,
+    Fut: std::future::Future<Output = Result<FetchedMeta, FetchErr>>,
 {
     let mut out = Vec::with_capacity(jobs.len());
     let mut to_cache = Vec::new();
@@ -690,7 +850,36 @@ async fn fetch_tidal(p: &Arc<Phone>, jobs: Vec<Job>, active: ActiveSources) -> S
         let sess = sess.clone();
         let id = id.to_string();
         async move {
-            let fut = pm_sources::tidal::catalog::describe_item(&http, &base, &sess, kind, &id);
+            let fut = async {
+                if kind == "track" {
+                    let (it, isrc) =
+                        pm_sources::tidal::catalog::track_detail(&http, &base, &sess, &id).await?;
+                    let first = it.tracks.first();
+                    Ok::<_, pm_sources::SourceError>(FetchedMeta {
+                        meta: DescribeMeta {
+                            title: it.title,
+                            artist: first.and_then(|t| t.artist.clone()).or(it.creator),
+                            image: first.and_then(|t| t.image.clone()).or(it.image),
+                        },
+                        album: first.and_then(|t| t.album.clone()),
+                        album_id: first
+                            .and_then(|t| t.album_url.as_deref())
+                            .map(super::item::page_id_of_url),
+                        isrc,
+                        duration_ms: first.and_then(|t| t.duration_ms),
+                    })
+                } else {
+                    let meta =
+                        pm_sources::tidal::catalog::describe_item(&http, &base, &sess, kind, &id).await?;
+                    Ok::<_, pm_sources::SourceError>(FetchedMeta {
+                        meta,
+                        album: None,
+                        album_id: None,
+                        isrc: None,
+                        duration_ms: None,
+                    })
+                }
+            };
             match tokio::time::timeout(LOOKUP_TIMEOUT, fut).await {
                 Ok(Ok(meta)) => Ok(meta),
                 Ok(Err(e)) if e.status == StatusCode::NOT_FOUND => {
@@ -743,12 +932,45 @@ async fn fetch_qobuz(p: &Arc<Phone>, jobs: Vec<Job>, active: ActiveSources) -> S
         let token = sess.token.clone();
         let id = id.to_string();
         async move {
-            let fut = pm_sources::qobuz::describe_item(&http, &app, &token, kind, &id);
+            let fut = async {
+                if kind == "track" {
+                    let (it, isrc) = pm_sources::qobuz::track_detail(&http, &app, &token, &id).await?;
+                    let first = it.tracks.first();
+                    Ok(FetchedMeta {
+                        meta: DescribeMeta {
+                            title: it.title,
+                            artist: first.and_then(|t| t.artist.clone()).or(it.creator),
+                            image: first.and_then(|t| t.image.clone()).or(it.image),
+                        },
+                        album: first.and_then(|t| t.album.clone()),
+                        album_id: first
+                            .and_then(|t| t.album_url.as_deref())
+                            .map(super::item::page_id_of_url),
+                        isrc,
+                        duration_ms: first.and_then(|t| t.duration_ms),
+                    })
+                } else {
+                    let meta = pm_sources::qobuz::describe_item(&http, &app, &token, kind, &id).await?;
+                    Ok(FetchedMeta {
+                        meta,
+                        album: None,
+                        album_id: None,
+                        isrc: None,
+                        duration_ms: None,
+                    })
+                }
+            };
             match tokio::time::timeout(LOOKUP_TIMEOUT, fut).await {
                 Ok(Ok(meta)) => Ok(meta),
                 Ok(Err(call_err)) => {
-                    let ended = matches!(&call_err, pm_sources::qobuz::CallError::Ended(_));
-                    let e = qobuz::failed(p, call_err);
+                    // (a name is never worth a sign-in, as on the node: the page asks for names by
+                    // itself, and a search or a play still notices an ended session)
+                    let e = match call_err {
+                        pm_sources::qobuz::CallError::Ended(e) => {
+                            pm_sources::SourceError::new(StatusCode::BAD_GATEWAY, e.to_string())
+                        }
+                        pm_sources::qobuz::CallError::Other(e) => e,
+                    };
                     if e.status == StatusCode::NOT_FOUND {
                         Err(FetchErr::Gone("No longer on Qobuz".into()))
                     } else if e.status == StatusCode::TOO_MANY_REQUESTS {
@@ -756,8 +978,7 @@ async fn fetch_qobuz(p: &Arc<Phone>, jobs: Vec<Job>, active: ActiveSources) -> S
                             "Qobuz is busy; try again in a moment".into(),
                             true,
                         ))
-                    } else if ended
-                        || e.status == StatusCode::PRECONDITION_FAILED
+                    } else if e.status == StatusCode::PRECONDITION_FAILED
                         || e.status == StatusCode::BAD_GATEWAY
                     {
                         Err(FetchErr::Stop(e.message, false))
@@ -787,21 +1008,34 @@ async fn fetch_free(
         async move {
             match tokio::time::timeout(LOOKUP_TIMEOUT, read_item(&p, svc, &item_id)).await {
                 Ok(Ok(it)) => {
+                    let first = it.tracks.first();
                     let artist = it
                         .creator
                         .clone()
-                        .or_else(|| it.tracks.first().and_then(|t| t.artist.clone()));
+                        .or_else(|| first.and_then(|t| t.artist.clone()));
+                    let album = first.and_then(|t| t.album.clone());
+                    let album_id = first
+                        .and_then(|t| t.album_url.as_deref())
+                        .map(super::item::page_id_of_url);
+                    let duration_ms = first.and_then(|t| t.duration_ms);
                     let title = if kind == "track" && it.tracks.len() == 1 {
                         it.tracks[0].title.clone()
                     } else {
                         it.title
                     };
-                    Ok(DescribeMeta {
-                        title,
-                        artist,
-                        image: it.image,
+                    Ok(FetchedMeta {
+                        meta: DescribeMeta {
+                            title,
+                            artist,
+                            image: it.image,
+                        },
+                        album,
+                        album_id,
+                        isrc: None,
+                        duration_ms,
                     })
                 }
+                Ok(Err(e)) if !p.is_source_active(svc) => Err(FetchErr::Stop(e.message, false)),
                 Ok(Err(e)) if e.status == StatusCode::NOT_FOUND => {
                     Err(FetchErr::Gone(format!("No longer on {}", service_label(svc))))
                 }
@@ -829,18 +1063,33 @@ pub(crate) async fn describe(
         .map(|u| u.trim().to_string())
         .collect();
     let active = p.active_sources();
+    let yt_ok = p.youtube_available();
     let keys: Vec<String> = uris
         .iter()
         .map(|u| if u.is_empty() { String::new() } else { cache_key(u) })
         .collect();
-    // Local phone songs only carry MusicBrainz recording or ISRC canonical URLs, so batches of
-    // streaming links skip locking or scanning the local library altogether.
-    let mb_keys: HashSet<String> = keys
-        .iter()
-        .filter(|k| k.starts_with("https://musicbrainz.org/"))
-        .cloned()
-        .collect();
-    let local_songs = p.songs.find_by_canonical(&mb_keys);
+
+    let all_songs = p.songs.list();
+    let local_res = super::data::load(&p);
+    let local_snap = super::song_ids::LocalSnapshot::from_result(&local_res);
+    let mut exact_by_canonical: HashMap<String, Option<usize>> = HashMap::new();
+    let song_entries: Arc<Vec<(super::songs::Song, pm_pubky::song_identity::SongKeys)>> = Arc::new(
+        all_songs
+            .into_iter()
+            .enumerate()
+            .map(|(idx, s)| {
+                if let Some(raw) = s.canonical.as_deref() {
+                    exact_by_canonical
+                        .entry(cache_key(raw))
+                        .and_modify(|slot| *slot = None)
+                        .or_insert(Some(idx));
+                }
+                let sk = super::song_ids::keys_for_song(&p, &s);
+                (s, sk)
+            })
+            .collect(),
+    );
+    let exact_by_canonical = Arc::new(exact_by_canonical);
 
     let mut out: Vec<Option<DiscoverItem>> = vec![None; uris.len()];
     let mut saved_media = SavedMediaCache::new(&p);
@@ -849,18 +1098,38 @@ pub(crate) async fn describe(
     let mut jamendo_jobs = Vec::new();
     let mut audius_jobs = Vec::new();
     let mut archive_jobs = Vec::new();
+    let mut youtube_jobs = Vec::new();
+    let mut mb_isrc_jobs: Vec<(usize, String, String)> = Vec::new();
 
     for (idx, (u, key)) in uris.iter().zip(&keys).enumerate() {
         if u.is_empty() {
-            out[idx] = Some(base_item("", active));
+            out[idx] = Some(base_item("", active, yt_ok));
             continue;
         }
-        if let Some(s) = local_songs.get(key) {
-            out[idx] = Some(local_song_item(&p, u, key, s));
+        if let Some(s) = match_local_song(&p, local_snap, &song_entries, &exact_by_canonical, u, key, yt_ok) {
+            out[idx] = Some(local_song_item(&p, u, s));
+            continue;
+        }
+        if key.starts_with("https://musicbrainz.org/recording/")
+            || key.starts_with("https://musicbrainz.org/isrc/")
+        {
+            if !req.cached_only {
+                mb_isrc_jobs.push((idx, u.clone(), key.clone()));
+            } else {
+                let stored = super::visible_play_order(&p, super::stored_play_order(p.store.as_ref()));
+                let resolved = super::song_ids::resolve_song_cached(
+                    &p,
+                    local_snap,
+                    &super::song_ids::SongIdentity::from_uri(key),
+                    &stored,
+                    active,
+                );
+                out[idx] = Some(mb_or_isrc_item(u, key, &resolved, active, yt_ok, false));
+            }
             continue;
         }
         if let Some(c) = p.names.get(key) {
-            out[idx] = Some(cached_item(u, &c, active, &mut saved_media));
+            out[idx] = Some(cached_item(u, &c, active, &mut saved_media, yt_ok));
             continue;
         }
         if let Some(item) = saved_media.resolve(u, key, active) {
@@ -868,10 +1137,10 @@ pub(crate) async fn describe(
             continue;
         }
         if req.cached_only {
-            out[idx] = Some(base_item(u, active));
+            out[idx] = Some(base_item(u, active, yt_ok));
             continue;
         }
-        match service_item_of_url(key).or_else(|| service_item_of_url(u)) {
+        match service_item_with_youtube(key, yt_ok).or_else(|| service_item_with_youtube(u, yt_ok)) {
             Some(("tidal", kind, id)) if p.ensure_source_on("tidal").is_ok() => tidal_jobs.push(Job {
                 idx,
                 uri: u.clone(),
@@ -902,8 +1171,14 @@ pub(crate) async fn describe(
                 kind,
                 id,
             }),
+            Some(("youtube", kind, id)) if active.youtube => youtube_jobs.push(Job {
+                idx,
+                uri: u.clone(),
+                kind,
+                id,
+            }),
             _ => {
-                out[idx] = Some(base_item(u, active));
+                out[idx] = Some(base_item(u, active, yt_ok));
             }
         }
     }
@@ -913,21 +1188,35 @@ pub(crate) async fn describe(
         || !jamendo_jobs.is_empty()
         || !audius_jobs.is_empty()
         || !archive_jobs.is_empty()
+        || !youtube_jobs.is_empty()
     {
-        let ((t_rows, t_cache), (q_rows, q_cache), (j_rows, j_cache), (a_rows, a_cache), (r_rows, r_cache)) = tokio::join!(
+        let (
+            (t_rows, t_cache),
+            (q_rows, q_cache),
+            (j_rows, j_cache),
+            (a_rows, a_cache),
+            (r_rows, r_cache),
+            (y_rows, y_cache),
+        ) = tokio::join!(
             fetch_tidal(&p, tidal_jobs, active),
             fetch_qobuz(&p, qobuz_jobs, active),
             fetch_free(&p, "jamendo", jamendo_jobs, active),
             fetch_free(&p, "audius", audius_jobs, active),
             fetch_free(&p, "archive", archive_jobs, active),
+            fetch_free(&p, "youtube", youtube_jobs, active),
         );
+        let mut fetched_track_indices: Vec<usize> = Vec::new();
         for (idx, item) in t_rows
             .into_iter()
             .chain(q_rows)
             .chain(j_rows)
             .chain(a_rows)
             .chain(r_rows)
+            .chain(y_rows)
         {
+            if item.kind == "track" && item.error.is_none() {
+                fetched_track_indices.push(idx);
+            }
             out[idx] = Some(item);
         }
         let mut combined_cache = t_cache;
@@ -935,13 +1224,106 @@ pub(crate) async fn describe(
         combined_cache.extend(j_cache);
         combined_cache.extend(a_cache);
         combined_cache.extend(r_cache);
+        combined_cache.extend(y_cache);
+        for (k, c) in &combined_cache {
+            if c.kind == "track" {
+                p.isrc_cache.save_link(
+                    k,
+                    c.isrc.as_deref(),
+                    None,
+                    Some(&super::song_ids::CachedLinkMeta {
+                        title: Some(c.title.clone()),
+                        artist: c.artist.clone(),
+                        album: c.album.clone(),
+                        album_id: c.album_id.clone(),
+                        image: c.image.clone(),
+                        duration_ms: c.duration_ms,
+                    }),
+                );
+            }
+        }
         p.names.put_many(combined_cache).await;
+        if !song_entries.is_empty() && !fetched_track_indices.is_empty() {
+            let fresh_local = super::data::load(&p);
+            let fresh_snap = super::song_ids::LocalSnapshot::from_result(&fresh_local);
+            for idx in fetched_track_indices {
+                if let Some(s) = match_local_song(
+                    &p,
+                    fresh_snap,
+                    &song_entries,
+                    &exact_by_canonical,
+                    &uris[idx],
+                    &keys[idx],
+                    yt_ok,
+                ) {
+                    out[idx] = Some(local_song_item(&p, &uris[idx], s));
+                }
+            }
+        }
+    }
+
+    if !mb_isrc_jobs.is_empty() {
+        use futures_util::StreamExt;
+        let stored = super::visible_play_order(&p, super::stored_play_order(p.store.as_ref()));
+        let batch_deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+        let results: Vec<(usize, DiscoverItem)> = futures_util::stream::iter(mb_isrc_jobs)
+            .map(|(idx, u, key)| {
+                let p_ref = p.clone();
+                let stored_ref = stored.clone();
+                let songs_ref = song_entries.clone();
+                let exact_ref = exact_by_canonical.clone();
+                async move {
+                    let item = describe_mb_or_isrc(
+                        &p_ref,
+                        &u,
+                        &key,
+                        &stored_ref,
+                        &songs_ref,
+                        &exact_ref,
+                        yt_ok,
+                        batch_deadline,
+                    )
+                    .await;
+                    (idx, item)
+                }
+            })
+            .buffer_unordered(CONCURRENCY)
+            .collect()
+            .await;
+        for (idx, item) in results {
+            out[idx] = Some(item);
+        }
     }
 
     let items = out
         .into_iter()
         .enumerate()
-        .map(|(i, it)| it.unwrap_or_else(|| base_item(&uris[i], active)))
+        .map(|(i, it)| it.unwrap_or_else(|| base_item(&uris[i], active, yt_ok)))
         .collect();
     Json(items)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn describe_mb_or_isrc(
+    p: &Arc<Phone>,
+    uri: &str,
+    key: &str,
+    stored: &[String],
+    song_entries: &[(super::songs::Song, pm_pubky::song_identity::SongKeys)],
+    exact_by_canonical: &HashMap<String, Option<usize>>,
+    yt_ok: bool,
+    batch_deadline: tokio::time::Instant,
+) -> DiscoverItem {
+    let deadline = (tokio::time::Instant::now() + Duration::from_secs(3)).min(batch_deadline);
+    let Some(resolved) =
+        super::song_ids::resolve_global_song_sources_until(p, key, stored, false, deadline).await
+    else {
+        return base_item(uri, p.active_sources(), yt_ok);
+    };
+    let fresh_local = super::data::load(p);
+    let fresh_snap = super::song_ids::LocalSnapshot::from_result(&fresh_local);
+    if let Some(s) = match_local_song(p, fresh_snap, song_entries, exact_by_canonical, uri, key, yt_ok) {
+        return local_song_item(p, uri, s);
+    }
+    mb_or_isrc_item(uri, key, &resolved, p.active_sources(), yt_ok, true)
 }

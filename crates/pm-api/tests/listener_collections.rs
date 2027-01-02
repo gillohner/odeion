@@ -484,11 +484,6 @@ async fn a_listener_reaches_only_their_own_collection_routes() {
             ("DELETE", format!("/v1/playlists/{c}/local/0"), None),
             (
                 "POST",
-                "/v1/playlists/from-queue".to_string(),
-                Some(serde_json::json!({"uris": [SONG_C]})),
-            ),
-            (
-                "POST",
                 "/v1/playlists/import".to_string(),
                 Some(serde_json::json!({"url": "https://example.com/x"})),
             ),
@@ -3933,4 +3928,1199 @@ async fn a_listeners_collection_missing_without_a_mark_is_kept_and_uploaded_agai
     let (st_g, detail) = call(&app, &ann, "GET", &format!("/v1/collections/{id}"), None).await;
     assert_eq!(st_g, StatusCode::OK, "{detail}");
     assert_eq!(detail["summary"]["synced"], false, "{detail}");
+}
+
+#[tokio::test]
+async fn listener_smart_collections_and_from_queue_sync_isolate_and_gate_prefs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fake, ann, bo, track_id) = node_with_zone(dir.path()).await;
+    let app = router(s.clone());
+
+    // Enrich shared library track with a genre + enable suggested tags, plus owner-only play stats
+    // and owner-only wanted URI (`SONG_B` tagged `#dub` in suggested cache for owner).
+    {
+        let lib = s.library.lock().unwrap();
+        let mut tr = lib.get_track(pm_model::TrackId(track_id)).unwrap().unwrap();
+        tr.genres = vec!["dub".into()];
+        lib.upsert_track(&tr).unwrap();
+        lib.record_play(pm_model::TrackId(track_id), Some("null-output"))
+            .unwrap();
+        lib.set_setting("discover.suggested_tags", "on").unwrap();
+        let now = pm_library::db::now_unix();
+        lib.upsert_pinakes_card(&pm_library::suggested_tags::PinakesCardWrite {
+            uri: SONG_A.into(),
+            kind: "track".into(),
+            mbid: None,
+            isrcs: vec![],
+            labels: vec!["sugdub".into()],
+            genres: vec!["dub".into()],
+            credits: vec![],
+            status: "ok".into(),
+            fetched_at: now,
+            next_retry_at: now + 3600,
+        })
+        .unwrap();
+        lib.upsert_pinakes_card(&pm_library::suggested_tags::PinakesCardWrite {
+            uri: SONG_B.into(),
+            kind: "track".into(),
+            mbid: None,
+            isrcs: vec![],
+            labels: vec!["sugdub".into()],
+            genres: vec!["dub".into()],
+            credits: vec![],
+            status: "ok".into(),
+            fetched_at: now,
+            next_retry_at: now + 3600,
+        })
+        .unwrap();
+        lib.mark_wanted_uri(SONG_B, "owner", "track", "bookmark", None, None, &[], now)
+            .unwrap();
+    }
+
+    // 1. Disconnected listener: GET /v1/smart returns empty without 409, while make/open return 409 needs_connect.
+    let (st, list_disc) = call(&app, &ann, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list_disc}");
+    assert_eq!(list_disc, serde_json::json!([]));
+    let (st, nc1) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/smart",
+        Some(serde_json::json!({ "name": "No Grant", "reach": "me", "tags": ["anndub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{nc1}");
+    assert_eq!(nc1["needs_connect"], true);
+    assert_eq!(nc1["lost"], false);
+    let (st, nc2) = call(&app, &ann, "GET", "/v1/smart/missing_id", None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{nc2}");
+    assert_eq!(nc2["needs_connect"], true);
+
+    // 2. Older grant lacking PREFS_CAPABILITY: bookmarks, collections and tags still work; GET /v1/smart
+    // answers 200 (with x-smart-needs-connect) without nagging, while opening/creating smart collections asks 409.
+    fake.connected
+        .lock()
+        .unwrap()
+        .extend([ANN.to_string(), BO.to_string()]);
+    fake.no_prefs.lock().unwrap().insert(ANN.to_string());
+
+    let (st, bm_ok) = call(
+        &app,
+        &ann,
+        "PUT",
+        "/v1/bookmarks",
+        Some(serde_json::json!({ "uri": SONG_A })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{bm_ok}");
+    let (st, tag_ok) = call(
+        &app,
+        &ann,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({ "uri": SONG_A, "label": "anndub" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{tag_ok}");
+    let (st, hdrs, old_list) = call_with_headers(&app, &ann, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{old_list}");
+    assert_eq!(
+        hdrs.get("x-smart-needs-connect").and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    let (st, nc_create) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/smart",
+        Some(serde_json::json!({ "name": "Needs Prefs", "reach": "me", "tags": ["anndub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{nc_create}");
+    assert_eq!(nc_create["needs_connect"], true);
+    assert_eq!(nc_create["lost"], false);
+
+    // 3. Upgrade grant with PREFS_CAPABILITY + seed Phone Mode smart collection on Ann's prefs.json.
+    fake.no_prefs.lock().unwrap().remove(ANN);
+    let phone_ts = pm_pubky::ids::now_micros() + 500_000;
+    fake.files
+        .lock()
+        .unwrap()
+        .entry(ANN.to_string())
+        .or_default()
+        .insert(
+            pm_pubky::homeserver::PREFS_PATH.to_string(),
+            serde_json::to_vec(&serde_json::json!({
+                "version": 1,
+                "updated_at": 1000,
+                "home_layout": { "order": ["recent"], "hidden": [] },
+                "smart_collections": {
+                    "phone_ann": {
+                        "id": "phone_ann",
+                        "name": "Phone Dub",
+                        "reach": "me",
+                        "tags": ["anndub"],
+                        "match": "any",
+                        "updated_at": phone_ts
+                    }
+                }
+            }))
+            .unwrap(),
+        );
+
+    // Create owner-only & Bo-only state for isolation assertions.
+    let (st, own_sc) = call(
+        &app,
+        OWNER,
+        "POST",
+        "/v1/smart",
+        Some(serde_json::json!({
+            "name": "Owner Only Secret",
+            "reach": "me",
+            "rules": [{ "field": "plays", "op": "gt", "value": "0" }],
+            "matches": "all"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{own_sc}");
+    let own_sc_id = own_sc["id"].as_str().unwrap().to_string();
+    let _ = call(
+        &app,
+        OWNER,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({ "uri": SONG_A, "label": "ownersecret" })),
+    )
+    .await;
+    let _ = call(
+        &app,
+        OWNER,
+        "PUT",
+        "/v1/bookmarks",
+        Some(serde_json::json!({ "uri": SONG_B })),
+    )
+    .await;
+    let (st, bo_tag) = call(
+        &app,
+        &bo,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({ "uri": SONG_C, "label": "bodub" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{bo_tag}");
+    let (st, bo_sc) = call(
+        &app,
+        &bo,
+        "POST",
+        "/v1/smart",
+        Some(serde_json::json!({ "name": "Bo Only", "reach": "me", "tags": ["bodub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{bo_sc}");
+    let bo_sc_id = bo_sc["id"].as_str().unwrap().to_string();
+
+    // Ann opens smart collections -> pulls `phone_ann`, creates & updates & pins `ann_sc`, keeps `home_layout`.
+    let (st, list_ann) = call(&app, &ann, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list_ann}");
+    assert_eq!(names(&list_ann), vec!["Phone Dub"]);
+    let (st, ann_sc) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/smart",
+        Some(serde_json::json!({
+            "name": "Ann Genre Dub",
+            "reach": "me",
+            "rules": [{ "field": "genre", "op": "is", "value": "dub" }],
+            "matches": "all"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{ann_sc}");
+    let ann_id = ann_sc["id"].as_str().unwrap().to_string();
+    let (st, ann_pinned) = call(
+        &app,
+        &ann,
+        "POST",
+        &format!("/v1/smart/{ann_id}/pin"),
+        Some(serde_json::json!({ "uri": SONG_B })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{ann_pinned}");
+    assert!(
+        ann_pinned["feed"].is_null(),
+        "listener never creates owner MusicFeed"
+    );
+
+    let ann_prefs = fake.json(ANN, pm_pubky::homeserver::PREFS_PATH);
+    assert_eq!(ann_prefs["home_layout"]["order"][0], "recent");
+    assert!(ann_prefs["smart_collections"][&ann_id].is_object());
+    assert!(ann_prefs["smart_collections"]["phone_ann"].is_object());
+    assert!(ann_prefs["smart_collections"].get(&own_sc_id).is_none());
+    assert!(ann_prefs["smart_collections"].get(&bo_sc_id).is_none());
+    assert!(
+        s.library
+            .lock()
+            .unwrap()
+            .get_setting(&format!("smart.{ann_id}"))
+            .unwrap()
+            .is_none(),
+        "listener smart collection never saved into owner smart.<id>"
+    );
+
+    // Owner never sees Ann's or Bo's smart collections.
+    let (st, list_owner) = call(&app, OWNER, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(names(&list_owner), vec!["Owner Only Secret"]);
+
+    // 4. Privacy isolation inside evaluation:
+    //    - Ann's `genre: dub` matches shared library track_id.
+    let (st, ann_tr) = call(&app, &ann, "GET", &format!("/v1/smart/{ann_id}/tracks"), None).await;
+    assert_eq!(st, StatusCode::OK, "{ann_tr}");
+    assert!(ann_tr["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == track_id));
+    //    - Ann's `plays > 0` does NOT see owner play_stats (`has_play_stats == false` => unchecked > 0, matched == 0).
+    let (st, prev_plays) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/smart/preview",
+        Some(serde_json::json!({
+            "reach": "me",
+            "rules": [{ "field": "plays", "op": "gt", "value": "0" }],
+            "matches": "all"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{prev_plays}");
+    assert_eq!(prev_plays["matched"], 0, "owner plays never leak: {prev_plays}");
+    assert!(
+        prev_plays["unchecked"].as_u64().unwrap() >= 1,
+        "listener without play history reports unchecked: {prev_plays}"
+    );
+    //    - Ann never sees owner tags (`#ownersecret`) or Bo's tags (`#bodub`) or owner bookmarks (`SONG_B`).
+    let (st, prev_own_tag) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/smart/preview",
+        Some(serde_json::json!({ "reach": "me", "tags": ["ownersecret", "bodub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{prev_own_tag}");
+    assert_eq!(prev_own_tag["matched"], 0, "{prev_own_tag}");
+    let (st, prev_bm) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/smart/preview",
+        Some(serde_json::json!({ "reach": "me", "rules": [{ "field": "bookmark", "op": "is", "value": "true" }], "matches": "all" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{prev_bm}");
+    let bm_uris: Vec<&str> = prev_bm["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|x| x["uri"].as_str())
+        .collect();
+    assert!(bm_uris.contains(&SONG_A), "{bm_uris:?}");
+    assert!(
+        !bm_uris.contains(&SONG_B),
+        "owner bookmark must not leak: {bm_uris:?}"
+    );
+    //    - Ann's `reach: suggested` sees shared library SONG_A, NEVER owner's private wanted SONG_B!
+    let (st, prev_sug) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/smart/preview",
+        Some(serde_json::json!({ "reach": "suggested", "tags": ["sugdub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{prev_sug}");
+    let sug_uris: Vec<&str> = prev_sug["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|x| x["uri"].as_str())
+        .collect();
+    assert!(
+        sug_uris.contains(&SONG_A),
+        "shared library song matched: {sug_uris:?}"
+    );
+    assert!(
+        !sug_uris.contains(&SONG_B),
+        "owner wanted song leaked: {sug_uris:?}"
+    );
+
+    // 5. Suggestions & dismiss scoped to listener (`404` on owner's smart collection id).
+    let (st, _) = call(
+        &app,
+        &ann,
+        "GET",
+        &format!("/v1/smart/{own_sc_id}/suggestions"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    let (st, sugs) = call(
+        &app,
+        &ann,
+        "GET",
+        &format!("/v1/smart/{ann_id}/suggestions"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{sugs}");
+    let (st, dis) = call(
+        &app,
+        &ann,
+        "POST",
+        &format!("/v1/smart/{ann_id}/suggestions/dismiss"),
+        Some(serde_json::json!({ "uri": SONG_C })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{dis}");
+
+    // 6. Playing a smart collection and saving from-queue respect listener zone permissions.
+    let (st, _) = call(
+        &app,
+        OWNER,
+        "PUT",
+        "/v1/people/zones",
+        Some(serde_json::json!({ "zones": ["kitchen"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, z_closed_play) = call(
+        &app,
+        &ann,
+        "POST",
+        &format!("/v1/smart/{ann_id}/play"),
+        Some(serde_json::json!({ "zone": "null-output" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{z_closed_play}");
+    let (st, z_closed_fq) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/playlists/from-queue",
+        Some(serde_json::json!({ "zone": "null-output" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "{z_closed_fq}");
+
+    let (st, _) = call(
+        &app,
+        OWNER,
+        "PUT",
+        "/v1/people/zones",
+        Some(serde_json::json!({ "zones": ["null-output"] })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, played) = call(
+        &app,
+        &ann,
+        "POST",
+        &format!("/v1/smart/{ann_id}/play"),
+        Some(serde_json::json!({ "zone": "null-output", "replace": true })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{played}");
+    assert_eq!(played["queued"], 1, "{played}");
+    {
+        let zone = s.zones.get(&pm_zones::ZoneId::new("null-output")).unwrap();
+        let q = zone.queue();
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].by.as_deref(), Some(ANN));
+    }
+    let (st, from_q) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/playlists/from-queue",
+        Some(serde_json::json!({ "zone": "null-output", "name": "Ann From Queue" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{from_q}");
+    assert_eq!(from_q["playlist"]["summary"]["name"], "Ann From Queue");
+    let fq_id = from_q["playlist"]["summary"]["id"].as_str().unwrap().to_string();
+    assert!(!draft_versions(&fake, ANN, &format!("{DRAFTS}{fq_id}/")).is_empty());
+
+    // 7. Homeserver down at write time queues smart edit/delete and syncs later; revoked -> 409 lost.
+    fake.down.store(true, Ordering::SeqCst);
+    let (st, off_sc) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/smart",
+        Some(serde_json::json!({ "name": "Ann Offline", "reach": "me", "tags": ["anndub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{off_sc}");
+    let off_id = off_sc["id"].as_str().unwrap().to_string();
+    let (st, del_ok) = call(&app, &ann, "DELETE", "/v1/smart/phone_ann", None).await;
+    assert_eq!(st, StatusCode::OK, "{del_ok}");
+    let (_, hs_pending) = call(&app, &ann, "GET", "/v1/me/homeserver", None).await;
+    assert!(hs_pending["pending"].as_u64().unwrap() >= 2, "{hs_pending}");
+
+    fake.down.store(false, Ordering::SeqCst);
+    let (st, list_reconn) = call(&app, &ann, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list_reconn}");
+    let ann_prefs2 = fake.json(ANN, pm_pubky::homeserver::PREFS_PATH);
+    assert!(ann_prefs2["smart_collections"][&off_id].is_object());
+    assert!(ann_prefs2["smart_collections"]["phone_ann"]
+        .get("deleted_at")
+        .is_some());
+
+    fake.refused.lock().unwrap().insert(ANN.to_string());
+    let (st, lost_r) = call(&app, &ann, "GET", &format!("/v1/smart/{ann_id}"), None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{lost_r}");
+    assert_eq!(lost_r["needs_connect"], true);
+    assert_eq!(lost_r["lost"], true);
+    fake.refused.lock().unwrap().remove(ANN);
+
+    // 8. People > Remove deletes Ann's person.<z32>.smart while keeping Owner and Bo untouched.
+    pm_api::accounts::forget_person(&s, ANN).await.unwrap();
+    assert!(s
+        .library
+        .lock()
+        .unwrap()
+        .get_setting(&format!("person.{ANN}.smart"))
+        .unwrap()
+        .is_none());
+    let (st, list_bo_after) = call(&app, &bo, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list_bo_after}");
+    assert_eq!(names(&list_bo_after), vec!["Bo Only"]);
+}
+
+#[tokio::test]
+async fn listener_smart_network_uses_listeners_own_viewer_not_owner() {
+    use axum::extract::{Query, State as AxState};
+    use axum::routing::get;
+    use axum::Json;
+
+    use std::sync::Arc;
+    #[derive(Default)]
+    struct Seen {
+        pinakes_viewers: std::sync::Mutex<Vec<Option<String>>>,
+        nexus_viewers: std::sync::Mutex<Vec<Option<String>>>,
+    }
+    let seen = Arc::new(Seen::default());
+    let mock_app =
+        axum::Router::new()
+            .route(
+                "/v1/info",
+                get(|| async { Json(serde_json::json!({ "catalogues": [] })) }),
+            )
+            .route(
+                "/v1/search",
+                get(
+                    |AxState(st): AxState<Arc<Seen>>,
+                     Query(q): Query<std::collections::HashMap<String, String>>| async move {
+                        st.pinakes_viewers.lock().unwrap().push(q.get("viewer").cloned());
+                        Json(serde_json::json!({ "items": [], "next_cursor": null }))
+                    },
+                ),
+            )
+            .route(
+                "/v0/user/{id}/follows",
+                get(
+                    |AxState(st): AxState<Arc<Seen>>,
+                     axum::extract::Path(id): axum::extract::Path<String>| async move {
+                        st.nexus_viewers.lock().unwrap().push(Some(id));
+                        Json(serde_json::json!([]))
+                    },
+                ),
+            )
+            .route(
+                "/v1/user/{id}/reach-set",
+                get(
+                    |AxState(st): AxState<Arc<Seen>>,
+                     axum::extract::Path(id): axum::extract::Path<String>| async move {
+                        st.nexus_viewers.lock().unwrap().push(Some(id));
+                        Json(serde_json::json!({ "keys": [] }))
+                    },
+                ),
+            )
+            .with_state(seen.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, mock_app).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let pubky_conf = pm_pubky::PmPubkyConfig {
+        pinakes_base: format!("http://127.0.0.1:{port}"),
+        nexus_base: format!("http://127.0.0.1:{port}"),
+        user_agent_contact: "odeion-test@example.com".into(),
+        ..Default::default()
+    };
+    let (s, fake, ann, bo) = node_with_pubky(dir.path(), pubky_conf);
+    // Set owner z32 on node so any fallback bug to owner's viewer key would be caught immediately.
+    let owner_key = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting("pubky.owner_z32", owner_key)
+        .unwrap();
+    fake.connected
+        .lock()
+        .unwrap()
+        .extend([ANN.to_string(), BO.to_string()]);
+    let app = router(s.clone());
+
+    let (st, p_ann) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/smart/preview",
+        Some(serde_json::json!({ "reach": "wot", "tags": ["nettag1"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p_ann}");
+    let (st, p_bo) = call(
+        &app,
+        &bo,
+        "POST",
+        "/v1/smart/preview",
+        Some(serde_json::json!({ "reach": "wot", "tags": ["nettag2"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{p_bo}");
+
+    let pv = seen.pinakes_viewers.lock().unwrap().clone();
+    assert!(
+        pv.contains(&Some(ANN.to_string())),
+        "Ann queried Pinakes as ANN: {pv:?}"
+    );
+    assert!(
+        pv.contains(&Some(BO.to_string())),
+        "Bo queried Pinakes as BO: {pv:?}"
+    );
+    assert!(
+        !pv.contains(&Some(owner_key.to_string())),
+        "never queried as owner: {pv:?}"
+    );
+}
+
+#[tokio::test]
+async fn listener_network_preview_uses_listener_facts_not_owner_and_handles_refused_create_and_bad_prefs() {
+    use axum::routing::get;
+    use axum::Json;
+
+    const MB_A: &str = "b1a9c0e9-d987-4042-ae91-78d6a3267d69";
+    const MB_B: &str = "0c9b1d6e-4e5f-4f3a-9c11-5b7d0a6e2f41";
+    let mock_app = axum::Router::new()
+        .route(
+            "/v1/info",
+            get(|| async { Json(serde_json::json!({ "catalogues": [] })) }),
+        )
+        .route(
+            "/v1/search",
+            get(|| async {
+                Json(serde_json::json!({
+                    "items": [
+                        {
+                            "id": "p1",
+                            "uri": SONG_A,
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Owner Only Track",
+                            "artist": "Alpha"
+                        },
+                        {
+                            "id": "p2",
+                            "uri": SONG_B,
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Listener Track",
+                            "artist": "Beta"
+                        }
+                    ],
+                    "next_cursor": null
+                }))
+            }),
+        )
+        .route(
+            "/v0/resource/by-uri",
+            get(|| async { Json(serde_json::json!({ "tags": [] })) }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, mock_app).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let pubky_conf = pm_pubky::PmPubkyConfig {
+        pinakes_base: format!("http://127.0.0.1:{port}"),
+        nexus_base: format!("http://127.0.0.1:{port}"),
+        user_agent_contact: "odeion-test@example.com".into(),
+        ..Default::default()
+    };
+    let (s, fake, ann, _bo) = node_with_pubky(dir.path(), pubky_conf);
+    fake.connected.lock().unwrap().insert(ANN.to_string());
+
+    // Add both shared library tracks; owner bookmarks + plays T1, Ann bookmarks ONLY T2.
+    let (t1_id, _t2_id) = {
+        let lib = s.library.lock().unwrap();
+        let make = |p: &str, title: &str, mb: &str| {
+            let mbid = pm_model::Mbid::parse(mb).unwrap();
+            let tr = pm_model::Track {
+                id: None,
+                title: title.into(),
+                artists: vec![pm_model::Artist {
+                    id: None,
+                    name: "Test Artist".into(),
+                    mbid: None,
+                }],
+                album: None,
+                track_no: None,
+                disc_no: None,
+                duration_ms: Some(180_000),
+                file: pm_model::AudioFile {
+                    path: std::path::PathBuf::from(p),
+                    size_bytes: 1000,
+                    mtime_unix: 10,
+                    container: "flac".into(),
+                    format: pm_model::AudioFormat::pcm(44_100, 16, 2),
+                    duration_ms: Some(180_000),
+                },
+                recording_mbid: Some(mbid),
+                isrc: None,
+                acoustid: None,
+                canonical: Some((
+                    pm_model::MusicUri::Recording { mbid },
+                    pm_model::Confidence::TaggedMbid,
+                )),
+                replaygain_track_gain_db: None,
+                replaygain_album_gain_db: None,
+                genres: vec![],
+            };
+            lib.upsert_track(&tr).unwrap().0
+        };
+        let t1 = make("/m/a.flac", "Owner Only Track", MB_A);
+        let t2 = make("/m/b.flac", "Listener Track", MB_B);
+        lib.record_play(pm_model::TrackId(t1), Some("null-output"))
+            .unwrap();
+        (t1, t2)
+    };
+    let app = router(s.clone());
+    let (st, _) = call(
+        &app,
+        OWNER,
+        "PUT",
+        "/v1/bookmarks",
+        Some(serde_json::json!({ "track_id": t1_id })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(
+        &app,
+        &ann,
+        "PUT",
+        "/v1/bookmarks",
+        Some(serde_json::json!({ "uri": SONG_B })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    // 1. Finding 3: listener network preview filtered by bookmark=true must see SONG_B (Ann's),
+    // never SONG_A (Owner's), and filtered by plays>0 must NOT leak Owner's plays.
+    let (st, prev_bm) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/smart/preview",
+        Some(serde_json::json!({
+            "reach": "all",
+            "tags": ["nettest"],
+            "rules": [{ "field": "bookmark", "op": "is", "value": true }],
+            "matches": "all"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{prev_bm}");
+    let net_bm_uris: Vec<&str> = prev_bm["network"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected network items in preview: {prev_bm}"))
+        .iter()
+        .filter_map(|x| x["uri"].as_str())
+        .collect();
+    assert!(net_bm_uris.contains(&SONG_B), "listener bookmark kept: {prev_bm}");
+    assert!(
+        !net_bm_uris.contains(&SONG_A),
+        "owner bookmark must never leak into listener network array: {prev_bm}"
+    );
+
+    let (st, prev_plays) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/smart/preview",
+        Some(serde_json::json!({
+            "reach": "all",
+            "tags": ["nettest"],
+            "rules": [{ "field": "plays", "op": "gt", "value": 0 }],
+            "matches": "all"
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{prev_plays}");
+    assert!(
+        prev_plays
+            .get("network")
+            .and_then(|v| v.as_array())
+            .is_none_or(|a| a.is_empty()),
+        "owner play stats must never leak into listener network array: {prev_plays}"
+    );
+
+    // 2. Neighbouring: /v1/search/tags and /v1/search?q=#tag must isolate listener tags from owner tags.
+    let (st, _) = call(
+        &app,
+        OWNER,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({ "track_id": t1_id, "label": "ownersecrettag" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(
+        &app,
+        &ann,
+        "PUT",
+        "/v1/tags",
+        Some(serde_json::json!({ "uri": SONG_B, "label": "annprivatetag" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    let (st, sug_own) = call(&app, &ann, "GET", "/v1/search/tags?prefix=ownersecret", None).await;
+    assert_eq!(st, StatusCode::OK, "{sug_own}");
+    assert!(
+        sug_own["mine"].as_array().unwrap().is_empty(),
+        "owner tags leaked to listener /v1/search/tags: {sug_own}"
+    );
+    let (st, sug_ann) = call(&app, &ann, "GET", "/v1/search/tags?prefix=annprivate", None).await;
+    assert_eq!(st, StatusCode::OK, "{sug_ann}");
+    assert_eq!(sug_ann["mine"][0]["label"], "annprivatetag", "{sug_ann}");
+
+    {
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        let search_lib = |q: &str| {
+            let app = app.clone();
+            let ann = ann.clone();
+            let uri = format!("/v1/search?q={q}&in=library");
+            async move {
+                let req = axum::http::Request::builder()
+                    .uri(&uri)
+                    .header("authorization", format!("Bearer {ann}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                let resp = app.oneshot(req).await.unwrap();
+                assert_eq!(resp.status(), StatusCode::OK);
+                let body =
+                    String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+                body.lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .find(|v| v["source"] == "library")
+                    .unwrap_or_else(|| panic!("missing library source line in {body}"))
+            }
+        };
+        let lib_own = search_lib("%23ownersecrettag").await;
+        assert!(
+            lib_own["hits"].as_array().unwrap().is_empty(),
+            "owner tagged track leaked to listener /v1/search?q=#tag library source: {lib_own}"
+        );
+        let lib_ann = search_lib("%23annprivatetag").await;
+        let ann_titles: Vec<&str> = lib_ann["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|h| h["title"].as_str())
+            .collect();
+        assert!(
+            ann_titles.contains(&"Listener Track"),
+            "listener's own #tag must search their tags in library source: {lib_ann}"
+        );
+    }
+
+    // 3. Finding 4: refused write AFTER local commit must return 200 pending (not 409 retry).
+    fake.refuse_draft_once
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (st, created) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/smart",
+        Some(serde_json::json!({ "name": "Once Only", "reach": "me", "tags": ["annprivatetag"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "refused write after durable local commit must return 200 pending, not 409: {created}"
+    );
+    let created_id = created["id"].as_str().unwrap().to_string();
+    let (st, hs_st) = call(&app, &ann, "GET", "/v1/me/homeserver", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(hs_st["lost"], true, "{hs_st}");
+    assert!(hs_st["pending"].as_u64().unwrap() >= 1, "{hs_st}");
+
+    // 4. Finding 6: non-object `smart_collections` in listener's prefs.json must not be overwritten.
+    fake.connected.lock().unwrap().insert(BO.to_string());
+    let bad_prefs_bytes = serde_json::to_vec(&serde_json::json!({
+        "version": 2,
+        "updated_at": 100,
+        "smart_collections": ["future-array"]
+    }))
+    .unwrap();
+    fake.files.lock().unwrap().insert(
+        BO.to_string(),
+        std::collections::BTreeMap::from([(
+            pm_pubky::homeserver::PREFS_PATH.to_string(),
+            bad_prefs_bytes.clone(),
+        )]),
+    );
+    let (st, bo_ok) = call(
+        &app,
+        &_bo,
+        "POST",
+        "/v1/smart",
+        Some(serde_json::json!({ "name": "Bo Initial", "reach": "me", "tags": ["dub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{bo_ok}");
+    assert_eq!(
+        fake.files.lock().unwrap()[BO][pm_pubky::homeserver::PREFS_PATH],
+        bad_prefs_bytes,
+        "listener sync must never overwrite non-object smart_collections on prefs.json"
+    );
+    let bo_del_id = bo_ok["id"].as_str().unwrap().to_string();
+
+    // Finding 4 on PUT, pin, and DELETE: clear bad prefs file, sync normally, then refuse writes
+    // AFTER durable local commits. After each post-save mark_lost, re-approve Bo's grant before
+    // syncing and triggering the next post-save write refusal.
+    let reapprove_bo = || {
+        let key = format!("person.{BO}.bookmarks");
+        let lib = s.library.lock().unwrap();
+        let mut copy: serde_json::Value =
+            serde_json::from_str(&lib.get_setting(&key).unwrap().unwrap()).unwrap();
+        copy["lost"] = false.into();
+        lib.set_setting(&key, &copy.to_string()).unwrap();
+    };
+    fake.files.lock().unwrap().remove(BO);
+    let (st, _) = call(&app, &_bo, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK);
+    fake.refuse_draft_once
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (st, bo_upd) = call(
+        &app,
+        &_bo,
+        "PUT",
+        &format!("/v1/smart/{bo_del_id}"),
+        Some(serde_json::json!({ "name": "Bo Updated", "reach": "me", "tags": ["dub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "refused write after durable update commit must return 200, not 409: {bo_upd}"
+    );
+    reapprove_bo();
+    let (st, _) = call(&app, &_bo, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK);
+    fake.refuse_draft_once
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (st, bo_pin) = call(
+        &app,
+        &_bo,
+        "POST",
+        &format!("/v1/smart/{bo_del_id}/pin"),
+        Some(serde_json::json!({ "uri": SONG_B })),
+    )
+    .await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "refused write after durable pin commit must return 200, not 409: {bo_pin}"
+    );
+    reapprove_bo();
+    let (st, _) = call(&app, &_bo, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK);
+    fake.refuse_draft_once
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (st, bo_del) = call(&app, &_bo, "DELETE", &format!("/v1/smart/{bo_del_id}"), None).await;
+    assert_eq!(
+        st,
+        StatusCode::OK,
+        "refused write after durable delete commit must return 200, not 409: {bo_del}"
+    );
+    let _ = created_id;
+}
+
+#[tokio::test]
+async fn listener_reshare_after_tombstone_beats_stale_remote_live_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fake, ann, _bo) = node(dir.path());
+    fake.connected.lock().unwrap().insert(ANN.to_string());
+    let app = router(s.clone());
+
+    let (st, created) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/smart",
+        Some(serde_json::json!({ "name": "Listener Orig", "reach": "me", "tags": ["dub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{created}");
+    let sc_id = created["id"].as_str().unwrap().to_string();
+
+    let stale_prefs_bytes = fake.files.lock().unwrap()[ANN]
+        .get(pm_pubky::homeserver::PREFS_PATH)
+        .unwrap()
+        .clone();
+
+    // Downgrade to suggested -> syncs tombstone (500-equivalent) into prefs.json and retires it
+    // into listener `extra`.
+    let (st, _) = call(
+        &app,
+        &ann,
+        "PUT",
+        &format!("/v1/smart/{sc_id}"),
+        Some(serde_json::json!({ "name": "Listener Orig", "reach": "suggested", "tags": ["dub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = call(&app, &ann, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK);
+
+    // Re-share as `me` while homeserver is down (600-equivalent), then restore stale remote live
+    // snapshot (200-equivalent) before syncing again.
+    fake.down.store(true, Ordering::SeqCst);
+    let (st, _) = call(
+        &app,
+        &ann,
+        "PUT",
+        &format!("/v1/smart/{sc_id}"),
+        Some(serde_json::json!({ "name": "Listener Reshared", "reach": "me", "tags": ["dub"], "match": "any" })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+
+    fake.files
+        .lock()
+        .unwrap()
+        .get_mut(ANN)
+        .unwrap()
+        .insert(pm_pubky::homeserver::PREFS_PATH.to_string(), stale_prefs_bytes);
+    fake.down.store(false, Ordering::SeqCst);
+
+    let (st, list) = call(&app, &ann, "GET", "/v1/smart", None).await;
+    assert_eq!(st, StatusCode::OK, "{list}");
+    let item = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == sc_id)
+        .unwrap_or_else(|| panic!("re-shared listener smart collection dropped: {list}"));
+    assert_eq!(item["name"], "Listener Reshared");
+    assert_eq!(item.get("reach").and_then(|v| v.as_str()).unwrap_or("me"), "me");
+
+    let remote_after: serde_json::Value = serde_json::from_slice(
+        fake.files.lock().unwrap()[ANN]
+            .get(pm_pubky::homeserver::PREFS_PATH)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        remote_after["smart_collections"][&sc_id]["name"], "Listener Reshared",
+        "listener prefs.json must keep re-shared collection: {remote_after}"
+    );
+    assert!(remote_after["smart_collections"][&sc_id]
+        .get("deleted_at")
+        .is_none());
+}
+
+#[tokio::test]
+async fn listener_collection_restore_writes_public_once_and_skips_when_already_present() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, fake, ann, _bo) = node(dir.path());
+    fake.connected.lock().unwrap().insert(ANN.to_string());
+    let app = router(s);
+
+    let (st, made) = call(
+        &app,
+        &ann,
+        "POST",
+        "/v1/collections",
+        Some(serde_json::json!({
+            "name": "Listener Restore",
+            "uris": [SONG_A, SONG_B, SONG_C],
+            "public": true
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{made}");
+    let id = made["summary"]["id"].as_str().unwrap().to_string();
+
+    // Remove SONG_C (idx 2) and SONG_A (idx 0)
+    assert_eq!(
+        call(
+            &app,
+            &ann,
+            "DELETE",
+            &format!("/v1/collections/{id}/items/2"),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(
+            &app,
+            &ann,
+            "DELETE",
+            &format!("/v1/collections/{id}/items/0"),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+
+    fake.calls.lock().unwrap().clear();
+    let pin_a = serde_json::json!({ "service": "tidal", "uri": "https://tidal.com/track/91" });
+    let (st, restored) = call(
+        &app,
+        &ann,
+        "POST",
+        &format!("/v1/collections/{id}/items/restore"),
+        Some(serde_json::json!({
+            "op_id": "listener-op-1",
+            "items": [
+                { "index": 2, "uri": SONG_C, "after_copies": 0 },
+                { "index": 0, "uri": SONG_A, "source": pin_a, "after_copies": 0 }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{restored}");
+    assert_eq!(restored["restored"], 2, "{restored}");
+    let uris: Vec<&str> = restored["playlist"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| it["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(uris, vec![SONG_A, SONG_B, SONG_C]);
+    assert_eq!(restored["playlist"]["items"][0]["source"], pin_a);
+
+    // Public collection must be written ONCE (one /priv/ write + one /pub/ write, not 2x).
+    let pub_writes: Vec<String> = fake
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.contains(" write ") && c.contains("/pub/social/v1/posts/"))
+        .cloned()
+        .collect();
+    assert_eq!(pub_writes.len(), 1, "expected 1 public write: {pub_writes:?}");
+
+    // Another restore with a new op_id when already present must NOT write to homeserver at all.
+    fake.calls.lock().unwrap().clear();
+    let (st2, noop) = call(
+        &app,
+        &ann,
+        "POST",
+        &format!("/v1/collections/{id}/items/restore"),
+        Some(serde_json::json!({
+            "op_id": "listener-op-2",
+            "items": [
+                { "index": 0, "uri": SONG_A, "after_copies": 0 }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::OK, "{noop}");
+    assert_eq!(noop["restored"], 0);
+    assert_eq!(noop["already_present"], 1);
+    let any_writes: Vec<String> = fake
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.contains(" write "))
+        .cloned()
+        .collect();
+    assert!(
+        any_writes.is_empty(),
+        "no-op restore must not write: {any_writes:?}"
+    );
+
+    // Restoring an item after an offline make-private (unshare queued) clears `unshare` and keeps it live.
+    fake.down.store(true, Ordering::SeqCst);
+    assert_eq!(
+        call(
+            &app,
+            &ann,
+            "DELETE",
+            &format!("/v1/collections/{id}/items/0"),
+            None
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(
+            &app,
+            &ann,
+            "PUT",
+            &format!("/v1/collections/{id}/visibility"),
+            Some(serde_json::json!({ "public": false })),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    fake.down.store(false, Ordering::SeqCst);
+    fake.calls.lock().unwrap().clear();
+    let (st3, after_unshare) = call(
+        &app,
+        &ann,
+        "POST",
+        &format!("/v1/collections/{id}/items/restore"),
+        Some(serde_json::json!({
+            "op_id": "listener-op-unshare",
+            "items": [{ "index": 0, "uri": SONG_A, "after_copies": 0 }]
+        })),
+    )
+    .await;
+    assert_eq!(st3, StatusCode::OK, "{after_unshare}");
+    assert_eq!(after_unshare["restored"], 1, "{after_unshare}");
+    assert_eq!(after_unshare["playlist"]["items"].as_array().unwrap().len(), 3);
+    let pub_writes_after: Vec<String> = fake
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.contains(" write ") && c.contains("/pub/social/v1/posts/"))
+        .cloned()
+        .collect();
+    assert!(
+        pub_writes_after.is_empty(),
+        "after unshare is requested the collection stays private rather than re-publishing stale /pub/: {pub_writes_after:?}"
+    );
+    let (_st_get, got) = call(&app, &ann, "GET", &format!("/v1/collections/{id}"), None).await;
+    assert_eq!(got["summary"]["visibility"], "private");
+    assert_eq!(got["playlist"]["items"].as_array().unwrap().len(), 3);
 }

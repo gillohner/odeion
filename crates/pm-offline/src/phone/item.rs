@@ -25,6 +25,29 @@ pub(crate) fn service_item_of_url(url: &str) -> Option<(&'static str, &'static s
         .filter(|(svc, _, _)| matches!(*svc, "tidal" | "qobuz" | "jamendo" | "audius" | "archive"))
 }
 
+/// Streaming service link recognized by `p`: [`service_item_of_url`], plus YouTube watch links
+/// when `youtube_ok` is true (Option B APK builds), while keeping [`service_item_of_url`] strict
+/// for home and smart-collection matching.
+pub(crate) fn service_item_with_youtube(
+    url: &str,
+    youtube_ok: bool,
+) -> Option<(&'static str, &'static str, String)> {
+    service_item_of_url(url).or_else(|| {
+        youtube_ok
+            .then(|| pm_sources::pages::service_item(url).filter(|(svc, _, _)| *svc == "youtube"))
+            .flatten()
+    })
+}
+
+/// Service item recognized for `p` from a page link, including YouTube watch links when Option B
+/// is built in (`youtube_available()`).
+pub(crate) fn service_item_for_phone_url(
+    p: &Phone,
+    url: &str,
+) -> Option<(&'static str, &'static str, String)> {
+    service_item_with_youtube(url, p.youtube_available())
+}
+
 fn radio_pages() -> &'static std::sync::Mutex<std::collections::HashMap<String, (String, String)>> {
     static MAP: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, (String, String)>>> =
         std::sync::OnceLock::new();
@@ -83,6 +106,11 @@ fn service_item_for_phone(p: &Phone, kind: &str, id: &str) -> Option<(&'static s
     {
         return Some(("radio", "track", st.id));
     }
+    if p.youtube_available() {
+        if let Some(("youtube", k, vid)) = pm_sources::pages::service_item(&url) {
+            return Some(("youtube", k, vid));
+        }
+    }
     None
 }
 
@@ -108,9 +136,26 @@ pub(crate) fn playable_uri(svc: &str, kind: &str, id: &str) -> Option<String> {
     }
     match svc {
         "audius" => Some(audius_queue_uri(id, None)),
-        "tidal" | "qobuz" | "jamendo" | "archive" => Some(format!("{svc}:track:{id}")),
+        "tidal" | "qobuz" | "jamendo" | "archive" | "subsonic" | "jellyfin" | "plex" => {
+            Some(format!("{svc}:track:{id}"))
+        }
+        "youtube" => pm_sources::youtube::valid_video(id)
+            .ok()
+            .map(pm_sources::youtube::video_uri),
         _ => None,
     }
+}
+
+/// Parses a phone-local service stream URI such as `subsonic:track:<id>` or `jellyfin:track:<id>`.
+pub(crate) fn parse_server_track_uri(uri: &str) -> Option<(&'static str, &'static str, String)> {
+    let (svc, rest) = uri.split_once(":track:")?;
+    let svc = match svc {
+        "subsonic" => "subsonic",
+        "jellyfin" => "jellyfin",
+        "plex" => "plex",
+        _ => return None,
+    };
+    (!rest.is_empty()).then(|| (svc, "track", rest.to_string()))
 }
 
 /// The service page of a queue URI (`qobuz:track:1` → `https://open.qobuz.com/track/1`).
@@ -122,6 +167,9 @@ pub(crate) fn song_page(uri: &str) -> Option<String> {
         "qobuz" => Some(pm_sources::qobuz::page_url(kind, id)),
         "jamendo" => Some(pm_sources::jamendo::page_url(kind, id)),
         "audius" | "archive" => pm_sources::pages::page_of_queue_uri(uri),
+        "youtube" if kind == "video" => pm_sources::youtube::valid_video(id)
+            .ok()
+            .map(pm_sources::youtube::watch_url),
         _ => None,
     }
 }
@@ -133,8 +181,12 @@ pub(crate) fn label(svc: &str) -> &'static str {
         "jamendo" => "Jamendo",
         "audius" => "Audius",
         "archive" => "Internet Archive",
+        "subsonic" => "Your server",
+        "jellyfin" => "Jellyfin",
+        "plex" => "Plex",
         "podcasts" => "Podcasts",
         "radio" => "Internet radio",
+        "youtube" => "YouTube",
         "library" => "This phone",
         _ => "Another service",
     }
@@ -146,6 +198,8 @@ pub(crate) fn unplayable_reason(p: &Phone, svc: &str) -> String {
         format!("Turn on {label} in Settings › Music services to play")
     } else if svc == "jamendo" && !p.jamendo_configured() {
         "Not set up in this build".to_string()
+    } else if super::media_servers::is_untrusted_server(p, svc) {
+        format!("Confirm this network in Settings › Music services to use {label}")
     } else {
         format!("Connect {label} in Sources to play")
     }
@@ -234,6 +288,7 @@ pub(crate) async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<Sou
             }
             Ok(it)
         }
+        "youtube" => super::youtube::item(p, id.strip_prefix("track:").unwrap_or(id)).await,
         "podcasts" => {
             let feeds = super::radio_podcasts::feeds(p);
             let sid = id
@@ -255,8 +310,52 @@ pub(crate) async fn read_item(p: &Arc<Phone>, svc: &str, id: &str) -> Result<Sou
             }
             Ok(it)
         }
+        "subsonic" => {
+            let srv = super::media_servers::require_subsonic(p)?;
+            let http =
+                super::media_servers::async_http_client(p, pm_sources::opensubsonic::SOURCE_ID, &srv.url)?;
+            pm_sources::opensubsonic::item(&http, &srv, id).await
+        }
+        "jellyfin" => {
+            let srv = super::media_servers::require_jellyfin(p)?;
+            let http = super::media_servers::async_http_client(p, pm_sources::jellyfin::SOURCE_ID, &srv.url)?;
+            pm_sources::jellyfin::item(&http, &srv, id).await
+        }
+        "plex" => {
+            let srv = super::media_servers::require_plex(p)?;
+            let cid = super::media_servers::plex_client_id(p);
+            let http = super::media_servers::plex_async_client(p, &srv)?;
+            pm_sources::plex::item(&http, &cid, &srv, id).await
+        }
         _ => Err(SourceError::not_found("not on this phone")),
     }
+}
+
+/// Read full metadata and ISRC for a single service track (`id` is numeric/raw track id).
+pub(crate) async fn read_track_detail(
+    p: &Arc<Phone>,
+    svc: &str,
+    id: &str,
+) -> Result<(SourceItem, Option<String>), SourceError> {
+    match svc {
+        "tidal" => {
+            let sess = tidal::session(p).await?;
+            pm_sources::tidal::catalog::track_detail(&p.http, &p.tidal.v1_base, &sess, id).await
+        }
+        "qobuz" => {
+            let (app, sess) = qobuz::ready(p)?;
+            pm_sources::qobuz::track_detail(&p.http, &app, &sess.token, id)
+                .await
+                .map_err(|e| qobuz::failed(p, e))
+        }
+        _ => read_item(p, svc, &format!("track:{id}"))
+            .await
+            .map(|it| (it, None)),
+    }
+}
+
+pub(crate) fn page_id_of_url(raw: &str) -> String {
+    page_id(raw)
 }
 
 #[derive(Clone, Debug)]
@@ -280,10 +379,27 @@ fn track_cache() -> &'static std::sync::Mutex<std::collections::HashMap<String, 
     CACHE.get_or_init(Default::default)
 }
 
-/// Synchronous cache-only lookup for a TIDAL or Qobuz track (no network call).
-pub(crate) fn cached_service_track_now(svc: &str, sid: &str) -> Option<SvcTrackMeta> {
+pub(crate) fn invalidate_service_cache(svc: &str) {
+    let prefix = format!("{svc}:");
+    track_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|k, _| !k.starts_with(&prefix));
+}
+
+fn service_cache_key(p: Option<&Phone>, svc: &str, sid: &str) -> Option<String> {
+    if super::media_servers::is_media_server(svc) {
+        let lin = p.map(|phone| super::media_servers::account_lineage(phone, svc))?;
+        Some(format!("{svc}:{lin}:{sid}"))
+    } else {
+        Some(format!("{svc}:{sid}"))
+    }
+}
+
+/// Synchronous cache-only lookup scoped to `p` (isolating personal media server lineages).
+pub(crate) fn cached_service_track_now_for(p: &Phone, svc: &str, sid: &str) -> Option<SvcTrackMeta> {
     const TTL: std::time::Duration = std::time::Duration::from_secs(86_400);
-    let key = format!("{svc}:{sid}");
+    let key = service_cache_key(Some(p), svc, sid)?;
     match track_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         Some(CachedTrack::Ok(at, meta)) if at.elapsed() < TTL => Some(meta.clone()),
         _ => None,
@@ -301,8 +417,19 @@ pub(crate) fn keep_service_track(svc: &str, sid: &str, meta: SvcTrackMeta) {
 
 /// Whether this track's lookup failed within the last minute (negative cache).
 pub(crate) fn recently_failed_service_track(svc: &str, sid: &str) -> bool {
+    recently_failed_service_track_opt(None, svc, sid)
+}
+
+/// Lineage-scoped negative cache lookup for service tracks.
+pub(crate) fn recently_failed_service_track_for(p: &Phone, svc: &str, sid: &str) -> bool {
+    recently_failed_service_track_opt(Some(p), svc, sid)
+}
+
+fn recently_failed_service_track_opt(p: Option<&Phone>, svc: &str, sid: &str) -> bool {
     const FAIL_TTL: std::time::Duration = std::time::Duration::from_secs(60);
-    let key = format!("{svc}:{sid}");
+    let Some(key) = service_cache_key(p, svc, sid) else {
+        return false;
+    };
     matches!(
         track_cache().lock().unwrap_or_else(|e| e.into_inner()).get(&key),
         Some(CachedTrack::Err(at)) if at.elapsed() < FAIL_TTL
@@ -322,7 +449,15 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
     type Inflight = Mutex<HashMap<String, tokio::sync::watch::Sender<Option<Option<SvcTrackMeta>>>>>;
     static INFLIGHT: OnceLock<Inflight> = OnceLock::new();
 
-    let key = format!("{svc}:{sid}");
+    if !p.is_source_active(svc) {
+        return None;
+    }
+    let start_lin =
+        super::media_servers::is_media_server(svc).then(|| super::media_servers::account_lineage(p, svc));
+    let key = match &start_lin {
+        Some(lin) => format!("{svc}:{lin}:{sid}"),
+        None => format!("{svc}:{sid}"),
+    };
     {
         let guard = track_cache().lock().unwrap_or_else(|e| e.into_inner());
         match guard.get(&key) {
@@ -330,10 +465,6 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
             Some(CachedTrack::Err(at)) if at.elapsed() < FAIL_TTL => return None,
             _ => {}
         }
-    }
-
-    if !p.is_source_active(svc) {
-        return None;
     }
 
     enum Role {
@@ -361,7 +492,7 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
             if let Some(res) = rx.borrow().clone() {
                 return res;
             }
-            return cached_service_track_now(svc, sid);
+            return cached_service_track_now_for(p, svc, sid);
         }
         Role::Leader(tx) => tx,
     };
@@ -390,11 +521,12 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
         result: None,
     };
 
-    let fetched = tokio::time::timeout(Duration::from_secs(3), read_item(p, svc, &format!("track:{sid}")))
+    let fetched = tokio::time::timeout(Duration::from_secs(3), read_track_detail(p, svc, sid))
         .await
         .ok()
         .and_then(Result::ok)
-        .map(|it| {
+        .map(|(it, isrc)| {
+            let link_url = it.url;
             let first = it.tracks.first();
             let title = if it.tracks.len() == 1 {
                 first.map(|t| t.title.clone()).unwrap_or(it.title)
@@ -406,15 +538,47 @@ pub(crate) async fn cached_service_track(p: &Arc<Phone>, svc: &str, sid: &str) -
             let image = first.and_then(|t| t.image.clone()).or(it.image);
             let album = first.and_then(|t| t.album.clone());
             let album_id = first.and_then(|t| t.album_url.as_deref()).map(page_id);
-            SvcTrackMeta {
-                title,
-                artist,
-                image,
-                duration_ms,
-                album,
-                album_id,
-            }
+            (
+                link_url,
+                isrc,
+                SvcTrackMeta {
+                    title,
+                    artist,
+                    image,
+                    duration_ms,
+                    album,
+                    album_id,
+                },
+            )
         });
+
+    let same_lineage = start_lin
+        .as_ref()
+        .is_none_or(|lin| super::media_servers::account_lineage(p, svc) == *lin);
+    if !same_lineage || !p.is_source_active(svc) {
+        return None;
+    }
+
+    let fetched = fetched.map(|(link_url, isrc, meta)| {
+        // Persist public catalog link metadata only after checking the active source/lineage,
+        // and never write personal media-server metadata or cover URLs into global isrc-cache.
+        if !link_url.is_empty() && !super::media_servers::is_media_server(svc) {
+            p.isrc_cache.save_link(
+                &link_url,
+                isrc.as_deref(),
+                None,
+                Some(&super::song_ids::CachedLinkMeta {
+                    title: (!meta.title.is_empty()).then(|| meta.title.clone()),
+                    artist: meta.artist.clone(),
+                    album: meta.album.clone(),
+                    album_id: meta.album_id.clone(),
+                    image: meta.image.clone(),
+                    duration_ms: meta.duration_ms,
+                }),
+            );
+        }
+        meta
+    });
 
     {
         let mut cache = track_cache().lock().unwrap_or_else(|e| e.into_inner());
@@ -507,6 +671,8 @@ pub(crate) fn item_page(kind: &str, id: &str, svc: &str, skind: &str, sid: &str,
         "about": [],
         "blurb": it.description,
         "licence": it.licence,
+        "truncated": it.truncated,
+        "total_tracks": it.total_tracks,
         "unavailable": it.tracks.is_empty().then(|| format!("{} lists nothing playable here", label(svc))),
         "section": "home",
         "suggested_tags": [],
@@ -524,6 +690,7 @@ pub(crate) fn artist_page(id: &str, svc: &str, a: &SourceArtist) -> Value {
             year: r.hit.year,
             image: r.hit.image.clone(),
             page: r.hit.url.clone(),
+            upc: r.hit.upc.clone(),
             release: r.release.clone(),
         })
         .collect();
@@ -623,6 +790,11 @@ pub(crate) async fn item(
     }
     if let Some(page) = own_page(&p, &kind, &id) {
         return Json(attach_suggested(&p, page, &kind)).into_response();
+    }
+    if kind == "song" && (id.starts_with("mb-") || id.starts_with("isrc-")) {
+        if let Some(page) = global_song_page(&p, &id).await {
+            return Json(attach_suggested(&p, page, &kind)).into_response();
+        }
     }
     let Some((svc, skind, sid)) = service_item_for_phone(&p, &kind, &id) else {
         return err(
@@ -726,14 +898,17 @@ pub(crate) async fn item(
 /// the phone (`track_id`).
 fn own_page(p: &Phone, kind: &str, id: &str) -> Option<Value> {
     let all = p.songs.list();
-    let (title, artist, year, album, mut songs) = match kind {
+    let (title, artist, artists, year, album, mut songs) = match kind {
         "song" => {
             let s = all.into_iter().find(|s| {
                 id == format!("lib-{}", s.id) || s.canonical.as_deref().map(page_id).as_deref() == Some(id)
             })?;
+            let artist_str = (!s.artists.is_empty()).then(|| s.artists.join(", "));
+            let artist_list: Vec<Value> = s.artists.iter().map(|name| json!({ "name": name })).collect();
             (
                 s.title.clone(),
-                s.artists.first().cloned(),
+                artist_str,
+                artist_list,
                 s.year,
                 s.album_id(),
                 vec![s],
@@ -748,7 +923,8 @@ fn own_page(p: &Phone, kind: &str, id: &str) -> Option<Value> {
                 first
                     .album_artist
                     .clone()
-                    .or_else(|| first.artists.first().cloned()),
+                    .or_else(|| (!first.artists.is_empty()).then(|| first.artists.join(", "))),
+                Vec::new(),
                 first.year,
                 Some(aid),
                 songs,
@@ -764,26 +940,34 @@ fn own_page(p: &Phone, kind: &str, id: &str) -> Option<Value> {
     let rows: Vec<Value> = songs
         .iter()
         .map(|s| {
+            let row_artists: Vec<Value> = s.artists.iter().map(|name| json!({ "name": name })).collect();
             json!({
                 "no": s.track_no,
                 "title": s.title,
-                "artist": s.artists.first(),
+                "artist": (!s.artists.is_empty()).then(|| s.artists.join(", ")),
+                "artists": row_artists,
                 "duration_ms": s.duration_ms.filter(|&d| d > 0),
                 "track_id": s.id,
                 "id": format!("lib-{}", s.id),
                 "image": image,
                 "album": s.album,
+                "album_id": s.album_id().map(|a| format!("lib-{a}")),
                 // What its heart bookmarks (and how the page knows it is bookmarked)
                 "page": s.canonical,
             })
         })
         .collect();
     let uri = (kind == "song").then(|| songs[0].canonical.clone()).flatten();
-    Some(json!({
+    let target = if kind == "song" {
+        json!({ "track_id": songs[0].id })
+    } else {
+        json!({ "uri": uri })
+    };
+    let mut page = json!({
         "kind": kind,
         "id": id,
         "uri": uri,
-        "target": { "uri": uri },
+        "target": target,
         "title": title,
         "artist": artist.map(|name| json!({ "name": name })),
         "year": year,
@@ -796,6 +980,114 @@ fn own_page(p: &Phone, kind: &str, id: &str) -> Option<Value> {
         "also_on": [],
         "open_on": [],
         "about": [],
+        "section": "home",
+        "suggested_tags": [],
+    });
+    if !artists.is_empty() {
+        page["artists"] = json!(artists);
+    }
+    Some(page)
+}
+
+async fn global_song_page(p: &Arc<Phone>, id: &str) -> Option<Value> {
+    let url = url_of_page("song", id)?;
+    let stored = super::visible_play_order(p, super::stored_play_order(p.store.as_ref()));
+    let resolved = super::song_ids::resolve_global_song_sources(
+        p,
+        &url,
+        &stored,
+        true,
+        std::time::Duration::from_secs(3),
+    )
+    .await?;
+    let active = p.active_sources();
+
+    let win = resolved.winner().cloned();
+    let also_on: Vec<Value> = resolved
+        .sources
+        .iter()
+        .map(|s| {
+            json!({
+                "source": s.service,
+                "id": s.stream_uri,
+                "label": s.label,
+                "url": s.url,
+                "album": s.album,
+                "album_id": s.album_id,
+                "image": s.image,
+                "duration_ms": s.duration_ms,
+                "available": s.available,
+            })
+        })
+        .collect();
+    let open_on: Vec<Value> = resolved
+        .sources
+        .iter()
+        .filter_map(|s| {
+            let u = s.url.as_ref()?;
+            Some(json!({
+                "source": s.service,
+                "id": s.stream_uri,
+                "label": s.label,
+                "url": u,
+            }))
+        })
+        .collect();
+
+    let title = resolved
+        .meta
+        .title
+        .clone()
+        .unwrap_or_else(|| resolved.isrcs.first().cloned().unwrap_or_else(|| id.to_string()));
+    let plays_from = win.as_ref().map(|w| {
+        json!({
+            "service": w.service,
+            "id": w.stream_uri,
+            "label": w.label,
+            "url": w.url,
+            "mode": w.mode,
+        })
+    });
+    let songs: Vec<Value> = if let Some(w) = &win {
+        vec![json!({
+            "no": 1,
+            "title": w.title.clone().unwrap_or_else(|| title.clone()),
+            "artist": w.artist.clone().or_else(|| resolved.meta.artist.clone()),
+            "duration_ms": w.duration_ms.or(resolved.meta.duration_ms),
+            "uri": w.stream_uri.clone().or_else(|| w.url.clone()),
+            "page": url,
+            "image": w.image.clone().or_else(|| resolved.meta.image.clone()),
+            "id": id,
+            "album": w.album.clone().or_else(|| resolved.meta.album.clone()),
+            "album_id": w.album_id.clone(),
+        })]
+    } else {
+        Vec::new()
+    };
+    let unavailable = resolved.unavailable_reason(&active);
+
+    Some(json!({
+        "kind": "song",
+        "id": id,
+        "uri": url,
+        "song_uri": url,
+        "target": { "uri": url },
+        "title": title,
+        "artist": resolved.meta.artist.as_ref().map(|name| json!({ "name": name })),
+        "album": resolved.meta.album,
+        "image": resolved.meta.image,
+        "source": "All sources",
+        "source_id": "global",
+        "plays_from": plays_from,
+        "songs": songs,
+        "total_ms": resolved.meta.duration_ms.unwrap_or(0),
+        "albums": [],
+        "versions": [],
+        "also_on": also_on,
+        "open_on": open_on,
+        "link": Value::Null,
+        "about": [],
+        "unavailable": unavailable,
         "section": "home",
         "suggested_tags": [],
     }))
@@ -813,10 +1105,14 @@ fn own_source(source: &str) -> Result<&'static str, SourceError> {
         "jamendo" => Ok("jamendo"),
         "audius" => Ok("audius"),
         "archive" => Ok("archive"),
+        "subsonic" => Ok("subsonic"),
+        "jellyfin" => Ok("jellyfin"),
+        "plex" => Ok("plex"),
         "podcasts" => Ok("podcasts"),
         "radio" => Ok("radio"),
+        "youtube" => Ok("youtube"),
         _ => Err(SourceError::not_found(
-            "phone mode has TIDAL, Qobuz, Jamendo, Audius, Internet Archive, Podcasts and Internet radio",
+            "phone mode has TIDAL, Qobuz, Jamendo, Audius, Internet Archive, your own servers, Podcasts, Internet radio and YouTube",
         )),
     }
 }
@@ -996,6 +1292,7 @@ mod tests {
                 ..Default::default()
             }],
             library_album_id: None,
+            ..Default::default()
         };
         let id = page_id(&it.url);
         let pg = item_page("album", &id, "qobuz", "album", "a1", &it);
@@ -1030,6 +1327,7 @@ mod tests {
                 ..Default::default()
             }],
             library_album_id: None,
+            ..Default::default()
         };
         let id = page_id(&it.url);
         let pg = item_page("playlist", &id, "tidal", "playlist", "pl-1", &it);
@@ -1074,6 +1372,7 @@ mod tests {
                 track("Finale", 2, 2, 22),
             ],
             library_album_id: None,
+            ..Default::default()
         };
         let id = page_id(&it.url);
         let pg = item_page("album", &id, "qobuz", "album", "a2", &it);

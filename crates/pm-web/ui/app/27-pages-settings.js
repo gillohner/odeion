@@ -128,8 +128,8 @@
               + group('', row('Connect to a node', 'Connect to your home music library and control its speakers.', '<button class="btn primary" id="phoneleave">Connect to a node</button>'));
             const wantJump = argJump();
             const wantAiJump = wantJump === 'ai';
-            const placed = put(tabs.page(`${panel('accounts', phoneAcc + phoneSug)}${hasPhoneSources ? panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>') : ''}${panel('playback', phonePlay)}${panel('device', phoneDev)}`));
-            tabs.wire(main, onTab);
+            const placed = put(tabs.page(`${panel('accounts', phoneAcc + recentSetting(group, row) + phoneSug)}${hasPhoneSources ? panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>') : ''}${panel('playback', phonePlay)}${panel('device', phoneDev)}`));
+            tabs.wire(main, onTab); bindRecentSetting();
             markConsumed(); placed();
             { const a = wantJump === 'app' && $('#odeionapp', main); if (a) a.scrollIntoView({ block: 'start', behavior: 'instant' }); }
             state.drawnPage = 'settings';
@@ -168,9 +168,9 @@
             $('#phoneleave').onclick = (e) => phoneCmd(e.currentTarget, 'phone_leave', true);
             const ps = $('#phonestore', main); if (ps) {
               const draw = (st) => {
-                const why = st.bundled ? 'On by default: keeps private copies on your Pubky homeserver.' : 'Keeps private copies on your Pubky homeserver.';
+                const why = st.bundled ? 'On by default.' : '';
                 const cant = st.cant || 0; const left = st.unreadable ? ` What this phone copied can’t be read here${st.on ? ', so no song is copied until it can' : ''}.` : (st.on && st.total > st.uploaded + cant ? ` ${countOf(st.total - st.uploaded - cant, 'songs')} still to copy.` : '') + (st.on && cant ? ` ${countOf(cant, 'songs')} can’t be copied: too big, or refused by your homeserver.` : '');
-                ps.innerHTML = row('Keep added songs on my homeserver', `Copies the songs you add here to your Pubky homeserver (private). ${why}${left}`, `<input type="checkbox" class="switch" role="switch" id="psfiles" ${st.on ? 'checked' : ''} aria-label="Keep added songs on my homeserver">`);
+                ps.innerHTML = row('Keep added songs on my homeserver', `Copies the songs you add here to your Pubky homeserver (private).${why ? ' ' + why : ''}${left}`, `<input type="checkbox" class="switch" role="switch" id="psfiles" ${st.on ? 'checked' : ''} aria-label="Keep added songs on my homeserver">`);
                 const box = $('#psfiles', ps); box.onchange = async () => { box.disabled = true; try { draw(await api('PUT', '/phone/storage', { on: box.checked })); } catch (e) { box.checked = !box.checked; box.disabled = false; toast(e.message, 'error'); } };
               };
               api('GET', '/phone/storage').then((st) => { if (ps.isConnected) draw(st); }).catch(() => { ps.remove(); });
@@ -198,6 +198,7 @@
             const accOpenAdv = (active === 'accounts' && askedAdv()) || openAdvs.has('accounts');
             const accPanel = group('You', row(esc((who && who.name) || 'Signed in with Pubky Ring'), keyHtml(me.key), `<button class="btn" id="lsignout">${icon('logout')} Log out</button>`) + hsRow)
               + group('Your sign-ins on this node', '<div id="mysignins" class="pa-rows"></div>')
+              + recentSetting(group, row)
               + `<details class="set-adv" data-adv="accounts" ${accOpenAdv ? 'open' : ''}><summary>Advanced</summary>`
               + group('What you can do here', `<div class="set-row set-block" id="lcando">${canDo}</div>`)
               + group('Privacy', '<div id="usageme"></div>')
@@ -205,7 +206,7 @@
             const playPanel = group('', block('Where songs play from', 'Your personal source order applies to every collection.', '<div id="gordercard"><div id="gorder"><div class="skeleton" style="height:120px"></div></div></div>'));
             const devPanel = themeGroup() + layoutGroup(group, row) + colourGroup(group, row) + appGroup();
             const placed = put(tabs.page(`${panel('accounts', accPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playPanel)}${panel('device', devPanel)}`));
-            tabs.wire(main, onTab);
+            tabs.wire(main, onTab); bindRecentSetting();
             markConsumed(!(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services'), !(viewArgObj && viewArgObj.tab === 'services') && (!window.PM_USAGE || wantJump !== 'privacy')); placed();
             let userMoved = false;
             const onMove = () => { userMoved = true; jumpDone(); };
@@ -299,6 +300,7 @@
               + (pk.user ? row('Your music', 'Your files on the homeserver, saving and tagging are in Your library.', '<button class="btn ghost" data-view-go="library">Open Your library</button>') : '')
             ) : row('Pubky', 'Pubky is not set up on this node.', ''))
             + group('Browsers and apps signed in as you', '<div id="pmine" class="pa-rows"></div>')
+            + recentSetting(group, row)
             + group('ListenBrainz', block('', '', '<div id="lbcard"><div id="lbbody"><div class="skeleton" style="height:80px"></div></div></div>'))
             + group('Last.fm', block('', '', '<div id="lfcard"><div id="lfbody"><div class="skeleton" style="height:80px"></div></div></div>'))
             + `<details class="set-adv" data-adv="accounts" ${accAdvOpen ? 'open' : ''}><summary>Advanced</summary>`
@@ -354,7 +356,7 @@
             + '</details>';
           const placed = put(tabs.page(`${panel('accounts', accountsPanel)}${panel('services', '<div id="servicesbox"><div class="skeleton" style="height:120px"></div></div>')}${panel('playback', playbackPanel)}${panel('device', devicePanel)}${panel('node', nodePanel)}`));
           if (typedContact != null) $('#contact').value = typedContact;
-          const showTab = tabs.wire(main, onTab);
+          const showTab = tabs.wire(main, onTab); bindRecentSetting();
           markConsumed(false, !(viewArgObj && viewArgObj.tab === 'services'), false); placed();
           let userMoved = false;
           const onMove = () => { userMoved = true; jumpDone(); };
@@ -532,14 +534,39 @@
             }
             let pls = []; try { pls = await api('GET', '/listenbrainz/playlists'); } catch { /* none */ }
             if (stale()) return newest();
+            const lbImporting = state.lbImporting || (state.lbImporting = new Map());
             box.innerHTML = `<div class="toolbar"><span class="pill ok account">Connected · ${esc(lb.user || '')}</span>${lb.pending ? `<span class="pill warn" title="ListenBrainz did not take them yet; they go with the next listen">${lb.pending} waiting</span>` : ''}</div>`
               + `<div class="set-row"><div class="set-label"><div class="set-name">Send what I play</div></div><div class="set-ctl"><input type="checkbox" class="switch" role="switch" id="lbsubmit" ${lb.submit ? 'checked' : ''} aria-label="Send what I play to ListenBrainz"></div></div>`
               + `<div class="toolbar" style="margin-top:8px"><button class="btn sm" id="lbimport">${icon('download')} Bring my listens here</button><button class="btn sm ghost" id="lbout">Disconnect</button></div>`
-              + (pls.length ? `<p class="muted small" style="margin-top:12px">Made for you</p><div class="list">${pls.slice(0, 6).map((p) => `<div class="list-row"><div class="grow"><div class="name" title="${esc(p.name)}">${esc(p.name)}</div><div class="sub">${p.songs ? p.songs + ' songs' : 'ListenBrainz playlist'}</div></div><button class="btn sm" data-lbpl="${esc(p.id)}" aria-label="Import ${esc(p.name)}">${icon('download')} Import</button></div>`).join('')}</div>` : '');
+              + (pls.length ? `<p class="muted small" style="margin-top:12px">Made for you</p><div class="list">${pls.slice(0, 6).map((p) => `<div class="list-row"><div class="grow"><div class="name" title="${esc(p.name)}">${esc(p.name)}</div><div class="sub">${p.songs ? countOf(p.songs, 'songs') : 'ListenBrainz playlist'}</div></div><button class="btn sm" data-lbpl="${esc(p.id)}" data-lbname="${esc(p.name)}" aria-label="Import ${esc(p.name)}">${icon('download')} Import</button></div>`).join('')}</div>` : '');
             box.querySelector('#lbsubmit').onchange = async (e) => { try { await api('PUT', '/listenbrainz', { submit: e.target.checked }); toast(e.target.checked ? 'Plays go to ListenBrainz' : 'Plays stay on this node'); } catch (er) { toast(er.message, 'error'); e.target.checked = !e.target.checked; } };
             box.querySelector('#lbimport').onclick = async (e) => { const place = holdFocus(box); e.currentTarget.disabled = true; try { const r = await api('POST', '/listenbrainz/import'); toast(`${r.imported} listen${r.imported === 1 ? '' : 's'} added to your history${r.skipped ? `, ${r.skipped} without a MusicBrainz id skipped` : ''}`); } catch (er) { toast(er.message, 'error'); } try { await loadLb(); } finally { place('[data-lb="retry"], #lbimport'); } };
             box.querySelector('#lbout').onclick = async () => { const place = holdFocus(box); try { await api('DELETE', '/listenbrainz'); toast('ListenBrainz disconnected'); } catch (er) { toast(er.message, 'error'); place('#lbout'); return; } try { await loadLb(); } finally { place('[data-lb="retry"]'); } };
-            $$('[data-lbpl]', box).forEach((b) => b.onclick = async () => { b.disabled = true; try { const r = await api('POST', `/listenbrainz/playlists/${b.dataset.lbpl}/import`); collectionMade(r.playlist && r.playlist.summary).catch(() => {}); toast(`Imported “${r.playlist.summary.name}”: ${countOf(r.imported, 'songs')}`); } catch (er) { toast(er.message, 'error'); } b.disabled = false; });
+            $$('[data-lbpl]', box).forEach((b) => {
+              const id = b.dataset.lbpl;
+              const live = lbImporting.get(id);
+              if (live && live.gen === lg.gen) busy(b, () => live.p.catch(() => {}), { type: 'redrawn', at: live.at });
+              b.onclick = () => {
+                const cur = lbImporting.get(id);
+                if (cur && cur.gen === lg.gen) return cur.p;
+                const name = b.dataset.lbname || '';
+                const gen = lg.gen;
+                const p = (async () => {
+                  try {
+                    const r = await api('POST', `/listenbrainz/playlists/${encodeURIComponent(id)}/import`);
+                    const summary = r && r.playlist && r.playlist.summary;
+                    collectionMade(summary).catch(() => {});
+                    toast(`Imported “${(summary && summary.name) || name || 'collection'}”: ${countOf(r.imported, 'songs')}${r.skipped ? `, ${r.skipped} skipped` : ''}`, '', summary && summary.id ? { label: 'Open collection', run: () => setView('playlist', summary.id) } : null);
+                  } catch (er) {
+                    toast(er.message, 'error');
+                  } finally {
+                    if (lbImporting.get(id)?.p === p) lbImporting.delete(id);
+                  }
+                })();
+                lbImporting.set(id, { gen, p, at: Date.now() });
+                return p;
+              };
+            });
           };
           loadLb();
           // ---- backup and restore (steward next-4, item 1)
@@ -813,11 +840,39 @@
             // ---- the people ----
             const personOf = (key) => (r && r.people.find((p) => p.key === key)) || halfGone.find((p) => p.key === key) || null;
             const change = async (p, body, done, to) => { try { await api('PATCH', `/people/${encodeURIComponent(p.key)}`, body); toast(done); } catch (e) { toast(e.message, 'error'); } await loadPeople({ focus: to }); };
+            const patchInDialog = async (p, body, okMsg, baseText, setText, focusField, isClosed) => {
+              setText(baseText);
+              try {
+                await api('PATCH', `/people/${encodeURIComponent(p.key)}`, body);
+              } catch (e) {
+                if (isClosed()) { toast(e.message, 'error'); return false; }
+                const why = /[.!?]$/.test(e.message) ? e.message : `${e.message}.`;
+                setText(`${why} ${baseText}`, true);
+                focusField();
+                return false;
+              }
+              toast(okMsg);
+              if (isClosed()) await loadPeople();
+              return true;
+            };
             $$('[data-prename]', box).forEach((b) => b.onclick = async () => {
               const p = personOf(b.dataset.prename); if (!p) return;
-              const a = await choiceDialog({ title: p.name ? `Rename ${p.name}` : 'Give them a name', text: 'The name this screen shows for them.', field: { label: 'Name', value: p.name || '', select: true }, choices: [{ label: 'Save', value: true, primary: true }] });
-              if (!a || a.text === (p.name || '')) return;
-              await change(p, { name: a.text }, a.text ? `Renamed to ${a.text}` : 'Name removed');
+              const baseText = 'The name this screen shows for them.';
+              let saved = false; let closed = false;
+              await choiceDialog({
+                title: p.name ? `Rename ${p.name}` : 'Give them a name',
+                text: baseText,
+                field: { label: 'Name', value: p.name || '', select: true },
+                choices: [{ label: 'Save', value: true, primary: true }],
+                onPick: async ({ text, focusField, setText }) => {
+                  if (text === (p.name || '')) return true;
+                  if (!(await patchInDialog(p, { name: text }, text ? `Renamed to ${text}` : 'Name removed', baseText, setText, focusField, () => closed))) return false;
+                  saved = true;
+                  return true;
+                },
+              });
+              closed = true;
+              if (saved) await loadPeople({ focus: [`rename:${p.key}`] });
             });
             $$('[data-pmusic]', box).forEach((b) => b.onclick = async () => {
               const p = personOf(b.dataset.pmusic); if (!p) return;
@@ -837,18 +892,35 @@
             // so many words (an emptied field never means "no limit")
             $$('[data-pquota]', box).forEach((b) => b.onclick = async () => {
               const p = personOf(b.dataset.pquota); if (!p) return;
-              let typed = typeof p.storage_quota_mb === 'number' ? String(p.storage_quota_mb) : '';
-              // (what was wrong with the last answer is said in the dialog that asks again, where it is read)
-              let wrong = '';
-              for (;;) {
-                const a = await choiceDialog({ title: `Storage limit for ${who(p)}`, text: `${wrong}Now: ${limitWords(p.storage_quota_mb)}. How much they can keep on this node’s homeserver.`, field: { label: 'Limit in MB', value: typed, select: true }, choices: [{ label: 'Set this limit', value: 'set', primary: true }, { label: 'No limit', value: 'unlimited', note: 'They can fill this homeserver’s disk' }, { label: 'The homeserver’s usual limit', value: 'usual', note: 'What an account gets when nothing is set for it' }] });
-                if (!a) return;
-                if (a.value === 'unlimited') { await change(p, { storage_quota_mb: 'unlimited' }, `${p.name || 'This person'} has no storage limit now`); return; }
-                if (a.value === 'usual') { await change(p, { storage_quota_mb: null }, `${p.name || 'This person'} has the homeserver’s usual limit now`); return; }
-                const mb = /^\d+$/.test(a.text) ? Number(a.text) : 0;
-                if (mb > 0) { await change(p, { storage_quota_mb: mb }, `Storage limit for ${who(p)}: ${fmtBytes(mb * 1e6)}`); return; }
-                typed = a.text; wrong = `${a.text ? `“${a.text}” is not a limit` : 'No limit was typed'}: type a whole number of MB, like 500, or choose one of the other two. `;
-              }
+              const typed = typeof p.storage_quota_mb === 'number' ? String(p.storage_quota_mb) : '';
+              const baseText = `Now: ${limitWords(p.storage_quota_mb)}. How much they can keep on this node’s homeserver.`;
+              let saved = false; let closed = false;
+              await choiceDialog({
+                title: `Storage limit for ${who(p)}`,
+                text: baseText,
+                field: { label: 'Limit in MB', value: typed, select: true },
+                choices: [{ label: 'Set this limit', value: 'set', primary: true }, { label: 'No limit', value: 'unlimited', note: 'They can fill this homeserver’s disk' }, { label: 'The homeserver’s usual limit', value: 'usual', note: 'What an account gets when nothing is set for it' }],
+                onPick: async ({ value, text, focusField, setText }) => {
+                  let body; let msg;
+                  if (value === 'unlimited') { body = { storage_quota_mb: 'unlimited' }; msg = `${p.name || 'This person'} has no storage limit now`; }
+                  else if (value === 'usual') { body = { storage_quota_mb: null }; msg = `${p.name || 'This person'} has the homeserver’s usual limit now`; }
+                  else {
+                    const mb = /^\d+$/.test(text) ? Number(text) : 0;
+                    if (!(mb > 0)) {
+                      const wrong = `${text ? `“${text}” is not a limit` : 'No limit was typed'}: type a whole number of MB, like 500, or choose one of the other two. `;
+                      setText(`${wrong}${baseText}`, true);
+                      focusField();
+                      return false;
+                    }
+                    body = { storage_quota_mb: mb }; msg = `Storage limit for ${who(p)}: ${fmtBytes(mb * 1e6)}`;
+                  }
+                  if (!(await patchInDialog(p, body, msg, baseText, setText, focusField, () => closed))) return false;
+                  saved = true;
+                  return true;
+                },
+              });
+              closed = true;
+              if (saved) await loadPeople({ focus: [`quota:${p.key}`] });
             });
             $$('[data-premove]', box).forEach((b) => b.onclick = async () => {
               const p = personOf(b.dataset.premove); if (!p) return;

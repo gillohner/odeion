@@ -830,6 +830,7 @@ pub fn item_from_feed(f: &Feed) -> SourceItem {
             })
             .collect(),
         library_album_id: None,
+        ..Default::default()
     }
 }
 

@@ -61,6 +61,8 @@ pub fn router() -> Router {
         .route("/discover", get(web_ui))
         .route("/discover/{*rest}", get(web_ui))
         .route("/collections", get(web_ui))
+        .route("/bookmarks", get(web_ui))
+        .route("/home", get(web_ui))
         .route("/search", get(web_ui));
     for view in WEB_VIEWS {
         web = web.route(&format!("/{view}"), get(web_ui));

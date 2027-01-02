@@ -1,10 +1,12 @@
 // A song's ⋯ menu reads the same wherever it opens: a row on Songs (trackMenu) and a song row on an
 // album page (itemMenu) list the shared actions in the same order (Play next, Add to queue, Add to
 // playlist…, Download, Add to favourites, Start radio, Go to song page, Go to artist, Go to album,
-// the owner's Edit tags…, Copy link, then Remove from library last), the song page is "Go to song page" in
+// the owner's Edit song info…, Copy link, then Remove from library last), the song page is "Go to song page" in
 // both (before, "Song page" on Songs), and Copy link carries the copy icon (before, the compass, the
 // same as the song page). A song not matched yet: "Which song is this?…" among the owner's fixes,
 // above Copy link; a matched one: Wrong match?… there. Remove from library ends both menus.
+// One item says "tag": Tag… (public tags). The file's title, artist and album are "Edit song info…"
+// (before, "Edit tags…" stood beside Tag… and read as the same job).
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-song-menus.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
@@ -28,6 +30,7 @@ const fixtures = {
   '/library/tracks': { body: { tracks, next: null } },
   '/library/tracks/1': { body: matched },
   '/library/tracks/2': { body: unmatched },
+  '/library/tracks/1/edit': { body: { edit: { title: 'My title' }, file: { title: fx.track.title, artist: 'Sefa', album: 'Journey', album_artist: null } } },
   '/library/identify/fix': { body: { albums: [{ key: '/music/x', album: 'Journey', artist: 'Sefa', release: null, ready: 0, conflicts: 0, songs: [{ track: unmatched, options: [], status: 'none', pick: null, current: null }] }], next_after: null, songs: 1, total_albums: 1, offset: 0, next: null } },
   '/library/tracks/2/candidates': { body: { needs_contact: false, suggestions: [] } },
   '/item/song/lib-2': { body: fx.itemPage('song', 'lib-2', tracks) },
@@ -39,8 +42,15 @@ const fixtures = {
 const menu = (page) => page.evaluate(() => [...document.querySelectorAll('.popover.menu:not([hidden]) .pop-item')].map((b) => ({ label: b.textContent.trim(), icon: (b.querySelector('use')?.getAttribute('href') || '').replace('#i-', '') })));
 const close = async (page) => { await page.keyboard.press('Escape'); await page.waitForSelector('.popover.menu:not([hidden])', { state: 'detached', timeout: 2000 }).catch(() => {}); await page.waitForTimeout(150); };
 // The shared actions, in the order every song menu lists them
-const ORDER = ['Play next', 'Add to queue', 'Add to collection…', 'Download', 'Add to Bookmarks', 'Start radio', 'Go to song page', 'Go to artist', 'Go to album', 'Edit tags…', 'Which song is this?…', 'Wrong match?…', 'Copy link', 'Remove from library'];
-const inOrder = (labels) => { const known = labels.filter((l) => ORDER.includes(l)); return known.every((l, i) => i === 0 || ORDER.indexOf(known[i - 1]) < ORDER.indexOf(l)); };
+const ORDER = ['Play next', 'Add to queue', 'Add to collection…', 'Download', 'Add to Bookmarks', 'Start radio', 'Go to song page', 'Go to artist', 'Go to album', 'Edit song info…', 'Which song is this?…', 'Wrong match?…', 'Copy link', 'Remove from library'];
+// Tag… is the one item that says "tag"; the owner's edit of the file's words is "Edit song info…"
+const oneTagItem = (labels, where) => {
+  assert.ok(labels.includes('Edit song info…'), `${where}: the owner's edit is "Edit song info…" (${labels.join(' · ')})`);
+  assert.ok(labels.includes('Tag…'), `${where}: the menu has Tag… (${labels.join(' · ')})`);
+  assert.deepEqual(labels.filter((l) => /\btag/i.test(l)), ['Tag…'], `${where}: only Tag… says "tag" (${labels.join(' · ')})`);
+};
+// ("Go to Sefa", "Go to Dr. Peacock": a song with two artists has one Go to per artist, in Go to artist's place)
+const inOrder = (labels) => { const known = labels.map((l) => (/^Go to (?!song page$|album$)/.test(l) ? 'Go to artist' : l)).filter((l) => ORDER.includes(l)); return known.every((l, i) => i === 0 || ORDER.indexOf(known[i - 1]) < ORDER.indexOf(l) || (l === 'Go to artist' && known[i - 1] === l)); };
 
 async function run(browser, width) {
   const { page, state } = await fx.create(browser, width, { fixtures });
@@ -57,12 +67,29 @@ async function run(browser, width) {
     assert.ok(sl.includes('Go to song page') && !sl.includes('Song page'), `${width}: Songs' menu says "Go to song page" (${sl.join(' · ')})`);
     assert.equal(songs.find((m) => m.label === 'Copy link')?.icon, 'copy', `${width}: Songs' Copy link has the copy icon`);
     assert.ok(inOrder(sl), `${width}: Songs' menu in the shared order (${sl.join(' · ')})`);
+    oneTagItem(sl, `${width}: Songs' row ⋯`);
     assert.ok(sl.indexOf('Add to collection…') === 2, `${width}: Add to collection… third, after Add to queue (${sl.join(' · ')})`);
-    assert.ok(sl.includes('Wrong match?…') && !sl.includes('Which song is this?…') && sl.indexOf('Wrong match?…') > sl.indexOf('Edit tags…') && sl.indexOf('Wrong match?…') < sl.indexOf('Copy link') && sl[sl.length - 1] === 'Remove from library', `${width}: a matched song: Wrong match?… after Edit tags…, before Copy link; Remove from library last (${sl.join(' · ')})`);
+    assert.ok(sl.includes('Wrong match?…') && !sl.includes('Which song is this?…') && sl.indexOf('Wrong match?…') > sl.indexOf('Edit song info…') && sl.indexOf('Wrong match?…') < sl.indexOf('Copy link') && sl[sl.length - 1] === 'Remove from library', `${width}: a matched song: Wrong match?… after Edit song info…, before Copy link; Remove from library last (${sl.join(' · ')})`);
     // Go to song page opens it
     await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Go to song page' }).click();
     await page.waitForFunction(() => location.pathname.startsWith('/song/'));
     await page.goBack(); await page.waitForSelector('#tracklist .track');
+
+    // 1b. Edit song info…: the dialog says so, and its reset goes back to the file's info
+    await page.locator('#tracklist .track').first().hover();
+    await page.click('#tracklist .track:first-child [data-act="more"]', { force: true });
+    await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Edit song info…' }).click();
+    await page.waitForSelector('dialog[open] [data-undo]');
+    assert.equal((await page.locator('dialog[open] h2').textContent()).trim(), 'Edit song info', `${width}: the dialog is "Edit song info"`);
+    assert.equal((await page.locator('dialog[open] [data-undo]').textContent()).trim(), 'Back to the file’s info', `${width}: its reset is "Back to the file’s info"`);
+    const dels0 = state.hits.filter((h) => h.v === '/library/tracks/1/edit' && h.m === 'DELETE').length;
+    await page.click('dialog[open] [data-undo]');
+    const resetToast = await page.waitForFunction(() => {
+      const t = [...document.querySelectorAll('#toast, .toast')].map((e) => e.textContent).join(' ');
+      return /Back to the file’s info/.test(t) && !document.querySelector('dialog[open]');
+    }, null, { timeout: 10000 }).then(() => true, () => false);
+    const dels = state.hits.filter((h) => h.v === '/library/tracks/1/edit' && h.m === 'DELETE').length - dels0;
+    assert.ok(resetToast && dels === 1, `${width}: the reset drops the node's edit once and says "Back to the file’s info" (${dels}, ${resetToast})`);
 
     // 2. A song not matched yet (owner): Which song is this?… with the fixes, above Copy link
     await page.locator('#tracklist .track').nth(1).hover();
@@ -70,7 +97,7 @@ async function run(browser, width) {
     await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
     const um = (await menu(page)).map((m) => m.label);
     assert.ok(um.includes('Which song is this?…') && !um.includes('Wrong match?…') && inOrder(um), `${width}: unmatched song's menu in the shared order (${um.join(' · ')})`);
-    assert.ok(um.indexOf('Which song is this?…') > um.indexOf('Edit tags…') && um.indexOf('Which song is this?…') < um.indexOf('Copy link') && um[um.length - 1] === 'Remove from library', `${width}: Which song is this?… after Edit tags…, before Copy link; Remove from library last (${um.join(' · ')})`);
+    assert.ok(um.indexOf('Which song is this?…') > um.indexOf('Edit song info…') && um.indexOf('Which song is this?…') < um.indexOf('Copy link') && um[um.length - 1] === 'Remove from library', `${width}: Which song is this?… after Edit song info…, before Copy link; Remove from library last (${um.join(' · ')})`);
     await close(page);
 
     // 3. An album page: a song row's ⋯ (itemMenu) in the same order and words
@@ -82,6 +109,7 @@ async function run(browser, width) {
     await page.screenshot({ path: path.join(shots, `album-row-${width}.png`) });
     const il = item.map((m) => m.label);
     assert.ok(il.includes('Go to song page') && inOrder(il), `${width}: the album row's menu in the shared order (${il.join(' · ')})`);
+    oneTagItem(il, `${width}: album page song row ⋯`);
     assert.equal(item.find((m) => m.label === 'Copy link')?.icon, 'copy', `${width}: the album row's Copy link has the copy icon`);
     // The actions both menus offer come in the same order
     const both = sl.filter((l) => il.includes(l));
@@ -145,6 +173,7 @@ async function run(browser, width) {
     await page.waitForSelector('.popover.menu:not([hidden]) .pop-item');
     const ul = (await menu(page)).map((m) => m.label);
     assert.ok(ul.includes('Which song is this?…') && !ul.includes('Wrong match?…') && inOrder(ul), `${width}: unmatched song page ⋯ offers Which song is this?… without Wrong match?… (${ul.join(' · ')})`);
+    oneTagItem(ul, `${width}: song page ⋯`);
     await page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Which song is this?…' }).click();
     await page.waitForSelector('dialog[open]');
     assert.match(await page.locator('dialog[open] h2').textContent(), /Which song is this\?/, `${width}: itemMenu Which song is this?… opens lookup dialog`);

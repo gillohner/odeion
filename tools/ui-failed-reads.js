@@ -173,6 +173,76 @@ const pageText = (page) => page.evaluate(() => document.getElementById('main').i
     await context.close();
   }
   await browser.close();
+  // ---- narrow / text-zoomed phone notices wrap long tokens and buttons inside #main ----------
+  {
+    const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
+    const textZoom = (p, k) => p.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(k * 100)}%; text-size-adjust: ${Math.round(k * 100)}%; }` });
+    const who = 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o';
+    const longErr = 'GET https://homeserver.example.org/pub/pubky.app/playlists/0035WKVKQDHSM failed_without_spaces';
+    const zoomed = await chromium.launch({ args: ZOOM_ARGS });
+    try {
+      for (const width of [360, 320]) {
+        const at = `zoom200-${width}px`;
+        const { context, page, state } = await fx.create(zoomed, width, {
+          mobile: true,
+          touch: true,
+          fixtures: {
+            [`/profiles/${who}`]: { status: 502, body: { error: longErr } },
+            '/bookmarks': { body: { uris: [], tracks: [], albums: [], artists: [], other: [], homeserver: { connected: false } } },
+            '/favourites': { body: { uris: [], tracks: [], albums: [], artists: [], other: [], homeserver: { connected: false } } },
+          },
+        });
+        await page.setViewportSize({ width, height: 640 });
+        try {
+          await fx.go(page, `/person/${who}`);
+          await until(() => notice(page));
+          await textZoom(page, 2);
+          await sleep(80);
+          const m1 = await page.evaluate(() => {
+            const m = document.querySelector('#main');
+            const n = document.querySelector('#main [data-failed]');
+            const b = n && n.querySelector('[data-retry]');
+            const mr = m.getBoundingClientRect();
+            const nr = n ? n.getBoundingClientRect() : null;
+            const br = b ? b.getBoundingClientRect() : null;
+            return {
+              docOv: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+              mainSw: m.scrollWidth, mainCw: m.clientWidth,
+              nSw: n ? n.scrollWidth : 0, nCw: n ? n.clientWidth : 0,
+              nRight: nr ? nr.right : 0, mRight: mr.right,
+              btnH: br ? br.height : 0, btnRight: br ? br.right : 0,
+            };
+          });
+          check(m1.docOv <= 0 && m1.mainSw <= m1.mainCw + 1 && m1.nSw <= m1.nCw + 1 && m1.nRight <= m1.mRight + 1 && m1.btnH >= 44 && m1.btnRight <= m1.mRight + 1, `${at} person failed notice wraps long error inside #main (${JSON.stringify(m1)})`);
+          await page.screenshot({ path: path.join(SHOTS, `person-notice-zoom200-${width}.png`) });
+
+          await fx.go(page, '/favourites');
+          await page.waitForSelector('#hsnote [data-hsconnect]', { timeout: 5000 });
+          await textZoom(page, 2);
+          await sleep(80);
+          const m2 = await page.evaluate(() => {
+            const m = document.querySelector('#main');
+            const n = document.querySelector('#hsnote');
+            const b = n.querySelector('[data-hsconnect]');
+            const mr = m.getBoundingClientRect();
+            const nr = n.getBoundingClientRect();
+            const br = b.getBoundingClientRect();
+            return {
+              docOv: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+              mainSw: m.scrollWidth, mainCw: m.clientWidth,
+              nSw: n.scrollWidth, nCw: n.clientWidth,
+              nRight: nr.right, mRight: mr.right,
+              btnSw: b.scrollWidth, btnCw: b.clientWidth, btnH: br.height, btnRight: br.right,
+            };
+          });
+          check(m2.docOv <= 0 && m2.mainSw <= m2.mainCw + 1 && m2.nSw <= m2.nCw + 1 && m2.nRight <= m2.mRight + 1 && m2.btnSw <= m2.btnCw + 1 && m2.btnH >= 44 && m2.btnRight <= m2.mRight + 1, `${at} bookmarks #hsnote button wraps inside #main (${JSON.stringify(m2)})`);
+          await page.$eval('#hsnote [data-hsconnect]', (el) => el.scrollIntoView({ block: 'center' }));
+          await page.screenshot({ path: path.join(SHOTS, `notice-zoom200-${width}.png`) });
+          check(!state.errors.length, `${at}: no page error (${state.errors.join(' | ') || 'none'})`);
+        } finally { await context.close(); }
+      }
+    } finally { await zoomed.close(); }
+  }
   console.log(failed ? `\n${failed} failed` : '\nall passed');
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

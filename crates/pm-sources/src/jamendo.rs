@@ -247,6 +247,7 @@ pub fn track_item(v: &Value) -> Option<SourceItem> {
         url: h.url.clone(),
         tracks: vec![source_track(v, 1)?],
         library_album_id: None,
+        ..Default::default()
     })
 }
 
@@ -324,6 +325,7 @@ pub async fn item(http: &reqwest::Client, e: &JamendoEndpoints, id: &str) -> Res
                 url: page_url("album", raw),
                 tracks,
                 library_album_id: None,
+                ..Default::default()
             })
         }
         _ => Err(SourceError::bad_request(

@@ -2,9 +2,13 @@
 //! `pm-offline` (phone mode).
 
 use crate::homeserver::{ListBounds, NodeHomeserver, FETCH_AT_ONCE};
-use crate::{schemas, v1, Playlist, PlaylistItem, Visibility};
+use crate::schemas::{self, Validatable};
+use crate::{v1, ItemSource, Playlist, PlaylistItem, Visibility};
 use futures_util::StreamExt;
-use std::collections::{HashMap, HashSet};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 pub const LIST_MAX: usize = 50;
 pub const READ_MAX: usize = 1000;
@@ -103,6 +107,163 @@ pub fn remove_item_at(p: &mut Playlist, index: usize, now: i64) -> Result<Playli
     Ok(removed)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestoreItemSpec {
+    pub index: usize,
+    pub uri: String,
+    #[serde(default)]
+    pub added_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ItemSource>,
+    #[serde(default)]
+    pub after_copies: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestoreLocalSpec {
+    pub index: usize,
+    pub track_id: i64,
+    #[serde(default)]
+    pub after_copies: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RestoreFailureSpec {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_id: Option<i64>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RestoreOutcome {
+    pub restored: usize,
+    pub already_present: usize,
+    pub failed: Vec<RestoreFailureSpec>,
+}
+
+/// Bounded in-memory idempotency cache for collection Undo restore operations (5-minute TTL,
+/// at most 64 recent entries) so retrying after a lost HTTP response never inserts duplicates.
+#[derive(Debug)]
+pub struct RestoreOpCache<T> {
+    inner: Mutex<VecDeque<(String, Instant, T)>>,
+}
+
+impl<T> Default for RestoreOpCache<T> {
+    fn default() -> Self {
+        Self {
+            inner: Mutex::new(VecDeque::new()),
+        }
+    }
+}
+
+impl<T: Clone> RestoreOpCache<T> {
+    const TTL: Duration = Duration::from_secs(300);
+    const MAX: usize = 64;
+
+    pub fn get(&self, key: &str) -> Option<T> {
+        let mut q = self.inner.lock().expect("restore op cache poisoned");
+        let now = Instant::now();
+        q.retain(|(_, at, _)| now.duration_since(*at) < Self::TTL);
+        q.iter().find(|(k, _, _)| k == key).map(|(_, _, v)| v.clone())
+    }
+
+    pub fn insert(&self, key: String, val: T) {
+        let mut q = self.inner.lock().expect("restore op cache poisoned");
+        let now = Instant::now();
+        q.retain(|(k, at, _)| k != &key && now.duration_since(*at) < Self::TTL);
+        while q.len() >= Self::MAX {
+            q.pop_front();
+        }
+        q.push_back((key, now, val));
+    }
+}
+
+/// Restore previously removed items into `p` in ascending index order, preserving `added_at`
+/// and `source` pins, skipping items already put back according to `after_copies`, and reporting
+/// any item that fails validation or exceeds capacity without failing the rest.
+pub fn restore_items_into(p: &mut Playlist, specs: &[RestoreItemSpec], id: Option<&str>) -> RestoreOutcome {
+    let mut ordered: Vec<(usize, &RestoreItemSpec)> = specs.iter().enumerate().collect();
+    ordered.sort_by_key(|(pos, s)| (s.index, *pos));
+    let mut seen_uris: HashMap<String, usize> = HashMap::new();
+    let mut out = RestoreOutcome::default();
+    for (_, spec) in ordered {
+        let canon = match schemas::item_uri(&spec.uri) {
+            Ok(u) => u,
+            Err(e) => {
+                out.failed.push(RestoreFailureSpec {
+                    kind: "item".into(),
+                    uri: Some(spec.uri.clone()),
+                    track_id: None,
+                    reason: e.to_string(),
+                });
+                continue;
+            }
+        };
+        if let Some(after) = spec.after_copies {
+            let handled = *seen_uris.get(&canon).unwrap_or(&0);
+            let cur = p.items.iter().filter(|it| it.uri == canon).count();
+            if cur > after + handled {
+                out.already_present += 1;
+                *seen_uris.entry(canon).or_default() += 1;
+                continue;
+            }
+        }
+        if p.items.len() >= schemas::limits::PLAYLIST_ITEMS_MAX {
+            out.failed.push(RestoreFailureSpec {
+                kind: "item".into(),
+                uri: Some(canon),
+                track_id: None,
+                reason: format!(
+                    "collection is full ({} items max)",
+                    schemas::limits::PLAYLIST_ITEMS_MAX
+                ),
+            });
+            continue;
+        }
+        let source = spec
+            .source
+            .as_ref()
+            .filter(|s| !s.service.trim().is_empty() && !s.service.trim().eq_ignore_ascii_case("auto"))
+            .map(|s| ItemSource {
+                service: s.service.trim().to_ascii_lowercase(),
+                uri: s
+                    .uri
+                    .as_ref()
+                    .map(|u| u.trim().to_string())
+                    .filter(|u| !u.is_empty()),
+            });
+        let item = PlaylistItem {
+            uri: canon.clone(),
+            added_at: spec
+                .added_at
+                .filter(|&a| a > 0)
+                .unwrap_or_else(crate::ids::now_micros),
+            source,
+        };
+        let mut candidate = p.clone();
+        let at = spec.index.min(candidate.items.len());
+        candidate.items.insert(at, item);
+        candidate = candidate.sanitize();
+        candidate.touch();
+        if let Err(e) = candidate.validate(id) {
+            out.failed.push(RestoreFailureSpec {
+                kind: "item".into(),
+                uri: Some(canon),
+                track_id: None,
+                reason: e.to_string(),
+            });
+            continue;
+        }
+        *p = candidate;
+        out.restored += 1;
+        *seen_uris.entry(canon).or_default() += 1;
+    }
+    out
+}
+
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     s.get(..prefix.len())
         .filter(|head| head.eq_ignore_ascii_case(prefix))
@@ -110,7 +271,8 @@ fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 /// A person (and maybe one post) from what someone pasted: `pubky://<key>/pub/social/v1/posts/<id>`,
-/// `pubky<key>`, `pk:<key>`, `https://pubky.app/profile/<key>`, or the bare key.
+/// `pubky<key>`, `pk:<key>`, `https://pubky.app/profile/<key>`, `https://pubky.app/post/<key>/<id>`,
+/// or the bare key.
 pub fn parse_link(input: &str) -> Option<(String, Option<String>)> {
     let t = input.trim();
     let is_key = |k: &str| {
@@ -120,14 +282,31 @@ pub fn parse_link(input: &str) -> Option<(String, Option<String>)> {
     };
     if let Some(after_scheme) = strip_prefix_ci(t, "https://").or_else(|| strip_prefix_ci(t, "http://")) {
         let rest = strip_prefix_ci(after_scheme, "www.").unwrap_or(after_scheme);
-        let profile_rest = strip_prefix_ci(rest, "pubky.app/profile/")?;
-        let key = profile_rest.split(['/', '?', '#']).next().unwrap_or("");
-        return is_key(key).then(|| (key.to_ascii_lowercase(), None));
+        if let Some(profile_rest) = strip_prefix_ci(rest, "pubky.app/profile/") {
+            let key = profile_rest.split(['/', '?', '#']).next().unwrap_or("");
+            return is_key(key).then(|| (key.to_ascii_lowercase(), None));
+        }
+        let post_rest = strip_prefix_ci(rest, "pubky.app/post/")?;
+        let before_q = post_rest.split(['?', '#']).next().unwrap_or("");
+        let (key, after_key) = before_q.split_once('/')?;
+        let id = after_key.trim_end_matches('/');
+        return (!id.contains('/') && is_key(key) && v1::micros_of(id).is_some())
+            .then(|| (key.to_ascii_lowercase(), Some(id.to_string())));
     }
     if let Some(after_pk) = strip_prefix_ci(t, "pk:") {
         let before_q = after_pk.split(['?', '#']).next().unwrap_or("");
-        let key = before_q.strip_suffix('/').unwrap_or(before_q);
-        return is_key(key).then(|| (key.to_ascii_lowercase(), None));
+        let (key, path) = before_q.split_once('/').unwrap_or((before_q, ""));
+        if !is_key(key) {
+            return None;
+        }
+        if path.is_empty() {
+            return Some((key.to_ascii_lowercase(), None));
+        }
+        let id = path
+            .strip_prefix("pub/social/v1/posts/")
+            .map(|p| p.split('/').next().unwrap_or("").to_string())
+            .filter(|id| v1::micros_of(id).is_some())?;
+        return Some((key.to_ascii_lowercase(), Some(id)));
     }
     let rest = strip_prefix_ci(t, "pubky://").unwrap_or(t);
     let (raw_key, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -830,5 +1009,54 @@ mod tests {
                 format!("mark:/priv/social/v1/posts/{id}/deleted.json"),
             ]
         );
+    }
+
+    #[test]
+    fn restore_items_into_keeps_order_pins_and_skips_already_present() {
+        let u1 = "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111".to_string();
+        let u2 = "https://musicbrainz.org/recording/22222222-2222-4222-8222-222222222222".to_string();
+        let u3 = "https://musicbrainz.org/recording/33333333-3333-4333-8333-333333333333".to_string();
+        let u4 = "https://musicbrainz.org/recording/44444444-4444-4444-8444-444444444444".to_string();
+        let mut p = Playlist::new(
+            "Test",
+            None,
+            None,
+            vec![PlaylistItem::of(u2.clone()), PlaylistItem::of(u4.clone())],
+        );
+        let pin = ItemSource {
+            service: "tidal".into(),
+            uri: Some("https://tidal.com/track/42".into()),
+        };
+        let specs = vec![
+            RestoreItemSpec {
+                index: 2,
+                uri: u3.clone(),
+                added_at: Some(12345),
+                source: Some(pin.clone()),
+                after_copies: Some(0),
+            },
+            RestoreItemSpec {
+                index: 0,
+                uri: u1.clone(),
+                added_at: Some(12340),
+                source: None,
+                after_copies: Some(0),
+            },
+        ];
+        let out = restore_items_into(&mut p, &specs, None);
+        assert_eq!(out.restored, 2);
+        assert_eq!(out.already_present, 0);
+        assert!(out.failed.is_empty());
+        assert_eq!(
+            p.items.iter().map(|i| i.uri.as_str()).collect::<Vec<_>>(),
+            vec![u1.as_str(), u2.as_str(), u3.as_str(), u4.as_str()]
+        );
+        assert_eq!(p.items[2].added_at, 12345);
+        assert_eq!(p.items[2].source.as_ref(), Some(&pin));
+
+        // Second restore with after_copies=0 sees u1 already present
+        let out2 = restore_items_into(&mut p, &specs[1..], None);
+        assert_eq!(out2.restored, 0);
+        assert_eq!(out2.already_present, 1);
     }
 }

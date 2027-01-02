@@ -4,12 +4,60 @@ use crate::settings::Settings;
 use serde::Deserialize;
 use std::time::Duration;
 
-fn client() -> reqwest::Result<reqwest::Client> {
+/// Small node answers: `/v1/info`, `/v1/auth/pubky/start`, error bodies, and this device's outputs.
+pub(crate) const SMALL_MAX: usize = 256 << 10;
+/// `GET /v1/auth/pubky/poll`: `"denied"` answers may inline an `approver` avatar up to 256 KiB raw
+/// (~349 KiB base64 in `pm-api/src/profiles.rs`).
+pub(crate) const SIGN_IN_POLL_MAX: usize = 1 << 20;
+/// `GET /v1/outputs`: all outputs on the node.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) const OUTPUTS_MAX: usize = 1 << 20;
+/// `GET /v1/zones` and `POST /v1/zones/{id}/transport`: a zone holds up to 100,000 queue items
+/// (`MAX_QUEUE_ITEMS`) and `/v1/zones` carries every zone; 64 MiB matches the `/v1/events`
+/// WebSocket's default message size limit (`tungstenite`'s `max_message_size`).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub(crate) const ZONES_MAX: usize = 64 << 20;
+
+/// HTTP client for the app's own node calls: short timeouts and no redirects (the node's address
+/// is the one configured or typed, so a redirect must not send requests or tokens elsewhere).
+pub(crate) fn client() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(8))
         .user_agent(concat!("pubky-music-desktop/", env!("CARGO_PKG_VERSION")))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
+}
+
+/// Read `resp`'s body up to `max` bytes, stopping early on a larger stated length or stream.
+pub(crate) async fn read_bytes(mut resp: reqwest::Response, max: usize) -> Result<Vec<u8>, String> {
+    if resp.content_length().is_some_and(|n| n > max as u64) {
+        return Err(format!("the answer is longer than {} KiB", max >> 10));
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? {
+        if out.len() + chunk.len() > max {
+            return Err(format!("the answer is longer than {} KiB", max >> 10));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// Read `resp`'s body up to `max` bytes and parse it as JSON.
+pub(crate) async fn read_json<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+    max: usize,
+) -> Result<T, String> {
+    let body = read_bytes(resp, max).await?;
+    serde_json::from_slice(&body).map_err(|e| format!("not JSON: {e}"))
+}
+
+/// Read `resp`'s body up to `max` bytes as lossy UTF-8 text.
+pub(crate) async fn read_text(resp: reqwest::Response, max: usize) -> Result<String, String> {
+    read_bytes(resp, max)
+        .await
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
 fn api(s: &Settings, path: &str) -> String {
@@ -72,9 +120,9 @@ pub async fn probe(s: &Settings) -> Result<Info, ProbeError> {
         })?;
     let code = resp.status().as_u16();
     if (200..=299).contains(&code) {
-        return Ok(resp.json::<Info>().await.unwrap_or_default());
+        return Ok(read_json::<Info>(resp, SMALL_MAX).await.unwrap_or_default());
     }
-    let body = resp.text().await.unwrap_or_default();
+    let body = read_text(resp, SMALL_MAX).await.unwrap_or_default();
     Err(refusal(code, s.token.is_empty(), &body))
 }
 
@@ -279,13 +327,13 @@ pub async fn start_sign_in(s: &Settings) -> Result<SignInStarted, String> {
         .map_err(|e| format!("Can't reach the node: {e}"))?;
     if !resp.status().is_success() {
         let code = resp.status().as_u16();
-        let body: serde_json::Value = resp.json().await.unwrap_or_default();
+        let body: serde_json::Value = read_json(resp, SMALL_MAX).await.unwrap_or_default();
         return Err(body["error"]
             .as_str()
             .map(str::to_string)
             .unwrap_or_else(|| format!("The node answered {code}")));
     }
-    let mut started: SignInStarted = resp.json().await.map_err(|e| e.to_string())?;
+    let mut started: SignInStarted = read_json(resp, SMALL_MAX).await?;
     started.owner = key_of(&started.owner)
         .ok_or_else(|| "The node didn't say whose it is; update the node".to_string())?;
     ring_request_is_a_sign_in(&started.url)?;
@@ -321,7 +369,10 @@ pub async fn poll_sign_in(s: &Settings, started: &SignInStarted) -> Result<Optio
     let Ok(resp) = client().map_err(|e| e.to_string())?.get(url).send().await else {
         return Ok(None);
     };
-    let Ok(st) = resp.json::<SignInStatus>().await else {
+    if !resp.status().is_success() {
+        return Ok(None);
+    }
+    let Ok(st) = read_json::<SignInStatus>(resp, SIGN_IN_POLL_MAX).await else {
         return Ok(None);
     };
     accepted(&st, started, &s.account)
@@ -340,7 +391,10 @@ pub async fn add_endpoint(s: &Settings, address: &str, key: &pm_stream::Key) -> 
         .await
         .map_err(|e| e.to_string())?;
     let resp = resp.error_for_status().map_err(|e| e.to_string())?;
-    let outputs: Vec<serde_json::Value> = resp.json().await.unwrap_or_default();
+    if !resp.status().is_success() {
+        return Err(format!("The node answered {}", resp.status().as_u16()));
+    }
+    let outputs: Vec<serde_json::Value> = read_json(resp, SMALL_MAX).await.unwrap_or_default();
     Ok(outputs
         .iter()
         .filter_map(|o| o.get("id").and_then(|v| v.as_str()).map(str::to_owned))
@@ -361,7 +415,11 @@ pub async fn remove_endpoint(s: &Settings, address: &str) -> Result<(), String> 
         .send()
         .await
         .map_err(|e| e.to_string())?;
-    resp.error_for_status().map(|_| ()).map_err(|e| e.to_string())
+    let resp = resp.error_for_status().map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("The node answered {}", resp.status().as_u16()));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -581,5 +639,337 @@ mod tests {
             name.starts_with("Olgaaa") && name.chars().count() == 60,
             "{name:?}"
         );
+    }
+
+    const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn spawn_once(
+        status: &'static str,
+        headers: String,
+        body: Vec<u8>,
+    ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_bg = hits.clone();
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let Ok(mut s) = conn else { return };
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+                let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf);
+                let head = format!(
+                    "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = s.write_all(head.as_bytes());
+                let _ = s.write_all(&body);
+            }
+        });
+        (url, hits)
+    }
+
+    fn spawn_endless() -> String {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for conn in l.incoming() {
+                let Ok(mut s) = conn else { return };
+                std::thread::spawn(move || {
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut buf = [0u8; 4096];
+                    let _ = s.read(&mut buf);
+                    if s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"a\":\"")
+                        .is_err()
+                    {
+                        return;
+                    }
+                    let chunk = [b'a'; 16 << 10];
+                    while s.write_all(&chunk).is_ok() {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                });
+            }
+        });
+        url
+    }
+
+    fn valid_ring_url() -> String {
+        let mut u = url::Url::parse("pubkyauth:///").unwrap();
+        u.query_pairs_mut()
+            .append_pair("relay", "https://httprelay.example/link")
+            .append_pair("secret", "AAAA")
+            .append_pair("caps", pm_pubky::homeserver::CONTROLLER_CAPABILITIES);
+        u.to_string()
+    }
+
+    #[tokio::test]
+    async fn node_calls_do_not_follow_redirects() {
+        use std::sync::atomic::Ordering;
+        let (target_url, target_hits) = spawn_once(
+            "200 OK",
+            "Content-Type: application/json\r\n".into(),
+            br#"{"name":"other","id":"other-id"}"#.to_vec(),
+        );
+        let (redir_url, _) = spawn_once(
+            "302 Found",
+            format!("Location: {target_url}/v1/info\r\n"),
+            Vec::new(),
+        );
+        let s = Settings::new(&redir_url, "secret-token");
+
+        let probe_res = tokio::time::timeout(TEST_TIMEOUT, probe(&s)).await.unwrap();
+        assert!(matches!(probe_res, Err(ProbeError::Other(ref m)) if m == "The node answered 302"));
+
+        let start_res = tokio::time::timeout(TEST_TIMEOUT, start_sign_in(&s))
+            .await
+            .unwrap();
+        assert_eq!(start_res.unwrap_err(), "The node answered 302");
+
+        let started = olgas();
+        let poll_res = tokio::time::timeout(TEST_TIMEOUT, poll_sign_in(&s, &started))
+            .await
+            .unwrap();
+        assert_eq!(poll_res, Ok(None));
+
+        let key = pm_stream::Key::random();
+        let ep_res = tokio::time::timeout(TEST_TIMEOUT, add_endpoint(&s, "127.0.0.1:7790", &key))
+            .await
+            .unwrap();
+        assert!(ep_res.is_err(), "{ep_res:?}");
+
+        assert_eq!(
+            target_hits.load(Ordering::SeqCst),
+            0,
+            "redirect target must receive no request"
+        );
+    }
+
+    #[tokio::test]
+    async fn node_calls_stop_at_size_limit_with_stated_length() {
+        let pad = "a".repeat(300 << 10);
+
+        let info_body = serde_json::json!({ "name": pad, "id": "n1" })
+            .to_string()
+            .into_bytes();
+        let (u, _) = spawn_once("200 OK", "Content-Type: application/json\r\n".into(), info_body);
+        let info = tokio::time::timeout(TEST_TIMEOUT, probe(&Settings::new(&u, "t")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(info.name, "", "over-limit /v1/info falls back to default");
+        assert_eq!(info.id, "");
+
+        let start_body = serde_json::json!({
+            "id": "s1",
+            "url": valid_ring_url(),
+            "owner": OLGA,
+            "node_name": "Living room",
+            "pad": pad,
+        })
+        .to_string()
+        .into_bytes();
+        let (u, _) = spawn_once("200 OK", "Content-Type: application/json\r\n".into(), start_body);
+        let err = tokio::time::timeout(TEST_TIMEOUT, start_sign_in(&Settings::new(&u, "")))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(err.contains("longer than"), "{err}");
+
+        let poll_pad = "a".repeat(SIGN_IN_POLL_MAX + 1024);
+        let poll_body = serde_json::json!({
+            "status": "ok",
+            "token": "pmo_t",
+            "user": OLGA,
+            "role": "owner",
+            "pad": poll_pad,
+        })
+        .to_string()
+        .into_bytes();
+        let (u, _) = spawn_once("200 OK", "Content-Type: application/json\r\n".into(), poll_body);
+        let polled = tokio::time::timeout(TEST_TIMEOUT, poll_sign_in(&Settings::new(&u, ""), &olgas()))
+            .await
+            .unwrap();
+        assert_eq!(polled, Ok(None));
+
+        let ep_body = serde_json::json!([{ "id": "net:1:2/a", "pad": pad }])
+            .to_string()
+            .into_bytes();
+        let (u, _) = spawn_once("200 OK", "Content-Type: application/json\r\n".into(), ep_body);
+        let key = pm_stream::Key::random();
+        let eps = tokio::time::timeout(
+            TEST_TIMEOUT,
+            add_endpoint(&Settings::new(&u, "t"), "127.0.0.1:7790", &key),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(eps.is_empty(), "{eps:?}");
+    }
+
+    #[tokio::test]
+    async fn node_calls_stop_at_size_limit_without_stated_length() {
+        let u = spawn_endless();
+        let s = Settings::new(&u, "t");
+
+        let info = tokio::time::timeout(TEST_TIMEOUT, probe(&s))
+            .await
+            .expect("probe stops at limit")
+            .unwrap();
+        assert_eq!(info.name, "");
+
+        let start_err = tokio::time::timeout(TEST_TIMEOUT, start_sign_in(&s))
+            .await
+            .expect("start_sign_in stops at limit")
+            .unwrap_err();
+        assert!(start_err.contains("longer than"), "{start_err}");
+
+        let polled = tokio::time::timeout(TEST_TIMEOUT, poll_sign_in(&s, &olgas()))
+            .await
+            .expect("poll_sign_in stops at limit");
+        assert_eq!(polled, Ok(None));
+
+        let key = pm_stream::Key::random();
+        let eps = tokio::time::timeout(TEST_TIMEOUT, add_endpoint(&s, "127.0.0.1:7790", &key))
+            .await
+            .expect("add_endpoint stops at limit")
+            .unwrap();
+        assert!(eps.is_empty());
+    }
+
+    #[tokio::test]
+    async fn node_calls_return_normal_answers_unchanged() {
+        let (u, _) = spawn_once(
+            "200 OK",
+            "Content-Type: application/json\r\n".into(),
+            br#"{"name":"Living room","id":"node-1"}"#.to_vec(),
+        );
+        let info = tokio::time::timeout(TEST_TIMEOUT, probe(&Settings::new(&u, "t")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(info.name, "Living room");
+        assert_eq!(info.id, "node-1");
+
+        let start_body = serde_json::json!({
+            "id": "s1",
+            "url": valid_ring_url(),
+            "owner": OLGA,
+            "node_name": "Living room",
+        })
+        .to_string()
+        .into_bytes();
+        let (u, _) = spawn_once("200 OK", "Content-Type: application/json\r\n".into(), start_body);
+        let started = tokio::time::timeout(TEST_TIMEOUT, start_sign_in(&Settings::new(&u, "")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(started.id, "s1");
+        assert_eq!(started.owner, OLGA);
+
+        let poll_body = serde_json::json!({
+            "status": "ok",
+            "token": "pmo_t",
+            "user": OLGA,
+            "role": "owner",
+        })
+        .to_string()
+        .into_bytes();
+        let (u, _) = spawn_once("200 OK", "Content-Type: application/json\r\n".into(), poll_body);
+        let polled = tokio::time::timeout(TEST_TIMEOUT, poll_sign_in(&Settings::new(&u, ""), &started))
+            .await
+            .unwrap();
+        assert_eq!(polled, token_for(OLGA));
+
+        let ep_body = br#"[{"id":"net:127.0.0.1:7790/out"}]"#.to_vec();
+        let (u, _) = spawn_once("200 OK", "Content-Type: application/json\r\n".into(), ep_body);
+        let key = pm_stream::Key::random();
+        let eps = tokio::time::timeout(
+            TEST_TIMEOUT,
+            add_endpoint(&Settings::new(&u, "t"), "127.0.0.1:7790", &key),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(eps, vec!["net:127.0.0.1:7790/out"]);
+    }
+
+    #[tokio::test]
+    async fn capped_reader_rejects_oversized_and_reads_within_limit() {
+        let (u, _) = spawn_once("200 OK", String::new(), b"hello world".to_vec());
+        let r = client().unwrap().get(&u).send().await.unwrap();
+        assert_eq!(read_text(r, 11).await.unwrap(), "hello world");
+
+        let r = client().unwrap().get(&u).send().await.unwrap();
+        let err = read_text(r, 10).await.unwrap_err();
+        assert!(err.contains("longer than"), "{err}");
+
+        let endless = spawn_endless();
+        let r = client().unwrap().get(&endless).send().await.unwrap();
+        let err = tokio::time::timeout(TEST_TIMEOUT, read_bytes(r, 64 << 10))
+            .await
+            .expect("stops at limit")
+            .unwrap_err();
+        assert!(err.contains("longer than"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn error_bodies_and_remove_endpoint_are_capped_and_do_not_redirect() {
+        use std::sync::atomic::Ordering;
+        let (target_url, target_hits) = spawn_once("200 OK", String::new(), Vec::new());
+        let (redir_url, _) = spawn_once(
+            "302 Found",
+            format!("Location: {target_url}/v1/outputs/endpoints/x\r\n"),
+            Vec::new(),
+        );
+        let rm_res = tokio::time::timeout(
+            TEST_TIMEOUT,
+            remove_endpoint(&Settings::new(&redir_url, "t"), "127.0.0.1:7790"),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rm_res.unwrap_err(), "The node answered 302");
+        assert_eq!(target_hits.load(Ordering::SeqCst), 0);
+
+        let pad = "x".repeat(300 << 10);
+        let err_json = serde_json::json!({ "error": "bad", "pad": pad })
+            .to_string()
+            .into_bytes();
+        let (u, _) = spawn_once("500 Internal Server Error", String::new(), err_json);
+        let start_err = tokio::time::timeout(TEST_TIMEOUT, start_sign_in(&Settings::new(&u, "")))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(start_err, "The node answered 500");
+
+        let (u, _) = spawn_once("403 Forbidden", String::new(), pad.into_bytes());
+        let probe_err = tokio::time::timeout(TEST_TIMEOUT, probe(&Settings::new(&u, "")))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(probe_err, ProbeError::NeedsSignIn), "{probe_err:?}");
+    }
+
+    #[tokio::test]
+    async fn poll_sign_in_accepts_denied_with_max_inline_avatar() {
+        let avatar = format!("data:image/png;base64,{}", "A".repeat(350_000));
+        let denied = serde_json::json!({
+            "status": "denied",
+            "user": ANNA,
+            "approver": { "id": ANNA, "name": "Anna", "avatar": avatar },
+        })
+        .to_string()
+        .into_bytes();
+        let (u, _) = spawn_once("200 OK", "Content-Type: application/json\r\n".into(), denied);
+        let err = tokio::time::timeout(TEST_TIMEOUT, poll_sign_in(&Settings::new(&u, ""), &olgas()))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(err.contains("Anna"), "{err}");
     }
 }

@@ -73,6 +73,8 @@ async fn every_page_path_serves_the_page() {
         "/discover",
         "/discover/a/b",
         "/collections",
+        "/bookmarks",
+        "/home",
         "/search",
     ] {
         paths.push(p.to_string());
@@ -159,6 +161,8 @@ async fn web_ui_paths_serve_the_app() {
         "/discover",
         "/podcasts",
         "/podcast/feed:abc",
+        "/bookmarks",
+        "/home",
         "/settings",
         "/settings/backup",
         "/sources/tidal",

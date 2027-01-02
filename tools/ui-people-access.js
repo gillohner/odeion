@@ -384,19 +384,41 @@ const atLoopback = async (context) => {
         await page.keyboard.type('Bo');
         await page.keyboard.press('Enter');
         await until(async () => (await person(BO).locator('.set-name').innerText()) === 'Bo', 'the name back');
+        assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.dataset.prename), BO, 'focus returns to Rename after saving');
+        // Rename failure keeps the dialog open with the typed name intact and reports inside the dialog
+        n.fail[`PATCH /people/${BO}`] = 'could not save that name';
+        await person(BO).locator('[data-prename]').click();
+        await dialog.locator('[data-field]').fill('New Bo');
+        await page.keyboard.press('Enter');
+        await dialog.locator('p[role="alert"]', { hasText: 'could not save that name' }).waitFor();
+        assert.equal(await dialog.count(), 1, 'Rename dialog stays open on save failure');
+        assert.equal(await dialog.locator('[data-field]').inputValue(), 'New Bo', 'Rename keeps typed name on failure');
+        assert.equal(await page.evaluate(() => document.activeElement?.matches('dialog [data-field]')), true, 'Rename focuses field on save failure');
+        delete n.fail[`PATCH /people/${BO}`];
+        await dialog.locator('.choice').first().click();
+        await until(async () => (await person(BO).locator('.set-name').innerText()) === 'New Bo', 'Rename retry saves');
+        assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.dataset.prename), BO, 'focus returns to Rename after retry');
+        await person(BO).locator('[data-prename]').click();
+        await dialog.locator('[data-field]').fill('Bo');
+        await page.keyboard.press('Enter');
+        await until(async () => (await person(BO).locator('.set-name').innerText()) === 'Bo', 'the name back to Bo');
         const named = calls(n, `PATCH /people/${BO}`).length;
         // The storage limit: emptying the field is not "no limit"; "No limit" is its own choice
         await person(BO).locator('[data-pquota]').click();
         assert.equal(await page.evaluate((p) => document.activeElement && document.activeElement.matches(p ? 'dialog h2[tabindex="-1"]' : 'dialog [data-field]'), phone), true, phone ? 'storage limit opens on heading on phone' : 'storage limit opens on field');
         assert.deepEqual(await dialog.locator('.choice-label').allInnerTexts(), ['Set this limit', 'No limit', 'The homeserver’s usual limit']);
         assert.doesNotMatch(await dialog.innerText(), /is not a limit|No limit was typed/);
+        await page.evaluate(() => { window.__quotaDlg = document.querySelector('dialog.dialog[open]'); });
         await dialog.locator('[data-field]').fill('');
         await dialog.locator('.choice').first().click();
-        // Asked again, and what was wrong is said in the dialog itself (not in a toast behind it)
+        // Kept open in place, and what was wrong is said in the dialog itself (not in a toast behind it)
         await dialog.locator('p', { hasText: 'No limit was typed: type a whole number of MB, like 500, or choose one of the other two.' }).waitFor();
+        assert.equal(await dialog.locator('p.muted').getAttribute('role'), 'alert', 'validation failure sets role=alert on the message');
+        assert.equal(await page.evaluate(() => document.querySelector('dialog.dialog[open]') === window.__quotaDlg && document.activeElement?.matches('dialog [data-field]')), true, 'invalid empty Storage limit stays in the same dialog with focus on the field');
         await dialog.locator('[data-field]').fill('lots');
         await dialog.locator('.choice').first().click();
         await dialog.locator('p', { hasText: '“lots” is not a limit: type a whole number of MB' }).waitFor();
+        assert.equal(await page.evaluate(() => document.querySelector('dialog.dialog[open]') === window.__quotaDlg && document.activeElement?.matches('dialog [data-field]')), true, 'invalid text Storage limit stays in the same dialog with focus on the field');
         assert.equal(await dialog.locator('[data-field]').inputValue(), 'lots', 'what was typed is still in the field');
         assert.doesNotMatch(await page.locator('#toast').innerText(), /limit|whole number/i, 'not said in a toast behind the dialog');
         await settled();
@@ -404,11 +426,32 @@ const atLoopback = async (context) => {
         await dialog.locator('.choice', { hasText: 'No limit' }).click();
         await until(async () => /no limit\./.test(await person(BO).locator('[data-pstore]').innerText()), 'the storage line after No limit');
         assert.deepEqual(calls(n, `PATCH /people/${BO}`).at(-1).body, { storage_quota_mb: 'unlimited' });
+        assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.dataset.pquota), BO, 'focus returns to Storage limit after No limit');
         await person(BO).locator('[data-pquota]').click();
+        // Storage limit save failure keeps the dialog open with the typed MB limit intact and reports inside the dialog
+        n.fail[`PATCH /people/${BO}`] = 'could not save that limit';
         await dialog.locator('[data-field]').fill('750');
+        await dialog.locator('.choice').first().click();
+        await dialog.locator('p[role="alert"]', { hasText: 'could not save that limit' }).waitFor();
+        assert.equal(await dialog.count(), 1, 'Storage limit dialog stays open on save failure');
+        assert.equal(await dialog.locator('[data-field]').inputValue(), '750', 'Storage limit keeps typed value on failure');
+        delete n.fail[`PATCH /people/${BO}`];
         await dialog.locator('.choice').first().click();
         await until(async () => /a limit of 750 MB\./.test(await person(BO).locator('[data-pstore]').innerText()), 'the storage line after a limit');
         assert.deepEqual(calls(n, `PATCH /people/${BO}`).at(-1).body, { storage_quota_mb: 750 });
+        assert.equal(await page.evaluate(() => document.activeElement && document.activeElement.dataset.pquota), BO, 'focus returns to Storage limit after saving');
+        // Invalid warning clears before a subsequent valid save attempt fails
+        await person(BO).locator('[data-pquota]').click();
+        await dialog.locator('[data-field]').fill('bad');
+        await dialog.locator('.choice').first().click();
+        await dialog.locator('p', { hasText: '“bad” is not a limit' }).waitFor();
+        n.fail[`PATCH /people/${BO}`] = 'could not save after warning';
+        await dialog.locator('[data-field]').fill('760');
+        await dialog.locator('.choice').first().click();
+        await dialog.locator('p[role="alert"]', { hasText: 'could not save after warning' }).waitFor();
+        assert.doesNotMatch(await dialog.locator('p.muted').innerText(), /is not a limit/, 'stale validation warning clears before save retry');
+        delete n.fail[`PATCH /people/${BO}`];
+        await dialog.locator('[data-ci="-1"]').click();
         // A new number takes the place of the limit there now
         await person(BO).locator('[data-pquota]').click();
         await page.keyboard.type('900');

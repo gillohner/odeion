@@ -347,6 +347,8 @@ async fn open(
     saved: &Saved,
     seen: bool,
 ) -> Result<Option<String>, String> {
+    #[cfg(target_os = "android")]
+    crate::android::tls_ready().await;
     // The running backend is this person's and still serves; else a new one (the old one ends)
     let (origin, phone) = running_or_started(&RUNNING, &OPENING, &saved.pubky, || async {
         let phone = pm_offline::phone::Phone::open(pm_offline::phone::Config {
@@ -357,6 +359,14 @@ async fn open(
             tidal: tidal_conf(),
         })
         .map_err(|e| format!("Phone mode can't start: {e}"))?;
+        #[cfg(target_os = "android")]
+        {
+            phone.set_network_probe(|| {
+                let (fingerprint, handle) = crate::android::network_identity();
+                pm_offline::phone::NetworkIdentity { fingerprint, handle }
+            });
+            crate::android::set_network_change_phone(std::sync::Arc::downgrade(&phone));
+        }
         #[cfg(feature = "phone-mode-fixture")]
         {
             let fixture_base = env!("ODEION_PHONE_FIXTURE_TIDAL").trim_end_matches('/');
@@ -368,6 +378,28 @@ async fn open(
                 &format!("{fixture_base}/somafm/channels.json"),
             );
             phone.set_itunes_base(&format!("{fixture_base}/search"));
+        }
+        #[cfg(all(
+            target_os = "android",
+            feature = "phone-youtube",
+            any(target_arch = "aarch64", target_arch = "x86_64")
+        ))]
+        {
+            let ov = phone.youtube_override_path();
+            let ov = ov.is_file().then_some(ov);
+            phone.set_youtube_backend(Some(std::sync::Arc::new(
+                crate::youtube_py::YoutubePyBackend::new(app.clone(), phone.test_origins().clone(), ov),
+            )));
+            #[cfg(feature = "phone-mode-fixture")]
+            {
+                let fixture_base = env!("ODEION_PHONE_FIXTURE_TIDAL").trim_end_matches('/');
+                phone.set_youtube_bases(pm_sources::youtube::SearchBases {
+                    music_base: Some(format!("{fixture_base}/yt")),
+                    web_base: Some(format!("{fixture_base}/yt")),
+                    watch_base: Some(format!("{fixture_base}/yt")),
+                    releases_base: Some(format!("{fixture_base}/yt-releases")),
+                });
+            }
         }
         phone.enable_nexus_notice();
         let key = phone.key().to_string();
@@ -402,10 +434,7 @@ async fn open(
         crate::android::start_player_service(app, "Plays your music on this phone".into(), false);
     }
     let page = url::Url::parse(&format!("{origin}/search")).map_err(|e| e.to_string())?;
-    app.get_webview_window(crate::MAIN)
-        .ok_or("the window is gone")?
-        .navigate(page)
-        .map_err(|e| e.to_string())?;
+    crate::navigate_window(app, state, page)?;
     tracing::info!("phone mode: started");
     Ok(None)
 }

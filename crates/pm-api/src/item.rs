@@ -30,9 +30,11 @@ pub(crate) async fn page(
     let lang = crate::about::language(q.lang.as_deref(), &headers);
     let refresh = q.refresh == Some(1);
     let mut pg = raw_page(&s, &kind, &id, &lang, refresh).await?;
+    // An artist or album is one page, whichever of its sources it was opened from
+    let joined = crate::one_page::join(&s, &mut pg, &lang, refresh, q.from.as_deref()).await?;
     // A generic id (`isrc-…`, `mb-…`) is the item's global page: platform-neutral, every source
     // a row (the library's copy too), tags on the item's own id (STEWARD-UX-INSTANCES item 8)
-    if id.starts_with("isrc-") || id.starts_with("mb-") {
+    if !joined && (id.starts_with("isrc-") || id.starts_with("mb-")) {
         let generic = url_of_page(&kind, &id);
         // What the generic page lacks (cover, album, title) comes from the best source
         if pg.image.is_none() || pg.title.is_none() || (kind == "song" && pg.album.is_none()) {
@@ -65,17 +67,15 @@ pub(crate) async fn page(
     // A service's own track page: its ISRC ties it to the song, so the library copy and the
     // other services are "also on", not other versions
     if kind == "song" && pg.song_uri.is_none() {
-        if let Some((svc, n)) = id
-            .split_once('-')
-            .filter(|(svc, _)| matches!(*svc, "tidal" | "deezer" | "spotify"))
-        {
-            let isrc = tokio::time::timeout(std::time::Duration::from_secs(2), service_isrc(&s, svc, n))
+        if let Some((link, svc, n)) = own_service_track(&id) {
+            let isrc = tokio::time::timeout(std::time::Duration::from_secs(2), service_isrc(&s, svc, &n))
                 .await
                 .ok()
                 .flatten();
             if let Some(isrc) = isrc {
-                let generic = format!("isrc-{isrc}");
-                pg.song_uri = url_of_page("song", &generic);
+                let song = song_of_isrc(&s, &link, &isrc).await;
+                let generic = page_id(&song);
+                pg.song_uri = Some(song);
                 if let Ok(g) = raw_page(&s, &kind, &generic, &lang, false).await {
                     if let Some(n) = g.id.strip_prefix("lib-") {
                         pg.versions.push(Version {
@@ -89,6 +89,7 @@ pub(crate) async fn page(
                                 .unwrap_or_else(|| "Your library".into()),
                             url: String::new(),
                             uri: Some(format!("track:{n}")),
+                            ..Default::default()
                         });
                     }
                     pg.versions.extend(g.versions);
@@ -99,12 +100,37 @@ pub(crate) async fn page(
             }
         }
     }
+    if kind == "song" {
+        let link = own_service_track(&id).map(|(link, _, _)| link);
+        crate::song_sources::add_to_page(&s, &mut pg, link.as_deref()).await;
+    }
     let order = crate::play_from::global_order(&s.library.lock().expect("library poisoned"));
     // Sources switched off on Sources are not offered anywhere on the page
     pg.versions.retain(|v| s.source_enabled(&v.source));
     split_sources(&mut pg, &order);
+    if joined {
+        crate::one_page::leave_out_joined(&mut pg);
+    }
     if kind == "song" {
         decide_play(&s, &mut pg).await;
+    }
+    // The album the page's own service named with the song
+    if kind == "song" && pg.albums.is_empty() {
+        let named = pg
+            .album
+            .as_ref()
+            .and_then(|a| Some((a.name.clone(), a.id.clone()?)));
+        if let Some((title, aid)) = named.filter(|(_, aid)| !aid.starts_with("lib-")) {
+            pg.albums.push(ItemAlbum {
+                page: url_of_page("album", &aid).unwrap_or_default(),
+                id: aid,
+                title,
+                year: pg.year,
+                image: pg.image.clone(),
+                upc: None,
+                release: Default::default(),
+            });
+        }
     }
     // A song's album when nothing else knew it: from the page's own service, then from the same
     // recording on another service (Deezer answers without a sign-in)
@@ -147,6 +173,7 @@ pub(crate) async fn page(
                     year,
                     image,
                     page: url,
+                    upc: None,
                     release: Default::default(),
                 });
                 break;
@@ -181,9 +208,13 @@ pub(crate) struct LangQuery {
     /// `1`: the page's Retry: fetch the service's lists again instead of what is cached.
     #[serde(default)]
     pub refresh: Option<u8>,
+    /// An album's songs from this one of its sources (`library`, `tidal`, `qobuz`) instead of the
+    /// first in the play order.
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
-async fn raw_page(
+pub(crate) async fn raw_page(
     s: &Arc<NodeState>,
     kind: &str,
     id: &str,
@@ -203,6 +234,10 @@ async fn raw_page(
     let url = url_of_page(kind, id).ok_or_else(|| ApiError::bad_request("unknown page id"))?;
     // A song the library owns (by its canonical identity) is the library's page.
     if kind == "song" {
+        // (a library song with no identity yet, as a tag page's row names it)
+        if let Some(n) = url.strip_prefix("track:").and_then(|n| n.parse::<i64>().ok()) {
+            return library_song(s, n, lang).await;
+        }
         if let Ok(u) = MusicUri::parse(&url) {
             let owned = {
                 let lib = s.library.lock().expect("library poisoned");
@@ -224,6 +259,33 @@ async fn raw_page(
     Ok(external(s, kind, id, &url, refresh).await)
 }
 
+/// The service's own track a song page is about, on the services that say a song's ISRC: its link,
+/// the service and the id. (Qobuz's pages are named by their link: `u-…`.)
+fn own_service_track(id: &str) -> Option<(String, &'static str, String)> {
+    let link = url_of_page("song", id)?;
+    let (svc, kind, n) = pm_sources::pages::service_item(&link)?;
+    (kind == "track" && matches!(svc, "tidal" | "qobuz" | "deezer" | "spotify")).then_some((link, svc, n))
+}
+
+/// The song a service's track is, by the track's ISRC: the MusicBrainz recording when the ISRC
+/// names exactly one, else the ISRC itself. MusicBrainz is waited for only a moment; a later
+/// answer is there for the next look.
+async fn song_of_isrc(s: &Arc<NodeState>, link: &str, isrc: &str) -> String {
+    crate::song_identity::save_link_identity(
+        &s.library.lock().expect("library poisoned"),
+        link,
+        Some(isrc),
+        None,
+        None,
+    );
+    let by_isrc = format!("https://musicbrainz.org/isrc/{isrc}");
+    let song = crate::song_identity::resolve_save_target(s, &by_isrc).await.url;
+    if song == by_isrc {
+        crate::song_identity::schedule_missing(s, vec![link.to_string()], false);
+    }
+    song
+}
+
 /// The ISRC of a service's track (kept once known: it does not change).
 pub(crate) async fn service_isrc(s: &NodeState, svc: &str, id: &str) -> Option<String> {
     let key = format!("isrc.of.{svc}.{id}");
@@ -243,6 +305,7 @@ pub(crate) async fn service_isrc(s: &NodeState, svc: &str, id: &str) -> Option<S
             Some(i) => Some(i),
             None => crate::tidal_unofficial::track_isrc(s, id).await,
         },
+        "qobuz" => crate::qobuz::node_track_isrc(s, id).await,
         "spotify" => crate::spotify::track_isrc(s, id).await,
         _ => None,
     }
@@ -252,6 +315,32 @@ pub(crate) async fn service_isrc(s: &NodeState, svc: &str, id: &str) -> Option<S
         let _ = s.library.lock().expect("library poisoned").set_setting(&key, i);
     }
     found
+}
+
+/// Detail + validated ISRC for a service track, caching any discovered ISRC for good.
+pub(crate) async fn service_track_detail(
+    s: &NodeState,
+    svc: &str,
+    id: &str,
+) -> Option<(pm_sources::types::SourceItem, Option<String>)> {
+    let found = match svc {
+        "tidal" => match crate::tidal::track_detail(s, id).await {
+            Some(d) => Some(d),
+            None => crate::tidal_unofficial::track_detail(s, id).await,
+        },
+        "qobuz" => crate::qobuz::node_track_detail(s, id).await,
+        _ => None,
+    }?;
+    let isrc = found
+        .1
+        .as_deref()
+        .and_then(|i| pm_model::Isrc::parse(i).ok())
+        .map(|i| i.to_string());
+    if let Some(i) = &isrc {
+        let key = format!("isrc.of.{svc}.{id}");
+        let _ = s.library.lock().expect("library poisoned").set_setting(&key, i);
+    }
+    Some((found.0, isrc))
 }
 
 /// "Prefer full tracks from another source": a page whose own source only has a preview plays
@@ -437,7 +526,7 @@ fn best_instance(s: &NodeState, pg: &ItemPage) -> Option<(String, String)> {
     let mut here: Vec<(usize, String, String)> = pg
         .versions
         .iter()
-        .filter(|v| !is_metadata(v) && usable(&v.source))
+        .filter(|v| !is_metadata(v) && !v.maybe && usable(&v.source))
         .filter_map(|v| {
             let pos = order.iter().position(|o| *o == v.source)?;
             Some((pos, page_of(&pg.kind, v)?, v.url.clone()))
@@ -472,10 +561,22 @@ fn split_sources(pg: &mut ItemPage, order: &[String]) {
         .filter(|v| !is_metadata(v) && v.page.as_deref() != Some(pg.id.as_str()))
         .filter(|v| seen.insert(source_key(v)))
         .collect();
-    also.sort_by_key(|v| order.iter().position(|o| *o == v.source).unwrap_or(usize::MAX));
+    // (the probable ones after the sure ones, and never a second link of a service)
+    let sure: std::collections::HashSet<String> = also
+        .iter()
+        .filter(|v| !v.maybe)
+        .map(|v| v.source.clone())
+        .collect();
+    also.retain(|v| !v.maybe || !sure.contains(&v.source));
+    also.sort_by_key(|v| {
+        (
+            v.maybe,
+            order.iter().position(|o| *o == v.source).unwrap_or(usize::MAX),
+        )
+    });
     pg.open_on = also
         .iter()
-        .filter(|v| v.url.starts_with("http"))
+        .filter(|v| v.url.starts_with("http") && !v.maybe)
         .cloned()
         .collect();
     pg.also_on = also;
@@ -535,6 +636,7 @@ fn other_recordings(s: &NodeState, pg: &ItemPage) -> Vec<Version> {
                 },
                 url: String::new(),
                 uri: Some(format!("track:{n}")),
+                ..Default::default()
             })
         })
         .take(12)
@@ -996,6 +1098,7 @@ async fn library_song(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPage
         label: format!("Your library · {}", t.file.format),
         url: String::new(),
         uri: Some(format!("track:{n}")),
+        ..Default::default()
     }];
     versions.extend(
         crate::track_versions(State(s.clone()), Path(n))
@@ -1068,6 +1171,7 @@ async fn library_song(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPage
                 year: a.year,
                 image: a.id.map(cover),
                 page: String::new(),
+                upc: None,
                 release: Default::default(),
             })
         })
@@ -1110,6 +1214,7 @@ async fn library_song(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPage
         open_on: open_on(&versions),
         versions,
         also_on: Vec::new(),
+        joined: Vec::new(),
         opened_as: None,
         plays_note: None,
         unavailable: None,
@@ -1155,6 +1260,7 @@ async fn library_album(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPag
         ),
         url: String::new(),
         uri: None,
+        ..Default::default()
     }];
     versions.extend(
         crate::album_versions(State(s.clone()), Path(n))
@@ -1251,6 +1357,7 @@ async fn library_album(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPag
         open_on: open_on(&versions),
         versions,
         also_on: Vec::new(),
+        joined: Vec::new(),
         opened_as: None,
         plays_note: None,
         unavailable: None,
@@ -1402,6 +1509,7 @@ async fn library_artist(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPa
                         year: al.year,
                         image: al.id.map(cover),
                         page: String::new(),
+                        upc: None,
                         release: Default::default(),
                     })
                 })
@@ -1413,6 +1521,7 @@ async fn library_artist(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPa
         // MusicBrainz's and Pinakes' links become sources: "Also on" and "Open on"
         versions: info.iter().flat_map(|i| i.links.iter().cloned()).collect(),
         also_on: Vec::new(),
+        joined: Vec::new(),
         opened_as: None,
         plays_note: None,
         unavailable: None,
@@ -1447,6 +1556,7 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
                 label: format!("Your library · {}", t.file.format),
                 url: String::new(),
                 uri: Some(format!("track:{}", tid.0)),
+                ..Default::default()
             });
         }
     }
@@ -1458,6 +1568,7 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
             label: "Your library".into(),
             url: String::new(),
             uri: None,
+            ..Default::default()
         });
     }
     if let Some(p) = &it.page {
@@ -1474,6 +1585,7 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
                 label: it.site.clone().unwrap_or_else(|| "This link".into()),
                 url: p.clone(),
                 uri: it.playable.clone(),
+                ..Default::default()
             });
         }
     }
@@ -1578,6 +1690,8 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
         uri: it.playable.clone(),
         image: it.image.clone(),
         id: Some(id.to_string()),
+        album: it.album.clone(),
+        album_id: it.album_id.clone(),
         ..Default::default()
     });
     ItemPage {
@@ -1587,7 +1701,13 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
         target: serde_json::json!({ "uri": it.uri }),
         title: it.title.clone(),
         artist: it.artist.clone().map(|name| PageLink { name, id: None }),
-        album: None,
+        album: (kind == "song")
+            .then(|| it.album.clone())
+            .flatten()
+            .map(|name| PageLink {
+                name,
+                id: it.album_id.clone(),
+            }),
         year: None,
         image: it.image.clone(),
         source: it.site.clone().unwrap_or_else(|| "Pubky".into()),
@@ -1629,6 +1749,7 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
         open_on: open_on(&versions),
         versions,
         also_on: Vec::new(),
+        joined: Vec::new(),
         opened_as: None,
         plays_note: None,
         unavailable: c.unavailable.clone(),
@@ -1669,6 +1790,7 @@ mod instance_tests {
             label: label.into(),
             url: url.into(),
             uri: uri.map(str::to_string),
+            ..Default::default()
         }
     }
 

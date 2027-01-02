@@ -358,6 +358,44 @@ const OTHERS = ['new-collections', 'tags', 'similar-people', 'concerts', 'podcas
         check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' | ')})`);
       } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
     }
+    // Partial Yours on Pubky row on Home retries in place (phone 360 and desktop 1280)
+    for (const [width, mobile] of [[360, true], [1280, false]]) {
+      const at = `${width} partial-yours`;
+      const { context, page, state } = await fx.create(browser, width, {
+        mobile,
+        fixtures: {
+          '/me': { body: { role: 'owner', key: 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy', can: ['owner_music', 'library_manage', 'collections', 'tags', 'playback'], zones: [] } },
+          '/pubky': { body: { user: 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy' } },
+          '/library/home': { body: { recently_played: [], recently_added: [], forgotten: [] } },
+          '/home/yours': { body: { section: 'yours', items: [{ kind: 'playlist', uri: 'pubky://o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy/pub/social/v1/posts/0030M90R4B9Y0', title: 'Alice Collection' }], partial: true } },
+        },
+      });
+      const asked = (v) => state.hits.filter((h) => h.v === v && h.m === 'GET').length;
+      const go = async (loc) => { if (mobile) await loc.tap(); else { await loc.focus(); await page.keyboard.press('Enter'); } };
+      const focused = (sel) => page.evaluate((q) => !!document.activeElement && document.activeElement.matches(q), sel);
+      try {
+        await fx.go(page, '/');
+        await page.locator('#h-yours [data-hretry]').waitFor({ timeout: 5000 });
+        await page.waitForTimeout(200);
+        check(await page.locator('.connect-music-card').count() === 0, `${at}: partial Yours on Pubky with items does not show Connect your music`);
+        const yours0 = asked('/home/yours');
+        state.fixtures['/home/yours'] = OK('yours');
+        await go(page.locator('#h-yours [data-hretry]'));
+        await page.waitForFunction(() => !document.querySelector('#h-yours [data-hretry]'), null, { timeout: 5000 });
+        check(asked('/home/yours') === yours0 + 1 && await page.locator('#h-yours .srow').count() === 1, `${at}: partial Yours on Pubky row retries in place and draws recovered items`);
+        if (!mobile) check(await focused('#h-yours'), `${at}: partial Yours on Pubky retry moves keyboard focus to #h-yours`);
+
+        // Partial Yours on Pubky retrying into empty items removes #h-yours and moves focus out of body
+        state.fixtures['/home/yours'] = { body: { section: 'yours', items: [{ kind: 'playlist', uri: 'pubky://o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy/pub/social/v1/posts/0030M90R4B9Y0', title: 'Alice Collection' }], partial: true } };
+        await fx.go(page, '/');
+        await page.locator('#h-yours [data-hretry]').waitFor({ timeout: 5000 });
+        state.fixtures['/home/yours'] = { body: { section: 'yours', items: [] } };
+        await go(page.locator('#h-yours [data-hretry]'));
+        await page.waitForFunction(() => !document.querySelector('#h-yours'), null, { timeout: 5000 });
+        if (!mobile) check(await page.evaluate(() => !!document.activeElement && document.activeElement !== document.body && document.querySelector('#main').contains(document.activeElement)), `${at}: empty Yours on Pubky retry moves keyboard focus into #main`);
+        check(state.errors.length === 0, `${at}: no page errors (${state.errors.join(' | ')})`);
+      } catch (e) { check(false, `${at}: ${e.message.split('\n')[0]}`); } finally { await context.close(); }
+    }
   } finally { await browser.close(); }
   console.log(`${passed} passed, ${failed} failed`);
   process.exit(failed ? 1 : 0);

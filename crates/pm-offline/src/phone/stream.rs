@@ -46,7 +46,7 @@ const WHOLE_WITHIN_MS: u64 = 3_000;
 
 /// Where one track's fetch is.
 #[derive(Clone, Debug)]
-enum Fetch {
+pub(crate) enum Fetch {
     /// Being written to this file (of this media type); this many bytes so far.
     Running(PathBuf, u64, &'static str),
     /// Whole, in the cache.
@@ -58,6 +58,14 @@ enum Fetch {
 struct RunningFetch {
     rx: tokio::sync::watch::Receiver<Fetch>,
     stop: Arc<std::sync::atomic::AtomicBool>,
+    cancel: pm_sources::youtube::Cancel,
+}
+
+impl RunningFetch {
+    fn trigger_stop(&self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.cancel.cancel();
+    }
 }
 
 /// The cache of fetched tracks (`streams/` in the app's cache), emptied at every start, and the
@@ -97,10 +105,40 @@ impl Streams {
     }
 
     fn kept(&self, name: &str) -> Option<PathBuf> {
-        ["flac", "m4a", "mp3", "ogg", "aac", "opus"]
+        ["flac", "m4a", "mp3", "ogg", "aac", "opus", "wav", "webm"]
             .iter()
             .map(|ext| self.dir.join(format!("{name}.{ext}")))
             .find(|p| p.is_file())
+    }
+
+    pub(crate) fn cancel_source(&self, src: &str) {
+        let prefix = format!("{src}-");
+        let mut woke = false;
+        {
+            let mut f = self.fetches.lock().unwrap_or_else(|e| e.into_inner());
+            let keys: Vec<String> = f.keys().filter(|k| k.starts_with(&prefix)).cloned().collect();
+            for k in keys {
+                if let Some(entry) = f.remove(&k) {
+                    entry.trigger_stop();
+                    woke = true;
+                }
+            }
+        }
+        if woke {
+            pm_sources::readahead::wake();
+        }
+        if let Ok(entries) = std::fs::read_dir(&self.dir) {
+            for e in entries.flatten() {
+                let path = e.path();
+                if path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(&prefix))
+                {
+                    let _ = std::fs::remove_file(path);
+                }
+            }
+        }
     }
 
     /// Keeps the newest [`KEEP`] whole tracks (never one being written).
@@ -154,7 +192,7 @@ impl Streams {
                 let f = self.fetches.lock().unwrap_or_else(|e| e.into_inner());
                 for (other, entry) in f.iter() {
                     if other != id && !matches!(&*entry.rx.borrow(), Fetch::Done(_) | Fetch::Failed(..)) {
-                        entry.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                        entry.trigger_stop();
                         woke = true;
                     }
                 }
@@ -176,6 +214,22 @@ impl Streams {
         ahead: bool,
         start: impl FnOnce(Arc<tokio::sync::watch::Sender<Fetch>>, Arc<std::sync::atomic::AtomicBool>)
             + Send
+            + 'static,
+    ) -> tokio::sync::watch::Receiver<Fetch> {
+        self.fetch_for_with_cancel(id, player, seq, ahead, move |tx, stop, _cancel| start(tx, stop))
+    }
+
+    fn fetch_for_with_cancel(
+        &self,
+        id: &str,
+        player: Option<&str>,
+        seq: Option<u64>,
+        ahead: bool,
+        start: impl FnOnce(
+                Arc<tokio::sync::watch::Sender<Fetch>>,
+                Arc<std::sync::atomic::AtomicBool>,
+                pm_sources::youtube::Cancel,
+            ) + Send
             + 'static,
     ) -> tokio::sync::watch::Receiver<Fetch> {
         if let Err((status, msg)) = self.prepare(id, player, seq, ahead) {
@@ -201,17 +255,19 @@ impl Streams {
         let (tx, rx) = tokio::sync::watch::channel(Fetch::Running(PathBuf::new(), 0, "audio/flac"));
         let tx = Arc::new(tx);
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel = pm_sources::youtube::Cancel::new();
         f.insert(
             id.to_string(),
             RunningFetch {
                 rx: rx.clone(),
                 stop: stop.clone(),
+                cancel: cancel.clone(),
             },
         );
         drop(f);
         // Nobody reading it for UNREAD_FOR (only the map's receiver left): the fetch stops at its
         // next chunk
-        let (watch_tx, watch_stop) = (tx.clone(), stop.clone());
+        let (watch_tx, watch_stop, watch_cancel) = (tx.clone(), stop.clone(), cancel.clone());
         tokio::spawn(async move {
             let mut alone = None::<tokio::time::Instant>;
             loop {
@@ -222,13 +278,14 @@ impl Streams {
                     alone = None;
                 } else if alone.get_or_insert_with(tokio::time::Instant::now).elapsed() >= UNREAD_FOR {
                     watch_stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                    watch_cancel.cancel();
                     pm_sources::readahead::wake();
                     return;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             }
         });
-        tokio::task::spawn_blocking(move || start(tx, stop));
+        tokio::task::spawn_blocking(move || start(tx, stop, cancel));
         rx
     }
 }
@@ -278,7 +335,7 @@ fn write_track(
             }
             Ok(k) => k,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(fail(e.to_string())),
+            Err(e) => return Err(fail(format!("stream read failed ({:?})", e.kind()))),
         };
         n += k as u64;
         if n > MAX_BYTES {
@@ -334,8 +391,16 @@ fn following(rx: tokio::sync::watch::Receiver<Fetch>, file: tokio::fs::File, mim
         }
     });
     let mut r = Response::new(Body::from_stream(body));
-    r.headers_mut()
-        .insert(header::CONTENT_TYPE, axum::http::HeaderValue::from_static(mime));
+    let h = r.headers_mut();
+    h.insert(header::CONTENT_TYPE, axum::http::HeaderValue::from_static(mime));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        axum::http::HeaderValue::from_static(crate::server::PASSIVE_CSP),
+    );
     r
 }
 
@@ -646,6 +711,9 @@ fn audio_kind_from(ext_hint: Option<&str>, content_type: Option<&str>) -> (&'sta
     if ct.contains("aac") {
         return ("aac", "audio/aac");
     }
+    if ct.contains("wav") {
+        return ("wav", "audio/wav");
+    }
     if ct.contains("mpeg") || ct.contains("mp3") {
         return ("mp3", "audio/mpeg");
     }
@@ -655,6 +723,7 @@ fn audio_kind_from(ext_hint: Option<&str>, content_type: Option<&str>) -> (&'sta
         "ogg" | "oga" => ("ogg", "audio/ogg"),
         "m4a" | "mp4" => ("m4a", "audio/mp4"),
         "aac" => ("aac", "audio/aac"),
+        "wav" => ("wav", "audio/wav"),
         _ => ("mp3", "audio/mpeg"),
     }
 }
@@ -672,6 +741,32 @@ async fn serve_blocking_fetch(
     log_label: &'static str,
     track_label: String,
 ) -> Response {
+    serve_blocking_fetch_cancellable(
+        p,
+        name,
+        headers,
+        raw_query,
+        move |stop, _cancel| run(stop),
+        log_label,
+        track_label,
+    )
+    .await
+}
+
+async fn serve_blocking_fetch_cancellable(
+    p: &Arc<Phone>,
+    name: String,
+    headers: &HeaderMap,
+    raw_query: Option<&str>,
+    run: impl FnOnce(
+            Arc<std::sync::atomic::AtomicBool>,
+            pm_sources::youtube::Cancel,
+        ) -> Result<(reqwest::blocking::Response, &'static str, &'static str), Fetch>
+        + Send
+        + 'static,
+    log_label: &'static str,
+    track_label: String,
+) -> Response {
     let ahead = early_ask(headers);
     let (player, seq) = player_ask(headers, raw_query);
     if let Err((status, msg)) = p.streams.prepare(&name, player.as_deref(), seq, ahead) {
@@ -681,56 +776,67 @@ async fn serve_blocking_fetch(
         return crate::server::send_file(&f, headers).await;
     }
     let (p2, n2) = (p.clone(), name.clone());
-    let rx = p
-        .streams
-        .fetch_for(&name, player.as_deref(), seq, ahead, move |tx, stop| {
-            let end = (|| -> Result<PathBuf, Fetch> {
-                let (mut resp, ext, mime) = run(stop.clone())?;
-                let progress = |part: &FsPath, n: u64| {
-                    let _ = tx.send(Fetch::Running(part.to_path_buf(), n, mime));
+    let rx =
+        p.streams
+            .fetch_for_with_cancel(&name, player.as_deref(), seq, ahead, move |tx, stop, cancel| {
+                let end = (|| -> Result<PathBuf, Fetch> {
+                    let (mut resp, ext, mime) = run(stop.clone(), cancel.clone())?;
+                    let progress = |part: &FsPath, n: u64| {
+                        let _ = tx.send(Fetch::Running(part.to_path_buf(), n, mime));
+                    };
+                    let keep_on =
+                        || !stop.load(std::sync::atomic::Ordering::SeqCst) && !cancel.is_cancelled();
+                    write_track(&p2.streams.dir, &n2, ext, &mut resp, &progress, &keep_on)
+                        .map_err(|e| Fetch::Failed(StatusCode::BAD_GATEWAY, format!("{log_label}: {e}")))
+                })();
+                let end = match end {
+                    Ok(path) => {
+                        tracing::info!(
+                            track = %track_label,
+                            bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+                            "phone mode: {log_label} track fetched"
+                        );
+                        p2.streams.trim();
+                        Fetch::Done(path)
+                    }
+                    Err(f) => f,
                 };
-                let keep_on = || !stop.load(std::sync::atomic::Ordering::SeqCst);
-                write_track(&p2.streams.dir, &n2, ext, &mut resp, &progress, &keep_on)
-                    .map_err(|e| Fetch::Failed(StatusCode::BAD_GATEWAY, format!("{log_label}: {e}")))
-            })();
-            let end = match end {
-                Ok(path) => {
-                    tracing::info!(
-                        track = %track_label,
-                        bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
-                        "phone mode: {log_label} track fetched"
-                    );
-                    p2.streams.trim();
-                    Fetch::Done(path)
-                }
-                Err(f) => f,
-            };
-            let _ = tx.send(end);
-        });
+                let _ = tx.send(end);
+            });
     serve(p, rx, headers).await
 }
 
-fn open_http_guarded(
-    p: &Phone,
-    url: &str,
-    hint_ext: Option<&str>,
-    label: &str,
-) -> Result<(reqwest::blocking::Response, &'static str, &'static str), Fetch> {
-    pm_sources::guarded::parse_public_http_url(url, &p.test_origins)
-        .map_err(|e| Fetch::Failed(e.status, e.message))?;
-    open_http_with_client(p.guarded_blocking_client(), url, hint_ext, label)
+pub(crate) fn server_blocking_client() -> &'static reqwest::blocking::Client {
+    static S: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    S.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(120))
+            .tcp_keepalive(std::time::Duration::from_secs(30))
+            .redirect(pm_sources::media_server::same_origin_redirect_policy())
+            .user_agent(concat!("odeion/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("server stream client")
+    })
 }
 
-fn open_http_with_client(
+fn open_http_raw(
     client: &reqwest::blocking::Client,
     url: &str,
-    hint_ext: Option<&str>,
+    auth_headers: &[(&str, &str)],
     label: &str,
-) -> Result<(reqwest::blocking::Response, &'static str, &'static str), Fetch> {
-    let resp = client
-        .get(url)
-        .send()
-        .map_err(|e| Fetch::Failed(StatusCode::BAD_GATEWAY, format!("{label}: {}", e.without_url())))?;
+    secrets: &[&str],
+) -> Result<(reqwest::blocking::Response, Option<String>), Fetch> {
+    let mut rb = client.get(url);
+    for (k, v) in auth_headers {
+        rb = rb.header(*k, *v);
+    }
+    let resp = rb.send().map_err(|e| {
+        Fetch::Failed(
+            StatusCode::BAD_GATEWAY,
+            pm_sources::media_server::redact(format!("{label}: {}", e.without_url()), secrets),
+        )
+    })?;
     let st = resp.status();
     if st == StatusCode::NOT_FOUND {
         return Err(Fetch::Failed(
@@ -755,6 +861,65 @@ fn open_http_with_client(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
+    Ok((resp, ct))
+}
+
+pub(crate) fn open_http_blocking_with_client(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    auth_headers: &[(&str, &str)],
+    hint_ext: Option<&str>,
+    label: &str,
+    secrets: &[&str],
+) -> Result<(reqwest::blocking::Response, &'static str, &'static str), Fetch> {
+    let (resp, ct) = open_http_raw(client, url, auth_headers, label, secrets)?;
+    let ct_lc = ct
+        .as_deref()
+        .and_then(|s| s.split(';').next())
+        .map(|s| s.trim().to_ascii_lowercase());
+    if ct_lc.as_deref().is_some_and(|c| {
+        c == "application/json"
+            || c == "text/xml"
+            || c == "application/xml"
+            || (c.starts_with("application/") && c.ends_with("+xml"))
+            || c == "text/html"
+            || c == "text/plain"
+    }) {
+        return Err(Fetch::Failed(
+            StatusCode::NOT_FOUND,
+            format!("{label} has no stream for this track"),
+        ));
+    }
+    let url_ext = url
+        .split(['?', '#'])
+        .next()
+        .and_then(|p| p.rsplit('/').next())
+        .and_then(|seg| seg.rsplit_once('.'))
+        .map(|(_, ext)| ext);
+    let (ext, fallback_mime) = audio_kind_from(url_ext.or(hint_ext), ct_lc.as_deref());
+    let mime = pm_sources::guarded::safe_audio_mime(ct_lc.as_deref(), fallback_mime)
+        .map_err(|m| Fetch::Failed(StatusCode::BAD_GATEWAY, format!("{label}: {m}")))?;
+    Ok((resp, ext, mime))
+}
+
+fn open_http_guarded(
+    p: &Phone,
+    url: &str,
+    hint_ext: Option<&str>,
+    label: &str,
+) -> Result<(reqwest::blocking::Response, &'static str, &'static str), Fetch> {
+    pm_sources::guarded::parse_public_http_url(url, &p.test_origins)
+        .map_err(|e| Fetch::Failed(e.status, e.message))?;
+    open_http_with_client(p.guarded_blocking_client(), url, hint_ext, label)
+}
+
+fn open_http_with_client(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    hint_ext: Option<&str>,
+    label: &str,
+) -> Result<(reqwest::blocking::Response, &'static str, &'static str), Fetch> {
+    let (resp, ct) = open_http_raw(client, url, &[], label, &[])?;
     let url_ext = url.split('?').next().and_then(|p| p.rsplit('.').next());
     let (ext, fallback_mime) = audio_kind_from(hint_ext.or(url_ext), ct.as_deref());
     let mime = pm_sources::guarded::safe_audio_mime(ct.as_deref(), fallback_mime)
@@ -945,6 +1110,327 @@ pub(crate) async fn podcasts(
     .await
 }
 
+/// `GET /v1/sources/youtube/stream/{id}`: YouTube / YT Music audio resolved lazily through Option B
+/// (`pm_sources::youtube::Backend`) and fetched into the bounded stream cache with Range support.
+pub(crate) async fn youtube(
+    State(p): State<Arc<Phone>>,
+    Path(id): Path<String>,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(e) = p.ensure_source_on(pm_sources::youtube::SOURCE_ID) {
+        return super::source_err(e);
+    }
+    let vid = match pm_sources::youtube::valid_video(&id) {
+        Ok(v) => v.to_string(),
+        Err(e) => return super::source_err(e),
+    };
+    let name = cache_key_hash("youtube", &vid);
+    let p_stream = p.clone();
+    let vid_c = vid.clone();
+    serve_blocking_fetch_cancellable(
+        &p,
+        name,
+        &headers,
+        raw_query.as_deref(),
+        move |stop, cancel| {
+            let _op_guard = p_stream.register_youtube_op(&cancel);
+            let aborted = || {
+                stop.load(std::sync::atomic::Ordering::SeqCst)
+                    || cancel.is_cancelled()
+                    || !super::youtube::is_enabled(&p_stream)
+            };
+            if aborted() {
+                return Err(Fetch::Failed(
+                    StatusCode::PRECONDITION_FAILED,
+                    "YouTube playback stopped".into(),
+                ));
+            }
+            let started = std::time::Instant::now();
+            let tr = super::youtube::resolve_stream_blocking(&p_stream, &vid_c, &cancel).map_err(|msg| {
+                let code = if aborted() {
+                    StatusCode::PRECONDITION_FAILED
+                } else {
+                    StatusCode::BAD_GATEWAY
+                };
+                Fetch::Failed(code, msg)
+            })?;
+            if aborted() {
+                return Err(Fetch::Failed(
+                    StatusCode::PRECONDITION_FAILED,
+                    "YouTube playback stopped".into(),
+                ));
+            }
+            tracing::info!(
+                video = %vid_c,
+                resolve_ms = started.elapsed().as_millis() as u64,
+                "phone youtube: resolved audio stream"
+            );
+            if let Err(e) = pm_sources::guarded::parse_public_http_url(&tr.stream_url, &p_stream.test_origins)
+            {
+                return Err(Fetch::Failed(e.status, e.message));
+            }
+            let (def_ext, def_mime) =
+                pm_sources::youtube::safe_audio_ext_and_mime(tr.ext.as_deref(), tr.mime.as_deref());
+            let mut req = p_stream.guarded_blocking_client().get(&tr.stream_url);
+            if let Some(ua) = tr.user_agent.as_deref().filter(|s| !s.is_empty()) {
+                req = req.header(reqwest::header::USER_AGENT, ua);
+            }
+            if aborted() {
+                return Err(Fetch::Failed(
+                    StatusCode::PRECONDITION_FAILED,
+                    "YouTube playback stopped".into(),
+                ));
+            }
+            let resp = req.send().map_err(|e| {
+                Fetch::Failed(StatusCode::BAD_GATEWAY, format!("YouTube: {}", e.without_url()))
+            })?;
+            if !resp.status().is_success() {
+                let code = resp.status();
+                let msg = if matches!(code.as_u16(), 403 | 429) {
+                    "YouTube refused this request".to_string()
+                } else {
+                    format!("YouTube answered {code}")
+                };
+                super::youtube::record_result(&p_stream, &Err(msg.clone()));
+                return Err(Fetch::Failed(StatusCode::BAD_GATEWAY, msg));
+            }
+            let content_type = resp
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let mime = pm_sources::guarded::safe_audio_mime(content_type.as_deref(), def_mime)
+                .map_err(|msg| Fetch::Failed(StatusCode::BAD_GATEWAY, msg.to_string()))?;
+            let ext = match mime {
+                "audio/mpeg" => "mp3",
+                "audio/ogg" | "audio/opus" => "ogg",
+                "audio/flac" => "flac",
+                "audio/webm" => "webm",
+                "audio/aac" => "aac",
+                _ => def_ext,
+            };
+            Ok((resp, ext, mime))
+        },
+        "YouTube",
+        vid,
+    )
+    .await
+}
+
+/// `GET /v1/sources/subsonic/stream/{id}`: tries MP3 320 when transcoded, falls back to raw original.
+pub(crate) async fn subsonic(
+    State(p): State<Arc<Phone>>,
+    Path(id): Path<String>,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let srv = match super::media_servers::require_subsonic(&p) {
+        Ok(s) => s,
+        Err(e) => return super::source_err(e),
+    };
+    if let Err(e) = pm_sources::opensubsonic::valid_id(&id) {
+        return super::source_err(e);
+    }
+    let lineage = super::media_servers::account_lineage(&p, "subsonic");
+    let name = cache_key_hash("subsonic", &format!("{lineage}:{}:{id}", srv.url));
+    let id2 = id.clone();
+    let p_chk = p.clone();
+    serve_blocking_fetch(
+        &p,
+        name,
+        &headers,
+        raw_query.as_deref(),
+        move |stop| {
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Fetch::Failed(
+                    StatusCode::PRECONDITION_FAILED,
+                    "your Subsonic server download stopped".into(),
+                ));
+            }
+            let client =
+                super::media_servers::blocking_http_client(&p_chk, "subsonic", &srv.url, Some(&lineage))
+                    .map_err(|e| Fetch::Failed(e.status, e.message))?;
+            let mp3_url = pm_sources::opensubsonic::signed_url(
+                &srv,
+                "stream",
+                &[("id", id2.as_str()), ("format", "mp3"), ("maxBitRate", "320")],
+            )
+            .map_err(|m| Fetch::Failed(StatusCode::BAD_GATEWAY, m))?;
+            let q1 = mp3_url.query().unwrap_or_default().to_string();
+            match open_http_blocking_with_client(
+                &client,
+                mp3_url.as_str(),
+                &[],
+                Some("mp3"),
+                "your Subsonic server",
+                &[&q1, &srv.password],
+            ) {
+                Ok(ok) => Ok(ok),
+                Err(e) if stop.load(std::sync::atomic::Ordering::SeqCst) => Err(e),
+                Err(Fetch::Failed(StatusCode::NOT_FOUND, _)) => {
+                    let client2 = super::media_servers::blocking_http_client(
+                        &p_chk,
+                        "subsonic",
+                        &srv.url,
+                        Some(&lineage),
+                    )
+                    .map_err(|e| Fetch::Failed(e.status, e.message))?;
+                    let raw_url = pm_sources::opensubsonic::signed_url(
+                        &srv,
+                        "stream",
+                        &[("id", id2.as_str()), ("format", "raw")],
+                    )
+                    .map_err(|m| Fetch::Failed(StatusCode::BAD_GATEWAY, m))?;
+                    let q2 = raw_url.query().unwrap_or_default().to_string();
+                    open_http_blocking_with_client(
+                        &client2,
+                        raw_url.as_str(),
+                        &[],
+                        Some("flac"),
+                        "your Subsonic server",
+                        &[&q2, &srv.password],
+                    )
+                }
+                Err(other) => Err(other),
+            }
+        },
+        "OpenSubsonic",
+        id,
+    )
+    .await
+}
+
+/// `GET /v1/sources/jellyfin/stream/{id}`: original file relayed with token header.
+pub(crate) async fn jellyfin(
+    State(p): State<Arc<Phone>>,
+    Path(id): Path<String>,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let srv = match super::media_servers::require_jellyfin(&p) {
+        Ok(s) => s,
+        Err(e) => return super::source_err(e),
+    };
+    if let Err(e) = pm_sources::jellyfin::valid_id(&id) {
+        return super::source_err(e);
+    }
+    let url = pm_sources::jellyfin::stream_url(&srv, &id);
+    let auth = pm_sources::jellyfin::auth_header(&srv.device_id, Some(&srv.token));
+    let lineage = super::media_servers::account_lineage(&p, "jellyfin");
+    let name = cache_key_hash("jellyfin", &format!("{lineage}:{}:{id}", srv.url));
+    let p_chk = p.clone();
+    serve_blocking_fetch(
+        &p,
+        name,
+        &headers,
+        raw_query.as_deref(),
+        move |stop| {
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Fetch::Failed(
+                    StatusCode::PRECONDITION_FAILED,
+                    "Jellyfin download stopped".into(),
+                ));
+            }
+            let client =
+                super::media_servers::blocking_http_client(&p_chk, "jellyfin", &srv.url, Some(&lineage))
+                    .map_err(|e| Fetch::Failed(e.status, e.message))?;
+            open_http_blocking_with_client(
+                &client,
+                &url,
+                &[("Authorization", auth.as_str())],
+                Some("flac"),
+                "Jellyfin",
+                &[&srv.token],
+            )
+        },
+        "Jellyfin",
+        id,
+    )
+    .await
+}
+
+/// `GET /v1/sources/plex/stream/{id}`: resolves media part path and streams original file with token header.
+pub(crate) async fn plex(
+    State(p): State<Arc<Phone>>,
+    Path(id): Path<String>,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    headers: HeaderMap,
+) -> Response {
+    let srv = match super::media_servers::require_plex(&p) {
+        Ok(s) => s,
+        Err(e) => return super::source_err(e),
+    };
+    if let Err(e) = pm_sources::plex::valid_id(&id) {
+        return super::source_err(e);
+    }
+    if let Err(e) = super::media_servers::plex_async_client(&p, &srv) {
+        return super::source_err(e);
+    }
+    let cid = super::media_servers::plex_client_id(&p);
+    let lineage = super::media_servers::account_lineage(&p, "plex");
+    let name = cache_key_hash("plex", &format!("{lineage}:{}:{id}", srv.url));
+    let rt = tokio::runtime::Handle::current();
+    let allow = p.test_origins.clone();
+    let id2 = id.clone();
+    let p_chk = p.clone();
+    serve_blocking_fetch(
+        &p,
+        name,
+        &headers,
+        raw_query.as_deref(),
+        move |stop| {
+            if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Fetch::Failed(
+                    StatusCode::PRECONDITION_FAILED,
+                    "Plex download stopped".into(),
+                ));
+            }
+            let plex_http = super::media_servers::plex_async_client(&p_chk, &srv)
+                .map_err(|e| Fetch::Failed(e.status, e.message))?;
+            let url = rt
+                .block_on(pm_sources::plex::track_part_url(&plex_http, &cid, &srv, &id2))
+                .map_err(|e| Fetch::Failed(e.status, e.message))?;
+            let plex_headers = [
+                ("X-Plex-Product", pm_sources::plex::PRODUCT),
+                ("X-Plex-Version", env!("CARGO_PKG_VERSION")),
+                ("X-Plex-Client-Identifier", cid.as_str()),
+                ("X-Plex-Token", srv.token.as_str()),
+            ];
+            if !srv.owned {
+                pm_sources::guarded::parse_shared_https_url(&url, &allow)
+                    .map_err(|e| Fetch::Failed(e.status, e.message))?;
+                let shared_client = pm_sources::guarded::same_origin_blocking_client(
+                    std::time::Duration::from_secs(120),
+                    allow.clone(),
+                );
+                open_http_blocking_with_client(
+                    &shared_client,
+                    &url,
+                    &plex_headers,
+                    Some("flac"),
+                    "Plex",
+                    &[&srv.token],
+                )
+            } else {
+                let client =
+                    super::media_servers::blocking_http_client(&p_chk, "plex", &srv.url, Some(&lineage))
+                        .map_err(|e| Fetch::Failed(e.status, e.message))?;
+                open_http_blocking_with_client(
+                    &client,
+                    &url,
+                    &plex_headers,
+                    Some("flac"),
+                    "Plex",
+                    &[&srv.token],
+                )
+            }
+        },
+        "Plex",
+        id,
+    )
+    .await
+}
 /// `GET /v1/sources/radio/stream/{id}`: continuous live internet radio proxy on local origin
 /// (resolves `.pls` / `.m3u` playlist URLs when given, never buffered whole or bounded as finite).
 pub(crate) async fn radio(State(p): State<Arc<Phone>>, Path(token): Path<String>) -> Response {
@@ -1331,5 +1817,305 @@ mod tests {
         // A new start begins empty
         let again = Streams::open(dir.path()).unwrap();
         assert!(again.kept("tidal-4").is_none());
+    }
+
+    #[tokio::test]
+    async fn subsonic_raw_retry_never_connects_after_roaming() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let phone = Phone::open(crate::phone::Config {
+            dir: dir.path().join("phone"),
+            cache: dir.path().join("cache"),
+            version: "0.0-test".into(),
+            pubky: None,
+            tidal: Default::default(),
+        })
+        .unwrap();
+        let net_state = Arc::new(std::sync::Mutex::new((
+            Some("home-net".to_string()),
+            Some("h1".to_string()),
+        )));
+        let ns2 = net_state.clone();
+        phone.set_network_probe(move || crate::phone::NetworkIdentity::from(ns2.lock().unwrap().clone()));
+        phone.gate_all_plain_http_for_test(true);
+
+        let tcp_connections = Arc::new(AtomicUsize::new(0));
+        let raw_requests = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let conns = tcp_connections.clone();
+        let raws = raw_requests.clone();
+        let ns3 = net_state.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                conns.fetch_add(1, Ordering::SeqCst);
+                let raws = raws.clone();
+                let ns3 = ns3.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 2048];
+                    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                        let Ok(n) = sock.read(&mut chunk).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    let req = String::from_utf8_lossy(&buf);
+                    if req.contains("format=raw") {
+                        raws.fetch_add(1, Ordering::SeqCst);
+                    }
+                    // Simulate roaming away from home-net immediately when the 404 for mp3 completes.
+                    *ns3.lock().unwrap() = (Some("cafe-net".into()), Some("h2".into()));
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                        )
+                        .await;
+                });
+            }
+        });
+
+        let srv = pm_sources::opensubsonic::Server {
+            url: format!("http://127.0.0.1:{port}"),
+            user: "alice".into(),
+            password: "pw".into(),
+            ..Default::default()
+        };
+        phone
+            .store
+            .put(
+                pm_sources::opensubsonic::SETTING,
+                Some(&serde_json::to_string(&srv).unwrap()),
+            )
+            .unwrap();
+        let resp =
+            crate::phone::media_servers::trust_network(State(phone.clone()), Path("subsonic".into())).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let r = subsonic(
+            State(phone.clone()),
+            Path("tr-1".into()),
+            axum::extract::RawQuery(None),
+            HeaderMap::new(),
+        )
+        .await;
+        assert!(!r.status().is_success());
+        assert_eq!(
+            raw_requests.load(Ordering::SeqCst),
+            0,
+            "raw retry must not send credentials after roaming"
+        );
+        assert_eq!(
+            tcp_connections.load(Ordering::SeqCst),
+            1,
+            "raw retry must not even open a TCP connection after roaming"
+        );
+        phone.close();
+    }
+
+    #[tokio::test]
+    async fn plex_part_to_stream_and_redirects_and_pool_block_after_roaming() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let dir = tempfile::tempdir().unwrap();
+        let phone = Phone::open(crate::phone::Config {
+            dir: dir.path().join("phone"),
+            cache: dir.path().join("cache"),
+            version: "0.0-test".into(),
+            pubky: None,
+            tidal: Default::default(),
+        })
+        .unwrap();
+        let net_state = Arc::new(std::sync::Mutex::new((
+            Some("home-net".to_string()),
+            Some("h1".to_string()),
+        )));
+        let ns2 = net_state.clone();
+        phone.set_network_probe(move || crate::phone::NetworkIdentity::from(ns2.lock().unwrap().clone()));
+        phone.gate_all_plain_http_for_test(true);
+
+        let meta_hits = Arc::new(AtomicUsize::new(0));
+        let part_hits = Arc::new(AtomicUsize::new(0));
+        let redirect_step2_hits = Arc::new(AtomicUsize::new(0));
+        let search_hits = Arc::new(AtomicUsize::new(0));
+        let playlist_hits = Arc::new(AtomicUsize::new(0));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mh = meta_hits.clone();
+        let ph = part_hits.clone();
+        let rh = redirect_step2_hits.clone();
+        let sh = search_hits.clone();
+        let plh = playlist_hits.clone();
+        let ns3 = net_state.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mh = mh.clone();
+                let ph = ph.clone();
+                let rh = rh.clone();
+                let sh = sh.clone();
+                let plh = plh.clone();
+                let ns3 = ns3.clone();
+                tokio::spawn(async move {
+                    loop {
+                        let mut buf = Vec::new();
+                        let mut chunk = [0u8; 4096];
+                        while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                            let Ok(n) = sock.read(&mut chunk).await else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            buf.extend_from_slice(&chunk[..n]);
+                        }
+                        let req = String::from_utf8_lossy(&buf);
+                        let line = req.lines().next().unwrap_or("");
+                        if line.contains("/library/metadata/501") {
+                            mh.fetch_add(1, Ordering::SeqCst);
+                            let body = r#"{"MediaContainer":{"Metadata":[{"Media":[{"Part":[{"key":"/library/parts/501/1/t.flac"}]}]}]}}"#;
+                            // Roam immediately before the second step opens `/library/parts/...`!
+                            *ns3.lock().unwrap() = (Some("cafe-net".into()), Some("h2".into()));
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                        } else if line.contains("/library/parts/") {
+                            ph.fetch_add(1, Ordering::SeqCst);
+                            let _ = sock
+                                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfLaC")
+                                .await;
+                            return;
+                        } else if line.contains("/rest/getCoverArt") {
+                            *ns3.lock().unwrap() = (Some("cafe-net".into()), Some("h2".into()));
+                            let resp = format!(
+                                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/rest/cover-step2\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n"
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                        } else if line.contains("/rest/cover-step2") {
+                            rh.fetch_add(1, Ordering::SeqCst);
+                            let _ = sock
+                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                            return;
+                        } else if line.contains("/rest/search3") {
+                            sh.fetch_add(1, Ordering::SeqCst);
+                            let body = r#"{"subsonic-response":{"status":"ok","searchResult3":{}}}"#;
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                                body.len(),
+                                body
+                            );
+                            let _ = sock.write_all(resp.as_bytes()).await;
+                        } else if line.contains("/rest/getPlaylists") {
+                            plh.fetch_add(1, Ordering::SeqCst);
+                            let _ = sock
+                                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                                .await;
+                            return;
+                        } else {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+
+        let sub = pm_sources::opensubsonic::Server {
+            url: format!("http://127.0.0.1:{port}"),
+            user: "alice".into(),
+            password: "pw".into(),
+            ..Default::default()
+        };
+        let px = pm_sources::plex::Server {
+            url: format!("http://127.0.0.1:{port}"),
+            token: "tok".into(),
+            ..Default::default()
+        };
+        phone
+            .store
+            .put(
+                pm_sources::opensubsonic::SETTING,
+                Some(&serde_json::to_string(&sub).unwrap()),
+            )
+            .unwrap();
+        phone
+            .store
+            .put(
+                pm_sources::plex::SETTING,
+                Some(&serde_json::to_string(&px).unwrap()),
+            )
+            .unwrap();
+        assert_eq!(
+            crate::phone::media_servers::trust_network(State(phone.clone()), Path("plex".into()))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            crate::phone::media_servers::trust_network(State(phone.clone()), Path("subsonic".into()))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+
+        // 1. Plex metadata -> stream blocks `/library/parts/...` after roaming even with HTTP keep-alive.
+        let pr = plex(
+            State(phone.clone()),
+            Path("501".into()),
+            axum::extract::RawQuery(None),
+            HeaderMap::new(),
+        )
+        .await;
+        assert!(!pr.status().is_success());
+        assert_eq!(meta_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(part_hits.load(Ordering::SeqCst), 0);
+
+        // Reset back to home-net and trust again for redirect + keep-alive pool checks.
+        *net_state.lock().unwrap() = (Some("home-net".into()), Some("h1".into()));
+        assert_eq!(
+            crate::phone::media_servers::trust_network(State(phone.clone()), Path("subsonic".into()))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+
+        // 2. Redirect target never connects after roaming mid-302.
+        let cov = crate::phone::media_servers::fetch_subsonic_cover(&phone, "al-1").await;
+        assert!(cov.is_err());
+        assert_eq!(redirect_step2_hits.load(Ordering::SeqCst), 0);
+
+        // 3. Keep-alive search on home-net succeeds; subsequent roam + playlists call never reuses pool.
+        *net_state.lock().unwrap() = (Some("home-net".into()), Some("h1".into()));
+        let http = crate::phone::media_servers::async_http_client(&phone, "subsonic", &sub.url).unwrap();
+        pm_sources::opensubsonic::search(&http, &sub, "ok", 5)
+            .await
+            .unwrap();
+        assert_eq!(search_hits.load(Ordering::SeqCst), 1);
+        *net_state.lock().unwrap() = (Some("cafe-net".into()), Some("h2".into()));
+        phone.on_network_change();
+        let pl_after = crate::phone::media_servers::subsonic_playlists(State(phone.clone())).await;
+        assert_eq!(pl_after.status(), StatusCode::PRECONDITION_REQUIRED);
+        // Even reusing a pre-built `http` client fails inside GateConnectorLayer without dialing!
+        assert!(pm_sources::opensubsonic::playlists(&http, &sub).await.is_err());
+        assert_eq!(playlist_hits.load(Ordering::SeqCst), 0);
+
+        // 4. Active fetch stop & generation bump on Android-style `on_network_change()`.
+        let gen_before = phone.net_generation();
+        let (_rx, stopped) = going(&phone.streams, "subsonic-active-test", "p", Some(9), false);
+        *net_state.lock().unwrap() = (Some("other-net".into()), Some("h3".into()));
+        phone.on_network_change();
+        assert!(stopped(), "active plain-http stream must be cancelled on roam");
+        assert!(phone.net_generation() > gen_before);
+
+        phone.close();
     }
 }

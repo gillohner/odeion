@@ -168,38 +168,32 @@ const emptyBox = (page) => page.evaluate(() => { const box = document.querySelec
           check(!state.errors.length, `${T}: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
       }
-      // Unmatched album -> Match this album -> /identify when that album has no matches waiting
-      // (both with other albums in the list, and with an empty list): says Your library › Node library
-      // (never Settings) and offers one Open Identify button
+      // Unmatched album -> Match this album when that album has no matches waiting (both with other
+      // albums in the list, and with an empty list): its songs' Match songs page, with a MusicBrainz
+      // search for each, in place of Confirm matches (before: "Nothing to confirm" or a note to open
+      // Identify, never the album; tools/ui-album-match-way-on.js has the rest)
       for (const withOther of [true, false]) {
-        const T = `${width} unmatched album -> /identify (${withOther ? 'with other albums' : 'empty'})`;
+        const T = `${width} unmatched album -> Match songs (${withOther ? 'with other albums' : 'empty'})`;
         const otherAlbum = { key: '/music/Other/Album', album: 'Other Album', artist: 'Other', ready: 0, conflicts: 0, songs: [{ track: { id: 99, title: 'Other Song', artists: [{ id: 9, name: 'Other' }], duration_ms: 180000, file: { path: '/music/Other/Album/01.flac' } }, status: 'single', pick: null, options: [{ id: 901, recording_mbid: '00000000-0000-0000-0000-000000000901', title: 'Other Song', artist: 'Other', source: 'fingerprint', score: 0.9 }] }] };
         const tracks = [{ ...fx.track, id: 50, title: 'Unmatched Song', album: { id: 50, title: 'Unmatched Album' }, canonical_uri: null, mbid: null }];
+        const fixPage = { albums: [{ key: '/music/Unmatched Album', album: 'Unmatched Album', artist: 'Somebody', release: null, ready: 0, conflicts: 0, songs: [{ track: { id: 50, title: 'Unmatched Song', artists: [{ id: 1, name: 'Somebody' }], duration_ms: 180000, file: { path: '/music/Unmatched Album/01.flac' } }, options: [], status: 'none', pick: null, current: null }] }], next_after: null, songs: 1, total_albums: 1, offset: 0, next: null };
         const { page, context, state } = await fx.create(browser, width, {
           tracks,
           fixtures: {
             ...nodeLib,
             '/tags': { body: { needs_match: true } },
             '/library/suggestions/albums': { body: withOther ? { albums: [otherAlbum], songs: 1, total_albums: 1, offset: 0, next: null } : { albums: [], songs: 0, total_albums: 0, offset: 0, next: null } },
+            '/library/identify/fix': { body: fixPage },
           },
         });
         try {
           await fx.go(page, '/album/lib-50');
           await page.waitForSelector('#hmatch [data-htag-match]', { timeout: 8000 });
           await page.locator('#hmatch [data-htag-match]').click();
-          const note = await page.waitForSelector('#main .idnote', { timeout: 8000 }).then((e) => e.textContent(), () => '');
-          check(/Your library › Node library/.test(note) && !/Settings/.test(note), `${T}: notice points to Your library › Node library, not Settings ("${note.trim()}")`);
-          const noteBtns = await page.locator('#main .idnote button').count();
-          const openBtns = await page.locator('#main [data-idopen], #main #idopen').count();
-          check(openBtns === 1 && (withOther ? noteBtns === 1 : noteBtns === 0), `${T}: exactly one Open Identify button (note ${noteBtns}, total ${openBtns})`);
-          const targetBtn = withOther ? page.locator('#main .idnote [data-idopen]') : page.locator('#main #idopen');
-          if (width < 600) {
-            const h = (await targetBtn.boundingBox()).height;
-            check(h >= 44, `${T}: Open Identify button is >= 44 px tall on phone (${h})`);
-          }
-          await targetBtn.click();
-          const landed = await page.waitForFunction(() => location.pathname === '/library/node' && document.querySelector('#idcard'), null, { timeout: 8000 }).then(() => true, () => false);
-          check(landed, `${T}: Open Identify opens Node library with Identify card`);
+          const landed = await page.waitForFunction(() => /^Match songs/.test(document.querySelector('#main .page-head h2')?.textContent || '') && document.querySelector('#main form[data-find="50"]'), null, { timeout: 8000 }).then(() => true, () => false);
+          const got = await page.evaluate(() => ({ path: location.pathname, text: document.querySelector('#main').textContent }));
+          check(landed && got.path === '/identify', `${T}: opens the album's Match songs page with a search for its song (${got.path})`);
+          check(!/Nothing to confirm|Confirm matches|Settings/.test(got.text), `${T}: no empty Confirm matches and no Settings on the way`);
           check(!state.errors.length, `${T}: no page errors (${state.errors.join(' | ')})`);
         } finally { await context.close(); }
       }

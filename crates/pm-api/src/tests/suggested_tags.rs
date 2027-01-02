@@ -2961,3 +2961,62 @@ async fn a_changed_default_renews_the_labels_once_and_leaves_the_persons_tags() 
     crate::suggested_tags::pass(&s, Duration::ZERO).await;
     assert_eq!((pinakes.asked(REC), pinakes.asked(ART)), (1, 1), "once");
 }
+
+/// A recording's card read before the node kept links is good for 90 days: it is read once more after
+/// the update, its tags staying meanwhile, and only once. Links of a Pinakes go with that Pinakes.
+#[tokio::test]
+async fn cards_from_before_links_were_kept_are_read_once_more() {
+    let pinakes: Arc<Unlisted> = Default::default();
+    let dir = tempfile::tempdir().unwrap();
+    let base = pinakes.serve().await;
+    let s = node_at(dir.path(), base.clone()).await;
+    let song = one_song(&s);
+    let now = pm_library::db::now_unix();
+    let recording = format!("https://musicbrainz.org/recording/{REC}");
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(crate::suggested_tags::SOURCE_SIG_KEY, &format!("{base}|cat:1"))
+            .unwrap();
+        lib.upsert_pinakes_card(&pm_library::suggested_tags::PinakesCardWrite {
+            uri: recording.clone(),
+            kind: "track".into(),
+            mbid: None,
+            isrcs: Vec::new(),
+            labels: vec!["from-before".into()],
+            genres: Vec::new(),
+            credits: Vec::new(),
+            status: "ok".into(),
+            fetched_at: now,
+            next_retry_at: now + 90 * 86_400,
+        })
+        .unwrap();
+    }
+    assert_eq!(labels_of(&s, song), ["from-before"]);
+    crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert_eq!(pinakes.asked(REC), 1);
+    crate::suggested_tags::pass(&s, Duration::ZERO).await;
+    assert_eq!(pinakes.asked(REC), 1, "once");
+
+    let link = |from: &str, url: &str| crate::song_identity::SongLink {
+        url: url.into(),
+        site: "TIDAL".into(),
+        maybe: false,
+        from: from.into(),
+    };
+    let links = || {
+        let lib = s.library.lock().unwrap();
+        crate::song_identity::known_song_links(&lib, &recording)
+            .into_iter()
+            .map(|l| l.url)
+            .collect::<Vec<_>>()
+    };
+    {
+        let lib = s.library.lock().unwrap();
+        let (a, b) = ("https://tidal.com/track/1", "https://tidal.com/track/2");
+        crate::song_identity::keep_song_links(&lib, &recording, "pinakes", vec![link("pinakes", a)]);
+        crate::song_identity::keep_song_links(&lib, &recording, "musicbrainz", vec![link("musicbrainz", b)]);
+    }
+    assert_eq!(links().len(), 2, "{:?}", links());
+    s.set_pinakes_base("https://other.example").unwrap();
+    assert_eq!(links(), ["https://tidal.com/track/2"]);
+}

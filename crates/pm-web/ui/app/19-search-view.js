@@ -5,9 +5,24 @@
   // results in hand; each facet keeps at most one value on, and the rows and tiles filter by them.
   const SEARCH_FACETS = [['kind', 'Kind'], ['service', 'Source'], ['quality', 'Quality'], ['decade', 'Years'], ['site', 'Site']];
   const QUALITY_WORDS = { hi_res: 'Hi-res', lossless: 'Lossless', lossy: 'Lossy' };
-  // People and posts are Pubky's too: one Source chip for the three
-  const facetValues = (h) => ({ kind: h.kind ? [h.kind] : [], service: [...new Set((h.sources || []).map((x) => (x === 'people' || x === 'posts' ? 'pubky' : x)))], quality: h.quality ? [h.quality] : [], decade: h.year ? [`${Math.floor(h.year / 10) * 10}s`] : [], site: h.site ? [h.site] : [] });
-  const facetWord = (facet, v) => (facet === 'kind' ? (SEARCH_KINDS.find(([k]) => k === v) || [v, v])[1] : facet === 'service' ? (v === 'library' ? 'Your library' : v === 'pubky' ? 'Pubky' : srcName(v)) : facet === 'quality' ? QUALITY_WORDS[v] || v : v);
+  // People and posts are Pubky's too: one Source chip for the three.
+  // Normalize site names so node #tag hits ("tidal", "qobuz") and Pinakes/host hits ("TIDAL",
+  // "listen.tidal.com") combine into one chip with proper casing.
+  const siteFacet = (s) => {
+    const raw = String(s || '').trim();
+    if (!raw) return '';
+    const k = srcSvc(raw);
+    if (k === 'library' || /^(this ?phone|your ?library)$/i.test(raw)) return 'Your library';
+    if (k === 'subsonic') return 'Your server';
+    const named = siteName(raw);
+    if (named && named !== raw) return named;
+    return raw.includes('.') ? k : raw;
+  };
+  const facetValues = (h) => {
+    const st = siteFacet(h.site);
+    return { kind: h.kind ? [h.kind] : [], service: [...new Set((h.sources || []).map((x) => (x === 'people' || x === 'posts' ? 'pubky' : x)))], quality: h.quality ? [h.quality] : [], decade: h.year ? [`${Math.floor(h.year / 10) * 10}s`] : [], site: st ? [st] : [] };
+  };
+  const facetWord = (facet, v) => (facet === 'kind' ? (SEARCH_KINDS.find(([k]) => k === v) || [v, v])[1] : facet === 'service' ? (v === 'library' ? 'Your library' : v === 'pubky' ? 'Pubky' : srcName(v)) : facet === 'quality' ? QUALITY_WORDS[v] || v : facet === 'site' ? siteFacet(v) : v);
   const facetsOf = (byKind) => { const counts = Object.fromEntries(SEARCH_FACETS.map(([f]) => [f, new Map()])); for (const list of Object.values(byKind)) for (const h of list) { const fv = facetValues(h); for (const [f] of SEARCH_FACETS) for (const v of fv[f]) counts[f].set(v, (counts[f].get(v) || 0) + 1); } return counts; };
   const passesFacets = (h, on) => SEARCH_FACETS.every(([f]) => !on[f] || facetValues(h)[f].includes(on[f]));
   // A hit "matches" when every word of the query is in its title or subtitle
@@ -86,7 +101,7 @@
     const index = new Map();
     // (a merged row plays from its first source: in the app without a node, the one that is first in
     // Settings › Playback; the phone's own songs before both)
-    const own = !phoneMode() ? SOURCE_RANK : ['library', ...(state.svcRank && !state.svcRank.failed && state.svcRank.order.length ? state.svcRank.order : ['tidal', 'qobuz', 'jamendo', 'audius', 'archive', 'podcasts', 'radio']).filter((x) => x !== 'library')];
+    const own = !phoneMode() ? SOURCE_RANK : ['library', ...(state.svcRank && !state.svcRank.failed && state.svcRank.order.length ? state.svcRank.order : ['tidal', 'qobuz', 'jamendo', 'audius', 'archive', 'subsonic', 'jellyfin', 'plex', 'podcasts', 'radio']).filter((x) => x !== 'library')];
     // (a source not named there comes after those that are, Pubky last: a merged row opens the page of
     // its first source, and an unlisted Qobuz used to come before your library)
     const at = (src) => { const i = own.indexOf(src); return src === 'pubky' ? 99 : i < 0 ? 98 : i; };
@@ -193,8 +208,9 @@
       if (button.left < row.left + parseFloat(padding.paddingLeft) || button.right > row.right - parseFloat(padding.paddingRight)) chips.scrollLeft += (button.left + button.right - row.left - row.right) / 2;
     }
   };
+  const sourceItemKey = (it) => (it && it.source_item && it.sources && it.sources[0] ? `si:${it.sources[0]}:${it.source_item}` : '');
   const searchItemIds = (it, extra = '') => {
-    const ids = it ? [it.track_id != null ? `t:${it.track_id}` : '', it.id, it.page, it.uri, ...(it.keys || [])].filter(Boolean) : [];
+    const ids = it ? [it.track_id != null ? `t:${it.track_id}` : '', it.id && it.id !== 'u-' ? it.id : '', sourceItemKey(it), it.page, it.uri, ...(it.keys || [])].filter(Boolean) : [];
     if (extra) ids.push(extra);
     return { ids: [...new Set(ids)], title: (it && it.title) || '' };
   };
@@ -325,6 +341,13 @@
     else if (keyedLast) search.focus({ preventScroll: true });
     else if (lostFocus()) focusPage($('.page-head h2', main));
   };
+  // A song's row says one source, the one it plays from (its first); none for a page nothing plays from
+  const rowBadge = (h) => { const k = knownSvc(srcSvc(h.sources[0])); return k && k !== 'pubky' ? `<span class="src-badges">${svcBadge(k)}</span>` : ''; };
+  // How well an artist fits the search: 0 named exactly so ("Queen", before "Mahotella Queens"),
+  // 1 the words match, 2 only came with the search. Albums and songs keep their sources' order
+  // (an album by Queen needn't have the word in what its hit says)
+  const matchRank = (h, q) => { const name = searchWords(h.title).join(' '); return h.exact || (name && name === searchWords(q).join(' ')) ? 0 : closeMatch(h, q) ? 1 : 2; };
+  const matchesFirst = (byKind, q) => { byKind.artist = [0, 1, 2].flatMap((n) => byKind.artist.filter((h) => matchRank(h, q) === n)); return byKind; };
   const renderSearchBody = (run) => {
     if (!currentSearch(run)) return;
     const chips = $('#scopechips'); const box = $('#sresults'); if (!chips || !box) return;
@@ -341,7 +364,7 @@
       }).catch(() => { if (state.sourcesLoading === load) state.sourcesLoading = null; });
     }
     if (phoneMode() && (!state.svcRank || Date.now() - state.svcRank.at > 60000) && !state.svcRankLoading) loadSvcRank().then(() => { if (state.svcRank) renderSearchBody(displayedSearch()); }).catch(() => {});
-    const allKinds = mergeSearch(run);
+    const allKinds = matchesFirst(mergeSearch(run), run.q);
     run.facets = run.facets || {};
     const facetCounts = facetsOf(allKinds);
     const byKind = Object.fromEntries(Object.entries(allKinds).map(([k, list]) => [k, list.filter((h) => passesFacets(h, run.facets))]));
@@ -376,13 +399,29 @@
     // (the Top result opens an item page: songs, albums and artists have one)
     // (and only one with a page to open: a copy left without one when its library song was removed)
     const exactHit = ['song', 'album', 'artist'].map((k) => byKind[k].find((x) => x.exact && x.id != null)).find(Boolean);
-    const top = exactHit || [byKind.artist.find((x) => x.sources.includes('library')), byKind.song.find((x) => x.sources.includes('library')), byKind.artist[0], byKind.album[0], byKind.song[0]].find((x) => x && x.id != null && closeMatch(x, run.q));
+    // (your library's artist first, among those that fit the search equally well)
+    const bestArtists = byKind.artist.length ? byKind.artist.filter((x) => matchRank(x, run.q) === matchRank(byKind.artist[0], run.q)) : [];
+    const top = exactHit || [bestArtists.find((x) => x.sources.includes('library')), byKind.song.find((x) => x.sources.includes('library')), byKind.artist[0], byKind.album[0], byKind.song[0]].find((x) => x && x.id != null && closeMatch(x, run.q));
     const anyHits = SEARCH_KINDS.some(([k]) => byKind[k].length);
     const tg = run.tags;
     if (tg && ((tg.mine || []).length || (tg.others || []).length)) {
-      const mineLabels = new Set((tg.mine || []).map((t) => t.label));
-      const otherTags = [...new Set(tg.others || [])].filter((l) => !mineLabels.has(l));
-      sections.push(`<section class="section fadein" id="stags"><div class="section-head"><h3>Tags</h3><span class="muted small">on Pubky</span></div><div class="chips">${(tg.mine || []).map((t) => tagChip(t.label, { own: true, count: t.count, attrs: `data-stag="${esc(t.label)}"`, title: `Your tag · ${countOf(t.count, 'items')}` })).join('')}${otherTags.map((l) => tagChip(l, { attrs: `data-stag="${esc(l)}"` })).join('')}</div></section>`);
+      const mineBy = new Map();
+      for (const t of (tg.mine || [])) {
+        const l = cleanTag(t && t.label);
+        if (!l) continue;
+        const prev = mineBy.get(l);
+        mineBy.set(l, prev ? { label: l, count: Math.max(prev.count || 0, t.count || 0) } : { label: l, count: t.count });
+      }
+      const mineTags = [...mineBy.values()];
+      const otherSeen = new Set();
+      const otherTags = [];
+      for (const raw of (tg.others || [])) {
+        const l = cleanTag(raw);
+        if (l && !mineBy.has(l) && !otherSeen.has(l)) { otherSeen.add(l); otherTags.push(l); }
+      }
+      if (mineTags.length || otherTags.length) {
+        sections.push(`<section class="section fadein" id="stags"><div class="section-head"><h3>Tags</h3><span class="muted small">on Pubky</span></div><div class="chips">${mineTags.map((t) => tagChip(t.label, { own: true, count: t.count, attrs: `data-stag="${esc(t.label)}"`, title: `Your tag · ${countOf(t.count, 'items')}` })).join('')}${otherTags.map((l) => tagChip(l, { attrs: `data-stag="${esc(l)}"` })).join('')}</div></section>`);
+      }
     }
     // (an exact copy left without a page is listed below, so this would be untrue)
     if (!top && anyHits && !run.q.includes('#') && !['song', 'album', 'artist'].some((k) => byKind[k].some((x) => x.exact))) sections.push('<p class="muted small" id="snomatch">No exact match. The closest results are below.</p>');
@@ -404,13 +443,16 @@
     let rowLead = null;
     if (rowKind) {
       const was = run.rowLead;
-      const same = (x) => !!was && ((x.keys || []).some((k) => was.keys.has(k)) || (x.id != null && was.ids.has(x.id)) || (rowKind === 'artist' && !!was.name && searchWords(x.title).join(' ') === was.name));
+      const same = (x) => !!was && ((x.keys || []).some((k) => was.keys.has(k)) || (sourceItemKey(x) && was.ids.has(sourceItemKey(x))) || (x.id != null && x.id !== 'u-' && was.ids.has(x.id)) || (rowKind === 'artist' && !!was.name && searchWords(x.title).join(' ') === was.name));
       const held = byKind[rowKind].find(same);
       rowLead = held || (topInRow ? top : byKind[rowKind][0]) || null;
-      if (rowLead && (held || !allKinds[rowKind].some(same))) run.rowLead = { kind: rowKind, keys: new Set([...(held ? was.keys : []), ...(rowLead.keys || [])]), ids: new Set([...(held ? was.ids : []), ...(rowLead.id != null ? [rowLead.id] : [])]), name: searchWords(rowLead.title).join(' ') };
+      if (rowLead && (held || !allKinds[rowKind].some(same))) {
+        const nextIds = [...(held ? was.ids : []), ...(rowLead.id != null && rowLead.id !== 'u-' ? [rowLead.id] : []), ...(sourceItemKey(rowLead) ? [sourceItemKey(rowLead)] : [])];
+        run.rowLead = { kind: rowKind, keys: new Set([...(held ? was.keys : []), ...(rowLead.keys || [])]), ids: new Set(nextIds), name: searchWords(rowLead.title).join(' ') };
+      }
     }
     // Its cover is drawn as the tiles' are (never an empty square): the picture over its initials
-    if (top && !topInRow) sections.push(`<section class="section fadein" id="stop"><div class="section-head"><h3>Top result</h3></div><div class="card toprow">${mosaic([top.image], top.title, top.kind === 'artist' ? 'round' : '')}<div class="grow"><div class="name big"><a class="lnk" data-sopen="top"${hrefAttr(pathFor('item', { kind: top.kind, id: top.id }))}>${esc(top.title)}</a></div><div class="sub">${esc([{ song: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', podcast: 'Podcast', concert: 'Concert' }[top.kind], top.subtitle].filter(Boolean).join(' · '))} <span class="src-badges">${top.sources.map((x) => svcBadge(x === 'library' ? 'library' : x)).join('')}</span></div>${top.also && top.also.length ? `<div class="sub" id="stopalso">Also on ${esc(top.also.join(' · '))}</div>` : ''}</div><button class="btn primary" data-splaytop>${icon('play')} Play</button></div></section>`);
+    if (top && !topInRow) sections.push(`<section class="section fadein" id="stop"><div class="section-head"><h3>Top result</h3></div><div class="card toprow">${mosaic([top.image], top.title, top.kind === 'artist' ? 'round' : '')}<div class="grow"><div class="name big"><a class="lnk" data-sopen="top"${sourceItemOf(top) ? ' tabindex="0" role="button"' : hrefAttr(pathFor('item', { kind: top.kind, id: top.id }))}>${esc(top.title)}</a></div><div class="sub">${esc([{ song: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', podcast: 'Podcast', concert: 'Concert' }[top.kind], top.kind === 'artist' ? '' : top.subtitle].filter(Boolean).join(' · '))}</div>${top.also && top.also.length ? `<div class="sub" id="stopalso">Also on ${esc(top.also.join(' · '))}</div>` : ''}</div><button class="btn primary" data-splaytop>${icon('play')} Play</button></div></section>`);
     const songCap = run.allSongs ? Infinity : 6;
     // An Artists or Albums row whose one cover is the Top result only drew it a second time (on a
     // phone a row half the screen tall above the songs): it is left out as a row with nothing found
@@ -421,10 +463,10 @@
     for (const [kind, label] of SEARCH_KINDS) {
       const items = shown[kind];
       if (!items.length && (!pendingAny || (run.facets.kind && run.facets.kind !== kind))) continue;
-      const head = `<div class="section-head"><h3>${label}</h3><span class="muted small">${items.length ? items.length : ''}${counts[kind] && counts[kind] > byKind[kind].length ? ` of ${counts[kind]} on Pubky` : ''}</span></div>`;
+      const head = `<div class="section-head"><h3>${label}</h3><span class="muted small">${items.length ? items.length : ''}${items.length && counts[kind] > byKind[kind].length ? ' · more on Pubky' : ''}</span></div>`;
       let body;
       if (!items.length) body = skel(kind === 'song' ? 4 : 1, kind === 'album' || kind === 'artist');
-      else if (kind === 'song') body = songRows(items.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle, id: h.id })), { showAlbum: true, numbers: 'index', extra: (t) => `${t.tagged || t.suggested ? `<span class="muted small tagged-by">tagged ${esc(t.tagged || t.suggested)}</span>` : ''}<span class="src-badges">${t.sources.map((x) => svcBadge(x === 'library' ? 'library' : x)).join('')}</span>` });
+      else if (kind === 'song') body = songRows(items.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle, id: h.id })), { showAlbum: true, numbers: 'index', extra: (t) => `${t.tagged || t.suggested ? `<span class="muted small tagged-by">tagged ${esc(t.tagged || t.suggested)}</span>` : ''}${rowBadge(t)}` });
       else if (kind === 'album' || kind === 'artist') body = itemTileGrid(items.slice(0, 12).map((h) => ({ ...h, year: h.year || h.subtitle })), kind);
       // People open their page; podcasts and your playlists open here; posts and the rest open on their site
       else body = `<div class="list">${items.slice(0, 10).map((h, k) => { const own = kind === 'playlist' && h.sources.includes('library'); const shared = kind === 'playlist' && !own && !!sharedOf(h); const pod = kind === 'podcast' && !podOff() && (h.sources.includes('podcasts') || !!h.feed_url || String(h.id || '').startsWith('feed:')); const inApp = kind === 'person' || own || shared || pod; const lead = kind === 'person' ? (h.image ? `<span class="thumbwrap"><span class="thumb round mono" aria-hidden="true" style="background:hsl(${hue(h.id || h.title || 'P')} 35% 30%)">${esc(initials(h.title || 'P'))}</span><img class="thumb round" src="${esc(imgSrc(h.image))}" alt="" loading="lazy" data-err="remove"></span>` : `<div class="avatar">${esc(initials(h.title || 'P'))}</div>`) : own || shared ? icon('playlist') : svcBadge(h.sources[0]); return `<div class="list-row clickable" data-sother="${kind}:${k}" tabindex="0" role="${inApp ? 'button' : 'link'}">${lead}<div class="grow"><div class="name">${esc(h.title)}</div><div class="sub">${esc(h.subtitle || '')}</div></div>${inApp ? icon('chevron', 'ic right') : (webUrl(h.page) ? icon('external') : '')}</div>`; }).join('')}</div>`;
@@ -513,18 +555,18 @@
     };
     // Bind: rows and tiles use the shared components.
     const songsSec = $('[data-skind="song"]', box);
-    if (songsSec && byKind.song.length) { const ss = byKind.song.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle })); bindSongRows(songsSec, ss, {}); enableSelect(songsSec, ss); }
+    if (songsSec && byKind.song.length) { const ss = byKind.song.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle })); bindSongRows(songsSec, ss, { play: (list, k, ...o) => { keepResult('song', list[k]); return playSongs(list, k, ...o); } }); enableSelect(songsSec, ss); }
     dropStaleSelect(); // (no songs left to select from)
     for (const kind of ['album', 'artist']) { const sec = $(`[data-skind="${kind}"]`, box); if (sec && shown[kind].length) bindItemTiles(sec, shown[kind].slice(0, 12), kind); }
     $$('[data-sother]', box).forEach((r) => r.onclick = () => { const [k, n] = r.dataset.sother.split(':'); const h = byKind[k][Number(n)]; if (k === 'person') setView('person', h.id); else if (k === 'podcast' && !podOff() && (h.sources.includes('podcasts') || h.feed_url || String(h.id || '').startsWith('feed:'))) setView('podcast', { id: h.id, ...(h.feed_url ? { feed: h.feed_url } : {}) }); else if (k === 'playlist' && h.sources.includes('library')) setView('playlist', h.id); else { const shared = k === 'playlist' ? sharedOf(h) : null; if (shared) setView('shared', shared); else openWebOrTell(h.page); } });
-    const openTop = () => setView('item', { kind: top.kind === 'song' ? 'song' : top.kind, id: top.id });
+    const openTop = () => { keepResult(top.kind, top); const si = sourceItemOf(top); if (si) return setView('source-item', si); setView('item', { kind: top.kind === 'song' ? 'song' : top.kind, id: top.id }); };
     const to = $('[data-sopen="top"]', box); if (to) to.onclick = inAppClick(openTop);
     const topCard = $('#stop .toprow', box); if (topCard && to) topCard.onclick = (e) => { if (e.target.closest('button, a') || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || String(window.getSelection()).trim()) return; openTop(); };
     const tp = $('[data-splaytop]', box);
     if (tp) {
       if (keepTpAnchor) state.startAnchor.el = tp;
       if (keepTpSpin) { tp.classList.add('starting'); state.starting.anchor = tp; }
-      tp.onclick = (e) => { const btn = e.currentTarget; if (top.kind === 'song') return playSongs([{ ...top, artist: top.subtitle }], 0, 'replace', null, btn); const artist = phoneArtistOf(top.kind, top); if (artist) return playItemPage(artist, btn); return readAndPlay(top.title || '', (signal) => api('GET', `/item/${top.kind}/${encodeURIComponent(top.id)}`, undefined, signal ? { signal } : {}), (pg, ask, turn, gen) => playSongs(pg.songs || [], 0, 'replace', pg.plays_from, btn.isConnected ? btn : (state.startAnchor && state.startAnchor.el) || btn, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask, gen, ...(turn ? { turn } : {}) })); };
+      tp.onclick = (e) => { const btn = e.currentTarget; if (top.kind === 'song') return playSongs([{ ...top, artist: top.subtitle }], 0, 'replace', null, btn); const si = sourceItemOf(top); if (si) return playSourceItemTarget(top, si, btn.isConnected ? btn : (state.startAnchor && state.startAnchor.el) || btn); const artist = phoneArtistOf(top.kind, top); if (artist) return playItemPage(artist, btn); return readAndPlay(top.title || '', (signal) => api('GET', `/item/${top.kind}/${encodeURIComponent(top.id)}`, undefined, signal ? { signal } : {}), (pg, ask, turn, gen) => playSongs(pg.songs || [], 0, 'replace', pg.plays_from, btn.isConnected ? btn : (state.startAnchor && state.startAnchor.el) || btn, { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, { ask, gen, ...(turn ? { turn } : {}) })); };
     }
     $$('[data-sretry]', box).forEach((b) => b.onclick = () => { searchRuns.delete(searchKey(run.q, run.scope)); startSearch(run.q, run.scope).rowLeft = run.rowLeft; render(); search.focus(); });
     // (Settings › Discover holds the node's contact: its field takes the keyboard, ready to type)

@@ -2,7 +2,8 @@
 // them (overflow: hidden, for their round corners; a picker scrolls) and the side menu scrolls, so
 // the focus ring, drawn 2 px outside, lost its sides: on Artists, Playlists and Add to playlist only
 // a line under the row was left, and the side menu's ring lost its left and right edges.
-// The ring is now drawn inside these rows. Checked by geometry (no clipping box cuts the ring) and
+// The ring is now drawn inside these rows. Cover tiles (someone's shared collections) keep it outside, so their page must
+// leave it room on all four sides. Checked by geometry (no clipping box cuts the ring) and
 // in a real screenshot (the ring's colour on the row's left and right edges).
 // Real UI in Chromium against fixtures (no node), 1280, 1024 and 768 px, plus 360/412 px phones
 // (square song lists stay square).
@@ -49,14 +50,14 @@ const ringReport = () => {
   return { fv: e.matches(':focus-visible'), style: cs.outlineStyle, width: parseFloat(cs.outlineWidth) || 0, color: cs.outlineColor, ring, cut, label: (e.getAttribute('aria-label') || e.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40) };
 };
 
-// Columns of the ring's colour in a thin strip just inside the row's left and right edges (the
-// middle of the row's height, away from round corners)
+// Pixels of the ring's colour in a thin strip at each edge of the ring, inside a row or around a tile (the
+// middle of each side, away from round corners)
 async function paintedSides(page, rep) {
   const want = rep.color.match(/\d+(\.\d+)?/g).slice(0, 3).map(Number);
-  const box = await page.evaluate(() => { const r = document.activeElement.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; });
-  const y = Math.floor(box.y + box.h / 2 - 3);
-  const strip = async (x) => {
-    const buf = await page.screenshot({ clip: { x: Math.max(0, x), y, width: 4, height: 6 } });
+  const { l, r, t, b } = rep.ring;
+  const y = Math.floor((t + b) / 2 - 3); const x = Math.floor((l + r) / 2 - 3);
+  const strip = async (clip) => {
+    const buf = await page.screenshot({ clip: { ...clip, x: Math.max(0, clip.x), y: Math.max(0, clip.y) } });
     return page.evaluate(async ([b64, want]) => {
       const img = new Image(); img.src = `data:image/png;base64,${b64}`; await img.decode();
       const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
@@ -66,7 +67,8 @@ async function paintedSides(page, rep) {
       return n;
     }, [buf.toString('base64'), want]);
   };
-  return { left: await strip(Math.floor(box.x)), right: await strip(Math.ceil(box.x + box.w) - 4) };
+  const side = (at) => strip({ x: at, y, width: 4, height: 6 }); const end = (at) => strip({ x, y: at, width: 6, height: 4 });
+  return { left: await side(Math.floor(l)), right: await side(Math.ceil(r) - 4), top: await end(Math.floor(t)), bottom: await end(Math.ceil(b) - 4) };
 }
 
 // Focus `sel` the way the keyboard does (Tab from the element before it), so :focus-visible applies
@@ -85,14 +87,15 @@ const corners = (page, sel) => page.evaluate((s) => {
   return { list: lr, tl: parseFloat(r.borderTopLeftRadius) || 0, bl: parseFloat(r.borderBottomLeftRadius) || 0 };
 }, sel);
 
-async function expectRing(page, sel, what, shot) {
+async function expectRing(page, sel, what, shot, tile = false) {
   const on = await keyTo(page, sel);
   const rep = await page.evaluate(ringReport);
   const paint = await paintedSides(page, rep);
   await page.screenshot({ path: path.join(SHOTS, `${shot}.png`) });
   check(on && rep.fv && rep.style !== 'none' && rep.width >= 2, `${what}: the keyboard puts a ring on it (${rep.label}; ${rep.style} ${rep.width}px${rep.fv ? '' : ', not focus-visible'})`);
   check(rep.cut.length === 0, `${what}: no box cuts the ring${rep.cut.length ? ` (cut: ${rep.cut.join(', ')})` : ''}`);
-  check(paint.left > 0 && paint.right > 0, `${what}: the ring shows on the row's left and right edges (${paint.left}/${paint.right} px of its colour)`);
+  check(paint.left > 0 && paint.right > 0, `${what}: the ring shows on its left and right edges (${paint.left}/${paint.right} px of its colour)`);
+  if (tile) check(paint.top > 0 && paint.bottom > 0, `${what}: and on its top and bottom edges (${paint.top}/${paint.bottom} px of its colour)`);
 }
 
 (async () => {
@@ -121,10 +124,11 @@ async function expectRing(page, sel, what, shot) {
     await page.keyboard.press('Enter');
     await page.waitForURL(/\/artist\//, { timeout: 5000 }).catch(() => {});
     check(/\/artist\//.test(page.url()), `${w} Artists: Enter on the ringed row still opens the artist (${new URL(page.url()).pathname})`);
-    // Shared playlists: a row of the clickable list
+    // Someone's shared collections: the first and the last cover tile (the last one is scrolled to)
     await fx.go(page, `/shared/${KEY}`);
-    await page.waitForSelector('.main .list .list-row.clickable');
-    await expectRing(page, '.main .list .list-row.clickable', `${w} Shared playlists, first row`, `playlists-${w}`);
+    await page.waitForSelector('.main .grid .tile[data-shpl]');
+    await expectRing(page, '.main .tile[data-shpl="c1"]', `${w} Shared collections, first tile`, `shared-first-${w}`, true);
+    await expectRing(page, '.main .tile[data-shpl="c12"]', `${w} Shared collections, last tile`, `shared-last-${w}`, true);
     // Add to playlist (a scrolling picker): New playlist, then a playlist
     await fx.go(page, '/tracks');
     await page.waitForFunction(moreDrawn, '#tracklist .track:first-child [data-act="more"]', { timeout: 5000 }).catch(() => {});

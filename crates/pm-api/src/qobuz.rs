@@ -47,6 +47,17 @@ pub fn load(lib: &pm_library::Library, who: &Who) -> ModeState {
         .unwrap_or_default()
 }
 
+/// Stable short tag identifying `who`'s active Qobuz session (for cache isolation).
+pub(crate) fn account_tag(lib: &pm_library::Library, who: &Who) -> Option<String> {
+    let st = load(lib, who);
+    let sess = st.session.filter(|_| st.enabled)?;
+    let mut h = blake3::Hasher::new();
+    h.update(sess.user_id.as_deref().unwrap_or_default().as_bytes());
+    h.update(b"|");
+    h.update(sess.token.as_bytes());
+    Some(h.finalize().to_hex()[..16].to_string())
+}
+
 fn save(lib: &pm_library::Library, who: &Who, st: &ModeState) {
     let _ = who.put(
         lib,
@@ -243,8 +254,20 @@ impl StreamingService for Qobuz {
         // A bad id is said before anything about the sign-in (as before the move)
         if let Some(aid) = id.strip_prefix("album:") {
             album_id(aid)?;
-        } else if let Some(tid) = id.strip_prefix("track:").or_else(|| id.strip_prefix("playlist:")) {
+        } else if let Some(tid) = id.strip_prefix("track:") {
             numeric(tid)?;
+        } else if let Some(pid) = id.strip_prefix("playlist:") {
+            numeric(pid)?;
+            // Playlists are always personal: never read the owner's under SourcePolicy::Node.
+            let who = crate::accounts::asking().own();
+            return crate::accounts::ASKING
+                .scope(who.clone(), async move {
+                    let (app, sess) = ready(s, &who)?;
+                    pm_sources::qobuz::item(&s.http_client(), &app, &sess.token, id)
+                        .await
+                        .map_err(|e| failed(s, e))
+                })
+                .await;
         } else {
             return Err(ApiError::bad_request(
                 "a Qobuz item is album:<id>, track:<id> or playlist:<id>",
@@ -262,6 +285,29 @@ impl StreamingService for Qobuz {
         pm_sources::qobuz::artist(&s.http_client(), &app, &sess.token, id)
             .await
             .map_err(|e| failed(s, e))
+    }
+}
+
+/// What an album is on Qobuz, with the asking person's own sign-in. A refusal here never signs anyone
+/// out, and missing sign-in or transient errors do not write a global negative cache entry.
+pub(crate) async fn facts_of_album(s: &NodeState, id: &str) -> crate::one_page::FactsAnswer {
+    use crate::one_page::FactsAnswer;
+    let Ok((app, sess)) = ready(s, &crate::accounts::asking()) else {
+        return FactsAnswer::Unavailable;
+    };
+    let http = s.http_client();
+    let asked = pm_sources::qobuz::album_facts(&http, &app, &sess.token, id);
+    match tokio::time::timeout(NAME_FOR, asked).await {
+        Ok(Ok(f)) => FactsAnswer::Found(crate::one_page::AlbumFacts {
+            title: f.title,
+            upc: f.upc,
+            quality: f.quality,
+            artist: f.artist,
+        }),
+        Ok(Err(pm_sources::qobuz::CallError::Other(e))) if e.status == StatusCode::NOT_FOUND => {
+            FactsAnswer::Missing
+        }
+        _ => FactsAnswer::Unavailable,
     }
 }
 
@@ -283,20 +329,15 @@ fn missed() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::
 /// signs nobody out, a slow answer is given up, and one without an answer isn't asked again for a
 /// while.
 pub(crate) async fn item_quietly(s: &NodeState, id: &str) -> Result<SourceItem, ApiError> {
-    let who = crate::accounts::asking();
-    let (app, sess) = ready(s, &who)?;
-    let key = |what: &str| {
-        let account = sess.user_id.as_deref().unwrap_or_default();
-        format!("{}|{account}|{what}", who.tag())
-    };
-    let give_up = |m: &str| ApiError::new(StatusCode::BAD_GATEWAY, m);
-    {
-        let mut m = missed().lock().expect("qobuz misses");
-        m.retain(|_, until| *until > std::time::Instant::now());
-        if m.contains_key(&key(id)) || m.contains_key(&key("*")) {
-            return Err(give_up("Qobuz had no answer a moment ago"));
-        }
+    if let Some(track) = id.strip_prefix("track:") {
+        return Ok(track_quietly(s, track).await?.0);
     }
+    let who = if id.starts_with("playlist:") {
+        crate::accounts::asking().own()
+    } else {
+        crate::accounts::asking()
+    };
+    let (app, sess) = ready(s, &who)?;
     let http = s.http_client();
     let asked = async {
         let Some(artist) = id.strip_prefix("artist:") else {
@@ -315,8 +356,41 @@ pub(crate) async fn item_quietly(s: &NodeState, id: &str) -> Result<SourceItem, 
             url: format!("https://open.qobuz.com/artist/{artist}"),
             tracks: Vec::new(),
             library_album_id: None,
+            ..Default::default()
         })
     };
+    quietly(&who, &sess, id, asked).await
+}
+
+/// A song and its ISRC in one request, asked for like [`item_quietly`].
+pub(crate) async fn track_quietly(s: &NodeState, id: &str) -> Result<(SourceItem, Option<String>), ApiError> {
+    numeric(id)?;
+    let who = crate::accounts::asking();
+    let (app, sess) = ready(s, &who)?;
+    let http = s.http_client();
+    let asked = pm_sources::qobuz::track_detail(&http, &app, &sess.token, id);
+    quietly(&who, &sess, &format!("track:{id}"), asked).await
+}
+
+/// Waits for `asked` (about the item `id`) as [`item_quietly`] says.
+async fn quietly<T>(
+    who: &Who,
+    sess: &Session,
+    id: &str,
+    asked: impl std::future::Future<Output = Result<T, CallError>>,
+) -> Result<T, ApiError> {
+    let key = |what: &str| {
+        let account = sess.user_id.as_deref().unwrap_or_default();
+        format!("{}|{account}|{what}", who.tag())
+    };
+    let give_up = |m: &str| ApiError::new(StatusCode::BAD_GATEWAY, m);
+    {
+        let mut m = missed().lock().expect("qobuz misses");
+        m.retain(|_, until| *until > std::time::Instant::now());
+        if m.contains_key(&key(id)) || m.contains_key(&key("*")) {
+            return Err(give_up("Qobuz had no answer a moment ago"));
+        }
+    }
     let (what, wait, e) = match tokio::time::timeout(NAME_FOR, asked).await {
         Ok(Ok(it)) => return Ok(it),
         Ok(Err(CallError::Ended(e))) => (id, MISSED_FOR, give_up(&e.to_string())),
@@ -328,6 +402,17 @@ pub(crate) async fn item_quietly(s: &NodeState, id: &str) -> Result<SourceItem, 
         .expect("qobuz misses")
         .insert(key(what), std::time::Instant::now() + wait);
     Err(e)
+}
+
+/// A Qobuz track's ISRC (needs Qobuz on & signed in).
+pub(crate) async fn node_track_isrc(s: &NodeState, id: &str) -> Option<String> {
+    node_track_detail(s, id).await.and_then(|(_, isrc)| isrc)
+}
+
+/// Full detail + ISRC for a single Qobuz track (needs Qobuz on & signed in). Only names and ids:
+/// a refusal signs nobody out.
+pub(crate) async fn node_track_detail(s: &NodeState, id: &str) -> Option<(SourceItem, Option<String>)> {
+    track_quietly(s, id).await.ok()
 }
 
 /// How long a song is looked for by its ISRC.
@@ -350,6 +435,16 @@ fn isrc_kept(s: &NodeState, who: &Who, sess: &Session, isrc: &str) -> Option<Vec
     )?;
     let (at, v) = serde_json::from_str::<(i64, Vec<Version>)>(&kept).ok()?;
     (now() - at < ISRC_KEPT).then_some(v)
+}
+
+/// What [`isrc_versions`] kept for the asking person, asking nobody. `None`: never looked up, or the
+/// person has no Qobuz and nothing would come of asking (then it is an empty answer).
+pub(crate) fn isrc_kept_versions(s: &NodeState, isrc: &str) -> Option<Vec<Version>> {
+    let who = crate::accounts::asking();
+    match ready(s, &who) {
+        Ok((_, sess)) => isrc_kept(s, &who, &sess, isrc),
+        Err(_) => Some(Vec::new()),
+    }
 }
 
 /// How many songs one opening of a collection looks up on Qobuz, and for how long from the first
@@ -438,6 +533,7 @@ pub(crate) async fn isrc_versions(s: &NodeState, isrc: &str) -> Result<Vec<Versi
             label: "Qobuz".into(),
             url: h.url,
             uri: h.uri,
+            ..Default::default()
         })
         .collect();
     let j = serde_json::to_string(&(now(), &out)).expect("serializes");
@@ -1268,5 +1364,45 @@ async fn stream_with_query(
                 _ => ApiError::new(StatusCode::BAD_GATEWAY, words),
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn item_quietly_playlist_never_uses_owner_token_for_listener_on_node() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        {
+            let lib = s.library.lock().unwrap();
+            lib.set_setting(
+                APP_KEY,
+                &serde_json::json!({"id": "100000000", "secret": "s3cret"}).to_string(),
+            )
+            .unwrap();
+            Who::Owner
+                .put(
+                    &lib,
+                    STATE_KEY,
+                    Some(
+                        &serde_json::json!({
+                            "enabled": true,
+                            "session": {"token": "owner-qobuz-tok", "user_id": "1", "hires": true}
+                        })
+                        .to_string(),
+                    ),
+                )
+                .unwrap();
+        }
+        let err = crate::accounts::ASKING
+            .scope(
+                Who::ListenerOnNode("bo-key".into()),
+                item_quietly(&s, "playlist:123"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::PRECONDITION_FAILED);
     }
 }

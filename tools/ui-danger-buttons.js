@@ -58,26 +58,34 @@ const colours = (page, sel) => page.evaluate((s) => { const el = document.queryS
 
   const browser = await chromium.launch({ args: ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'] });
   for (const theme of ['dark', 'light']) {
-    const { context, page, state } = await fx.create(browser, 1280, {});
+    const sc = { id: 'sc1', name: 'Chill mix', reach: 'me', tags: ['ambient'], match: 'any', rules: [], matches: 'all', sort: 'random', limit: 100 };
+    const { context, page, state } = await fx.create(browser, 1280, {
+      fixtures: {
+        '/smart/sc1': { body: sc },
+        '/smart/sc1/tracks': { body: { playlist: sc, tracks: [], items: [], matched: 0 } },
+      },
+    });
     await page.addInitScript((t) => { localStorage.setItem('pm.theme', t); }, theme);
-    await fx.go(page, '/playlist/c1'); await page.waitForSelector('#pldel'); await frames(page);
+    await fx.go(page, '/smart/sc1'); await page.waitForSelector('#smedit');
+    await page.click('#smedit'); await page.waitForSelector('#smdel'); await frames(page);
     await page.mouse.move(2, 2); // (not over a button)
     const bad = await token(page, '--bad'); const ink = await token(page, '--bad-ink'); const accent = await token(page, '--accent');
     check((await page.evaluate(() => document.documentElement.dataset.theme)) === theme, `${theme}: the page is in the ${theme} theme`);
 
-    // 1. The page's own Delete, at rest
-    const del = await colours(page, '#pldel');
-    const delC = await contrastOf(page, '#pldel');
-    check(del.color === ink && await isRed(page, '#pldel') && delC >= 4.5, `${theme}: the page's Delete is in the warning colour at rest and reads at ${delC.toFixed(2)} (${del.color})`);
+    // 1. A page's own Delete button, at rest
+    const del = await colours(page, '#smdel');
+    const delC = await contrastOf(page, '#smdel');
+    check(del.color === ink && await isRed(page, '#smdel') && delC >= 4.5, `${theme}: the page's Delete is in the warning colour at rest and reads at ${delC.toFixed(2)} (${del.color})`);
     // (the same button on the raised surface a bar or a card has)
-    await page.evaluate(() => { document.querySelector('#pldel').parentElement.style.background = 'var(--surface-2)'; }); await frames(page);
-    const delC2 = await contrastOf(page, '#pldel');
-    await page.evaluate(() => { document.querySelector('#pldel').parentElement.style.background = ''; });
+    await page.evaluate(() => { document.querySelector('#smdel').parentElement.style.background = 'var(--surface-2)'; }); await frames(page);
+    const delC2 = await contrastOf(page, '#smdel');
+    await page.evaluate(() => { document.querySelector('#smdel').parentElement.style.background = ''; });
     check(delC2 >= 4.5, `${theme}: and at ${delC2.toFixed(2)} on a raised surface (4.5 at least)`);
-    await page.locator('.actions').first().screenshot({ path: path.join(SHOTS, `page-delete-${theme}.png`) });
+    await page.locator('#smdel').locator('..').screenshot({ path: path.join(SHOTS, `page-delete-${theme}.png`) });
 
-    // 2. Its confirmation (from the ⋯ menu, where a narrower page keeps Delete)
-    await page.setViewportSize({ width: 900, height: 900 }); await frames(page);
+    // 2. A collection's confirmation (from the ⋯ menu everywhere; no Delete beside Play)
+    await fx.go(page, '/playlist/c1'); await page.waitForSelector('#plmore'); await frames(page);
+    check(!(await page.locator('#pldel').count()), `${theme}: no Delete button beside Play on a collection`);
     const openConfirm = async () => { await page.click('#plmore'); await page.locator('.popover.menu .pop-item', { hasText: 'Delete' }).click(); await page.waitForSelector('dialog.dialog[open] .choice'); await frames(page); };
     await openConfirm();
     const ch = await colours(page, 'dialog.dialog[open] .choice');

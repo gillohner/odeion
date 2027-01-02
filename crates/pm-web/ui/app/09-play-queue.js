@@ -4,8 +4,8 @@
   const recordBrowserListen = (it) => {
     // A song moved in from a zone was counted there already
     if (it.track_id != null && !it.moved && offers('listens')) api('POST', '/library/history', { track_id: it.track_id, zone: 'browser' }).catch(() => {});
-    // Phone mode: a streaming song is recorded locally (and queued as a listen if Pubky listen history is on)
-    else if (phoneMode() && it.uri && !it.moved && offers('listens')) api('POST', '/library/history', { uri: it.uri, title: it.title || undefined, artist: it.artist || undefined, album: it.album || undefined, image: it.image || undefined, duration_ms: it.duration_ms || undefined, zone: 'browser' }).catch(() => {});
+    // Phone mode or listener on node: a streaming song is recorded locally (and queued as a listen if Pubky listen history is on)
+    else if ((phoneMode() || isListener()) && it.uri && !it.moved && offers('listens')) api('POST', '/library/history', { uri: it.uri, title: it.title || undefined, artist: it.artist || undefined, album: it.album || undefined, image: it.image || undefined, duration_ms: it.duration_ms || undefined, zone: 'browser' }).catch(() => {});
     it.moved = false;
   };
   const POD_WRITER = Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -56,7 +56,30 @@
     if (prevIt === podEndedIt) podEndedIt = null;
     podSeekPending = effStart > 0 && it && it.ep_id && !state.ytOn ? it : null;
     state.browserIndex = i;
-    const yid = ytOf(it.uri);
+    const yid = ytStreamHere() ? null : ytOf(it.uri);
+    if (ytStreamHere() && ytOf(it.uri)) {
+      if (!Array.isArray(state.sources)) {
+        loadSources().then(() => {
+          if (state.browserQueue[state.browserIndex] === it && state.browserIndex === i) browserPlay(i, startAt, press, preloaded);
+        }).catch(() => {
+          if (state.browserQueue[state.browserIndex] === it && state.browserIndex === i) {
+            audio.pause(); renderBar(); queueShown();
+            toast('YouTube is turned off in Settings › Music services.', 'error');
+          }
+        });
+        return;
+      }
+      if (!ytEnabledHere()) {
+        clearPreload(); audio.pause();
+        if (activeBlobUrl) releaseActiveBlob();
+        audioEl.removeAttribute('src'); audioEl.load();
+        useNative(false);
+        toast(`“${itemName(it)}”: YouTube is turned off in Settings › Music services.`, 'error');
+        if (state.browserIndex === i && i + 1 < state.browserQueue.length) { browserPlay(i + 1, 0, press); return; }
+        renderBar(); queueShown();
+        return;
+      }
+    }
     if (yid) {
       clearPreload();
       if (audioEl.getAttribute('src')) { audioEl.pause(); audioEl.removeAttribute('src'); audioEl.load(); }
@@ -154,6 +177,13 @@
         } else if (!isAudioMime(ct)) why = `the node sent ${ct.split(';')[0] || 'something'} instead of audio`;
       } catch { if (!mine.stopped) why = 'the node did not answer'; } finally { clearTimeout(probeEnd); if (retry && retry.asking === mine) retry.asking = null; }
       if (mine.stopped || !still()) return;
+      if (ytRefusal(it, why)) {
+        state.browserRetry.gaveUp = { at: mine.at };
+        barSays(`Can\u2019t play here: ${why}`);
+        toast(`\u201c${itemName(it)}\u201d: ${why}.`, 'error');
+        if (state.browserIndex + 1 < state.browserQueue.length) browserPlay(state.browserIndex + 1);
+        return;
+      }
       if (state.browserRetry.n < 1) { state.browserRetry.n++; barSays(`Trying again: ${why}`); toast(`“${itemName(it)}” did not start: ${why}. Trying again…`); setTimeout(() => { if (still()) { it.moved = true; browserPlay(state.browserIndex, mine.at); } }, 2000); return; }
       // (the place a later Play tries it from again: browserResume; a Play while the reason is
       // still being asked stops the question and starts again)
@@ -237,7 +267,7 @@
     return -1;
   };
   const preloadTargetUrl = (it) => {
-    if (!it || ytOf(it.uri) || isLiveRadio(it) || state.natOn) return null;
+    if (!it || (ytOf(it.uri) && (!ytStreamHere() || !ytEnabledHere())) || isLiveRadio(it) || state.natOn) return null;
     const u = itemUrl(it);
     if (!u || nativeFor(it, u) || it.duration_ms === 0) return null;
     try {
@@ -320,11 +350,15 @@
       navigator.mediaSession.setPositionState({ duration: dur, playbackRate: audioEl.playbackRate || 1, position: Math.min(pos, dur) });
     } catch { /* unsupported position state */ }
   };
+  // What a song is called on the lock screen, and its cover there
+  const mediaWords = (it) => {
+    const albumId = albumIdOf(it);
+    return { title: itemName(it), artist: it.artist || '', album: it.album || '', artwork: it.image ? [{ src: imgSrc(it.image), sizes: '640x640' }] : albumId ? [{ src: `${location.origin}/v1/library/albums/${albumId}/cover${tokenQ()}`, sizes: '512x512' }] : [] };
+  };
   const mediaSessionUpdate = (it) => {
     if (!hasMediaSession) return;
     try {
-      const albumId = albumIdOf(it);
-      navigator.mediaSession.metadata = new MediaMetadata({ title: itemName(it), artist: it.artist || '', album: it.album || '', artwork: it.image ? [{ src: imgSrc(it.image), sizes: '640x640' }] : albumId ? [{ src: `${location.origin}/v1/library/albums/${albumId}/cover${tokenQ()}`, sizes: '512x512' }] : [] });
+      navigator.mediaSession.metadata = new MediaMetadata(mediaWords(it));
     } catch { /* metadata is a nicety */ }
     mediaSessionPosition(true);
   };
@@ -446,7 +480,13 @@
   // its retry have both failed, "can't play here", a Play is the listener's own new try.)
   // (`press`: the bar's Play pressed, so a song started again here takes its spinner; Move here, none)
   const browserResume = (press = false) => {
-    const i = state.browserIndex; const it = state.browserQueue[i]; const m = cancelPickUp();
+    const i = state.browserIndex; const it = state.browserQueue[i];
+    if (it && ytStreamHere() && ytOf(it.uri) && !ytEnabledHere()) {
+      const m = cancelPickUp();
+      browserPlay(i, state.restoredAt?.it === it ? state.restoredAt.pos : m?.it === it ? m.at : 0, press);
+      return;
+    }
+    const m = cancelPickUp();
     // A song brought back after a reload whose file didn't open (the node busy just then): Play
     // starts it where it was left, with the start's own retry and message (before, Play did
     // nothing and said nothing: no start had run, so there was no retry to wait for)
@@ -482,10 +522,16 @@
   // For tests (tools/ui-youtube.js, ui-safari-playback.js): queue items in the current zone, read/inspect browser engine
   window.pmPlayer = { play: (items) => playSourceItems(items, true), now: () => ({ youtube: !!state.ytOn, index: state.browserIndex, paused: audio.paused, time: audio.currentTime, src: audio.src }), queue: () => state.browserQueue };
   audio.addEventListener('timeupdate', () => { nativeAhead(); mediaSessionPosition(false); maybePreloadNext(); if (isBrowser()) renderBar(); });
+  const ytRefusal = (it, why) => !!(it && ytOf(it.uri) && /(?:^|:\s*)YouTube refused\b/i.test(String(why || '')));
   // A song that didn't start in the app (the node busy, the link down): once more after 2 s, as
-  // for <audio>, then said
+  // for <audio>, then said; a YouTube refusal says so and moves on with the queue
   const nativeRetry = (i, why, at = 0) => {
     const it = state.browserQueue[i]; if (!it) return;
+    if (ytRefusal(it, why)) {
+      toast(`\u201c${itemName(it)}\u201d: ${why}.`, 'error');
+      if (state.browserIndex === i && state.browserQueue[i] === it && i + 1 < state.browserQueue.length) browserPlay(i + 1);
+      return;
+    }
     if (state.natOn && nat.held) { toast(`“${itemName(it)}” did not start: ${why}.`); return; } // paused meanwhile: the next play opens it
     // (counted per song: another song at the same place in a new queue gets its own retry)
     state.nativeRetry = state.nativeRetry && state.nativeRetry.it === it ? state.nativeRetry : { it, n: 0 };
@@ -586,7 +632,9 @@
   const playTracks = async (tracks, replace = true, at = 'end', o = {}) => {
     const gen = o.gen ?? navGen;
     tracks = (tracks || []).filter((t) => t && t.id != null);
-    if (!tracks.length) return false;
+    // (a Play whose songs were read and came back empty, an album removed since its page was drawn: it says so,
+    // also because an earlier Play's own message is no longer said once this one was pressed)
+    if (!tracks.length) { if (replace && o.ask && !overtaken(o.ask)) toast('None of these songs is in the library any more', 'error'); return false; }
     rememberTracks(tracks, o.libGen);
     const zid = zoneOf(o);
     if (!onBrowser(o) && !needZone(zid, { play: true, gen, ref: o.ref })) return false;
@@ -598,7 +646,7 @@
     if (onBrowser(o)) {
       const items = tracks.map((t) => ({ id: t.id, uri: 'track:' + t.id, track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album ? t.album.title : '', album_id: libAlbumPage(t), duration_ms: t.duration_ms }));
       if (replace) browserLoad(items, o.shuffle);
-      else if (at === 'next') { state.browserQueue.splice(state.browserIndex + 1, 0, ...items); clearPreload(); maybePreloadNext(); }
+      else if (at === 'next') { state.browserQueue.splice(state.browserIndex + 1, 0, ...items); markBrowserQueue(); clearPreload(); maybePreloadNext(); }
       else browserAppend(items);
       if (!replace && !o.quiet) toast(items.length === 1 ? (at === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(items.length, 'songs')} added`);
       if (state.view === 'queue') render();
@@ -835,23 +883,31 @@
     const wait = startWait('play', zid, st.name, true, true);
     try { await zoneOp(zid, (t) => { startSending(wait, zid); return api('POST', '/radio/play', { zone: zid, station: st }, { signal: t.signal }); }); startSent(wait); toast(`Tuning to ${st.name}`); refreshQueue(); } catch (e) { startFail(e.message, true, wait); toast(e.message, 'error'); }
   };
+  const albumSongItem = (t) => ({ track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album && t.album.title, album_id: libAlbumPage(t), duration_ms: t.duration_ms });
+  const readCollectionAlbums = async (d, signal, read = () => {}, libGen = state.libGen || 0, entries = d && d.entries) => {
+    const albums = new Map();
+    const ids = [...new Set((entries || []).filter((e) => e && e.kind === 'album' && e.album && e.album.id != null).map((e) => e.album.id))];
+    const opts = signal ? { signal } : undefined;
+    await Promise.all(ids.map(async (aid) => {
+      try { albums.set(aid, (await api('GET', `/library/albums/${aid}/tracks`, undefined, opts)).tracks || []); }
+      catch (e) { if (!e || e.status !== 404 || (signal && signal.aborted)) throw e; albums.set(aid, []); }
+      read();
+    }));
+    albums.forEach((ts) => rememberTracks(ts, libGen));
+    return albums;
+  };
   // A listener's own collection as what this library has of it, in its order: a song as itself, a
   // library album as its songs (as the node's Play on a zone queues it); `out` counts the items
   // with nothing here. Where songs play from is the owner's: no play-from for a listener.
   const listenerSongs = async (d, signal, read = () => {}, libGen = state.libGen || 0) => {
-    const albums = new Map();
-    const ids = [...new Set((d.entries || []).filter((e) => e && e.kind === 'album' && e.album && e.album.id != null).map((e) => e.album.id))];
-    const opts = signal ? { signal } : undefined;
-    await Promise.all(ids.map(async (aid) => { try { albums.set(aid, (await api('GET', `/library/albums/${aid}/tracks`, undefined, opts)).tracks || []); } catch (e) { if (signal && signal.aborted) throw e; albums.set(aid, []); } read(); }));
-    albums.forEach((ts) => rememberTracks(ts, libGen));
+    const albums = await readCollectionAlbums(d, signal, read, libGen);
     rememberTracks(d.tracks, libGen);
-    const song = (t) => ({ track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album && t.album.title, album_id: libAlbumPage(t), duration_ms: t.duration_ms });
     let out = 0;
     const songs = d.playlist.items.flatMap((it, k) => {
       const t = d.tracks[k]; const e = d.entries && d.entries[k];
       const here = t ? [t] : e && e.kind === 'album' && e.album ? albums.get(e.album.id) || [] : [];
       if (!here.length) out += 1;
-      return here.map(song);
+      return here.map(albumSongItem);
     });
     return { songs, out };
   };
@@ -884,30 +940,41 @@
       // devices) has just its canonical page, which is never audio, so it is left out and
       // said so. Every other row keeps its place, duplicates included.
       const finding = 'Finding where these songs play…';
-      await readAndPlay(title, async (signal, ask) => {
+      await readAndPlay(title, async (signal, ask, read, libGen) => {
         let showed = false;
         const slow = setTimeout(() => { if (lastAsked(BROWSER, ask)) { showed = true; findingAsk = ask; toast(finding, 'wait'); } }, 800);
         const opts = signal ? { signal } : undefined;
         try {
-          return await Promise.all([
+          const [d, pf] = await Promise.all([
             api('GET', `/playlists/${encodeURIComponent(id)}`, undefined, opts),
             api('GET', `/playlists/${encodeURIComponent(id)}/play-from`, undefined, opts),
           ]);
+          const albums = await readCollectionAlbums(d, signal, read, libGen);
+          return [d, pf, albums];
         } finally { clearTimeout(slow); if (showed && (lastAsked(BROWSER, ask) || findingAsk === ask)) { if (findingAsk === ask) findingAsk = null; toastDone(finding); } }
-      }, async ([d, pf], ask, turn, gen, libGen) => {
+      }, async ([d, pf, albums], ask, turn, gen, libGen) => {
         rememberTracks(d.tracks, libGen); rememberTracks(d.local_tracks, libGen);
         const elsewhere = [];
+        let missingAlbums = 0;
         const songs = pf.items.flatMap((r, k) => {
-          if (['link', 'post'].includes(d.entries && d.entries[k] && d.entries[k].kind)) return [];
+          const e = d.entries && d.entries[k];
+          const kind = e && e.kind;
+          if (kind === 'link' || kind === 'post') return [];
+          if (kind === 'album') {
+            if (!e.album || e.album.id == null) return [];
+            const ts = albums.get(e.album.id) || [];
+            if (!ts.length) missingAlbums += 1;
+            return ts.map(albumSongItem);
+          }
           if (!r.plays_from) { elsewhere.push(null); return []; }
           const lib = r.plays_from.service === 'library'; const t = lib ? d.tracks[k] : null;
           const song = { uri: r.stream_uri || null, track_id: lib ? (r.track_id ?? (t && t.id)) : null, artists: t ? t.artists : undefined, title: r.title, artist: r.artist, album: r.album, album_id: r.album_id || libAlbumPage(t), duration_ms: r.duration_ms, image: r.image };
           if (song.track_id != null || song.uri) return [song];
           elsewhere.push(r.plays_from); return [];
         });
-        const local = (d.local_tracks || []).map((t) => ({ track_id: t.id, title: t.title, artist: artists(t), artists: t.artists, album: t.album && t.album.title, album_id: libAlbumPage(t), duration_ms: t.duration_ms }));
+        const local = (d.local_tracks || []).map(albumSongItem);
         const left = elsewhereWords(elsewhere);
-        if (!songs.length && !local.length) return toast(left ? `${left}; nothing here plays ${hereIn()}` : 'Nothing here plays on your services', 'error');
+        if (!songs.length && !local.length) return toast(left ? `${left}; nothing here plays ${hereIn()}` : (missingAlbums ? 'None of its songs is in this library' : 'Nothing here plays on your services'), 'error');
         // Say what was omitted before starting: a playback failure must remain the last notice.
         if (left) toast(`${left}; left out of ${hereName().toLowerCase()}'s queue`);
         return playSongs([...songs, ...local], 0, 'replace', undefined, undefined, undefined, { shuffle: false, ask, ...(turn ? { turn } : {}) });
@@ -919,7 +986,9 @@
       // the zone in use when pressed
       const zid = state.zone;
       if (!needZone(zid, { play: true })) return;
-      askQueue(zid);
+      // (a later Play on this zone, pressed while this one is sent, is the last word: this one's
+      // "Queued …" or failure is not said over it, as a shared collection's Play does)
+      const ask = askQueue(zid);
       const wait = startWait('play', zid, title, true, true);
       // (its shuffle off is the zone's pending mode, as a page's Play would be)
       const mine = askMode(shufflePending, zid, false);
@@ -928,14 +997,15 @@
         // earlier changes left may not be in yet; the node does nothing when it is off already)
         const r = await zoneOp(zid, async (t) => { startSending(wait, zid); if ('shuffle' in (state.zones[zid] || {})) await setZoneShuffle(false, zid, t.signal); return api('POST', `/playlists/${encodeURIComponent(id)}/play`, { zone: zid }, { signal: t.signal }); });
         startSent(wait);
-        toast(`Queued ${r.queued} song${r.queued === 1 ? '' : 's'}${r.missing.length ? `; ${r.missing.length} not playable here` : ''}`);
-      } catch (e) { startFail(e.message, true, wait); toast(e.message, 'error'); } finally { doneMode(shufflePending, zid, mine); }
+        if (!overtaken(ask)) toast(`Queued ${r.queued} song${r.queued === 1 ? '' : 's'}${r.missing.length ? `; ${r.missing.length} not playable here` : ''}`);
+      } catch (e) { startFail(e.message, true, wait); if (!overtaken(ask)) toast(e.message, 'error'); } finally { doneMode(shufflePending, zid, mine); }
     } catch (e) { startFail(e.message, true); toast(e.message, 'error'); }
   };
   // The queue of the zone in use, fetched: only the last one asked counts, and only while its zone
   // is still in use (an older answer, a zone switched from, landing late keeps the newer one). A
   // queue fetched for another zone, or before a time in This browser, no longer counts as this one's.
   let queueAsk = 0, queueDropped = false;
+  const invalidateQueueReads = () => { queueAsk += 1; };
   // What the Queue page shows besides which row is the song on. When only the song changes (the next
   // one starts here, the zone moves on), the page is not drawn again: the mark moves to its row, so a
   // focused row button keeps the focus and a drag in progress still lands. Other changes redraw it.
@@ -957,6 +1027,7 @@
   // (ownDraw: the Queue page asks as it is drawn, and draws what this brings itself. A dropped answer
   // gives false when a newer fetch was asked, null when none was: the zone changed meanwhile)
   const refreshQueue = async (rerender = true, ownDraw = false) => {
+    const prevQueue = !isBrowser() && state.queueZone === state.zone && !state.queueError ? JSON.stringify(state.queue) : null;
     if (state.queueZone !== state.zone) state.queueZone = null;
     if (!isBrowser()) {
       const zid = state.zone; const ask = ++queueAsk;
@@ -976,8 +1047,9 @@
       if (queueDropped) { queueDropped = false; if (!ownDraw) rerender = true; }
     }
     if (rerender) queueShown();
+    const sameQueue = !rerender && !isBrowser() && prevQueue != null && !state.queueError && state.queueZone === state.zone && JSON.stringify(state.queue) === prevQueue && !state.npNeedsRedraw;
     // (not while the song that went is held a moment, as a queue replace's new one may follow: see holdNpIdle)
-    if (!$('#nowplaying').hidden && !npHeld() && !$('#npseek[data-dragging], #npvol[data-dragging]', overlay)) renderNowPlaying();
+    if (!$('#nowplaying').hidden && !sameQueue && !npHeld() && !$('#npseek[data-dragging], #npvol[data-dragging]', overlay)) renderNowPlaying();
     return true;
   };
 
@@ -1041,6 +1113,8 @@
   const queueAsks = new Map(); const queueStarts = new Map(); let lastStart = 0; let lastStartZone = null;
   let askSeq = 0;
   const askQueue = (zid, add = false) => { const n = ++askSeq; queueAsks.set(zid, n); if (!add) { lastStart = n; lastStartZone = zid; queueStarts.set(zid, n); } return { zid, n }; };
+  // (browser Clear/Undo only supersedes pending browser playback, never an unrelated node-zone Play such as Spotify Connect)
+  const invalidateBrowserPlay = () => { const n = ++askSeq; queueAsks.set(BROWSER, n); queueStarts.set(BROWSER, n); if (lastStartZone === BROWSER) lastStart = n; };
   const startedNow = () => { lastStart = ++askSeq; };
   const stepStarts = (zid, action) => {
     const z = state.zones[zid]; if (!z || zid !== lastStartZone || z.transport === 'playing') return false;
@@ -1080,6 +1154,15 @@
   // turn to what it loads (the library read, the finding of songs, the load itself)
   // (the press is a change asked for that zone: `ask`, from now)
   const withTurn = (zid, o, fn) => { const gen = o.gen ?? navGen; const ask = ownAsk(o, zid) || askQueue(zid); const mode = o.shuffle !== undefined && !o.mode ? askMode(shufflePending, zid, o.shuffle) : null; return zoneOp(zid, (turn) => fn({ ...o, ask, turn, gen, mode: o.mode || mode }), undefined, ask).finally(() => { if (mode) doneMode(shufflePending, zid, mode); }); };
+  const takeTurn = (o0, fn) => {
+    const gen = (o0 && o0.gen) ?? navGen;
+    const add = !!(o0 && (o0.how === 'next' || o0.how === 'end'));
+    const zid = isBrowser() ? BROWSER : state.zone;
+    if (zid !== BROWSER && !needZone(zid, { play: true, gen, ref: o0 && o0.ref })) return false;
+    const ask = (o0 && o0.ask) || askQueue(zid, add);
+    const next = { ...(o0 || {}), ask, gen };
+    return zid === BROWSER ? fn({ ...next, turn: hereTurn() }) : withTurn(zid, next, fn);
+  };
   const browserRepeat = () => { try { return localStorage.getItem('pm.repeat') || 'off'; } catch { return 'off'; } };
   const zoneRepeat = () => (isBrowser() ? browserRepeat() : (state.zones[state.zone] || {}).repeat || 'off');
   const browserShuffle = () => { try { return localStorage.getItem('pm.shuffle') === 'on'; } catch { return false; } };
@@ -1112,7 +1195,32 @@
     orig.forEach((it, k) => { it.ord = k; });
     return orig;
   };
-  const browserAppend = (items) => { const top = state.browserQueue.reduce((m, it) => (typeof it.ord === 'number' ? Math.max(m, it.ord) : m), -1); items.forEach((it, k) => { it.ord = top + 1 + k; }); state.browserQueue.push(...items); if (state.browserIndex === state.browserQueue.length - items.length - 1) clearPreload(); };
+  let browserQueueMark = 0;
+  const markBrowserQueue = () => { browserQueueMark++; nameBrowserQueue(); };
+  // A service's songs queued here without a name (from a page that didn't know it, or kept from
+  // before): named by the node and kept so in the queue. A queue changed while the answer was on its way
+  // is looked at once more; what gets no name is asked again at the next change of the queue.
+  const nameless = (it) => it.track_id == null && /^(tidal|qobuz|deezer):track:/.test(it.uri || '') && (!it.title || (/^(Open Qobuz|Qobuz Player Widget)$/.test(it.title) && /^qobuz:/.test(it.uri)));
+  let namingQueue = false;
+  const nameBrowserQueue = async () => {
+    if (namingQueue) return;
+    namingQueue = true;
+    const asked = new Set();
+    try { for (let mark = -1; mark !== browserQueueMark;) {
+      mark = browserQueueMark;
+      const uris = [...new Set(state.browserQueue.filter(nameless).map((it) => it.uri))].filter((u) => !asked.has(u)).slice(0, 50);
+      if (!uris.length) return;
+      uris.forEach((u) => asked.add(u));
+      const got = await describe(uris.map((u) => uriOf('song', npPageId(u))));
+      const names = new Map(uris.map((u, k) => [u, got[k]]).filter(([, g]) => g && g.title));
+      const named = state.browserQueue.filter((it) => nameless(it) && names.has(it.uri));
+      if (!named.length) continue;
+      for (const it of named) { const g = names.get(it.uri); Object.assign(it, { title: g.title, artist: it.artist || g.artist, album: it.album || g.album, album_id: it.album_id || g.album_id, image: it.image || g.image }); }
+      saveBrowserQueue();
+      if (isBrowser()) { renderBar(); queueShown(); if (!overlay.hidden) npStale(); }
+    } } finally { namingQueue = false; }
+  };
+  const browserAppend = (items) => { const top = state.browserQueue.reduce((m, it) => (typeof it.ord === 'number' ? Math.max(m, it.ord) : m), -1); items.forEach((it, k) => { it.ord = top + 1 + k; }); state.browserQueue.push(...items); markBrowserQueue(); if (state.browserIndex === state.browserQueue.length - items.length - 1) clearPreload(); };
   // A new queue here: in its order, shuffled after the first song when shuffle is on (`shuffle`, from a
   // page's Play or Shuffle, sets the mode first; Shuffle starts on a random song)
   const browserLoad = (items, shuffle, startAt) => {
@@ -1127,7 +1235,83 @@
     items.forEach((it, k) => { it.ord = k; });
     if (browserShuffle()) shuffleFrom(items, shuffle ? 0 : 1);
     state.browserQueue = items;
-    browserPlay(0, startAt, true); renderModes();
+    markBrowserQueue();
+    const s0 = startAt !== undefined ? startAt : (items[0] && items[0].resume_ms > 5000 ? items[0].resume_ms / 1000 : 0);
+    browserPlay(0, s0, true); renderModes();
+  };
+  const snapshotBrowserQueue = () => {
+    const q = state.browserQueue;
+    let idx = state.browserIndex;
+    let pos = idx >= 0 && q[idx] ? Math.max(0, browserTime() || 0) : 0;
+    if (idx < 0) {
+      const saved = savedBrowserAt();
+      if (saved) { idx = saved.index; pos = saved.pos; }
+    }
+    return {
+      queue: q.map((it) => ({ ...it })),
+      index: idx,
+      pos,
+      shuffle: browserShuffle(),
+      repeat: browserRepeat(),
+      count: q.length,
+      mark: browserQueueMark,
+    };
+  };
+  const clearBrowserQueue = () => {
+    invalidateBrowserPlay();
+    const snap = snapshotBrowserQueue();
+    const cur = snap.index >= 0 ? state.browserQueue[snap.index] : null;
+    if (cur && cur.ep_id && podReady()) reportPodcastProgress(cur, browserTime() * 1000, true, false);
+    podSeekPending = null;
+    if (state.starting && state.starting.zone === BROWSER) startDone();
+    state.startError = null;
+    browserPause();
+    state.midRetry = null;
+    state.restoredAt = null;
+    if (state.ytOn) { yt.stop(); state.ytOn = false; ytPanel(null); }
+    useNative(false);
+    if (audioEl.getAttribute('src')) { audioEl.removeAttribute('src'); audioEl.load(); }
+    releaseActiveBlob();
+    state.browserQueue = [];
+    state.browserIndex = -1;
+    markBrowserQueue();
+    snap.mark = browserQueueMark;
+    try { localStorage.removeItem('pm.browserAt'); } catch { /* storage unavailable */ }
+    saveBrowserQueue();
+    return snap;
+  };
+  const restoreBrowserQueueSnapshot = (snap) => {
+    if (!snap) return { ok: false, reason: 'gone' };
+    if (state.browserQueue.length > 0 || browserQueueMark !== snap.mark) return { ok: false, reason: 'changed' };
+    invalidateBrowserPlay();
+    clearPreload();
+    setBrowserShuffle(!!snap.shuffle);
+    try { localStorage.setItem('pm.repeat', snap.repeat || 'off'); } catch { /* no storage */ }
+    state.browserQueue = snap.queue.map((it) => ({ ...it }));
+    const idx = snap.index >= 0 && snap.index < state.browserQueue.length ? snap.index : -1;
+    if (idx >= 0) {
+      const it = state.browserQueue[idx];
+      state.browserIndex = idx;
+      if (isBrowser()) {
+        holdPlace(it, snap.pos);
+        if (!(!ytStreamHere() && ytOf(it.uri)) && !(ytStreamHere() && ytOf(it.uri) && !ytEnabledHere())) {
+          audio.preload = 'metadata';
+          browserSrc(it);
+        }
+        mediaSessionUpdate(it);
+      } else {
+        // Switched to a node zone before Undo: hold position for return without touching active audio/MediaSession.
+        state.restoredAt = { it, pos: snap.pos };
+      }
+    } else {
+      state.browserIndex = -1;
+    }
+    if (state.starting && state.starting.zone === BROWSER) startDone();
+    state.startError = null;
+    markBrowserQueue();
+    saveBrowserQueue();
+    renderModes();
+    return { ok: true, count: snap.count };
   };
   // (`ifChanged`: asked by the bar's draw, several times a second: nothing to do while both modes are
   // as they were; whoever draws mode buttons anew (Now playing, the Queue page) asks without it)
@@ -1177,6 +1361,7 @@
       const on = !browserShuffle();
       const q = state.browserQueue; const cur = q[state.browserIndex];
       if (on) { q.forEach((it, k) => { it.ord = k; }); shuffleFrom(q, state.browserIndex + 1); } else { state.browserQueue = browserOrder(); if (cur) state.browserIndex = state.browserQueue.indexOf(cur); }
+      if (q.length) markBrowserQueue();
       // (Up next in Now playing and the Queue page show the new order: their rows play by position)
       setBrowserShuffle(on); clearPreload(); maybePreloadNext(); renderModes(); if (state.view === 'queue') render(); if (!$('#nowplaying').hidden) renderNowPlaying(); return;
     }

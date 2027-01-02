@@ -70,13 +70,19 @@ These parts come from Pinakes:
   smart collections (kept locally on your node or phone, never sent to a homeserver; with a toggle,
   count line, and **Advanced** **Pinakes server** setting in **Settings › This node**, and in
   **Settings › Account** in phone mode).
-- Part of the **Also on** links (the rest come from MusicBrainz), which also tell a collection
-  where else a song can play from.
+- Part of the links to the same song on other services (the rest come from MusicBrainz and your own
+  services), which also tell a collection where else a song can play from. One that is only probably the
+  same song says *(probably)*.
 - Titles and covers for web links kept in a collection.
 - Podcast search (when Pinakes has nothing, the node asks Apple's podcast directory).
 - Suggested tags: the genres and styles MusicBrainz's community gave a song, its album or its artist.
   They are only suggestions: nothing is tagged until you choose one. A TIDAL or Qobuz song is found by
   its ISRC, which Odeion looks up at MusicBrainz (the app without a node too).
+
+What Pinakes learns from your node: to find these links and suggested tags, the node asks about songs in
+your library by their MusicBrainz ID or ISRC, in batches, and keeps the answers. So whoever runs the
+Pinakes you use can see which songs your node asks about. It never sends file names, folders, private
+collections or who is listening. MusicBrainz sees the same IDs when the node looks up a song's ISRCs.
 
 Pinakes, MusicBrainz and Wikipedia each ask every app for a way to reach whoever runs it. So the
 node asks for nothing from them until it has one: an email address or a website you add on Home's
@@ -185,8 +191,9 @@ the code.
   and list rows, and more swipes.
 - Quicker song identification, and reviewing its matches is optional.
 - Songs are matched automatically after each scan, and the node's owner corrects a match with
-  **Wrong match?** in a song's or album's ⋯ menu. An album whose files name no release takes the
-  one its matched songs agree on.
+  **Wrong match?** in a song's or album's ⋯ menu. An album with no matched song yet has **Match this
+  album…** there instead, with a MusicBrainz search for each song. An album whose files name no release
+  takes the one its matched songs agree on.
 - Copying library folders to your homeserver in the background.
 - Tags in the top card of song, album and artist pages, drawn as in pubky.app.
 - Usage insights for the owner, the node's part: the switch, storage and the summary (off by

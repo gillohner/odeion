@@ -77,6 +77,7 @@ pub mod loudness;
 pub mod lrclib;
 pub mod mbproxy;
 pub mod new_releases;
+mod one_page;
 pub mod opensubsonic;
 pub mod party;
 pub mod peer;
@@ -84,6 +85,8 @@ pub mod people;
 pub(crate) mod person_store;
 pub mod personal;
 pub mod personal_collections;
+pub mod personal_listens;
+pub mod personal_smart;
 pub mod personal_tags;
 pub mod pinakes_reader;
 pub mod play_from;
@@ -113,6 +116,8 @@ pub mod signin;
 pub mod smart;
 pub mod smart_network;
 pub mod soloist;
+pub mod song_identity;
+mod song_sources;
 pub mod soundcloud;
 pub mod sources;
 pub mod spotify;
@@ -307,6 +312,7 @@ fn v1_routes() -> access::Routes {
         .route("/zones", get(zones).post(create_zone))
         .route("/zones/{id}", get(zone).delete(delete_zone))
         .route("/zones/{id}/queue", get(queue).post(enqueue).delete(clear_queue))
+        .route("/zones/{id}/queue/undo", post(undo_clear_queue))
         .route(
             "/zones/{id}/queue/{item}",
             axum::routing::delete(remove_item).put(move_item),
@@ -395,6 +401,10 @@ fn v1_routes() -> access::Routes {
         )
         .route("/collections/{id}/items", post(personal_collections::add_items))
         .route(
+            "/collections/{id}/items/restore",
+            post(personal_collections::restore_items),
+        )
+        .route(
             "/collections/{id}/items/{index}",
             axum::routing::delete(personal_collections::remove_item),
         )
@@ -460,6 +470,10 @@ fn v1_routes() -> access::Routes {
                 .delete(personal_collections::delete),
         )
         .route("/playlists/{id}/items", post(personal_collections::add_items))
+        .route(
+            "/playlists/{id}/items/restore",
+            post(personal_collections::restore_items),
+        )
         .route(
             "/playlists/{id}/local/{index}",
             axum::routing::delete(playlists::remove_local),
@@ -1351,6 +1365,8 @@ async fn info(
         outputs: s.outputs.len(),
         scanning: s.is_scanning(),
         last_scan,
+        collection_undo: true,
+        queue_undo: true,
     }))
 }
 
@@ -1511,6 +1527,19 @@ async fn pull_stream(
             mime: "audio/wav".into(),
         },
         "stream.l16" => pm_out_upnp::dlna::StreamKind::L16,
+        // Renderers that list DSD files: one of the track's length (see `DsdFile`), by the type
+        // they listed.
+        "stream.dsf" | "song.dsf" | "stream.dff" | "song.dff" => pm_out_upnp::dlna::StreamKind::Dsd {
+            container: if file.ends_with(".dsf") {
+                pm_zones::outputs::DsdContainer::Dsf
+            } else {
+                pm_zones::outputs::DsdContainer::Dff
+            },
+            mime: match file.split_once('.') {
+                Some(("song", ext)) => format!("audio/{ext}"),
+                _ => format!("audio/x-{}", &file["stream.".len()..]),
+            },
+        },
         // Slimproto players: the PCM without a header (squeezelite would play the header).
         "stream.pcm" => pm_out_upnp::dlna::StreamKind::Wav {
             mime: "application/octet-stream".into(),
@@ -1591,6 +1620,18 @@ async fn pull_stream(
             format!("LPCM is 16-bit; the zone plays {fmt}"),
         ));
     }
+    let dsd = match (&kind, fmt.kind) {
+        (pm_out_upnp::dlna::StreamKind::Dsd { container, .. }, pm_model::SampleKind::Dsd) => Some(
+            pm_zones::outputs::DsdFile::new(*container, fmt, live.frames_left.unwrap_or(0)),
+        ),
+        (pm_out_upnp::dlna::StreamKind::Dsd { .. }, _) | (_, pm_model::SampleKind::Dsd) => {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                format!("{file} can't carry what the zone plays: {fmt}"),
+            ))
+        }
+        _ => None,
+    };
     let mime = kind.mime(fmt.rate_hz, fmt.channels);
     // Each listener gets its own header: one that leaves and comes back (OpenHome renderers do,
     // after reading the start) decodes the stream from the top again.
@@ -1601,12 +1642,18 @@ async fn pull_stream(
             let (h, len) = pm_zones::outputs::wav_header_sized_stream(fmt);
             (Some(h), Some(len))
         }
-        _ => (None, None),
+        _ => (dsd.as_ref().map(|f| f.header()), dsd.as_ref().map(|f| f.len())),
     };
     let to_l16 = kind == pm_out_upnp::dlna::StreamKind::L16;
     // The live stream moves into the body; when the listener goes, it is given back
-    let chunks = futures_util::stream::unfold(live, |mut live| async move {
-        live.next_chunk().await.map(|c| (c, live))
+    let chunks = futures_util::stream::unfold((live, dsd), |(mut live, mut dsd)| async move {
+        let chunk = live.next_chunk().await?;
+        // (a DSF file is written in blocks: an empty piece while one fills)
+        let piece = match &mut dsd {
+            Some(f) => f.push(chunk),
+            None => chunk,
+        };
+        Some((piece, (live, dsd)))
     });
     let mut l16 = L16::default();
     // A sized stream never goes past its length (the zone starts a fresh one before; this only
@@ -2027,7 +2074,9 @@ async fn delete_zone(
 }
 
 async fn queue(State(s): State<Arc<NodeState>>, Path(id): Path<String>) -> ApiResult<Vec<QueueItem>> {
-    Ok(Json(zone_of(&s, &id)?.queue()))
+    let mut items = zone_of(&s, &id)?.queue();
+    song_identity::name_queue_items(&s.library.lock().expect("library poisoned"), &mut items);
+    Ok(Json(items))
 }
 
 /// The node's addresses for a request's links: its own, and the one the request came to (the
@@ -2115,6 +2164,7 @@ async fn enqueue(
     for it in &mut items {
         it.by = by.clone();
     }
+    song_identity::name_queue_items(&s.library.lock().expect("library poisoned"), &mut items);
     if body.replace {
         crate::podcasts::record_zone_position(&s, &zone);
         zone.stop();
@@ -2140,16 +2190,138 @@ async fn enqueue(
     Ok(Json(Enqueued { ids }))
 }
 
-async fn clear_queue(
-    State(s): State<Arc<NodeState>>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
+fn schedule_clear_undo_eviction(s: &Arc<NodeState>) {
+    if s.clear_undo_gc.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let weak = Arc::downgrade(s);
+    tokio::spawn(async move {
+        loop {
+            let wait = {
+                let Some(s) = weak.upgrade() else {
+                    break;
+                };
+                let mut map = s.cleared_queues.lock().expect("cleared queues poisoned");
+                map.retain(|_, v| v.cleared_at.elapsed() < crate::state::CLEAR_UNDO_TTL);
+                let next = map
+                    .values()
+                    .map(|v| crate::state::CLEAR_UNDO_TTL.saturating_sub(v.cleared_at.elapsed()))
+                    .min();
+                if next.is_none() {
+                    s.clear_undo_gc.store(false, std::sync::atomic::Ordering::Release);
+                    break;
+                }
+                next
+            };
+            if let Some(d) = wait {
+                tokio::time::sleep(d.max(std::time::Duration::from_millis(50))).await;
+            }
+        }
+    });
+}
+
+async fn clear_queue(State(s): State<Arc<NodeState>>, Path(id): Path<String>) -> Result<Response, ApiError> {
     let zone = zone_of(&s, &id)?;
     crate::podcasts::record_zone_position(&s, &zone);
-    zone.stop();
-    zone.clear();
+    let cleared = zone.clear_saving();
+    let count = cleared.as_ref().map_or(0, |c| c.snapshot.items.len());
+    let has_saved = {
+        let mut map = s.cleared_queues.lock().expect("cleared queues poisoned");
+        map.retain(|_, v| v.cleared_at.elapsed() < crate::state::CLEAR_UNDO_TTL);
+        if let Some(cleared) = cleared {
+            if s.zones
+                .get(zone.id())
+                .is_some_and(|cur| cur.instance_id() == zone.instance_id())
+            {
+                map.insert(
+                    id,
+                    crate::state::SavedClearedQueue {
+                        cleared_at: std::time::Instant::now(),
+                        zone_instance: zone.instance_id(),
+                        cleared,
+                        restored: false,
+                        restored_version: None,
+                    },
+                );
+            }
+        }
+        !map.is_empty()
+    };
+    if has_saved {
+        schedule_clear_undo_eviction(&s);
+    }
     settle(&zone).await;
-    Ok(StatusCode::NO_CONTENT)
+    Ok((
+        StatusCode::NO_CONTENT,
+        [(
+            axum::http::HeaderName::from_static("x-cleared-count"),
+            count.to_string(),
+        )],
+    )
+        .into_response())
+}
+
+async fn undo_clear_queue(State(s): State<Arc<NodeState>>, Path(id): Path<String>) -> ApiResult<ZoneState> {
+    let _ = zone_of(&s, &id)?;
+    let undo_lock = {
+        let mut locks = s.zone_undo_locks.lock().expect("zone undo locks poisoned");
+        locks
+            .entry(id.clone())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    };
+    let _guard = undo_lock.lock().await;
+    let zone = zone_of(&s, &id)?;
+    let saved = {
+        let mut map = s.cleared_queues.lock().expect("cleared queues poisoned");
+        map.retain(|_, v| v.cleared_at.elapsed() < crate::state::CLEAR_UNDO_TTL);
+        let Some(entry) = map.get(&id).cloned() else {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Nothing to undo: that cleared queue is no longer kept",
+            ));
+        };
+        if entry.zone_instance != zone.instance_id() {
+            map.remove(&id);
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "Nothing to undo: that cleared queue is no longer kept",
+            ));
+        }
+        entry
+    };
+    if saved.restored {
+        if Some(zone.queue_version()) == saved.restored_version {
+            return Ok(Json(zone.state()));
+        }
+        return Err(ApiError::new(StatusCode::CONFLICT, "The queue changed meanwhile"));
+    }
+    let c = saved.cleared;
+    let restored_version = zone
+        .restore_if_version(
+            c.cleared_version,
+            c.snapshot.items,
+            c.snapshot.repeat,
+            c.snapshot.radio,
+            c.snapshot.shuffle,
+            &c.snapshot.order,
+            c.index,
+        )
+        .map_err(|_| ApiError::new(StatusCode::CONFLICT, "The queue changed meanwhile"))?;
+    {
+        let mut map = s.cleared_queues.lock().expect("cleared queues poisoned");
+        if let Some(entry) = map.get_mut(&id) {
+            if entry.zone_instance == zone.instance_id() && entry.cleared.cleared_version == c.cleared_version
+            {
+                entry.restored = true;
+                entry.restored_version = Some(restored_version);
+            }
+        }
+    }
+    let st = tokio::time::timeout(std::time::Duration::from_secs(2), zone.wait_acked())
+        .await
+        .unwrap_or_else(|_| zone.state());
+    Ok(Json(st))
 }
 
 /// Wait (bounded) until the engine has applied every command sent so far,
@@ -2998,33 +3170,62 @@ async fn album_tracks(State(s): State<Arc<NodeState>>, Path(id): Path<i64>) -> A
     Ok(Json(Tracks::songs(songs)))
 }
 
-async fn history(State(s): State<Arc<NodeState>>, Query(p): Query<Limit>) -> ApiResult<History> {
+async fn history(
+    State(s): State<Arc<NodeState>>,
+    axum::Extension(c): axum::Extension<accounts::Caller>,
+    Query(p): Query<Limit>,
+) -> ApiResult<History> {
     let limit = p.limit.unwrap_or(100).min(1000);
+    if let accounts::Who::Listener(key) = accounts::Who::of(&c) {
+        let plays = personal_listens::history_entries(&s, &key, limit as usize).await?;
+        return Ok(Json(History { plays }));
+    }
     let plays = s.library.lock().expect("library poisoned").history(limit)?;
     Ok(Json(History { plays }))
 }
 
 /// Clients that play by themselves (the native app's local zone, a browser)
 /// report their plays here; node zones are recorded automatically.
-async fn record_play(State(s): State<Arc<NodeState>>, Json(req): Json<RecordPlay>) -> ApiResult<History> {
+async fn record_play(
+    State(s): State<Arc<NodeState>>,
+    axum::Extension(c): axum::Extension<accounts::Caller>,
+    Json(req): Json<RecordPlay>,
+) -> ApiResult<History> {
+    if let accounts::Who::Listener(key) = accounts::Who::of(&c) {
+        return personal_listens::record_http_play(&s, &key, req).await;
+    }
     let lib = s.library.lock().expect("library poisoned");
-    if lib.get_track(TrackId(req.track_id))?.is_none() {
-        return Err(ApiError::not_found(format!("track {}", req.track_id)));
-    }
-    match req.played_at {
-        Some(at) => {
-            lib.record_play_at(TrackId(req.track_id), req.zone.as_deref(), at)?;
+    if let Some(track_id) = req.track_id {
+        if lib.get_track(TrackId(track_id))?.is_none() {
+            return Err(ApiError::not_found(format!("track {track_id}")));
         }
-        None => {
-            lib.record_play(TrackId(req.track_id), req.zone.as_deref())?;
+        match req.played_at {
+            Some(at) => {
+                lib.record_play_at(TrackId(track_id), req.zone.as_deref(), at)?;
+            }
+            None => {
+                lib.record_play(TrackId(track_id), req.zone.as_deref())?;
+            }
         }
+        let plays = lib.history(1)?;
+        return Ok(Json(History { plays }));
     }
-    let plays = lib.history(1)?;
-    Ok(Json(History { plays }))
+    let Some(uri) = req.uri.as_deref().map(str::trim).filter(|u| !u.is_empty()) else {
+        return Err(ApiError::bad_request("track_id or uri is required"));
+    };
+    listens::record_zone_play(&lib, uri, req.duration_ms);
+    Ok(Json(History { plays: Vec::new() }))
 }
 
-async fn home(State(s): State<Arc<NodeState>>, Query(p): Query<Limit>) -> ApiResult<HomePage> {
+async fn home(
+    State(s): State<Arc<NodeState>>,
+    axum::Extension(c): axum::Extension<accounts::Caller>,
+    Query(p): Query<Limit>,
+) -> ApiResult<HomePage> {
     let limit = p.limit.unwrap_or(12).min(100);
+    if let accounts::Who::Listener(key) = accounts::Who::of(&c) {
+        return listener_home(&s, &key, limit).await;
+    }
     let lib = s.library.lock().expect("library poisoned");
     let favs = bookmarks::collect(&lib)?;
     let bookmarked_albums: Vec<_> = favs.albums.into_iter().take(limit as usize).collect();
@@ -3052,9 +3253,162 @@ async fn home(State(s): State<Arc<NodeState>>, Query(p): Query<Limit>) -> ApiRes
         bookmarked_albums,
         recently_added: lib.recent_albums(0, limit)?,
         recently_played: lib.recently_played_albums(limit)?,
+        recently_played_items: None,
         most_played_albums: lib.most_played_albums(limit)?,
         most_played: lib.most_played_tracks(limit)?,
         history: lib.history(limit)?,
+        stats: lib.stats()?,
+    }))
+}
+
+async fn listener_home(s: &Arc<NodeState>, key: &str, limit: u32) -> ApiResult<HomePage> {
+    let limit_usize = limit as usize;
+    let (bm_uris, _bm_state) = personal::bookmark_uris(s, key).await?;
+    let (plays, by_track, by_uri) = personal_listens::last_played_maps(s, key).await?;
+
+    let lib = s.library.lock().expect("library poisoned");
+    let mut favs = Bookmarks::default();
+    bookmarks::join(&lib, bm_uris.into_iter(), &mut favs)?;
+    let bookmarked_albums: Vec<_> = favs.albums.into_iter().take(limit_usize).collect();
+
+    let cutoff = pm_library::db::now_unix() - 60 * 86_400;
+    let mut forgotten: Vec<(i64, pm_model::Track)> = favs
+        .tracks
+        .into_iter()
+        .filter_map(|t| {
+            let last =
+                t.id.and_then(|id| by_track.get(&id.0).copied())
+                    .or_else(|| t.publishable_uri().and_then(|u| by_uri.get(&u.to_url()).copied()))
+                    .unwrap_or(0);
+            (last < cutoff).then_some((last, t))
+        })
+        .collect();
+    forgotten.sort_by_key(|(last, _)| *last);
+    let forgotten: Vec<pm_model::Track> = forgotten.into_iter().map(|(_, t)| t).take(limit_usize).collect();
+
+    // Build recently_played / recently_played_items / most_played / most_played_albums from listener's own plays.
+    let mut seen_recent_albums = std::collections::HashSet::new();
+    let mut seen_recent_items = std::collections::HashSet::new();
+    let mut recently_played = Vec::new();
+    let mut recently_played_items = Vec::new();
+    let mut track_counts: std::collections::HashMap<String, (pm_model::Track, u64, i64)> = Default::default();
+    let mut album_counts: std::collections::HashMap<i64, (pm_model::Album, u64)> = Default::default();
+    let mut history = Vec::with_capacity(limit_usize.min(plays.len()));
+
+    for p in &plays {
+        let pe = personal_listens::to_play_entry(&lib, p);
+        if let Some(ref al) = pe.track.album {
+            if let Some(aid) = al.id {
+                if seen_recent_albums.insert(aid) && recently_played.len() < limit_usize {
+                    recently_played.push(al.clone());
+                }
+                if seen_recent_items.insert(format!("a:{aid}")) && recently_played_items.len() < limit_usize {
+                    recently_played_items.push(RecentlyPlayedItem {
+                        kind: "album".into(),
+                        id: Some(format!("lib-{aid}")),
+                        album_id: Some(aid),
+                        track_id: None,
+                        uri: None,
+                        page: None,
+                        playable: None,
+                        title: al.title.clone(),
+                        artist: al.album_artist.clone(),
+                        album: None,
+                        year: al.year,
+                        image: Some(format!("/v1/library/albums/{aid}/cover")),
+                        duration_ms: None,
+                    });
+                }
+                album_counts
+                    .entry(aid)
+                    .and_modify(|e| e.1 += 1)
+                    .or_insert_with(|| (al.clone(), 1));
+            }
+        }
+        if pe.track.album.as_ref().and_then(|al| al.id).is_none() {
+            let item_key = p
+                .track_id
+                .map(|id| format!("t:{id}"))
+                .unwrap_or_else(|| format!("u:{}", p.uri));
+            if seen_recent_items.insert(item_key) && recently_played_items.len() < limit_usize {
+                let page = pm_sources::pages::page_of_queue_uri(&p.uri)
+                    .or_else(|| p.uri.starts_with("http").then(|| p.uri.clone()));
+                let playable = if let Some((svc, kind, id)) = pm_sources::pages::service_link(&p.uri) {
+                    Some(format!("{svc}:{kind}:{id}"))
+                } else {
+                    Some(p.uri.clone())
+                };
+                let artist = (!pe.track.artists.is_empty()).then(|| {
+                    pe.track
+                        .artists
+                        .iter()
+                        .map(|a| a.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                });
+                recently_played_items.push(RecentlyPlayedItem {
+                    kind: "track".into(),
+                    id: p.track_id.map(|id| format!("lib-{id}")),
+                    album_id: None,
+                    track_id: p.track_id,
+                    uri: Some(p.uri.clone()),
+                    page,
+                    playable,
+                    title: pe.track.title.clone(),
+                    artist,
+                    album: pe.track.album.as_ref().map(|a| a.title.clone()),
+                    year: None,
+                    image: p.image.clone(),
+                    duration_ms: pe.track.duration_ms,
+                });
+            }
+        }
+        let tk_key = p
+            .track_id
+            .map(|id| format!("t:{id}"))
+            .unwrap_or_else(|| format!("u:{}", p.uri));
+        track_counts
+            .entry(tk_key)
+            .and_modify(|e| {
+                e.1 += 1;
+                e.2 = e.2.max(p.played_at);
+            })
+            .or_insert_with(|| (pe.track.clone(), 1, p.played_at));
+        if history.len() < limit_usize {
+            history.push(pe);
+        }
+    }
+
+    let mut most_played_albums: Vec<(pm_model::Album, u64)> = album_counts.into_values().collect();
+    most_played_albums.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.title.cmp(&b.0.title)));
+    let most_played_albums = most_played_albums
+        .into_iter()
+        .take(limit_usize)
+        .map(|(a, _)| a)
+        .collect();
+
+    let mut most_played_pairs: Vec<(pm_model::Track, u64, i64)> = track_counts.into_values().collect();
+    most_played_pairs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.title.cmp(&b.0.title)));
+    let most_played = most_played_pairs
+        .into_iter()
+        .take(limit_usize)
+        .map(|(track, plays, last_played_at)| pm_library::PlayedTrack {
+            track,
+            plays,
+            last_played_at,
+        })
+        .collect();
+
+    Ok(Json(HomePage {
+        forgotten,
+        favourite_albums: bookmarked_albums.clone(),
+        bookmarked_albums,
+        recently_added: lib.recent_albums(0, limit)?,
+        recently_played,
+        recently_played_items: Some(recently_played_items),
+        most_played_albums,
+        most_played,
+        history,
         stats: lib.stats()?,
     }))
 }
@@ -5157,6 +5511,9 @@ mod tests {
     /// Artist release sections (their own file, so parallel work doesn't meet at one anchor).
     mod release_sections;
 
+    /// One page per artist and album.
+    mod one_page;
+
     /// TIDAL's segmented streams (`pm_sources::segmented`) through the node's frame sources.
     mod segmented_streams;
 
@@ -5710,6 +6067,8 @@ mod tests {
     mod qobuz_flows;
     mod scrobblers;
     mod sign_in_ways;
+    mod song_identity_save;
+    mod song_sources;
     mod streaming_services;
     mod suggested_tags;
     mod tidal_flows;

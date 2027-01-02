@@ -289,12 +289,16 @@ async fn track(State(s): State<Arc<Store>>, Path(id): Path<i64>) -> Response {
     }
 }
 
+pub(crate) const PASSIVE_CSP: &str = "default-src 'none'; sandbox";
+
 pub(crate) fn content_type(path: &std::path::Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or_default() {
         "flac" => "audio/flac",
         "mp3" => "audio/mpeg",
+        "aac" => "audio/aac",
         "m4a" => "audio/mp4",
         "ogg" | "opus" => "audio/ogg",
+        "webm" => "audio/webm",
         "wav" => "audio/wav",
         "aiff" => "audio/aiff",
         "jpg" | "jpeg" => "image/jpeg",
@@ -361,10 +365,27 @@ pub(crate) async fn send_file(path: &std::path::Path, headers: &HeaderMap) -> Re
     }
     let count = if len == 0 { 0 } else { end - start + 1 };
     let body = Body::from_stream(tokio_util::io::ReaderStream::new(f.take(count)));
+    let mime = content_type(path);
     let mut r = Response::new(body);
     *r.status_mut() = status;
     let h = r.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type(path)));
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime));
+    h.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if !matches!(
+        mime,
+        "text/html; charset=utf-8"
+            | "text/javascript; charset=utf-8"
+            | "text/css; charset=utf-8"
+            | "application/manifest+json"
+    ) {
+        h.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(PASSIVE_CSP),
+        );
+    }
     h.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(count));
     if status == StatusCode::PARTIAL_CONTENT {
@@ -487,7 +508,7 @@ async fn ui(State(s): State<Arc<Store>>, uri: Uri) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{has_key, is_local, loaded_by_address, new_key, parse_range};
+    use super::{content_type, has_key, is_local, loaded_by_address, new_key, parse_range};
     use axum::http::{header, HeaderMap};
 
     #[test]
@@ -560,5 +581,10 @@ mod tests {
         assert_eq!(parse_range("bytes=10-", 10), None);
         assert_eq!(parse_range("bytes=0-1,3-4", 10), None);
         assert_eq!(parse_range("items=0-1", 10), None);
+    }
+
+    #[test]
+    fn aac_has_audio_content_type() {
+        assert_eq!(content_type(std::path::Path::new("track.aac")), "audio/aac");
     }
 }

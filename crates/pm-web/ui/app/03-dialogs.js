@@ -86,16 +86,17 @@
       busyBtns.forEach((b) => { if (b !== btn) b.removeAttribute('aria-disabled'); });
     });
   };
-  // Edit a song's tags on the node (the file is not touched)
+  // Edit a song’s info (title, artist, album) on the node; the file is not touched. Named "song info",
+  // not "tags": a song’s ⋯ also has Tag… (public Pubky tags), and two "tag" items there read as one job
   // `e`: GET /library/tracks/{id}/edit: the song's edit (in the fields) and what the file says
   // (shown as each field's placeholder); an empty field is the file's value
   const editTagsDialog = (e, onPick) => new Promise((resolve) => {
     const d = document.createElement('dialog'); d.className = 'dialog';
     const f = e.file || {}; const ed = e.edit || {};
     const field = (k, label) => `<label class="field"><span>${label}</span><input class="input" data-k="${k}" value="${esc(ed[k] || '')}" placeholder="${esc(f[k] || '')}"></label>`;
-    d.innerHTML = `<h2>Edit tags</h2><p class="muted small">Kept on this node; the file stays as it is. An empty field shows what the file says.</p>
+    d.innerHTML = `<h2>Edit song info</h2><p class="muted small">Kept on this node; the file stays as it is. An empty field shows what the file says.</p>
       ${field('title', 'Title')}${field('artist', 'Artist')}${field('album', 'Album')}${field('album_artist', 'Album artist')}
-      <div class="dialog-actions"><button class="btn ghost" data-undo>Back to the file’s tags</button><button class="btn ghost" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div>`;
+      <div class="dialog-actions"><button class="btn ghost" data-undo>Back to the file’s info</button><button class="btn ghost" data-close>Cancel</button><button class="btn primary" data-save>Save</button></div>`;
     document.body.appendChild(d);
     const tr = { open: () => d.open, close: (fromBack) => done(null, fromBack) };
     const done = (v, fromBack) => { const k = transients.indexOf(tr); if (k >= 0) transients.splice(k, 1); if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); } d.remove(); if (fromBack !== true) popTransient(); resolve(v); };
@@ -123,7 +124,7 @@
     let closed = false;
     await editTagsDialog(cur, async (val) => {
       if (val.undo) await api('DELETE', `/library/tracks/${id}/edit`); else await api('PUT', `/library/tracks/${id}/edit`, val);
-      toast(val.undo ? 'Back to the file’s tags' : 'Saved on this node');
+      toast(val.undo ? 'Back to the file’s info' : 'Saved on this node');
       const gen = navGen; const view0 = state.view;
       const a = closed ? document.activeElement : null;
       const had = !!(closed && keyedLast && a && main.contains(a));
@@ -289,7 +290,21 @@
       if (saving) return;
       saving = true;
       const focusField = () => { if (inp && d.isConnected) inp.focus({ preventScroll: true }); };
-      const ok = await holdDialog(d, b, inp ? [inp] : [], () => onPick({ value: v, text: inp ? inp.value.trim() : '', focusField }, b), () => { if (lostFocus()) (inp || b).focus({ preventScroll: true }); });
+      const setText = (msg, alert = false) => {
+        if (!d.isConnected) return;
+        let p = $('p.muted', d);
+        if (!p) {
+          p = document.createElement('p');
+          p.className = 'muted';
+          const h = $('h2', d);
+          if (h) h.after(p); else d.prepend(p);
+        }
+        p.textContent = msg;
+        if (alert) { p.removeAttribute('role'); void p.offsetWidth; p.setAttribute('role', 'alert'); }
+        else p.removeAttribute('role');
+        nameDialog(d, true);
+      };
+      const ok = await holdDialog(d, b, inp ? [inp] : [], () => onPick({ value: v, text: inp ? inp.value.trim() : '', focusField, setText }, b), () => { if (lostFocus()) (inp || b).focus({ preventScroll: true }); });
       saving = false;
       if (ok && d.isConnected) done(payload);
     });
@@ -872,7 +887,7 @@
       const r = await api('POST', `/sources/${service}/playlists/${encodeURIComponent(id)}/import${how === 'keep' ? '?keep_source=true' : ''}`);
       const summary = r.playlist && r.playlist.summary;
       collectionMade(summary).catch(() => {});
-      toast(`Imported “${(summary && summary.name) || called || 'collection'}”: ${countOf(r.imported, 'songs')}${r.kept ? `, ${countOf(r.kept, 'kept as links')}` : ''}${r.skipped ? `, ${r.skipped} skipped` : ''}${how === 'keep' ? `, pinned to ${name}` : ''}`);
+      toast(`Imported “${(summary && summary.name) || called || 'collection'}”: ${countOf(r.imported, 'songs')}${r.kept ? `, ${countOf(r.kept, 'kept as links')}` : ''}${r.skipped ? `, ${r.skipped} skipped` : ''}${how === 'keep' ? `, pinned to ${name}` : ''}`, '', summary && summary.id ? { label: 'Open collection', run: () => setView('playlist', summary.id) } : null);
     }
     catch (e) { toast(e.message, 'error'); }
     finally {

@@ -43,6 +43,16 @@ impl fmt::Display for ZoneId {
     }
 }
 
+/// What [`Zone::clear_saving`] saved before clearing the queue, so an atomic undo can
+/// restore items, selected place, modes and shuffle order if the queue stayed untouched.
+#[derive(Debug, Clone)]
+pub struct ClearedQueue {
+    pub snapshot: QueueSnapshot,
+    pub index: Option<usize>,
+    /// `queue.version()` immediately after clearing.
+    pub cleared_version: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Transport {
@@ -153,13 +163,24 @@ pub enum ZoneEvent {
     },
 }
 
+/// Position and steady-clock timestamp captured together inside `Engine::publish`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ClockSample {
+    pub item_id: Option<u64>,
+    pub position_ms: u64,
+    pub at_ms: u64,
+    pub playing: bool,
+}
+
 /// Handle to a running zone. Cloneable through `Arc`; dropping the last
 /// handle stops the audio thread.
 /// How many of a queue's items shuffle weighs (play history, skips).
 const HINTED: usize = 5_000;
+static NEXT_ZONE_INSTANCE: AtomicU64 = AtomicU64::new(1);
 
 pub struct Zone {
     id: ZoneId,
+    instance_id: u64,
     name: String,
     output: Arc<dyn Output>,
     queue: Arc<Mutex<Queue>>,
@@ -182,6 +203,8 @@ pub struct Zone {
     volume_published: Arc<std::sync::Mutex<Published>>,
     /// The zone's volume limit, when the node set one ([`Zones::set_volume_limit`]).
     volume_limit: Arc<std::sync::RwLock<Option<VolumeLimit>>>,
+    /// Latest position + steady-clock timestamp captured together inside `Engine::publish`.
+    clock_sample: Arc<Mutex<ClockSample>>,
 }
 
 /// What a zone last said its level was, and how many levels the device announced itself.
@@ -253,6 +276,7 @@ impl Zone {
         };
         let (state_tx, state) = watch::channel(initial);
         let crossfade = Arc::new(AtomicU64::new(0));
+        let clock_sample = Arc::new(Mutex::new(ClockSample::default()));
         engine::spawn(
             id.clone(),
             output.clone(),
@@ -262,9 +286,11 @@ impl Zone {
             state_tx,
             events.clone(),
             crossfade.clone(),
+            clock_sample.clone(),
         );
         Self {
             id,
+            instance_id: NEXT_ZONE_INSTANCE.fetch_add(1, Ordering::Relaxed),
             name: name.to_string(),
             output,
             queue,
@@ -279,7 +305,13 @@ impl Zone {
             unmute_safety: Default::default(),
             volume_published: Default::default(),
             volume_limit: Default::default(),
+            clock_sample,
         }
+    }
+
+    /// The latest `(position_ms, at_ms)` sample captured atomically on the zone's audio thread.
+    pub fn clock_sample(&self) -> ClockSample {
+        *self.clock_sample.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Crossfade between tracks, in ms (0 = off, the default). Songs of the same album
@@ -295,6 +327,10 @@ impl Zone {
 
     pub fn id(&self) -> &ZoneId {
         &self.id
+    }
+
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
     }
 
     pub fn name(&self) -> &str {
@@ -462,6 +498,68 @@ impl Zone {
     /// What is saved per zone, from one look at the queue ([`Queue::snapshot`]).
     pub fn queue_snapshot(&self) -> QueueSnapshot {
         self.queue.lock().expect("queue poisoned").snapshot()
+    }
+
+    pub fn queue_version(&self) -> u64 {
+        self.queue.lock().expect("queue poisoned").version()
+    }
+
+    /// Stop playback and clear the queue in one queue lock, returning what was cleared (if
+    /// anything) along with the post-clear `queue_version` so a later undo can verify nothing
+    /// changed in between.
+    pub fn clear_saving(&self) -> Option<ClearedQueue> {
+        let mut q = self.queue.lock().expect("queue poisoned");
+        let np_index = self.state.borrow().now_playing.as_ref().map(|np| np.index);
+        if q.is_empty() {
+            drop(q);
+            self.send(Command::Stop);
+            return None;
+        }
+        let snapshot = q.snapshot();
+        let index = q.current_index().or(np_index);
+        q.clear();
+        let cleared_version = q.version();
+        self.send(Command::Stop);
+        self.send(Command::QueueChanged);
+        Some(ClearedQueue {
+            snapshot,
+            index,
+            cleared_version,
+        })
+    }
+
+    /// Restore `items`, modes, shuffle order and selected place only if `queue.version()` still
+    /// equals `expected_version`. Returns `Ok(new_version)` or `Err(actual_version)` without
+    /// altering the queue or sending any transport command.
+    #[allow(clippy::too_many_arguments)]
+    pub fn restore_if_version(
+        &self,
+        expected_version: u64,
+        items: Vec<QueueItem>,
+        repeat: Repeat,
+        radio: bool,
+        shuffle: bool,
+        order: &[usize],
+        current: Option<usize>,
+    ) -> Result<u64, u64> {
+        let mut q = self.queue.lock().expect("queue poisoned");
+        let actual = q.version();
+        if actual != expected_version {
+            return Err(actual);
+        }
+        q.set_repeat(repeat);
+        q.set_radio(radio);
+        q.set_shuffle(false, 0);
+        let len = q.add(items, Insert::End).len();
+        if shuffle {
+            q.restore_shuffle(order);
+        }
+        if let Some(i) = current.filter(|i| *i < len) {
+            q.set_current(Some(i));
+        }
+        let new_version = q.version();
+        self.send(Command::QueueChanged);
+        Ok(new_version)
     }
 
     /// Shuffle on again from a saved queue ([`Queue::restore_shuffle`]).
@@ -849,9 +947,20 @@ impl Zones {
         *self.node_origins.write().expect("zones poisoned") = origins;
     }
 
-    /// Create a zone named `name` on `output`. The id is derived from the
-    /// name (`Living Room` → `living-room`), made unique with a suffix.
+    /// Create a zone named `name` on `output` using the node's shared source factory. The id is
+    /// derived from the name (`Living Room` → `living-room`), made unique with a suffix.
     pub fn create(&self, name: &str, output: Arc<dyn Output>) -> Arc<Zone> {
+        self.create_with(name, output, self.factory.clone())
+    }
+
+    /// Create a zone named `name` on `output` with an explicit `factory` (e.g. a silent source
+    /// factory for a clock zone).
+    pub fn create_with(
+        &self,
+        name: &str,
+        output: Arc<dyn Output>,
+        factory: Arc<dyn SourceFactory>,
+    ) -> Arc<Zone> {
         let mut map = self.inner.write().expect("zones poisoned");
         let base = slug(name);
         let mut id = ZoneId(base.clone());
@@ -860,7 +969,7 @@ impl Zones {
             id = ZoneId(format!("{base}-{n}"));
             n += 1;
         }
-        let zone = Arc::new(Zone::new(id.clone(), name, output, self.factory.clone()));
+        let zone = Arc::new(Zone::new(id.clone(), name, output, factory));
         let origins = self.node_origins.read().expect("zones poisoned").clone();
         let check = self.token_check.read().expect("zones poisoned").clone();
         {

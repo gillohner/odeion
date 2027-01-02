@@ -269,7 +269,7 @@ check("Conflicts=odeiond.service" in old_unit, "the old unit never runs next to 
 check('name = "pm-node"' in node_toml, "the pm-node executable still builds")
 check(re.search(r'\[package\]\nname = "pm-node"', node_toml) is not None, "the pm-node package id is unchanged")
 check("PM_DATA_DIR" in ep and "PM_TOKEN" in ep and "PM_FOLDERS" in ep, "the entrypoint still reads PM_ settings")
-has("crates/pm-api/src/opensubsonic.rs", 'Some("pubky-music-node")', "OpenSubsonic server type is unchanged")
+has("crates/pm-sources/src/opensubsonic.rs", 'Some("pubky-music-node")', "OpenSubsonic server type is unchanged")
 check("localStorage.getItem('pm.token')" in app_js, "the web page keeps its stored token key")
 
 # ---------------------------------------------------------------- 3. legacy names only where allowed

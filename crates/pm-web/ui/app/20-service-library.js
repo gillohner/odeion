@@ -144,7 +144,7 @@
   // the page it is drawn on (a page left meanwhile is not touched). `onDone(any)`: whether some
   // service has music now.
   const loadSvcLib = async (main, view, onDone) => {
-    if (!(phoneMode() || can('owner_music')) || !offers('service-library') || isOffline()) { if (onDone) onDone(false); return; }
+    if (!(phoneMode() || can('own_play') || can('owner_music')) || !offers('service-library') || isOffline()) { if (onDone) onDone(false); return; }
     const one = async ([svc, name]) => {
       const key = svcLibKey(svc);
       if (Date.now() - (svcLibReadAt[key] || 0) < SVC_LIB_FRESH_MS) return svcLibKept(svc);
@@ -288,7 +288,7 @@
   // The services' answers, one after the other's first (TIDAL's first, then Qobuz's, alternating)
   const interleave = (lists) => { const out = []; for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (i < l.length) out.push(l[i]); return out; };
   const loadSvcHome = (main, view, rows = SVC_HOME_ROWS.map(([k]) => k), done, prefix = 'h-', waitFor) => {
-    if (!(phoneMode() || can('owner_music')) || !offers('service-library') || isOffline()) {
+    if (!(phoneMode() || can('own_play') || can('owner_music')) || !offers('service-library') || isOffline()) {
       for (const k of rows) { const box = $(`#${svcSecId(k, prefix)}`, main); if (box && !box.hidden) box.remove(); }
       if (done) done();
       return;
@@ -337,7 +337,7 @@
   };
   // Service bookmarks kept cached for Home's Recently added
   const loadSvcRecentBookmarks = (onReady) => {
-    if (!(phoneMode() || can('owner_music')) || !offers('service-library') || isOffline()) return Promise.resolve([]);
+    if (!(phoneMode() || can('own_play') || can('owner_music')) || !offers('service-library') || isOffline()) return Promise.resolve([]);
     const cached = svcHomeKept('svc-tracks') || [];
     const key = svcHomeKey('svc-tracks');
     return Promise.all(SVC_LIB.map(([svc]) => svcHomeAsk(svc, 'tracks').catch(() => null))).then((lists) => {
@@ -368,17 +368,28 @@
     }
     { const z = onBrowser(o) ? BROWSER : zoneOf(o); const a = ownAsk(o, z); if (a !== o.ask) o = { ...o, ask: a || askQueue(z, o.how === 'next' || o.how === 'end') }; } // (the press's number, before the page is read: a late answer never replaces a newer queue)
     if (!o.turn) { if (!isBrowser()) return withTurn(state.zone, o, (o2) => playItemPage(it, anchor, o2)); o = { ...o, turn: hereTurn() }; }
-    const kind = linkSeg(it.kind, it.page || it.uri);
+    const targetUri = libraryItemUri(it) || it.page || it.uri;
+    const kind = linkSeg(it.kind, targetUri);
     const artist = kind === 'artist';
     // (an add starts nothing: only the time limit, and the bar keeps the song that plays)
     const rw = readWait(zoneOf(o), o.shuffle ? '' : it.title || '', o.turn && o.turn.signal, 20, o.how === 'next' || o.how === 'end');
     const late = () => o.how !== 'next' && o.how !== 'end' && passedOver(o);
     try {
-      const pg = await api('GET', `/item/${kind}/${idOf(it.page || it.uri)}${artist ? '?play=1' : ''}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
+      const pg = await api('GET', `/item/${kind}/${itemPageId(targetUri)}${artist ? '?play=1' : ''}`, undefined, { signal: rw.signal || (o.turn && o.turn.signal) });
       if (late()) return false;
-      if (!pg.songs || !pg.songs.length) { toast(artist ? `Nothing by ${pg.title || it.title || 'this artist'} plays on ${pg.source || 'your services'} here` : `Nothing in “${pg.title || it.title || 'this'}” plays here`, 'error'); return false; }
+      if (!pg.songs || !pg.songs.length) {
+        const msg = artist
+          ? `Nothing by ${pg.title || it.title || 'this artist'} plays on ${pg.source || 'your services'} here`
+          : kind === 'song'
+            ? (pg.unavailable || `“${pg.title || it.title || 'This song'}” doesn’t play on your services`)
+            : `Nothing in “${pg.title || it.title || 'this'}” plays here`;
+        const site = kind === 'song' && (webUrl(it.page) || webUrl(it.uri) || webUrl(pg.link) || webUrl(pg.uri));
+        toast(msg, 'error', site ? { label: `Open on ${siteName(new URL(site).hostname)}`, run: () => openWeb(site) } : undefined);
+        return false;
+      }
       if (!passedOver(o)) rw.keep();
-      return await playSongs(pg.songs, 0, o.how || 'replace', pg.plays_from, anchor, artist ? { artist: pg.title, image: pg.image } : { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, o);
+      const { fromSelect: _fromSelect, leftOut: _leftOut, row: _row, ...subOpt } = o;
+      return await playSongs(pg.songs, 0, o.how || 'replace', pg.plays_from, anchor, artist ? { artist: pg.title, image: pg.image } : { artist: pg.artist && pg.artist.name, album: pg.title, image: pg.image }, subOpt);
     } catch (e) {
       if ((!e || e.name !== 'AbortError') && !late()) toast(e.message, 'error');
       return false;
@@ -458,7 +469,7 @@
     m = /^https:\/\/(?:open|play)\.qobuz\.com\/(track|album|playlist)\/([A-Za-z0-9]+)/.exec(u);
     if (m) return { svc: 'qobuz', id: `${m[1]}:${m[2]}` };
     if (phoneMode()) {
-      m = /^(archive|podcasts):track:([A-Za-z0-9_-]+)$/.exec(u);
+      m = /^(archive|podcasts|subsonic|jellyfin|plex):track:([A-Za-z0-9._-]+)$/.exec(u);
       if (m) return { svc: m[1], id: `track:${m[2]}` };
       m = /^https:\/\/(?:www\.)?archive\.org\/details\/([A-Za-z0-9._-]+)/.exec(u);
       if (m) return { svc: 'archive', id: m[1] };

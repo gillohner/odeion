@@ -160,6 +160,19 @@ pub fn norm_url(u: &str) -> String {
     s
 }
 
+/// Normalize a music URL for matching while preserving path and query case
+/// (such as case-sensitive Spotify track IDs or YouTube video IDs).
+pub fn norm_uri(u: &str) -> String {
+    let t = u.trim();
+    if let Ok(m) = pm_model::MusicUri::parse(t) {
+        return m.to_url();
+    }
+    if let Ok(parsed) = url::Url::parse(t) {
+        return parsed.into();
+    }
+    t.to_string()
+}
+
 pub fn service_label(src: &str) -> String {
     match src {
         "library" => "Library".into(),
@@ -270,7 +283,7 @@ pub fn normalize_rules(mut r: Rules) -> Result<Rules, String> {
         .pinned
         .into_iter()
         .map(|u| u.trim().to_string())
-        .filter(|u| !u.is_empty() && seen_pins.insert(norm_url(u)))
+        .filter(|u| !u.is_empty() && seen_pins.insert(norm_uri(u)))
         .collect();
     if r.reach == "me" && r.tags.is_empty() && r.rules.is_empty() && r.seeds.is_empty() && r.pinned.is_empty()
     {
@@ -724,5 +737,26 @@ mod tests {
         }))
         .unwrap();
         assert!(check_rules(&bad).is_err());
+    }
+
+    #[test]
+    fn normalize_rules_preserves_case_distinct_pinned_track_ids() {
+        let rules: Rules = serde_json::from_value(serde_json::json!({
+            "reach": "me",
+            "pinned": [
+                "https://open.spotify.com/track/AbCdEf",
+                "http://open.spotify.com/track/AbCdEf",
+                "https://open.spotify.com/track/aBcDeF"
+            ],
+        }))
+        .unwrap();
+        let norm = normalize_rules(rules).unwrap();
+        assert_eq!(
+            norm.pinned,
+            vec![
+                "https://open.spotify.com/track/AbCdEf",
+                "https://open.spotify.com/track/aBcDeF"
+            ]
+        );
     }
 }

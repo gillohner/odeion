@@ -59,6 +59,9 @@ struct Current {
     /// Where the track was before a seek that hasn't given a block yet: a stream that took the
     /// seek and then fails to read goes on from there instead of ending.
     seek_from: Option<u64>,
+    /// The track has ended and its chain still holds the end of it, which the next track's may go
+    /// on from ([`Engine::end_chain`]).
+    unfinished: bool,
     /// The track has given audio (a block): one that ends without is not started again at once
     /// (`Engine::silent`).
     gave_audio: bool,
@@ -298,6 +301,7 @@ struct Engine {
     /// The device went away while the old sink played out at a song boundary (a USB DAC
     /// unplugged): the next song starts paused, on no other device.
     pending_gone: Option<String>,
+    clock_sample: Arc<Mutex<crate::zone::ClockSample>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -310,6 +314,7 @@ pub(crate) fn spawn(
     state: watch::Sender<ZoneState>,
     events: broadcast::Sender<ZoneEvent>,
     crossfade: Arc<AtomicU64>,
+    clock_sample: Arc<Mutex<crate::zone::ClockSample>>,
 ) {
     let name = format!("zone-{id}");
     let engine = Engine {
@@ -338,6 +343,7 @@ pub(crate) fn spawn(
         handling: 0,
         sink_paused: false,
         pending_gone: None,
+        clock_sample,
     };
     std::thread::Builder::new()
         .name(name)
@@ -759,7 +765,7 @@ impl Engine {
             }
         }
         // A seek while paused closed the paused device's sink: a fresh one starts here
-        if self.sink.is_none() && !self.open_or_pause(fmt) {
+        if self.sink.is_none() && !self.open_or_pause(fmt, self.paused_at()) {
             return;
         }
         let Some(c) = self.current.as_mut() else {
@@ -768,12 +774,19 @@ impl Engine {
         let at = c.paused_at_ms.take().unwrap_or(0);
         // (the place it goes on from: the clock says what is heard, also in a stream that leaves out
         // what the output held at the pause)
-        c.base_ms = c.source.resume_ms(at).unwrap_or_else(|e| {
+        let from = c.source.resume_ms(at);
+        if from.as_ref().is_ok_and(|from| *from == at) {
+            c.proc.sought();
+        }
+        c.base_ms = from.unwrap_or_else(|e| {
             // A live or forward-only stream (internet radio, a controller's HTTP flow): carry on
             // from where it is; only the audio buffered at the pause is skipped.
             tracing::info!(zone = %self.id, "resume without seeking back ({e})");
             c.source.place_ms().unwrap_or(at)
         });
+        if let Some(s) = self.sink.as_mut() {
+            s.sync_clock();
+        }
         c.start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         self.transport = Transport::Playing;
         // Playing again: a "device gone" pause is over
@@ -810,7 +823,12 @@ impl Engine {
         if let Some(mut s) = self.sink.take() {
             let _ = s.flush();
         }
-        self.open_or_pause(fmt)
+        self.open_or_pause(fmt, self.paused_at())
+    }
+
+    /// Where the current track is paused.
+    fn paused_at(&self) -> u64 {
+        self.current.as_ref().and_then(|c| c.paused_at_ms).unwrap_or(0)
     }
 
     /// Before writing `block`: a sink whose fixed-size stream can't take it (its track ran longer
@@ -825,7 +843,56 @@ impl Engine {
         // A sink that may not carry on as it is (it says so: `AudioSink::reopen_now`): a fresh
         // one, planned as things are now
         let reopen = self.sink.as_ref().is_some_and(|s| s.reopen_now());
+        let refused = reopen
+            && self.current.as_ref().is_some_and(|c| {
+                let caps = self.output.live_caps_for(c.source.format());
+                !caps.accepts(&block.format)
+            });
+        if refused {
+            // (`block` is not written: its part of the track comes again in the new plan)
+            self.plan_again();
+            return false;
+        }
         !(full || reopen) || self.renew_full_sink(block.format, reopen)
+    }
+
+    /// The output takes the current track's format no more (a renderer refused it): the track is
+    /// planned for what it takes now and goes on from what was last heard.
+    fn plan_again(&mut self) {
+        let Some(mut s) = self.sink.take() else {
+            return;
+        };
+        let Some(c) = self.current.as_mut() else {
+            return;
+        };
+        let heard = s
+            .frames_written()
+            .saturating_sub(c.start_frame + s.buffer_level().queued_frames);
+        let at = c.base_ms + frames_to_ms(c.proc.output_format(), heard);
+        let _ = s.flush();
+        drop(s);
+        let caps = self.output.live_caps_for(c.source.format());
+        match self.factory.plan(c.source.as_ref(), &caps, &self.output.id()) {
+            Ok(proc) => c.proc = proc,
+            Err(e) => return self.fail(e.to_string()),
+        }
+        tracing::info!(zone = %self.id, "the output refused the format; going on from {at} ms in another");
+        let fmt = c.proc.output_format();
+        self.dirty = true;
+        if !self.open_or_pause(fmt, at) {
+            return;
+        }
+        if let Some(s) = self.sink.as_mut() {
+            s.sync_clock();
+        }
+        let written = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
+        if let Some(c) = self.current.as_mut() {
+            c.base_ms = match c.source.resume_ms(at) {
+                Ok(from) => from,
+                Err(_) => c.source.place_ms().unwrap_or(at),
+            };
+            c.start_frame = written;
+        }
     }
 
     /// The sink's fixed-size stream is full: play it out and go on on a fresh one from here. The
@@ -850,8 +917,11 @@ impl Engine {
                 tracing::warn!(zone = %self.id, "closing a full sink: {e}");
             }
         }
-        if !self.open_or_pause(fmt) {
+        if !self.open_or_pause(fmt, at.unwrap_or(0)) {
             return false;
+        }
+        if let Some(s) = self.sink.as_mut() {
+            s.sync_clock();
         }
         let written = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         if let (Some(c), Some(at)) = (self.current.as_mut(), at) {
@@ -907,6 +977,11 @@ impl Engine {
             // go on from another place, an earlier seek lost to a broken read, the clock follows then)
             let place = c.source.place_ms().filter(|_| c.paused_at_ms.is_none());
             c.base_ms = place.unwrap_or(before);
+            if c.paused_at_ms.is_none() {
+                if let Some(s) = self.sink.as_mut() {
+                    s.sync_clock();
+                }
+            }
             c.start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
             self.dirty = true;
             self.emit(ZoneEvent::Error {
@@ -917,6 +992,11 @@ impl Engine {
         c.base_ms = ms;
         // (a track sought to its end before its first block is no track without audio)
         c.gave_audio = true;
+        if self.transport == Transport::Playing {
+            if let Some(s) = self.sink.as_mut() {
+                s.sync_clock();
+            }
+        }
         c.start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         if c.paused_at_ms.is_some() {
             c.paused_at_ms = Some(ms);
@@ -993,6 +1073,8 @@ impl Engine {
                 let fps = u64::from(fresh.format().frames_per_second());
                 tracing::info!(zone = %self.id, "the stream failed after a seek ({why}); going on from {before} ms");
                 c.source = Box::new(crate::source::SkipFrames::new(fresh, before * fps / 1000));
+                // (it gives again what the chain still holds)
+                c.proc.sought();
                 self.back_to(before, &why);
                 if let Some(ms) = r.sought {
                     self.seek(ms);
@@ -1022,6 +1104,11 @@ impl Engine {
             return;
         };
         c.base_ms = before;
+        if c.paused_at_ms.is_none() {
+            if let Some(s) = self.sink.as_mut() {
+                s.sync_clock();
+            }
+        }
         c.start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         if c.paused_at_ms.is_some() {
             c.paused_at_ms = Some(before);
@@ -1217,8 +1304,13 @@ impl Engine {
         }
     }
 
-    /// [`Self::ensure_sink`] where a track is current: a device gone pauses it there.
-    fn open_or_pause(&mut self, fmt: AudioFormat) -> bool {
+    /// [`Self::ensure_sink`] where a track is current, for the rest of it from `at` ms: a device
+    /// gone pauses it there.
+    fn open_or_pause(&mut self, fmt: AudioFormat, at: u64) -> bool {
+        if let Some(c) = &self.current {
+            self.output
+                .next_stream_frames(frames_from(c.source.as_ref(), fmt, at));
+        }
         if self.ensure_sink(fmt, false) {
             return true;
         }
@@ -1248,19 +1340,29 @@ impl Engine {
                 Ok(p) => proc = p,
                 Err(e) => tracing::warn!(zone = %self.id, "planning again: {e}"),
             }
-            if stale {
-                if let Some(mut s) = self.sink.take() {
-                    // A paused device never plays its buffer out: discarded, not waited for
-                    let r = if self.sink_paused { s.flush() } else { s.drain() };
-                    if let Err(e) = r {
-                        if let Some(why) = e.gone_reason() {
-                            s.gone_reported();
-                            self.pending_gone = Some(why);
-                        }
+        }
+        // Now it is settled how this song plays: on from the one before, or after the end of it
+        // (the sink may go on with it: also not one of fixed size that is full, see below)
+        let duration = source.duration_ms().or(item.duration_ms);
+        let same_stream = self.sink.as_ref().is_some_and(|s| {
+            let fmt = proc.output_format();
+            !stale && s.format() == fmt && crate::outputs::fits_in(s.room_frames(), fmt, duration)
+        });
+        if !self.end_chain(same_stream.then_some(&mut *proc)) {
+            return false;
+        }
+        if self.incoming.is_none() && stale {
+            if let Some(mut s) = self.sink.take() {
+                // A paused device never plays its buffer out: discarded, not waited for
+                let r = if self.sink_paused { s.flush() } else { s.drain() };
+                if let Err(e) = r {
+                    if let Some(why) = e.gone_reason() {
+                        s.gone_reported();
+                        self.pending_gone = Some(why);
                     }
                 }
-                self.sink_paused = false;
             }
+            self.sink_paused = false;
         }
         let fmt = proc.output_format();
         // A track started while paused (next, a queue item) starts on a fresh sink: the paused
@@ -1269,7 +1371,6 @@ impl Engine {
         // A sink of fixed size (a renderer's stream offered as a file) that can't take the whole
         // track is played out first: the track starts on a fresh stream instead of running past
         // the end of this one
-        let duration = source.duration_ms().or(item.duration_ms);
         if self
             .sink
             .as_ref()
@@ -1283,6 +1384,8 @@ impl Engine {
         }
         let gapless = self.sink.as_ref().is_some_and(|s| s.format() == fmt) && self.current.is_some();
         self.output.now_playing(Some(&item));
+        self.output
+            .next_stream_frames(frames_from(source.as_ref(), fmt, 0));
         // A device gone at this boundary: the song starts paused, on no device
         let gone = match self.pending_gone.take() {
             Some(why) => Some(why),
@@ -1292,6 +1395,11 @@ impl Engine {
             },
             None => None,
         };
+        if gone.is_none() {
+            if let Some(s) = self.sink.as_mut() {
+                s.sync_clock();
+            }
+        }
         let start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         // Where the item is now: the queue may have changed order while it opened
         let mut source = source;
@@ -1346,6 +1454,7 @@ impl Engine {
             fading: false,
             format,
             seek_from,
+            unfinished: false,
             gave_audio,
             reopening: None,
         });
@@ -1371,7 +1480,11 @@ impl Engine {
         let read = cur.source.next_block();
         // (an empty block: still on its way to where it was sought)
         if matches!(&read, Ok(b) if b.as_ref().is_none_or(|b| !b.is_empty())) {
-            cur.seek_from = None;
+            // The stream is where it was sought: what the chain holds is from before. (Not
+            // earlier: one that can't follow goes on from where it was, and the chain with it)
+            if cur.seek_from.take().is_some() {
+                cur.proc.sought();
+            }
         }
         let had_audio = cur.gave_audio;
         if matches!(&read, Ok(Some(b)) if !b.is_empty()) {
@@ -1430,6 +1543,13 @@ impl Engine {
                     self.publish();
                 }
             }
+            // (all written, not all heard: a moment, then a look for a command)
+            Ok(None) if self.sink.as_mut().is_some_and(|s| s.ending()) => {
+                std::thread::sleep(PREFETCH_POLL);
+                if self.last_position_publish.elapsed() >= POSITION_INTERVAL {
+                    self.publish();
+                }
+            }
             Ok(None) => self.end_of_track(),
             Err(e) => self.read_failed(&e),
         }
@@ -1475,31 +1595,26 @@ impl Engine {
     }
 
     fn end_of_track(&mut self) {
+        // A renderer that turned out to refuse this DSD when all of it was written: the track has
+        // not been heard and comes again as what it takes
+        let refused = self.current.as_ref().is_some_and(|c| {
+            let fmt = c.proc.output_format();
+            fmt.kind == SampleKind::Dsd && !self.output.live_caps_for(c.source.format()).accepts(&fmt)
+        });
+        if refused && self.sink.as_ref().is_some_and(|s| s.reopen_now()) {
+            return self.plan_again();
+        }
         let Some(mut cur) = self.current.take() else {
             return;
         };
         if !cur.gave_audio {
             self.silent.insert(cur.item.id);
         }
-        // Stages with delay (resampler) hand back their tail now.
-        match cur.proc.finish() {
-            Ok(Some(tail)) if !tail.is_empty() => {
-                let tail = if self.incoming.is_some() {
-                    self.mix(tail)
-                } else {
-                    tail
-                };
-                if !self.make_room(&tail) {
-                    return;
-                }
-                if let Some(sink) = self.sink.as_mut() {
-                    if let Err(e) = sink.write(&tail) {
-                        tracing::warn!(zone = %self.id, "writing tail: {e}");
-                    }
-                }
-            }
-            Ok(_) => {}
-            Err(e) => tracing::warn!(zone = %self.id, "finish: {e}"),
+        // Stages with delay (resampler) hand back their tail now, unless the next track's chain
+        // may go on from them
+        cur.unfinished = self.next_may_join(&mut cur);
+        if !cur.unfinished && !self.write_tail(&mut cur) {
+            return;
         }
         let verify_ok = cur.source.finalize();
         self.emit(ZoneEvent::TrackEnded {
@@ -1545,6 +1660,10 @@ impl Engine {
                 other => {
                     if let Some(p) = other {
                         self.park(p);
+                    }
+                    // (the queue changed just now: that one may take its time)
+                    if !self.end_chain(None) {
+                        return;
                     }
                     // At most OPENS_IN_FLIGHT per zone: a given-up one ends first
                     while self.parked_running() >= OPENS_IN_FLIGHT {
@@ -1605,6 +1724,9 @@ impl Engine {
             }
         }
         // End of the queue: let the tail play out, then close.
+        if !self.end_chain(None) {
+            return;
+        }
         self.current = None;
         self.drop_prefetch();
         if let Some(mut s) = self.sink.take() {
@@ -1620,6 +1742,62 @@ impl Engine {
         // stopped) still counts: this is then no end the queue reached by itself
         let queue_ended = !self.stop_or_play_waits();
         self.emit(ZoneEvent::Stopped { queue_ended });
+    }
+
+    /// Whether the next track, open already, may go on from what the chain of `cur` holds (two DSD
+    /// tracks as PCM): it then keeps its end until [`Self::begin`] knows how the next one plays.
+    fn next_may_join(&mut self, cur: &mut Current) -> bool {
+        if self.incoming.is_some() || cur.proc.tail().is_none() {
+            return false;
+        }
+        let next = {
+            let q = self.queue.lock().expect("queue poisoned");
+            q.after_end(cur.item.id).and_then(|i| q.get(i)).map(|i| i.id)
+        };
+        self.prefetch
+            .as_mut()
+            .filter(|p| Some(p.item.id) == next)
+            .is_some_and(|p| p.settle(PREFETCH_SETTLE) && matches!(p.result, Prefetch::Done(Ok(_))))
+    }
+
+    /// The end of a track whose chain still holds some of it: `next` goes on from there, or it is
+    /// played now. False when the sink has no room for it and no fresh one could open.
+    fn end_chain(&mut self, next: Option<&mut dyn Processor>) -> bool {
+        let Some(mut cur) = self.current.take_if(|c| c.unfinished) else {
+            return true;
+        };
+        cur.unfinished = false;
+        let joined = match (next, cur.proc.tail()) {
+            (Some(next), Some(tail)) => next.take_over(tail),
+            _ => false,
+        };
+        let written = joined || self.write_tail(&mut cur);
+        self.current = Some(cur);
+        written
+    }
+
+    /// Play what the chain of a track that has ended still holds.
+    fn write_tail(&mut self, cur: &mut Current) -> bool {
+        match cur.proc.finish() {
+            Ok(Some(tail)) if !tail.is_empty() => {
+                let tail = if self.incoming.is_some() {
+                    self.mix(tail)
+                } else {
+                    tail
+                };
+                if !self.make_room(&tail) {
+                    return false;
+                }
+                if let Some(sink) = self.sink.as_mut() {
+                    if let Err(e) = sink.write(&tail) {
+                        tracing::warn!(zone = %self.id, "writing tail: {e}");
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(zone = %self.id, "finish: {e}"),
+        }
+        true
     }
 
     // ---- crossfade ----
@@ -1766,6 +1944,9 @@ impl Engine {
         if rest.as_ref().is_some_and(|r| !self.make_room(r)) {
             return;
         }
+        if let Some(s) = self.sink.as_mut() {
+            s.sync_clock();
+        }
         let start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         if let Some(rest) = rest {
             if let Some(sink) = self.sink.as_mut() {
@@ -1803,6 +1984,7 @@ impl Engine {
             fading: false,
             format,
             seek_from: None,
+            unfinished: false,
             // (it gave the audio of the fade)
             gave_audio: true,
             reopening: None,
@@ -1825,14 +2007,32 @@ impl Engine {
         let Some(sink) = &self.sink else {
             return cur.base_ms;
         };
-        let written = sink.frames_written().saturating_sub(cur.start_frame);
-        let queued = sink.buffer_level().queued_frames;
-        cur.base_ms + frames_to_ms(cur.proc.output_format(), written.saturating_sub(queued))
+        let played = sink.frames_played().saturating_sub(cur.start_frame);
+        let pos = cur.base_ms + frames_to_ms(cur.proc.output_format(), played);
+        match cur
+            .source
+            .duration_ms()
+            .filter(|&d| d > 0)
+            .or_else(|| cur.item.duration_ms.filter(|&d| d > 0))
+        {
+            Some(d) => pos.min(d),
+            None => pos,
+        }
     }
 
     fn publish(&mut self) {
         self.last_position_publish = Instant::now();
         self.dirty = false;
+        let (pos_ms, at_ms) = (self.position_ms(), crate::outputs::monotonic_ms());
+        {
+            let mut cs = self.clock_sample.lock().unwrap_or_else(|e| e.into_inner());
+            *cs = crate::zone::ClockSample {
+                item_id: self.current.as_ref().map(|c| c.item.id),
+                position_ms: pos_ms,
+                at_ms,
+                playing: self.transport == Transport::Playing,
+            };
+        }
         let (queue, queue_index, queue_version, repeat, shuffle, radio) = {
             let q = self.queue.lock().expect("queue poisoned");
             (
@@ -1847,7 +2047,7 @@ impl Engine {
         let now_playing = self.current.as_ref().map(|c| NowPlaying {
             item: c.item.clone(),
             index: c.index,
-            position_ms: self.position_ms(),
+            position_ms: pos_ms,
             // Streams (HLS, radio) rarely know their length; the queue item may.
             duration_ms: c.source.duration_ms().or(c.item.duration_ms),
             source_format: c.proc.source_format(),
@@ -1922,6 +2122,13 @@ fn service_of(uri: &str) -> &str {
         Some((scheme, _)) if !scheme.is_empty() => scheme,
         _ => "library",
     }
+}
+
+/// The frames from `at` ms to the end of `source`, when it knows them and is played as it is, in
+/// `fmt`.
+fn frames_from(source: &dyn FrameSource, fmt: AudioFormat, at: u64) -> Option<u64> {
+    let total = source.total_frames().filter(|_| source.format() == fmt)?;
+    Some(total.saturating_sub(at * u64::from(fmt.frames_per_second()) / 1000))
 }
 
 /// Open `item` through `factory` and plan its chain to `output` (on the audio thread, or on a

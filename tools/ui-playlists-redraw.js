@@ -104,13 +104,18 @@ const IMPORTED = { ...fx.summary, id: 'imp1', name: 'Road trip', items: 1 };
         check(kept && on === 'p5', `${width}: the keyboard on a collection's tile stays on it when the grid is drawn again (redrawn ${kept}, ${on})`);
         await page.screenshot({ path: path.join(SHOTS, `keyboard-kept-${width}.png`) });
 
-        // 4. New -> Empty collection creates and opens the new collection
+        // 4. New -> Empty collection creates and opens the new collection (no redundant Open collection on toast)
         await page.locator('#plnew').click();
         await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Empty collection' }).click();
         await page.locator('dialog.dialog input').fill('Sunday');
         await page.locator('dialog.dialog button.primary').click();
         const made = await until(() => page.evaluate(() => location.pathname === '/playlist/new1'), 3000);
-        check(made, `${width}: New -> Empty collection creates & opens the new collection`);
+        const sundayToastSeen = await until(() => page.evaluate(() => {
+          const t = document.querySelector('#toast.show');
+          return !!(t && /Created “Sunday”/.test(t.textContent));
+        }), 5000);
+        const toastActOnOpen = sundayToastSeen ? await page.evaluate(() => document.querySelector('#toast .toast-act')?.textContent?.trim() || null) : 'missing-toast';
+        check(made && toastActOnOpen === null, `${width}: New -> Empty collection creates & opens the new collection without redundant Open collection (${toastActOnOpen})`);
 
         // 4b. Share on Pubky: dialog Share button stays open & busy until PUT /visibility finishes (no duplicate dialog or PUT)
         let releaseVis; let visCalls = 0;
@@ -187,6 +192,79 @@ const IMPORTED = { ...fx.summary, id: 'imp1', name: 'Road trip', items: 1 };
         const l = await look();
         check(again && l.focus === 'p25' && l.row, `${width} touch: library_changed keeps focus on the collection tile (${l.focus})`);
         check(!state.errors.length, `${width} touch: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
+    // Dismissing New -> Empty collection or New -> From the queue while saving stays put and offers Open collection
+    for (const [width, mobile] of [[1280, false], [360, true]]) {
+      const at = `${width}${mobile ? '-phone' : ''}`;
+      const { page, context, state } = await fx.create(browser, width, { mobile, tracks: [fx.track] });
+      let releaseEmpty = null; let releaseQueue = null;
+      try {
+        await page.addInitScript(() => {
+          localStorage.setItem('pm.browserQueue', JSON.stringify([{ uri: 'track:1', title: 'Journey Through Time', artist: 'Sefa, Dr. Peacock', duration_ms: 240000 }]));
+        });
+        await page.route('**/v1/playlists', async (r) => {
+          if (r.request().method() !== 'POST') return r.fallback();
+          const name = JSON.parse(r.request().postData() || '{}').name || 'Empty';
+          await new Promise((res) => { releaseEmpty = res; });
+          const sum = { ...fx.summary, id: 'stay-empty', name, items: 0 };
+          state.collections = [...state.collections, sum];
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...fx.detail, summary: sum, playlist: { ...sum, items: [] }, tracks: [], entries: [] }) });
+        });
+        await page.route('**/v1/playlists/from-queue', async (r) => {
+          const name = JSON.parse(r.request().postData() || '{}').name || 'Queue';
+          await new Promise((res) => { releaseQueue = res; });
+          const sum = { ...fx.summary, id: 'stay-queue', name, items: 1 };
+          state.collections = [...state.collections, sum];
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ playlist: { summary: sum, playlist: { ...sum, items: [{ uri: fx.SONG }] } }, skipped: [] }) });
+        });
+
+        await fx.go(page, '/playlists');
+        await page.waitForSelector('#plnew');
+        await page.locator('#plnew').click();
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Empty collection' }).click();
+        await page.locator('dialog.dialog input').fill('Later Empty');
+        await page.locator('dialog.dialog button.primary').click();
+        await until(() => !!releaseEmpty, 4000);
+        await page.keyboard.press('Escape');
+        await until(() => page.evaluate(() => !document.querySelector('dialog[open]')), 3000);
+        releaseEmpty();
+        const emptySeen = await until(() => page.evaluate(() => {
+          const t = document.querySelector('#toast.show');
+          return !!(t && /Created “Later Empty”/.test(t.textContent));
+        }), 4000);
+        const emptyAct = emptySeen ? await page.evaluate(() => document.querySelector('#toast .toast-act')?.textContent?.trim() || null) : null;
+        check(emptyAct === 'Open collection', `${at}: closed Empty collection dialog shows Open collection on toast (${emptyAct})`);
+        if (emptyAct === 'Open collection') {
+          await page.screenshot({ path: path.join(SHOTS, `empty-stay-toast-${width}.png`) });
+          await page.locator('#toast .toast-act', { hasText: 'Open collection' }).click();
+          const opened = await until(() => page.evaluate(() => location.pathname === '/playlist/stay-empty'), 4000);
+          check(opened, `${at}: Open collection from Empty collection toast opens /playlist/stay-empty`);
+        }
+
+        await fx.go(page, '/playlists');
+        await page.waitForSelector('#plnew');
+        await page.locator('#plnew').click();
+        await page.locator('.popover.menu:not([hidden]) button', { hasText: 'From the queue' }).click();
+        await page.locator('dialog.dialog input').fill('Later Queue');
+        await page.locator('dialog.dialog button.primary').click();
+        await until(() => !!releaseQueue, 4000);
+        await page.keyboard.press('Escape');
+        await until(() => page.evaluate(() => !document.querySelector('dialog[open]')), 3000);
+        releaseQueue();
+        const queueSeen = await until(() => page.evaluate(() => {
+          const t = document.querySelector('#toast.show');
+          return !!(t && /Created “Later Queue”/.test(t.textContent));
+        }), 4000);
+        const queueAct = queueSeen ? await page.evaluate(() => document.querySelector('#toast .toast-act')?.textContent?.trim() || null) : null;
+        check(queueAct === 'Open collection', `${at}: closed From the queue dialog shows Open collection on toast (${queueAct})`);
+        if (queueAct === 'Open collection') {
+          await page.screenshot({ path: path.join(SHOTS, `queue-stay-toast-${width}.png`) });
+          await page.locator('#toast .toast-act', { hasText: 'Open collection' }).click();
+          const opened = await until(() => page.evaluate(() => location.pathname === '/playlist/stay-queue'), 4000);
+          check(opened, `${at}: Open collection from From the queue toast opens /playlist/stay-queue`);
+        }
+        check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }

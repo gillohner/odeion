@@ -89,7 +89,7 @@ pub struct SourceTrack {
     pub album_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SourceItem {
     pub source: String,
     pub id: String,
@@ -109,6 +109,12 @@ pub struct SourceItem {
     /// The library album with the same UPC, when you already have it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_album_id: Option<i64>,
+    /// Whether tracks beyond the per-page limit were left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+    /// Total tracks on the source when known and greater than the returned tracks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tracks: Option<usize>,
 }
 
 /// An artist on a streaming service with their albums.
@@ -181,7 +187,7 @@ pub struct Catalogue {
 }
 
 /// Where else a library album or track can be streamed from (Roon's "Versions").
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct Version {
     pub source: String,
     /// Source item id (`album:<id>` / `track:<id>`), for `/v1/sources/{source}/items/{id}`.
@@ -194,6 +200,13 @@ pub struct Version {
     /// This instance's own item page id (`lib-1`, `tidal-1`, `u-…`), when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+    /// Probably the same song, not surely (Pinakes calls such links `maybe`): shown as that, and
+    /// never used to join songs, tags or counts, or to play.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub maybe: bool,
+    /// Who said it is the same song (`pinakes`, `tidal`, `qobuz`…), to trace a wrong link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 /// An album tile on an artist's item page.
@@ -208,6 +221,9 @@ pub struct ItemAlbum {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
     pub page: String,
+    /// Its barcode, when the service says it: the same release elsewhere has it too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upc: Option<String>,
     /// What the service says the release is (artist pages).
     #[serde(flatten)]
     pub release: ReleaseKind,
@@ -362,6 +378,16 @@ pub struct DiscoverItem {
     /// Services that have this item but are not connected to this node.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connect: Vec<String>,
+    /// All entry URIs merged into this song row, so tag and bookmark removals act on every
+    /// underlying own entry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_uris: Vec<String>,
+    /// Available sources ordered by play preference for this merged row.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<pm_model::SourceMeta>,
+    /// Tags carried across the merged entries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// Other listings of the same song merged into this one (two Pinakes groups, a remaster).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub versions: u32,

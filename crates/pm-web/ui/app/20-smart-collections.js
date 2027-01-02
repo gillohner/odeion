@@ -1,4 +1,12 @@
   // Smart collections: tag-first editor, unified songs across sources, personal play order (ADR 0015).
+  let deletedSmartPop = null;
+  const leaveDeletedSmart = () => {
+    if (navDepth > 0 && (history.state?.fromPath === '/playlists' || history.state?.fromPath === '/collections')) {
+      goBack('playlists');
+      return;
+    }
+    setView('playlists', undefined, 'replace');
+  };
   const SMART_REACHES = [
     ['me', 'me', 'Your own tags, library, bookmarks, and TIDAL and Qobuz favourites'],
     ['following', 'people I follow', 'Songs they tagged on Pubky'],
@@ -22,6 +30,7 @@
           plays: r.plays_from || null,
           unavailable: r.plays_from ? null : (r.reason || (t ? null : 'Not on your connected services')),
           sources: r.sources || [],
+          entry_uris: Array.isArray(r.entry_uris) ? r.entry_uris : [],
           connect: r.connect || [],
           sites: r.sites || [],
           tags: r.tags || [],
@@ -39,6 +48,7 @@
             artist_id: t.artists && t.artists[0] && t.artists[0].id != null ? 'lib-' + t.artists[0].id : null,
             album: t.album && t.album.title,
             album_id: t.album && t.album.id != null ? 'lib-' + t.album.id : null,
+            image: safeImg(r.image) || (t.album && t.album.id != null ? `/v1/library/albums/${t.album.id}/cover` : null),
             duration_ms: t.duration_ms,
             track_id: t.id,
             id: trackPageId(t),
@@ -100,6 +110,8 @@
       const scopeText = scopeBits.length ? ` · including ${scopeBits.join(' and ')}` : '';
       bits.push(`<div class="chips smmeta-tags">${tags.map((l) => tagChip(l, { attrs: `data-smtaggo="${esc(l)}"`, title: `Open #${l}` })).join('')}<span class="muted small">${tags.length > 1 && p.match === 'all' ? 'all tags · ' : ''}${p.reach === 'suggested' ? 'Suggested' : `tagged by ${esc(rLabel)}`}${scopeText}</span></div>`);
     }
+    const unavail = smartUnusableNote(p);
+    if (unavail) bits.push(`<p class="muted small smunavail-note" id="smunusable">${esc(unavail)}</p>`);
     if (d.unchecked) bits.push(`<p class="muted small" id="smunchecked">${countOf(d.unchecked, 'songs')} left out because a rule cannot be checked on them.</p>`);
     if (d.network_note) bits.push(`<p class="muted small">${esc(d.network_note)}</p>`);
     return bits.join('');
@@ -110,7 +122,15 @@
     state.colSugg = state.colSugg || {};
     const key = `${kind}:${id}`;
     const entry = state.colSugg[key] || (state.colSugg[key] = { offset: 0, want: null, page: null, err: null, reqSeq: 0 });
-    if (!again) entry.err = null;
+    if (!again) {
+      entry.err = null;
+      entry.pendingFocus = null;
+      // (opened again after Show others reached an empty end: from the first page, not that end again)
+      if (entry.offset > 0 && entry.page && !(entry.page.items || []).length && !entry.page.has_more) { entry.offset = 0; entry.want = null; entry.page = null; }
+    }
+    // (usedNav: the page visit in which a song was added or dismissed here, or Try again / Show others
+    // pressed; drawn again in that visit, after a pin or a library change, it still counts)
+    const used = () => entry.usedNav === navGen;
     const toRow = (s, k) => ({
       no: k + 1,
       title: s.title || 'Unknown track',
@@ -127,9 +147,24 @@
       reason: s.reason || '',
     });
 
+    const clearPendingFocus = () => {
+      if (entry.pendingFocus && entry.pendingFocus.act) entry.pendingFocus.act.stop();
+      entry.pendingFocus = null;
+    };
+    const takePendingFocus = () => {
+      const pf = entry.pendingFocus;
+      entry.pendingFocus = null;
+      if (!pf) return null;
+      const acted = !!(pf.act && pf.act.acted());
+      if (pf.act) pf.act.stop();
+      return !acted && pf.nav === navGen ? pf : null;
+    };
+    if (!again && entry.pendingFocus && entry.pendingFocus.nav !== navGen) clearPendingFocus();
+
     const captureFocus = () => {
       const a = document.activeElement;
       if (!a || !box.contains(a)) return null;
+      if (a === $('h3', box)) return a.dataset.sgWait != null ? { kind: 'head' } : { kind: 'heading' };
       if (a.id === 'sgsretry') return { kind: 'retry' };
       if (a.id === 'sgsothers') return { kind: 'others' };
       const row = a.closest('[data-srow]');
@@ -141,12 +176,19 @@
     };
 
     const restoreFocus = (had, rows, act = null) => {
-      if (!had || (act && act.acted()) || !lostFocus()) return;
+      if (!had || (act && act.acted()) || (had.act && had.act.acted()) || !lostFocus()) return;
+      if (had.kind === 'heading') {
+        const h = $('h3', box);
+        if (h) focusPage(h);
+        return;
+      }
       const vis = (x) => (x && !x.hidden && x.getClientRects().length ? x : null);
       const othersBtn = vis($('#sgsothers', box));
       let el = null;
       if (had.kind === 'retry') {
         el = othersBtn || $('[data-sgadd="0"]', box);
+      } else if (had.kind === 'head') {
+        el = vis($('[data-sgadd="0"]', box)) || othersBtn;
       } else if (had.kind === 'others') {
         el = othersBtn;
       } else if (rows.length) {
@@ -155,29 +197,64 @@
         el = vis($(`[data-${had.kind === 'add' ? 'sgadd' : 'sgno'}="${idx}"]`, box));
       }
       if (!el) el = othersBtn || $('[data-sgadd="0"]', box);
+      if (!el) {
+        const h = $('h3', box);
+        if (h) { focusPage(h); return; }
+      }
       if (el) el.focus({ preventScroll: true });
+    };
+
+    const removeSuggestion = (uri) => {
+      if (!entry.page || !Array.isArray(entry.page.items)) return;
+      const hadMore = !!entry.page.has_more;
+      entry.page.items = entry.page.items.filter((x) => x.uri !== uri);
+      if (!entry.page.items.length) {
+        const atStart = entry.offset === 0;
+        entry.err = null;
+        if (!hadMore && !atStart) { entry.offset = 0; entry.want = 0; }
+        entry.page = !hadMore && atStart
+          ? { items: [], has_more: false, next_offset: null }
+          : null;
+      }
     };
 
     const paint = (act = null) => {
       if (!box.isConnected || !isCurrent()) return;
-      const had = captureFocus();
+      const curHad = captureFocus();
       const items = (entry.page && entry.page.items) || [];
       const more = !!(entry.page && entry.page.has_more);
+      box.hidden = false;
       const head = `<div class="section-head"><h3>Suggested songs</h3><button type="button" class="btn sm" id="sgsothers"${more ? '' : ' hidden'}>Show others</button></div>`;
       if (!items.length && entry.err) {
+        if (curHad && curHad.kind !== 'head') clearPendingFocus();
         if ($('.sg-note', box)) return;
+        const pending = curHad && curHad.kind !== 'head' ? null : takePendingFocus();
         box.innerHTML = head + '<p class="muted small sg-note" role="status">Couldn’t find songs for this collection. <button type="button" class="link" id="sgsretry">Try again</button></p>';
         const ob = $('#sgsothers', box);
         if (ob) ob.onclick = () => fetchPage(0, ob);
         const rt = $('#sgsretry', box);
         if (rt) rt.onclick = () => fetchPage(entry.offset, rt);
+        if (((curHad && (curHad.kind === 'others' || curHad.kind === 'heading' || curHad.kind === 'head')) || pending) && !(act && act.acted()) && lostFocus() && rt) rt.focus({ preventScroll: true });
         return;
       }
       if (!entry.page) {
+        const pf = entry.pendingFocus && !(entry.pendingFocus.act && entry.pendingFocus.act.acted()) && entry.pendingFocus.nav === navGen ? entry.pendingFocus : null;
+        const wantHead = curHad || (pf && lostFocus() ? pf : null);
         box.innerHTML = head + '<p class="muted small">Finding songs for this collection…</p>';
+        if (wantHead && !(act && act.acted()) && lostFocus()) {
+          const h = $('h3', box);
+          if (h) { h.dataset.sgWait = ''; focusPage(h); }
+        }
         return;
       }
+      if (curHad) clearPendingFocus();
+      const had = curHad || takePendingFocus();
       if (!items.length) {
+        // Nothing to suggest, and nothing asked here: no heading over a "none" line at the end of
+        // every such collection (a person's empty sections are hidden alike). After an add, a Not
+        // this, Try again or Show others in this visit the line stays: it answers that press, and
+        // the keyboard, when it is in the section, keeps it.
+        if (!more && !had && !used()) { box.hidden = true; box.textContent = ''; return; }
         box.innerHTML = head + '<p class="muted small">No suggested songs right now.</p>';
         const ob = $('#sgsothers', box);
         if (ob) ob.onclick = () => fetchPage(0, ob);
@@ -186,63 +263,64 @@
       }
       const rows = items.map(toRow);
       box.innerHTML = head + songRows(rows, {
-        covers: true,
+        // a monogram where a suggestion has no picture; app.css shows the column only when the songs
+        // above have covers, so the titles line up
+        covers: 'always',
         numbers: 'index',
         listClass: 'suggest-list',
         under: (t) => (t.reason ? `<div class="sub">${esc(t.reason)}</div>` : ''),
         extra: (t, k) => `<span class="sg-actions"><button type="button" class="icon-btn sg-add" data-sgadd="${k}" title="${kind === 'smart' ? 'Pin to collection' : 'Add to collection'}" aria-label="${esc((kind === 'smart' ? 'Pin ' : 'Add ') + t.title)}">${icon('plus')}</button><button type="button" class="btn sm ghost sg-no" data-sgno="${k}" aria-label="Not this: ${esc(t.title)}">Not this</button></span>`,
       });
       bindSongRows(box, rows, {});
-      $$('[data-sgadd]', box).forEach((btn) => {
-        btn.onclick = async (e) => {
-          e.stopPropagation();
-          const idx = Number(btn.dataset.sgadd);
-          const r = rows[idx];
-          if (!r || !r.rawUri) return;
+      const writing = entry.writing || (entry.writing = new Set());
+      const writeSuggestion = (e, r, fn, after) => {
+        e.stopPropagation();
+        if (!r || !r.rawUri || writing.has(r.rawUri)) return;
+        writing.add(r.rawUri);
+        return (async () => {
+          entry.reqSeq++;
+          const had = captureFocus();
+          const act = had ? watchAct(true) : null;
           try {
-            const p = busy(btn, async () => {
-              if (kind === 'smart') {
-                await api('POST', `/smart/${encodeURIComponent(id)}/pin`, { uri: r.rawUri });
-              } else {
-                const payload = r.track_id != null && (r.rawUri.startsWith('track:') || r.rawUri.startsWith('library:'))
-                  ? { track_ids: [r.track_id] }
-                  : { uris: [r.rawUri] };
-                await api('POST', `/playlists/${encodeURIComponent(id)}/items`, payload);
-              }
-            });
-            await p;
-            if (!isCurrent()) return;
-            if (entry.page && Array.isArray(entry.page.items)) {
-              entry.page.items = entry.page.items.filter((x) => x.uri !== r.rawUri);
-              if (!entry.page.items.length) { entry.page = null; entry.err = null; }
-            }
-            toast(kind === 'smart' ? `Pinned “${r.title}”` : `Added “${r.title}”`);
-            entry.reqSeq++;
-            if (onAdded) onAdded(r);
-            else {
-              paint();
-              fetchPage(entry.want != null ? entry.want : entry.offset);
-            }
-          } catch {}
-        };
+            await fn(r);
+            entry.usedNav = navGen;
+          } catch (er) {
+            if (entry.want !== entry.offset) entry.want = null;
+            throw er;
+          } finally {
+            writing.delete(r.rawUri);
+            if (act) act.stop();
+          }
+          if (!isCurrent()) return;
+          const hadOnWrite = captureFocus();
+          clearPendingFocus();
+          removeSuggestion(r.rawUri);
+          if (hadOnWrite) entry.pendingFocus = { ...hadOnWrite, nav: navGen, act: watchAct(true) };
+          after(r);
+        })();
+      };
+      $$('[data-sgadd]', box).forEach((btn) => {
+        btn.onclick = (e) => writeSuggestion(e, rows[Number(btn.dataset.sgadd)], async (r) => {
+          if (kind === 'smart') {
+            await api('POST', `/smart/${encodeURIComponent(id)}/pin`, { uri: r.rawUri });
+          } else {
+            const payload = r.track_id != null && (r.rawUri.startsWith('track:') || r.rawUri.startsWith('library:'))
+              ? { track_ids: [r.track_id] }
+              : { uris: [r.rawUri] };
+            await postPlaylistItems(id, payload);
+          }
+        }, (r) => {
+          toast(kind === 'smart' ? `Pinned “${r.title}”` : `Added “${r.title}”`);
+          paint();
+          if (onAdded) onAdded(r);
+          else fetchPage(entry.want != null ? entry.want : entry.offset);
+        });
       });
       $$('[data-sgno]', box).forEach((btn) => {
-        btn.onclick = async (e) => {
-          e.stopPropagation();
-          const idx = Number(btn.dataset.sgno);
-          const r = rows[idx];
-          if (!r || !r.rawUri) return;
-          try {
-            await busy(btn, () => api('POST', `/${kind}/${encodeURIComponent(id)}/suggestions/dismiss`, { uri: r.rawUri }));
-            if (!isCurrent()) return;
-            if (entry.page && Array.isArray(entry.page.items)) {
-              entry.page.items = entry.page.items.filter((x) => x.uri !== r.rawUri);
-              if (!entry.page.items.length) { entry.page = null; entry.err = null; }
-            }
-            paint();
-            fetchPage(entry.want != null ? entry.want : entry.offset);
-          } catch {}
-        };
+        btn.onclick = (e) => writeSuggestion(e, rows[Number(btn.dataset.sgno)], (r) => api('POST', `/${kind}/${encodeURIComponent(id)}/suggestions/dismiss`, { uri: r.rawUri }), () => {
+          paint();
+          fetchPage(entry.want != null ? entry.want : entry.offset);
+        });
       });
       const ob = $('#sgsothers', box);
       if (ob) {
@@ -257,6 +335,7 @@
     const fetchPage = async (offset, anchorBtn = null) => {
       const seq = ++entry.reqSeq;
       entry.want = offset;
+      if (anchorBtn) entry.usedNav = navGen;
       const load = () => api('GET', `/${kind}/${encodeURIComponent(id)}/suggestions?offset=${offset}`);
       const act = anchorBtn && document.activeElement === anchorBtn ? watchAct(true, anchorBtn) : null;
       try {
@@ -286,66 +365,190 @@
     fetchPage(entry.want != null ? entry.want : entry.offset);
   };
 
+  const smartGoneOrFailed = (e) => (e && e.status === 404 ? '<div class="notice" role="status" data-gone>This smart collection isn’t here any more.</div>' : failedHtml(e));
+  const smartInPage = () => main.contains(document.activeElement) && document.activeElement !== main;
+  const showSmartLoadError = (e, had, act, still, focusRetry = false) => {
+    state.drawnPage = null;
+    if (state.placeHold) state.placeHold();
+    main.innerHTML = backBtn('playlists', 'Collections') + smartGoneOrFailed(e);
+    if ((still || (had && !act.acted())) && (lostFocus() || (focusRetry && !smartInPage()))) {
+      const to = $('[data-failed] [data-retry]', main) || $('[data-back]', main);
+      if (to) to.focus({ preventScroll: true });
+    }
+  };
+
   const renderSmartPage = async (api) => {
-    loading();
     const sid = state.viewArg;
+    if (deletedSmartPop && deletedSmartPop.id === String(sid) && Date.now() - deletedSmartPop.at < 5000) {
+      deletedSmartPop = null;
+      leaveDeletedSmart();
+      return;
+    }
+    deletedSmartPop = null;
+    const pageKey = `smart:${sid}`;
+    const again = redrawing(pageKey);
     const navAt = navGen;
+    const smartDraw = state.smartDraw = (state.smartDraw || 0) + 1;
+    const isAlive = () => state.view === 'smart' && state.viewArg === sid && navGen === navAt && state.smartDraw === smartDraw;
     const libGen = state.libGen || 0;
+    const focusRetry = state.undoFocusRetry === navAt;
+    if (focusRetry) state.undoFocusRetry = null;
+    const had = smartInPage() || focusRetry;
+    const act = watchAct(had);
+    if (!again) loading();
     let d;
     try { d = await api('GET', `/smart/${encodeURIComponent(sid)}/tracks`); }
-    catch (e) { main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); return; }
-    if (state.view !== 'smart' || state.viewArg !== sid) return;
+    catch (e) {
+      act.stop();
+      if (!isAlive()) return;
+      showSmartLoadError(e, had, act, smartInPage(), focusRetry);
+      return;
+    }
+    act.stop();
+    if (!isAlive()) return;
     state.itemTitle = d.playlist.name;
     // (already here in full: Play must not read them one by one again)
-    rememberTracks(d.tracks, libGen); rememberTracks((d.items || []).map((r) => r.track), libGen);
-    const songs = smartSongsOf(d, libGen);
-    const playable = songs.filter((t) => !t.unavailable && (t.track_id != null || t.uri));
-    const covers = (Array.isArray(d.items) && d.items.length
-      ? d.items.map((it) => (it.track && it.track.album && it.track.album.id != null ? `/v1/library/albums/${it.track.album.id}/cover` : safeImg(it.image)))
-      : (d.tracks || []).map((t) => (t.album && t.album.id != null ? `/v1/library/albums/${t.album.id}/cover` : null)));
+    const drawSmart = (res) => {
+      rememberTracks(res.tracks, libGen); rememberTracks((res.items || []).map((r) => r.track), libGen);
+      const songs = smartSongsOf(res, libGen);
+      const playable = songs.filter((t) => !t.unavailable && (t.track_id != null || t.uri));
+      const covers = (Array.isArray(res.items) && res.items.length
+        ? res.items.map((it) => (it.track && it.track.album && it.track.album.id != null ? `/v1/library/albums/${it.track.album.id}/cover` : safeImg(it.image)))
+        : (res.tracks || []).map((t) => (t.album && t.album.id != null ? `/v1/library/albums/${t.album.id}/cover` : null)));
+      return { songs, playable, covers };
+    };
+    let { songs, playable, covers } = drawSmart(d);
     const smartWhat = smartSummary(d.playlist);
-    main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(covers, d.playlist.name)}<div><div class="eyebrow">Smart collection · updates automatically</div><h1>${esc(d.playlist.name)}</h1><p class="sub">${countOf(songs.length, 'songs')}${d.matched > songs.length ? ` of ${d.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${esc(smartWhat)}` : ''}</p>${smartMetaLine(d.playlist, d)}
+    const place = again ? keepPlace() : null;
+    main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(covers, d.playlist.name)}<div><div class="eyebrow">Smart collection · updates automatically</div><h1>${esc(d.playlist.name)}</h1><p class="sub" id="smcounts">${countOf(songs.length, 'songs')}${d.matched > songs.length ? ` of ${d.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${esc(smartWhat)}` : ''}</p>${smartMetaLine(d.playlist, d)}
         <div class="actions" style="margin-top:12px"><button class="btn primary" id="smplay" ${playable.length ? '' : `disabled title="${esc(songs.length ? 'None of these songs is on your services' : 'Nothing to play yet')}"`}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="smshuffle">${icon('shuffle')} Shuffle</button>` : ''}<button class="btn sm" id="smtagai" data-empty="${songs.length ? '0' : '1'}"${aiReady() && songs.length && canTag() ? '' : ' hidden'}>${icon('tag')} Tag these</button><button class="btn ghost" id="smedit">${icon('settings')} Edit</button></div></div></div>`
       + `<section class="section" id="smsongs"><div class="section-head"><h3>Songs</h3></div>${songs.length ? songRows(songs, { numbers: 'index', badge: true, under: smartRowUnder(songs) }) : '<p class="muted small">No song matches these rules right now.</p>'}</section>`
       + '<section class="section" id="smsuggest"></section>';
     $('[data-back]', main).onclick = () => goBack('playlists');
     $$('[data-smtaggo]', main).forEach((b) => b.onclick = () => setView('tag', b.dataset.smtaggo));
     if (songs.length) { bindSongRows($('#smsongs'), songs, {}); enableSelect($('#smsongs'), songs); }
-    $('#smplay').onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget, undefined, { shuffle: false });
-    if (playable.length) stickyHead(d.playlist.name, (el) => playSongs(playable, 0, 'replace', null, el, undefined, { shuffle: false }));
-    const smsh = $('#smshuffle');
-    if (smsh) smsh.onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget, undefined, { shuffle: true });
+    const wirePlay = () => {
+      const pb = $('#smplay', main);
+      if (pb) {
+        pb.disabled = !playable.length;
+        pb.title = playable.length ? '' : (songs.length ? 'None of these songs is on your services' : 'Nothing to play yet');
+        pb.onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget, undefined, { shuffle: false });
+      }
+      let shBtn = $('#smshuffle', main);
+      if (playable.length > 1) {
+        if (!shBtn) {
+          const acts = $('.hero .actions', main);
+          const ref = $('#smtagai', acts) || $('#smedit', acts);
+          if (acts) {
+            shBtn = document.createElement('button');
+            shBtn.className = 'btn'; shBtn.id = 'smshuffle';
+            shBtn.innerHTML = `${icon('shuffle')} Shuffle`;
+            acts.insertBefore(shBtn, ref);
+          }
+        }
+        if (shBtn) shBtn.onclick = (e) => playSongs(playable, 0, 'replace', null, e.currentTarget, undefined, { shuffle: true });
+      } else if (shBtn) {
+        shBtn.remove();
+      }
+      const smTagAi = $('#smtagai', main);
+      if (smTagAi) {
+        smTagAi.dataset.empty = songs.length ? '0' : '1';
+        smTagAi.hidden = !(aiReady() && songs.length && canTag());
+      }
+      const bar = $('.stickyhead', main);
+      if (playable.length && !bar) stickyHead(d.playlist.name, (el) => playSongs(playable, 0, 'replace', null, el, undefined, { shuffle: false }));
+      else if (!playable.length && bar) bar.remove();
+    };
+    wirePlay();
     const smTagAi = $('#smtagai');
     if (smTagAi) smTagAi.onclick = () => openTagProposalsDialog(songs, {
       scope: 'smart collection',
       title: d.playlist.name,
-      onApplied: () => { if (state.view === 'smart' && state.viewArg === sid) render(); },
-      onUndo: () => { if (state.view === 'smart' && state.viewArg === sid) render(); },
+      onApplied: () => { if (state.view === 'smart' && state.viewArg === sid) return render(); },
+      onUndo: () => { if (state.view === 'smart' && state.viewArg === sid) return render(); },
     });
     $('#smedit').onclick = () => setView('smart-edit', sid);
+    const sig = navCtl ? navCtl.signal : null;
+    const pollSmartPending = (attempt = 0) => {
+      if (attempt >= 8 || !isAlive()) return;
+      const delayMs = attempt === 0 ? 120 : Math.min(800, 200 * attempt);
+      const timer = setTimeout(async () => {
+        await waitPollFree(isAlive, selOn, sig);
+        if (!isAlive()) return;
+        const fresh = await api('GET', `/smart/${encodeURIComponent(sid)}/tracks`).catch(() => null);
+        if (!isAlive() || !fresh) return;
+        await waitPollFree(isAlive, selOn, sig);
+        if (!isAlive()) return;
+        const next = drawSmart(fresh);
+        const art = $('.hero > .art, .hero .mosaic, .hero .pl-cover', main);
+        if (art) art.outerHTML = mosaic(next.covers, d.playlist.name);
+        const box = $('#smsongs', main);
+        if (box) {
+          const rows = $$('.srow', box);
+          const mr = main.getBoundingClientRect();
+          const anchor = main.scrollTop > 0 ? rows.find((r) => r.getBoundingClientRect().bottom >= mr.top) : null;
+          const anchorUri = anchor ? anchor.dataset.suri || anchor.dataset.tid : null;
+          const beforeTop = anchor ? anchor.getBoundingClientRect().top : 0;
+          box.innerHTML = `<div class="section-head"><h3>Songs</h3></div>${next.songs.length ? songRows(next.songs, { numbers: 'index', badge: true, under: smartRowUnder(next.songs) }) : '<p class="muted small">No song matches these rules right now.</p>'}`;
+          if (next.songs.length) { bindSongRows(box, next.songs, {}); enableSelect(box, next.songs); }
+          playable = next.playable; songs = next.songs;
+          wirePlay();
+          const cnt = $('#smcounts', main);
+          if (cnt) cnt.textContent = `${countOf(songs.length, 'songs')}${fresh.matched > songs.length ? ` of ${fresh.matched} that match` : ''}${songs.length && playable.length < songs.length ? ` · ${playable.length ? `${playable.length} play here` : 'none can play here right now'}` : ''}${smartWhat ? ` · ${smartWhat}` : ''}`;
+          if (anchorUri) {
+            const matchSong = next.songs.find((s) => s && (String(s.track_id || '') === anchorUri || s.uri === anchorUri || s.page === anchorUri || (Array.isArray(s.entry_uris) && s.entry_uris.includes(anchorUri))));
+            const matchKey = matchSong ? (matchSong.uri || matchSong.page || (matchSong.track_id != null ? String(matchSong.track_id) : anchorUri)) : anchorUri;
+            const matchedRow = $$('.srow', box).find((r) => {
+              const k = r.dataset.suri || r.dataset.tid;
+              return k === anchorUri || k === matchKey;
+            });
+            if (matchedRow) {
+              const delta = matchedRow.getBoundingClientRect().top - beforeTop;
+              if (delta) main.scrollTop += delta;
+            }
+          }
+        }
+        if (fresh.identity_pending) pollSmartPending(attempt + 1);
+      }, delayMs);
+      if (sig) sig.addEventListener('abort', () => clearTimeout(timer), { once: true });
+    };
+    if (d.identity_pending) pollSmartPending(0);
     renderSuggestedSongs({
       box: $('#smsuggest', main),
       kind: 'smart',
       id: sid,
-      again: false,
-      isCurrent: () => navGen === navAt && state.view === 'smart' && state.viewArg === sid,
-      onAdded: () => render(),
+      again,
+      isCurrent: isAlive,
+      onAdded: () => { if (state.view === 'smart' && state.viewArg === sid) return render(); },
     });
+    state.drawnPage = pageKey;
+    if (place) place();
   };
 
   const renderSmartEdit = async (api) => {
     const sid = state.viewArg;
+    const pageKey = `smart-edit:${sid}`;
+    const again = !!(sid && sid !== 'new' && redrawing(pageKey));
+    const navAt = navGen;
     const draft = sid === 'new' && state.smartDraft ? state.smartDraft : null;
     if (sid === 'new') state.smartDraft = null;
     let cur = draft
       ? { name: draft.name || '', reach: draft.reach || 'all', tags: [...(draft.tags || [])], match: draft.match || 'any', tag_albums: draft.tag_albums !== undefined ? !!draft.tag_albums : true, tag_artists: !!draft.tag_artists, rules: [], matches: 'all', sort: 'random', limit: 100, seeds: [], minutes: null, exclude: {} }
       : { name: '', reach: 'me', tags: [], match: 'any', tag_albums: sid === 'new', tag_artists: false, rules: [], matches: 'all', sort: 'random', limit: 100, seeds: [], minutes: null, exclude: {} };
     if (sid && sid !== 'new') {
-      loading();
+      const had = smartInPage();
+      const act = watchAct(had);
+      if (!again) loading();
       try { cur = await api('GET', `/smart/${encodeURIComponent(sid)}`); }
-      catch (e) { if (state.view !== 'smart-edit' || state.viewArg !== sid) return; main.innerHTML = backBtn('playlists', 'Collections') + failedHtml(e); return; }
+      catch (e) {
+        act.stop();
+        if (state.view !== 'smart-edit' || state.viewArg !== sid || navGen !== navAt) return;
+        showSmartLoadError(e, had, act, smartInPage());
+        return;
+      }
+      act.stop();
     }
-    if (state.view !== 'smart-edit' || state.viewArg !== sid) return;
+    if (state.view !== 'smart-edit' || state.viewArg !== sid || navGen !== navAt) return;
     // (`bookmark` is the API's name for the same rule)
     cur.rules = (Array.isArray(cur.rules) ? cur.rules : []).map((r) => (r.field === 'bookmark' ? { ...r, field: 'favourite' } : r));
     if (!Array.isArray(cur.tags)) cur.tags = [];
@@ -354,6 +557,78 @@
     cur.tag_albums = !!cur.tag_albums;
     cur.tag_artists = !!cur.tag_artists;
     let prevGen = 0; let t = null; let prevAbort = null; let busyEdit = null; let delTimer = null; let moreOpen = null; let drawn = false; const nav = navGen;
+    let tagTimer = null; let tagSeq = 0; let tagInFlight = '';
+    let seedTimer = null; let seedSeq = 0; let seedInFlight = '';
+    let onTagPick = () => {};
+    let onSeedPick = () => {};
+    if (navCtl) navCtl.signal.addEventListener('abort', () => { clearTimeout(tagTimer); clearTimeout(seedTimer); }, { once: true });
+    const runTagSearch = async (q) => {
+      if (nav !== navGen || state.view !== 'smart-edit' || state.viewArg !== sid) return;
+      const seq = ++tagSeq;
+      tagInFlight = q;
+      try {
+        const res = await api('GET', `/search/tags?prefix=${encodeURIComponent(q)}`);
+        if (tagInFlight === q && seq === tagSeq) tagInFlight = '';
+        if (seq !== tagSeq || nav !== navGen || state.view !== 'smart-edit' || state.viewArg !== sid) return;
+        const live = $('#smtagq', main);
+        const hits = $('#smtaghits', main);
+        if (!hits || !live || cleanTag(live.value) !== q) return;
+        const mine = (res.mine || []).map((x) => ({ label: x.label, note: `Your tag · ${x.count}`, own: true }));
+        const others = [...new Set(res.others || [])].filter((l) => !mine.some((m) => m.label === l)).map((l) => ({ label: l, note: 'On Pubky', own: false }));
+        const all = [...mine, ...others].filter((x) => !(cur.tags || []).includes(x.label)).slice(0, 10);
+        hits.innerHTML = all.length
+          ? `<div class="chips" style="margin-top:6px;margin-bottom:0">${all.map((x) => `<button type="button" class="chip ${x.own ? 'on' : ''}" data-smtagpick="${esc(x.label)}" title="${esc(x.note)}">#${esc(x.label)} <span class="count">${esc(x.note)}</span></button>`).join('')}</div>`
+          : '';
+        $$('[data-smtagpick]', hits).forEach((b) => b.onclick = () => onTagPick(b.dataset.smtagpick));
+      } catch {
+        if (tagInFlight === q && seq === tagSeq) tagInFlight = '';
+        if (seq !== tagSeq || nav !== navGen || state.view !== 'smart-edit' || state.viewArg !== sid) return;
+        const hits = $('#smtaghits', main);
+        if (hits) hits.innerHTML = '';
+      }
+    };
+    const runSeedSearch = async (q) => {
+      if (nav !== navGen || state.view !== 'smart-edit' || state.viewArg !== sid) return;
+      const seq = ++seedSeq;
+      seedInFlight = q;
+      try {
+        const r = await api('GET', `/library/search?q=${encodeURIComponent(q)}&limit=5`);
+        if (seedInFlight === q && seq === seedSeq) seedInFlight = '';
+        if (seq !== seedSeq || nav !== navGen || state.view !== 'smart-edit' || state.viewArg !== sid) return;
+        const live = $('#smseedq', main);
+        const hits = $('#smseedhits', main);
+        if (!hits || !live || live.value.trim() !== q) return;
+        const cands = [
+          ...(r.artists || []).map((a) => ({ kind: 'artist', id: a.id, label: `${a.name} (artist)` })),
+          ...(r.albums || []).map((a) => ({ kind: 'album', id: a.id, label: `${a.title} (album)` })),
+          ...(r.genres || []).map((g) => ({ kind: 'genre', id: g.id, label: `${g.name} (genre)` })),
+          ...(r.tracks || []).map((tr) => ({ kind: 'track', id: tr.id, label: `${tr.title}${artists(tr) ? ' · ' + artists(tr) : ''}` })),
+        ].filter((c) => c.id != null).slice(0, 8);
+        hits.innerHTML = cands.map((c, k) => `<button class="list-row clickable" data-smseed="${k}"><div class="grow"><div class="name">${esc(c.label)}</div></div></button>`).join('');
+        $$('[data-smseed]', hits).forEach((b) => b.onclick = () => onSeedPick(cands[Number(b.dataset.smseed)]));
+      } catch {
+        if (seedInFlight === q && seq === seedSeq) seedInFlight = '';
+        if (seq !== seedSeq || nav !== navGen || state.view !== 'smart-edit' || state.viewArg !== sid) return;
+        const hits = $('#smseedhits', main);
+        if (hits) hits.innerHTML = '';
+      }
+    };
+    let myTags = [];
+    let paintQuickTags = () => {};
+    if (canTag()) {
+      api('GET', '/tags').then((res) => {
+        if (nav !== navGen || state.view !== 'smart-edit' || state.viewArg !== sid) return;
+        const counts = new Map();
+        for (const item of (res && res.tags) || []) {
+          const l = cleanTag(item && item.label);
+          if (l) counts.set(l, (counts.get(l) || 0) + 1);
+        }
+        myTags = [...counts.entries()]
+          .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+          .map(([label, count]) => ({ label, count }));
+        paintQuickTags();
+      }).catch(() => {});
+    }
 
     const usesDetailedRules = () => {
       const ex = cur.exclude || {};
@@ -370,19 +645,28 @@
 
     const draw = (focusSel = null) => {
       clearTimeout(delTimer); delTimer = null;
-      const keep = drawn ? keepPlace(true) : null;
+      const keep = (drawn || again) ? keepPlace(true) : null;
       drawn = true;
       const phone = phoneMode();
+      const listener = isListener();
       const openMore = moreOpen !== null ? moreOpen : usesDetailedRules();
       const reach = cur.reach || 'me';
       const tags = cur.tags || [];
-      const sorts = phone ? SMART_SORTS.filter(([k]) => !['most_played', 'least_recent'].includes(k) || cur.sort === k) : SMART_SORTS;
+      const sortOff = smartSortOff(cur.sort);
+      const sorts = SMART_SORTS.filter(([k]) => cur.sort === k || !smartSortOff(k));
+      const keptUnused = [
+        ...(phone && cur.seeds && cur.seeds.length ? ['seeds'] : []),
+        ...(phone && cur.exclude && cur.exclude.genres && cur.exclude.genres.length ? ['excluded genres'] : []),
+        ...((phone || listener) && cur.exclude && cur.exclude.played_within_days ? ['recently-played exclusion'] : []),
+      ];
       const tagDraft = $('#smtagq', main)?.value || '';
+      const seedDraft = $('#smseedq', main)?.value || '';
       main.innerHTML = backBtn('playlists', 'Collections') + pageHead(sid === 'new' ? 'New smart collection' : 'Edit smart collection')
         + `<div class="smartedit"><label class="field"><span>Name</span><input class="input" id="smname" value="${esc(cur.name)}" placeholder="Late-night ambient"></label>
           <div class="field"><span>Songs tagged</span>
             <div class="chips" id="smtags">${tags.map((tg, i) => { const c = tagColour(tg); const st = `--tag-bg:${tagRgba(c, 0.3)};--tag-line:${tagRgba(c, 0.5)}`; return `<span class="ptag own" style="${st}"><span class="ptag-l">${esc(tg)}</span><button type="button" class="chipx" data-smtagrm="${i}" aria-label="Remove ${esc(tg)}" title="Remove">×</button></span>`; }).join('')}<input class="input sm" id="smtagq" value="${esc(tagDraft)}" placeholder="add a tag…" maxlength="20" autocomplete="off" aria-label="Add a tag"><select class="input sm" id="smtagmatch" aria-label="Tag match"><option value="any" ${cur.match !== 'all' ? 'selected' : ''}>any of these tags</option><option value="all" ${cur.match === 'all' ? 'selected' : ''}>all of these tags</option></select></div>
             <div id="smtaghits" class="smtaghits"></div>
+            <div id="smtagmine" class="smtaghits"></div>
           </div>
           <div class="field"${reach === 'suggested' ? ' hidden' : ''}><span>Also use tags on</span>
             <div class="smscopes" role="group" aria-label="Also use tags on">
@@ -395,26 +679,43 @@
               if (phone && sid && sid !== 'new') return reach === 'suggested' ? val === 'suggested' : val !== 'suggested';
               return val !== 'suggested' || offers('suggested-tags');
             }).map(([val, lbl, hint]) => {
-              const shownHint = (phone && val === 'me') ? 'Your own tags, songs on this phone, and bookmarks' : hint;
+              const shownHint = (phone && val === 'me')
+                ? 'Your own tags, songs on this phone, and bookmarks'
+                : (listener && val === 'me')
+                  ? 'Your own tags, this node’s library, and your bookmarks'
+                  : hint;
               return `<button type="button" class="reachopt ${reach === val ? 'on' : ''}" role="radio" aria-checked="${reach === val}" data-smreach="${val}"><span class="reach-lbl">${esc(lbl)}</span>${shownHint ? `<span class="reach-hint">${esc(shownHint)}</span>` : ''}</button>`;
             }).join('')}</div>
           </div>
           <details class="smmore" id="smmore"${openMore ? ' open' : ''}>
-            <summary>More rules <span class="muted small">${phone ? '(artist, year, bookmark, sort, limit…)' : '(genre, year, plays, sort, limit…)'}</span></summary>
+            <summary>More rules <span class="muted small">${phone ? '(artist, year, bookmark, sort, limit…)' : listener ? '(genre, artist, year, bookmark, sort, limit…)' : '(genre, year, plays, sort, limit…)'}</span></summary>
             <div class="smmore-body">
-              ${phone ? '' : `<div class="field"><span>Start from</span><div class="chips" id="smseeds">${(cur.seeds || []).map((sd, i) => `<span class="chip">${esc(sd.label || `${sd.kind} ${sd.id}`)} <button class="icon-btn" data-smseedrm="${i}" aria-label="Remove ${esc(sd.label || sd.kind)}" title="Remove">${icon('close')}</button></span>`).join('')}<input class="input sm" id="smseedq" placeholder="a song, artist, album or genre…" autocomplete="off" aria-label="Add a seed"></div><div id="smseedhits" class="list"></div><p class="muted small">With seeds, the collection grows from songs like these (same genres, then the same artists); the rules below then narrow it.</p></div>`}
+              ${phone ? '' : `<div class="field"><span>Start from</span><div class="chips" id="smseeds">${(cur.seeds || []).map((sd, i) => `<span class="chip">${esc(sd.label || `${sd.kind} ${sd.id}`)} <button class="icon-btn" data-smseedrm="${i}" aria-label="Remove ${esc(sd.label || sd.kind)}" title="Remove">${icon('close')}</button></span>`).join('')}<input class="input sm" id="smseedq" value="${esc(seedDraft)}" placeholder="a song, artist, album or genre…" autocomplete="off" aria-label="Add a seed"></div><div id="smseedhits" class="list"></div><p class="muted small">With seeds, the collection grows from songs like these (same genres, then the same artists); the rules below then narrow it.</p></div>`}
               <p class="small">Songs that match <select class="input sm" id="smmatch" aria-label="Match"><option value="all" ${cur.matches !== 'any' ? 'selected' : ''}>all</option><option value="any" ${cur.matches === 'any' ? 'selected' : ''}>any</option></select> of these rules:</p>
               <div id="smrules">${cur.rules.map((r, i) => smartRuleRow(r, i)).join('')}</div>
               <button class="btn sm ghost" id="smadd">${icon('plus')} Add a rule</button>
               <div class="toolbar" style="margin-top:12px"><label class="small">Order <select class="input sm" id="smsort">${sorts.map(([k, l]) => `<option value="${k}" ${cur.sort === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label><label class="small">At most <input class="input sm" id="smlimit" type="number" min="1" max="1000" value="${cur.limit || 100}"> songs</label><label class="small">or <input class="input sm" id="smminutes" type="number" min="0" max="6000" value="${cur.minutes || ''}" placeholder="any"> minutes</label></div>
-              <div class="toolbar"><label class="small">Leave out artists <input class="input sm" id="smexart" value="${esc(((cur.exclude || {}).artists || []).join(', '))}" placeholder="comma-separated"></label>${phone ? '' : `<label class="small">genres <input class="input sm" id="smexgen" value="${esc(((cur.exclude || {}).genres || []).join(', '))}" placeholder="comma-separated"></label><label class="small">songs played in the last <input class="input sm" id="smexdays" type="number" min="0" value="${(cur.exclude || {}).played_within_days || ''}" placeholder="0"> days</label>`}</div>
+              ${sortOff ? `<p class="muted small smunavail-note" id="smsortnote">${esc(sortOff)}</p>` : ''}
+              <div class="toolbar"><label class="small">Leave out artists <input class="input sm" id="smexart" value="${esc(((cur.exclude || {}).artists || []).join(', '))}" placeholder="comma-separated"></label>${phone ? '' : `<label class="small">genres <input class="input sm" id="smexgen" value="${esc(((cur.exclude || {}).genres || []).join(', '))}" placeholder="comma-separated"></label>`}${(phone || listener) ? '' : `<label class="small">songs played in the last <input class="input sm" id="smexdays" type="number" min="0" value="${(cur.exclude || {}).played_within_days || ''}" placeholder="0"> days</label>`}</div>
+              ${keptUnused.length ? `<p class="muted small smunavail-note" id="smkeptnote">${esc(`Kept with your collection (not used ${phone ? 'on this phone' : 'for listener accounts'}): ${keptUnused.join(', ')}.`)}</p>` : ''}
             </div>
           </details>
           <div class="toolbar" style="margin-top:12px"><button class="btn primary" id="smsave">${icon('check')} Save</button>${sid !== 'new' ? `<button class="btn danger" id="smdel">${icon('trash')} Delete</button>` : ''}</div></div>
         <section class="section"><div class="section-head"><h3>Preview</h3><span class="muted small" id="smcount"></span></div><div id="smnotes"></div><div id="smprev"><p class="muted small">Add a tag, rule, or seed to see which songs match.</p></div></section>`;
       $('[data-back]', main).onclick = () => goBack('playlists');
       const det = $('#smmore', main);
-      if (det) det.ontoggle = () => { moreOpen = det.open; };
+      if (det) det.ontoggle = () => {
+        moreOpen = det.open;
+        if (det.open) {
+          const sb = $('#smseedq', main);
+          const sq = sb ? sb.value.trim() : '';
+          const hits = $('#smseedhits', main);
+          if (sq.length >= 2 && !(hits && hits.innerHTML) && seedInFlight !== sq) {
+            clearTimeout(seedTimer);
+            runSeedSearch(sq);
+          }
+        }
+      };
       const readRules = () => $$('[data-smrule]', main).map((row) => {
         const g = (k) => { const el = $(`[data-k="${k}"]`, row); return el ? el.value : undefined; };
         const field = g('field');
@@ -428,7 +729,7 @@
       const list = (id) => ($(id)?.value || '').split(',').map((x) => x.trim()).filter(Boolean);
       const sync = () => {
         const ex = cur.exclude || {};
-        const days = phone ? (ex.played_within_days || 0) : (Number($('#smexdays')?.value) || 0);
+        const days = (phone || listener) ? (ex.played_within_days || 0) : (Number($('#smexdays')?.value) || 0);
         const genres = phone ? (ex.genres || []) : list('#smexgen');
         cur = {
           ...cur,
@@ -485,16 +786,40 @@
         sync();
         const fresh = [...new Set(some)].filter((x) => !(cur.tags || []).includes(x));
         if (!fresh.length) {
+          clearTimeout(tagTimer); tagSeq++; tagInFlight = '';
           const tb = $('#smtagq', main); if (tb) tb.value = '';
           const hits = $('#smtaghits', main); if (hits) hits.innerHTML = '';
+          paintQuickTags();
           return undefined;
         }
         if (overTags(cur.tags.length + fresh.length)) return false;
+        clearTimeout(tagTimer); tagSeq++; tagInFlight = '';
         cur.tags = [...cur.tags, ...fresh];
         const tb = $('#smtagq', main); if (tb) tb.value = '';
         draw(focus || `[data-smtagrm="${cur.tags.length - 1}"]`);
         preview();
         return true;
+      };
+      onTagPick = (lbl) => addTag(lbl, shellMode() === 'phone' && !keyedLast ? null : '#smtagq');
+      paintQuickTags = () => {
+        const box = $('#smtagmine', main);
+        const tb = $('#smtagq', main);
+        if (!box) return;
+        const has = new Set((cur.tags || []).map(cleanTag));
+        const avail = myTags.filter((x) => !has.has(x.label)).slice(0, 8);
+        if (!avail.length || (tb && cleanTag(tb.value))) {
+          box.innerHTML = '';
+          return;
+        }
+        box.innerHTML = `<div class="chips" style="margin-top:6px;margin-bottom:0"><span class="muted small">Your tags:</span>${avail.map((x) => `<button type="button" class="chip" data-smtagquick="${esc(x.label)}" title="Add #${esc(x.label)} · ${countOf(x.count, 'items')}"><span><span class="tag-plus" aria-hidden="true">+</span>#${esc(x.label)}</span> <span class="count">${esc(x.count)}</span></button>`).join('')}</div>`;
+        $$('[data-smtagquick]', box).forEach((b, idx, all) => b.onclick = () => {
+          const next = all[idx + 1]?.dataset.smtagquick || all[idx - 1]?.dataset.smtagquick || null;
+          const focus = shellMode() === 'phone' && !keyedLast
+            ? null
+            : next ? `[data-smtagquick="${CSS.escape(next)}"]` : '#smtagq';
+          const res = addTag(b.dataset.smtagquick, focus);
+          if (res === false && lostFocus()) b.focus({ preventScroll: true });
+        });
       };
       $$('[data-smtagrm]', main).forEach((b) => b.onclick = () => {
         const i = Number(b.dataset.smtagrm);
@@ -503,7 +828,6 @@
         draw(cur.tags.length ? `[data-smtagrm="${Math.min(i, cur.tags.length - 1)}"]` : '#smtagq');
         preview();
       });
-      let tagTimer = null;
       const tagBox = $('#smtagq', main);
       const tagHits = $('#smtaghits', main);
       if (tagBox) {
@@ -511,6 +835,14 @@
         tagBox.onkeydown = (e) => {
           if (e.isComposing || e.keyCode === 229) return; // (Enter ends a word of an input method)
           if (e.key === 'Enter' && e.repeat) { e.preventDefault(); return; }
+          if (escKey(e) && (tagBox.value || (tagHits && tagHits.innerHTML))) {
+            e.preventDefault(); e.stopPropagation();
+            clearTimeout(tagTimer); tagSeq++; tagInFlight = '';
+            tagBox.value = '';
+            if (tagHits) tagHits.innerHTML = '';
+            paintQuickTags();
+            return;
+          }
           if (e.key === 'Enter' || e.key === ',') {
             e.preventDefault();
             if (addTag(tagBox.value) === 'empty' && e.key === 'Enter') { toast('Enter a tag', 'error'); tagBox.focus({ preventScroll: true }); }
@@ -519,26 +851,13 @@
         tagBox.oninput = () => {
           clearTimeout(tagTimer);
           if (tagBox.value.includes(',')) {
-            if (addTag(tagBox.value) === 'empty') { tagBox.value = ''; if (tagHits) tagHits.innerHTML = ''; }
+            if (addTag(tagBox.value) === 'empty') { tagSeq++; tagInFlight = ''; tagBox.value = ''; if (tagHits) tagHits.innerHTML = ''; paintQuickTags(); }
             return;
           }
+          paintQuickTags();
           const q = cleanTag(tagBox.value);
-          if (!q) { tagHits.innerHTML = ''; return; }
-          tagTimer = setTimeout(async () => {
-            try {
-              const res = await api('GET', `/search/tags?prefix=${encodeURIComponent(q)}`);
-              const live = $('#smtagq', main);
-              const hits = $('#smtaghits', main); // (the page may have been drawn again meanwhile)
-              if (!hits || !live || cleanTag(live.value) !== q) return;
-              const mine = (res.mine || []).map((t) => ({ label: t.label, note: `Your tag · ${t.count}`, own: true }));
-              const others = [...new Set(res.others || [])].filter((l) => !mine.some((m) => m.label === l)).map((l) => ({ label: l, note: 'On Pubky', own: false }));
-              const all = [...mine, ...others].filter((x) => !(cur.tags || []).includes(x.label)).slice(0, 10);
-              hits.innerHTML = all.length
-                ? `<div class="chips" style="margin-top:6px;margin-bottom:0">${all.map((x, k) => `<button type="button" class="chip ${x.own ? 'on' : ''}" data-smtagpick="${esc(x.label)}" title="${esc(x.note)}">#${esc(x.label)} <span class="count">${esc(x.note)}</span></button>`).join('')}</div>`
-                : '';
-              $$('[data-smtagpick]', hits).forEach((b) => b.onclick = () => addTag(b.dataset.smtagpick, shellMode() === 'phone' && !keyedLast ? null : '#smtagq'));
-            } catch { if (tagHits) tagHits.innerHTML = ''; }
-          }, 180);
+          if (!q) { tagSeq++; tagInFlight = ''; tagHits.innerHTML = ''; return; }
+          tagTimer = setTimeout(() => runTagSearch(q), 180);
         };
       }
       $$('[data-smreach]', main).forEach((b, k, all) => {
@@ -552,29 +871,35 @@
         };
       });
 
-      let st = null;
-      const seedBox = $('#smseedq', main);
-      if (seedBox) seedBox.oninput = () => {
-        clearTimeout(st);
-        const q = seedBox.value.trim();
-        const hits = $('#smseedhits');
-        if (q.length < 2) { hits.innerHTML = ''; return; }
-        st = setTimeout(async () => {
-          try {
-            const r = await api('GET', `/library/search?q=${encodeURIComponent(q)}&limit=5`);
-            const live = $('#smseedq', main);
-            if (!$('#smseedhits') || !live || live.value.trim() !== q) return;
-            const cands = [
-              ...(r.artists || []).map((a) => ({ kind: 'artist', id: a.id, label: `${a.name} (artist)` })),
-              ...(r.albums || []).map((a) => ({ kind: 'album', id: a.id, label: `${a.title} (album)` })),
-              ...(r.genres || []).map((g) => ({ kind: 'genre', id: g.id, label: `${g.name} (genre)` })),
-              ...(r.tracks || []).map((t) => ({ kind: 'track', id: t.id, label: `${t.title}${artists(t) ? ' · ' + artists(t) : ''}` })),
-            ].filter((c) => c.id != null).slice(0, 8);
-            hits.innerHTML = cands.map((c, k) => `<button class="list-row clickable" data-smseed="${k}"><div class="grow"><div class="name">${esc(c.label)}</div></div></button>`).join('');
-            $$('[data-smseed]', hits).forEach((b) => b.onclick = () => { sync(); cur.seeds = [...(cur.seeds || []), cands[Number(b.dataset.smseed)]]; draw(shellMode() === 'phone' && !keyedLast ? `[data-smseedrm="${cur.seeds.length - 1}"]` : '#smseedq'); preview(); });
-          } catch { hits.innerHTML = ''; }
-        }, 250);
+      onSeedPick = (cand) => {
+        clearTimeout(seedTimer);
+        seedSeq++;
+        seedInFlight = '';
+        sync();
+        cur.seeds = [...(cur.seeds || []), cand];
+        const sb = $('#smseedq', main); if (sb) sb.value = '';
+        draw(shellMode() === 'phone' && !keyedLast ? `[data-smseedrm="${cur.seeds.length - 1}"]` : '#smseedq');
+        preview();
       };
+      const seedBox = $('#smseedq', main);
+      if (seedBox) {
+        seedBox.onkeydown = (e) => {
+          if (!escKey(e)) return;
+          const hits = $('#smseedhits', main);
+          if (!seedBox.value && !(hits && hits.innerHTML)) return;
+          e.preventDefault(); e.stopPropagation();
+          clearTimeout(seedTimer); seedSeq++; seedInFlight = '';
+          seedBox.value = '';
+          if (hits) hits.innerHTML = '';
+        };
+        seedBox.oninput = () => {
+          clearTimeout(seedTimer);
+          const q = seedBox.value.trim();
+          const curHits = $('#smseedhits', main);
+          if (q.length < 2) { seedSeq++; seedInFlight = ''; if (curHits) curHits.innerHTML = ''; return; }
+          seedTimer = setTimeout(() => runSeedSearch(q), 250);
+        };
+      }
       $$('[data-smseedrm]', main).forEach((b) => b.onclick = () => { const i = Number(b.dataset.smseedrm); sync(); cur.seeds.splice(i, 1); draw(cur.seeds.length ? `[data-smseedrm="${Math.min(i, cur.seeds.length - 1)}"]` : '#smseedq'); preview(); });
 
       const runPreview = async (refocus = false) => {
@@ -603,7 +928,7 @@
           if (r.unchecked) noteBits.push(`<p class="muted small" id="smuncheck">${countOf(r.unchecked, 'songs')} left out because a rule cannot be checked on them.</p>`);
           if (r.network_note) noteBits.push(`<p class="muted small">${esc(r.network_note)}</p>`);
           if (notes) notes.innerHTML = noteBits.join('');
-          if (cnt) cnt.textContent = `${countOf(r.matched, 'songs')} match${r.unchecked ? ` · ${countOf(r.unchecked, 'songs')} left out` : ''}`;
+          if (cnt) cnt.textContent = `${countOf(r.matched, 'songs')} ${r.matched === 1 ? 'matches' : 'match'}${r.unchecked ? ` · ${countOf(r.unchecked, 'songs')} left out` : ''}`;
           const songs = smartSongsOf(r, libGen);
           box.innerHTML = songs.length ? songRows(songs, { numbers: 'index', badge: true, under: smartRowUnder(songs) }) : '<p class="muted small">No song matches yet.</p>';
           if (songs.length) bindSongRows(box, songs, {});
@@ -659,8 +984,7 @@
           if (!b || b === skip) continue;
           if (lock) {
             if (busyEdit && s === busyEdit.sel) {
-              if (!BUSY.has(b)) busy(b, () => busyEdit.p.catch(() => {}), { type: 'redrawn' });
-              if (Date.now() - busyEdit.at >= 150) b.classList.add('is-spinning');
+              if (!BUSY.has(b)) busy(b, () => busyEdit.p.catch(() => {}), { type: 'redrawn', at: busyEdit.at });
             } else {
               b.setAttribute('aria-disabled', 'true');
               b.setAttribute('aria-busy', 'true');
@@ -688,7 +1012,7 @@
         if ($('#smtagq').value.trim()) {
           const added = addTag($('#smtagq').value, null);
           if (added === false) { $('#smtagq').focus(); return; }
-          if (added !== true) { $('#smtagq').value = ''; const hits = $('#smtaghits', main); if (hits) hits.innerHTML = ''; }
+          if (added !== true) { clearTimeout(tagTimer); tagSeq++; tagInFlight = ''; $('#smtagq').value = ''; const hits = $('#smtaghits', main); if (hits) hits.innerHTML = ''; }
           $('#smsave').focus({ preventScroll: true });
         }
         sync();
@@ -703,12 +1027,19 @@
         const p = (async () => {
           try {
             const saved = sid === 'new' ? await api('POST', '/smart', body()) : await api('PUT', `/smart/${encodeURIComponent(sid)}`, body());
-            toast(`Saved “${saved.name}”`); // (busyEdit stays: the editor stands until Back has come, and saves no second time)
-            if (editor()) {
+            const stayedAway = !editor();
+            const onSaved = stayedAway && saved && saved.id && state.view === 'smart' && String(state.viewArg) === String(saved.id);
+            const openSmart = stayedAway && !onSaved && saved && saved.id
+              ? { label: 'Open collection', run: () => setView('smart', saved.id) }
+              : null;
+            toast(`Saved “${saved.name}”`, '', openSmart); // (busyEdit stays: the editor stands until Back has come, and saves no second time)
+            if (!stayedAway) {
               // Replace the new-collection editor so Back returns to where it was opened (never the empty form);
               // when editing an existing one from its page, pop back to that page instead of stacking a duplicate.
               if (sid !== 'new' && saved.id === sid && navDepth > 0 && history.state?.fromPath === pathFor('smart', saved.id)) goBack('playlists');
               else setView('smart', saved.id, 'replace');
+            } else if (onSaved || state.view === 'playlists') {
+              render();
             }
           } catch (e) { failEdit(e, '#smsave', had, wa); } finally { if (wa) wa.stop(); }
         })();
@@ -738,7 +1069,20 @@
           const had = document.activeElement === del;
           const wa = had ? watchAct(true, '#smdel') : null;
           const p = (async () => {
-            try { await api('DELETE', `/smart/${encodeURIComponent(sid)}`); toast('Smart collection deleted'); if (editor()) setView('playlists'); }
+            try {
+              await api('DELETE', `/smart/${encodeURIComponent(sid)}`);
+              toast('Smart collection deleted');
+              if (editor()) {
+                if (navDepth > 0 && history.state?.fromPath === pathFor('smart', sid)) {
+                  deletedSmartPop = { id: String(sid), at: Date.now() };
+                  goBack('playlists');
+                } else {
+                  setView('playlists', undefined, 'replace');
+                }
+              }
+              else if (state.view === 'playlists') render();
+              else if (state.view === 'smart' && String(state.viewArg) === String(sid)) leaveDeletedSmart();
+            }
             catch (e) {
               if (del.isConnected) { delete del.dataset.armed; del.innerHTML = `${icon('trash')} Delete`; }
               failEdit(e, '#smdel', had, wa);
@@ -749,7 +1093,13 @@
           return p;
         };
       }
+      paintQuickTags();
+      const tq = tagBox ? cleanTag(tagBox.value) : '';
+      if (tq && tagInFlight !== tq) { clearTimeout(tagTimer); runTagSearch(tq); }
+      const sq = seedBox && openMore ? seedBox.value.trim() : '';
+      if (sq.length >= 2 && seedInFlight !== sq) { clearTimeout(seedTimer); runSeedSearch(sq); }
       preview();
+      if (sid && sid !== 'new') state.drawnPage = pageKey;
       if (keep) keep();
       if (focusSel) { const to = $(focusSel, main); if (to) to.focus({ preventScroll: true }); }
     };

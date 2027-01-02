@@ -421,6 +421,11 @@ fn song_json(t: &Track) -> Value {
         "isVideo": false,
         "musicBrainzId": t.recording_mbid.map(|m| m.to_string()),
     });
+    // What `stream` sends, where that is not the file
+    if crate::downloads::is_dsd(&t.file.container) {
+        m["transcodedContentType"] = json!("audio/wav");
+        m["transcodedSuffix"] = json!("wav");
+    }
     // OpenSubsonic: ISRCs as a list
     if let Some(i) = &t.isrc {
         m["isrc"] = json!([i.to_string()]);
@@ -1562,9 +1567,18 @@ async fn dispatch(
                 .get_track(TrackId(id))?
                 .ok_or_else(|| SubErr::not_found("Song not found"))?;
             let (mime, _) = mime_for(&t.file.container);
-            let resp = crate::downloads::stream_file(s, id, &t.file, headers, mime, None)
-                .await
-                .map_err(|e| SubErr::not_found(format!("file: {}", e.message)))?;
+            let f = &t.file;
+            // `download` and `stream` with format=raw are the file as it is, also a DSD one
+            let as_it_is = method == "download" || p.get("format").is_some_and(|f| f == "raw");
+            let sent = if as_it_is {
+                match crate::downloads::local_original(s, id, &f.path, f.size_bytes, f.mtime_unix).await {
+                    Ok(src) => crate::downloads::serve(&src, headers, mime, None).await,
+                    Err(e) => Err(e),
+                }
+            } else {
+                crate::downloads::stream_file(s, id, f, headers, mime, None).await
+            };
+            let resp = sent.map_err(|e| SubErr::not_found(format!("file: {}", e.message)))?;
             return Ok(Reply::Raw(resp));
         }
         "getCoverArt" => {

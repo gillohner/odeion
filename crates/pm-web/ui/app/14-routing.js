@@ -221,17 +221,22 @@
     }
     return null;
   };
-  // A phone without a node has pages of TIDAL, Qobuz, Jamendo, Audius and Internet Archive items: other services open their site
-  const noPageHere = (uri) => { const s = phoneMode() && !offers('discover') ? svcLink(uri) : null; return !!s && !['tidal', 'qobuz'].includes(s.svc); };
-  const discoverLinkKind = (uri) => { const mb = mbPage(uri); if (mb) return mb.kind; const s = svcLink(uri) || phoneFreeLink(uri); return s ? s.kind : 'other'; };
-  // On a phone without a node: Spotify/YouTube/Deezer links, external sites, and MusicBrainz albums/artists
-  // (plus non-library recordings when the phone has no full library, unless checking a pasted link) open their site.
-  const phoneWebOnly = (uri, { inLib = false, kind = null, keepTracks = false } = {}) => {
+  // A phone without a node has pages of TIDAL, Qobuz, Jamendo, Audius, Internet Archive, and
+  // (when enabled) YouTube items: other services open their site
+  const ytEnabledInPhone = () => ytStreamHere() && ytEnabledHere();
+  const noPageHere = (uri) => { const s = phoneMode() && !offers('discover') ? svcLink(uri) : null; return !!s && !['tidal', 'qobuz'].includes(s.svc) && !(s.svc === 'youtube' && ytEnabledInPhone()); };
+  const discoverLinkKind = (uri) => { if (/^track:\d+$/.test(uri || '')) return 'track'; const mb = mbPage(uri); if (mb) return mb.kind; const s = svcLink(uri) || phoneFreeLink(uri); return s ? s.kind : 'other'; };
+  // On a phone without a node: Spotify/YouTube/Deezer/external sites and MusicBrainz albums/artists
+  // (plus unplayable collection MusicBrainz/ISRC songs, or songs when the phone can neither open songs nor has a full library) open their site.
+  const phoneWebOnly = (uri, { inLib = false, kind = null, keepTracks = false, unavailable = false } = {}) => {
     if (!phoneMode() || offers('discover')) return false;
     if (noPageHere(uri)) return true;
     if (inLib || svcLink(uri) || phoneFreeLink(uri) || !webUrl(uri)) return false;
-    const k = kind && kind !== 'other' ? kind : discoverLinkKind(uri);
-    return (k !== 'track' && k !== 'song') || (!keepTracks && !offers('library'));
+    const mb = mbPage(uri);
+    if (!mb) return true;
+    if (unavailable) return true;
+    const k = kind && kind !== 'other' ? kind : mb.kind;
+    return (k !== 'track' && k !== 'song') || (!keepTracks && !offers('songs') && !offers('library'));
   };
   // The page kind of an item: one of kind other is what its link says (an album's link is never read as the song of that number)
   const linkSeg = (kind, uri) => itemSeg(!kind || kind === 'other' ? discoverLinkKind(uri) : kind);
@@ -242,8 +247,17 @@
       : '%' + b.toString(16).toUpperCase().padStart(2, '0')
   )).join('');
   // The song page for a queue item: a library track, or a service track by its page.
-  const npPageId = (uri) => { if (!uri) return null; let m = uri.match(/^track:(\d+)$/); if (m) return 'lib-' + m[1]; m = uri.match(/^(tidal|qobuz|deezer|jamendo):track:([A-Za-z0-9]+)$/); if (m) return idOf({ tidal: `https://tidal.com/track/${m[2]}`, qobuz: `https://open.qobuz.com/track/${m[2]}`, deezer: `https://www.deezer.com/track/${m[2]}`, jamendo: `https://www.jamendo.com/track/${m[2]}` }[m[1]]); m = uri.match(/^audius:track:u-([A-Za-z0-9_-]+)$/); if (m) { try { const path = unb64u(m[1]); if (path) return idOf(`https://audius.co/${path}`); } catch { /* ignore */ } } m = uri.match(/^archive:track:([A-Za-z0-9_-]+)$/); if (m) { try { const raw = unb64u(m[1]); const sep = raw.indexOf('\0'); const itemId = sep >= 0 ? raw.slice(0, sep) : raw; const file = sep >= 0 ? raw.slice(sep + 1) : ''; if (itemId && file) return idOf(`https://archive.org/download/${itemId}/${encodeArchivePath(file)}`); if (itemId) return idOf(`https://archive.org/details/${itemId}`); } catch { /* ignore */ } } if (/^https?:\/\//.test(uri)) return idOf(uri); return null; };
-  const uriOf = (seg, id) => { if (!id) return null; if (id.startsWith('mb-')) return `https://musicbrainz.org/${seg === 'artist' ? 'artist' : seg === 'album' ? 'release-group' : 'recording'}/${id.slice(3)}`; if (id.startsWith('isrc-')) return `https://musicbrainz.org/isrc/${id.slice(5)}`; if (id.startsWith('u-')) { try { return unb64u(id.slice(2)); } catch { return null; } } const yv = /^youtube-([A-Za-z0-9_-]{11})$/.exec(id); if (yv) return `https://www.youtube.com/watch?v=${yv[1]}`; const sm = /^(tidal|deezer|spotify)-([A-Za-z0-9]+)$/.exec(id); if (sm) return `${SVC_BASES[sm[1]]}/${seg === 'artist' ? 'artist' : seg === 'album' ? 'album' : 'track'}/${sm[2]}`; return null; };
+  const npPageId = (uri) => { if (!uri) return null; const yv = ytOf(uri); if (yv) return 'youtube-' + yv; let m = uri.match(/^track:(\d+)$/); if (m) return 'lib-' + m[1]; m = uri.match(/^(tidal|qobuz|deezer|jamendo):track:([A-Za-z0-9]+)$/); if (m) return idOf({ tidal: `https://tidal.com/track/${m[2]}`, qobuz: `https://open.qobuz.com/track/${m[2]}`, deezer: `https://www.deezer.com/track/${m[2]}`, jamendo: `https://www.jamendo.com/track/${m[2]}` }[m[1]]); m = uri.match(/^audius:track:u-([A-Za-z0-9_-]+)$/); if (m) { try { const path = unb64u(m[1]); if (path) return idOf(`https://audius.co/${path}`); } catch { /* ignore */ } } m = uri.match(/^archive:track:([A-Za-z0-9_-]+)$/); if (m) { try { const raw = unb64u(m[1]); const sep = raw.indexOf('\0'); const itemId = sep >= 0 ? raw.slice(0, sep) : raw; const file = sep >= 0 ? raw.slice(sep + 1) : ''; if (itemId && file) return idOf(`https://archive.org/download/${itemId}/${encodeArchivePath(file)}`); if (itemId) return idOf(`https://archive.org/details/${itemId}`); } catch { /* ignore */ } } if (/^https?:\/\//.test(uri)) return idOf(uri); return null; };
+  const itemPageId = (uri) => (/^track:\d+$/.test(uri || '') ? npPageId(uri) : idOf(uri));
+  const libraryItemUri = (it) => {
+    if (it && it.plays_from && it.plays_from.service === 'library') {
+      if (it.page && (!phoneMode() || mbPage(it.page) || /^track:\d+$/.test(it.page))) return it.page;
+      if (it.in_library && it.in_library.id != null) return `track:${it.in_library.id}`;
+      if (it.page) return it.page;
+    }
+    return null;
+  };
+  const uriOf = (seg, id) => { if (!id) return null; if (id.startsWith('mb-')) return `https://musicbrainz.org/${seg === 'artist' ? 'artist' : seg === 'album' ? 'release-group' : 'recording'}/${id.slice(3)}`; if (id.startsWith('isrc-')) return `https://musicbrainz.org/isrc/${id.slice(5)}`; if (id.startsWith('u-')) { try { const u = unb64u(id.slice(2)); return u || null; } catch { return null; } } const yv = /^youtube-([A-Za-z0-9_-]{11})$/.exec(id); if (yv) return `https://www.youtube.com/watch?v=${yv[1]}`; const sm = /^(tidal|deezer|spotify)-([A-Za-z0-9]+)$/.exec(id); if (sm) return `${SVC_BASES[sm[1]]}/${seg === 'artist' ? 'artist' : seg === 'album' ? 'album' : 'track'}/${sm[2]}`; return null; };
   const pathFor = (v, arg) => {
     // (an item id is one segment of the address, as it is of the node's /v1/item/ ask: an id with a `/`
     // or `../` in it can't make the address another page's, for Reload, Back or a copied link)
@@ -263,7 +277,7 @@
     if (v === 'sources' && arg && arg.source) return `/sources/${encodeURIComponent(arg.source)}`;
     if (v === 'podcast' && arg && (arg.id || typeof arg === 'string')) return `/podcast/${encodeURIComponent(arg.id || arg)}`;
     if (v === 'source-item' || v === 'source-artist') return null;
-    if (v === 'discover-item' && arg && arg.uri) return `/${linkSeg(arg.kind, arg.uri)}/${idOf(arg.uri)}`;
+    if (v === 'discover-item' && arg && arg.uri) return `/${linkSeg(arg.kind, arg.uri)}/${itemPageId(arg.uri)}`;
     if (v === 'search') return arg && arg.q ? `/search?q=${encodeURIComponent(arg.q)}${arg.in && arg.in !== 'everywhere' ? `&in=${encodeURIComponent(arg.in)}` : ''}` : '/search';
     if (v === 'home') return '/';
     if (v === 'settings') {
@@ -295,7 +309,7 @@
     }
     // (an item id as pathFor wrote it, encoded; one that doesn't decode is no page)
     const seg = (x) => { try { return decodeURIComponent(x); } catch { return ''; } };
-    let m = p.match(/^\/artist\/([^/]+)\/releases\/(albums|eps-singles|other)$/); let id = m && seg(m[1]);
+    let m = p.match(/^\/artist\/([^/]+)\/releases\/(library|albums|eps-singles|other)$/); let id = m && seg(m[1]);
     if (id && (id.startsWith('lib-') || uriOf('artist', id))) { const pg = Number(new URLSearchParams(location.search).get('page')) || 1; return { v: 'releases', arg: pg > 1 ? { id, section: m[2], page: pg } : { id, section: m[2] } }; }
     m = p.match(/^\/(song|album|artist)\/([^/]+)$/); id = m && seg(m[2]);
     if (id && (id.startsWith('lib-') || uriOf(m[1], id))) return { v: 'item', arg: { kind: m[1], id } };
@@ -306,6 +320,7 @@
     if (p === '/discover') { const sp = new URLSearchParams(location.search); const q = sp.get('q') || ''; const sc = (sp.get('in') || '').toLowerCase(); return { v: 'search', arg: q ? (sc ? { q, in: sc } : { q }) : null }; }
     if (p.startsWith('/discover/')) return { v: 'search', arg: null };
     if (p === '/collections') return { v: 'playlists' };
+    if (p === '/bookmarks') return { v: 'favourites' };
     if (p === '/ideas') return { v: 'ideas' };
     m = p.match(/^\/podcast\/([^/]+)$/);
     if (m) { const a = seg(m[1]); if (a) return { v: 'podcast', arg: { id: a } }; }
@@ -336,7 +351,7 @@
   // The same thing gets the same page (docs/ux/08-item-page.md): old detail views open the item page.
   const SERVICE_PAGE = { tidal: (k, id) => `https://tidal.com/${k}/${id}`, deezer: (k, id) => `https://www.deezer.com/${k}/${id}`, spotify: (k, id) => `https://open.spotify.com/${k}/${id}` };
   const toItem = (v, arg) => {
-    if (v === 'discover-item' && arg && arg.uri) return { kind: linkSeg(arg.kind, arg.uri), id: idOf(arg.uri) };
+    if (v === 'discover-item' && arg && arg.uri) return { kind: linkSeg(arg.kind, arg.uri), id: itemPageId(arg.uri) };
     if (v === 'album' && typeof arg === 'number') return { kind: 'album', id: 'lib-' + arg };
     if (v === 'artist' && typeof arg === 'number') return { kind: 'artist', id: 'lib-' + arg };
     // (a service's playlist or mix stays on its own page: the item page has none)
@@ -346,8 +361,10 @@
     }
     return null;
   };
+  const parseTagList = (raw) => [...new Set(String(raw || '').split(',').map(cleanTag).filter(Boolean))];
+  const tagBackLabel = (raw) => { const ls = parseTagList(raw); return ls.length ? `#${ls.join(' #')}` : 'Tags'; };
   // What the back arrow says on the next page.
-  const hereLabel = () => (state.view === 'item' || state.view === 'person' || state.view === 'smart' || state.view === 'podcast') ? (state.itemTitle || 'Back') : state.view === 'releases' ? (state.relTitle || 'Back') : state.view === 'tag' ? `#${String(state.viewArg).split(',').join(' #')}` : state.view === 'home-section' ? (HOME_TITLES[state.viewArg && state.viewArg.section] || 'Home') : state.view === 'playlist' || state.view === 'shared' ? (state.itemTitle || 'Collection') : state.view === 'search' ? (state.viewArg && state.viewArg.q ? `Results for “${state.viewArg.q}”` : 'Discover') : (VIEW_LABELS[state.view] || 'Back');
+  const hereLabel = () => (state.view === 'item' || state.view === 'person' || state.view === 'smart' || state.view === 'podcast') ? (state.itemTitle || 'Back') : state.view === 'releases' ? (state.relTitle || 'Back') : state.view === 'tag' ? tagBackLabel(state.viewArg) : state.view === 'home-section' ? (HOME_TITLES[state.viewArg && state.viewArg.section] || 'Home') : state.view === 'playlist' || state.view === 'shared' ? (state.itemTitle || 'Collection') : state.view === 'search' ? (state.viewArg && state.viewArg.q ? `Results for “${state.viewArg.q}”` : 'Discover') : (VIEW_LABELS[state.view] || 'Back');
   // The browser tab (and its Back list, and a screen reader on each page) names the page, not only
   // the app: "Journey · Odeion"; Home is the app's own name. The name is the one Back gives this
   // page, else its heading (a person, a smart playlist); a Back that names no page leaves the app's.

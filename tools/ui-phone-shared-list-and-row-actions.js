@@ -78,9 +78,14 @@ const fixtures = {
           const mainOv = m ? m.scrollWidth - m.clientWidth : 0;
           let keyLines = 0;
           if (nw) {
-            const range = document.createRange();
-            range.selectNodeContents(nw);
-            const tops = new Set([...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0).map((r) => Math.round(r.top / 4)));
+            // (lines of its text only: the name is a link with a box of its own, whose rect is not a line)
+            const tops = new Set();
+            const walk = document.createTreeWalker(nw, NodeFilter.SHOW_TEXT);
+            for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+              const range = document.createRange();
+              range.selectNodeContents(t);
+              [...range.getClientRects()].filter((r) => r.width > 0 && r.height > 0).forEach((r) => tops.add(Math.round(r.top / 4)));
+            }
             keyLines = tops.size;
           }
           return {
@@ -128,7 +133,7 @@ const fixtures = {
           const names = Object.keys(parts); const b = Object.fromEntries(names.map((n) => [n, box(parts[n])]));
           const over = []; for (let i = 0; i < names.length; i++) for (let k = i + 1; k < names.length; k++) { const p = b[names[i]]; const q = b[names[k]]; if (Math.min(p.r, q.r) - Math.max(p.l, q.l) > 0.5 && Math.min(p.b, q.b) - Math.max(p.t, q.t) > 0.5) over.push(`${names[i]}/${names[k]}`); }
           const out = names.filter((n) => b[n].l < hr.left - 0.5 || b[n].r > hr.right + 0.5 || (n !== 'eyebrow' && n !== 'tags' && parts[n].scrollWidth > parts[n].clientWidth + 1)); if ([...parts.tags.children].some((c) => { const r = box(c); return r.l < hr.left - 0.5 || r.r > hr.right + 0.5 || c.scrollWidth > c.clientWidth + 5; })) out.push('a tag');
-          const a = document.querySelector('#shauthor').getBoundingClientRect(); if (a.left < hr.left - 0.5 || a.right > hr.right + 0.5) out.push('author'); const code = document.querySelector('#shauthor code'); if (code.scrollWidth > code.clientWidth + 1) out.push('author cut'); const cy = a.top + a.height / 2; const cx = a.left + a.width / 2;
+          const a = document.querySelector('#shauthor').getBoundingClientRect(); if (a.left < hr.left - 0.5 || a.right > hr.right + 0.5) out.push('author'); const code = document.querySelector('#shauthor > span'); if (code.scrollWidth > code.clientWidth + 1) out.push('author cut'); const cy = a.top + a.height / 2; const cx = a.left + a.width / 2;
           const on = (y) => { const t = document.elementFromPoint(cx, y); return !!t && !!t.closest('#shauthor'); };
           return { art: Math.round(b.art.r - b.art.l), beside: b.h1.l >= b.art.r, stacked: b.h1.t >= b.art.b - 1 && b.h1.l <= b.art.l + 1, tagsLine: Math.abs(b.tags.l - b.art.l) < 1 && Math.abs(b.tags.r - hr.right) < 1 && b.tags.t >= Math.max(b.art.b, ...names.filter((n) => n.startsWith('sh')).map((n) => b[n].b)), over, out, small: names.filter((n) => n.startsWith('sh') && b[n].b - b[n].t < 43.5), author: on(cy - 21) && on(cy + 21), doc: document.documentElement.scrollWidth - document.documentElement.clientWidth, main: m.scrollWidth - m.clientWidth };
         });

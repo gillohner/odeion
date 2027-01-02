@@ -1,10 +1,12 @@
-// A listener's own collections (TASK-listener-personal-library-1104, PR 2):
-//   * a listener has Playlists (no longer sent to Albums); before their homeserver is connected
-//     the page asks them to connect it, and a change that needs it opens the Pubky Ring dialog;
-//   * connected: their own, made, opened, shared on their homeserver (the link is theirs) and
-//     "Add to playlist…" in a menu; lost (revoked in Ring): "Approve this node again";
-//   * none of the owner's: no imports, smart playlists, Play from orders or pins, "Save as
-//     playlist" from a queue;
+// A listener's own collections (TASK-listener-personal-library-1104 PR 2, updated for
+// same-everywhere-1227 PR 1):
+//   * a listener has Collections (no longer sent to Albums), including Smart collections;
+//     before their homeserver is connected (or when an older grant lacks prefs.json), a change
+//     that needs it opens the Pubky Ring dialog;
+//   * connected: their own hand-made collections, From the queue…, and Smart collections made,
+//     opened, edited, shared on their homeserver (the link is theirs), plus "Add to collection…"
+//     in a menu; lost (revoked in Ring): "Approve this node again";
+//   * none of the owner's: no imports, Play from orders or pins;
 //   * the owner's pages are as they were.
 // The node's /v1/me, /v1/me/homeserver… and /v1/playlists… are mocked here (pm-api's
 // tests/listener_collections.rs covers them against a fake homeserver).
@@ -35,13 +37,13 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       const shot = async (name) => { if (OUT) { fs.mkdirSync(OUT, { recursive: true }); await page.screenshot({ path: path.join(OUT, `${width}-${name}.png`) }); } };
       // ---- the mocked node: Ann, a listener, and her collections ----
       let listener = true; let hs = { connected: false, lost: false, pending: 0, stale: false }; let polls = 0;
-      let mine = []; const asked = [];
+      let mine = []; let smarts = []; const asked = [];
       const summary = (c) => ({ id: c.id, name: c.name, items: c.items.length, created_at: 1, updated_at: 2, visibility: c.public ? 'public' : 'private', synced: !hs.pending, covers: [], layout: 'list', tracks_only: true });
       const detail = (c) => ({ summary: summary(c), playlist: { name: c.name, items: c.items.map((uri) => ({ uri, added_at: 1 })), created_at: 1, updated_at: 2 }, tracks: c.items.map(() => null), entries: c.items.map((uri, index) => (uri === RELEASE ? { index, uri, kind: 'album', added_at: 1, album: { id: 7, title: 'Lists', album_artist: 'Tester' } } : { index, uri, kind: 'track', added_at: 1 })), local_tracks: [] });
       const refused = (r) => r.fulfill({ status: 409, json: { error: 'Connect your homeserver first', needs_connect: true, lost: hs.lost } });
-      await page.route(/\/v1\/me(\?.*)?$/, (r) => (listener ? r.fulfill({ json: { role: 'listener', key: ANN, zones: null } }) : r.fallback()));
+      await page.route(/\/v1\/me(\?.*)?$/, (r) => (listener ? r.fulfill({ json: { role: 'listener', key: ANN, can: ['artwork', 'session', 'library', 'zone_list', 'zone_use', 'collections', 'own', 'own_play', 'own_sign_in_state', 'own_sign_in'], zones: null } }) : r.fallback()));
       await page.route(/\/v1\/me\/homeserver(\?.*)?$/, (r) => r.fulfill({ json: hs }));
-      await page.route(/\/v1\/me\/homeserver\/connect$/, (r) => { polls = 0; return r.fulfill({ json: { id: 'c1', url: 'pubkyauth:///?caps=/priv/social/v1/posts/:rw', qr_svg: QR } }); });
+      await page.route(/\/v1\/me\/homeserver\/connect$/, (r) => { polls = 0; return r.fulfill({ json: { id: 'c1', url: 'pubkyauth:///?caps=/priv/social/v1/posts/:rw,/priv/pubky.music/prefs.json:rw', qr_svg: QR } }); });
       await page.route(/\/v1\/me\/homeserver\/connect\/poll\?/, (r) => { polls += 1; if (polls < 2) return r.fulfill({ json: { state: 'pending' } }); hs = { connected: true, lost: false, pending: 0, stale: false }; return r.fulfill({ json: { state: 'ok' } }); });
       // The library has that album: one song
       await page.route(/\/v1\/library\/albums\/7\/tracks$/, (r) => r.fulfill({ json: { tracks: [{ id: 70, title: 'Album song', artists: [{ id: 1, name: 'Tester' }], album: { id: 7, title: 'Lists' }, duration_ms: 1000 }] } }));
@@ -50,10 +52,23 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
         const req = r.request(); const m = req.method(); const u = new URL(req.url()).pathname.replace(/^\/v1/, '');
         asked.push(`${m} ${u}`);
         if (m === 'GET' && u === '/playlists') return r.fulfill({ json: hs.connected ? mine.map(summary) : [] });
-        if (u === '/smart' || /play-from|\/order|\/source|from-queue|import/.test(u)) return r.fulfill({ status: 403, json: { error: 'Not for listeners: that is the owner’s' } });
+        if (m === 'GET' && u === '/smart') return r.fulfill({ json: hs.connected ? smarts : [] });
+        if (/play-from|\/order|\/source|import/.test(u)) return r.fulfill({ status: 403, json: { error: 'Not for listeners: that is the owner’s' } });
+        if (u === '/smart/preview') return r.fulfill({ json: { matched: 0, tracks: [], items: [] } });
+        if (!hs.connected || hs.lost) return refused(r);
+        if (m === 'POST' && u === '/smart') { const b = req.postDataJSON(); const n = { id: 'sm1', ...b }; smarts.push(n); return r.fulfill({ json: n }); }
+        if (u.startsWith('/smart/')) {
+          const sm = smarts.find((x) => u.startsWith(`/smart/${x.id}`));
+          if (!sm) return r.fulfill({ status: 404, json: { error: 'no smart collection' } });
+          if (u.endsWith('/tracks')) return r.fulfill({ json: { playlist: sm, matched: 0, tracks: [], items: [] } });
+          if (u.endsWith('/suggestions')) return r.fulfill({ json: { items: [], total: 0, offset: 0, has_more: false } });
+          if (m === 'PUT') { Object.assign(sm, req.postDataJSON()); return r.fulfill({ json: sm }); }
+          if (m === 'GET') return r.fulfill({ json: sm });
+          return r.fulfill({ json: sm });
+        }
+        if (m === 'POST' && u === '/playlists/from-queue') { const b = req.postDataJSON(); const n = { id: 'fq1', name: b.name || 'Queue', items: b.uris || [], public: false }; mine.push(n); return r.fulfill({ json: { playlist: detail(n), skipped: [] } }); }
         const c = mine.find((x) => u.startsWith(`/playlists/${x.id}`));
         if (m === 'GET') return c ? r.fulfill({ json: detail(c) }) : r.fulfill({ status: 404, json: { error: 'no collection' } });
-        if (!hs.connected || hs.lost) return refused(r);
         if (m === 'POST' && u === '/playlists') { const b = req.postDataJSON(); const n = { id: ID, name: b.name, items: b.uris || [], public: false }; mine.push(n); return r.fulfill({ json: detail(n) }); }
         if (!c) return r.fulfill({ status: 404, json: { error: 'no collection' } });
         if (m === 'PUT' && u.endsWith('/visibility')) { c.public = req.postDataJSON().public; return r.fulfill({ json: detail(c) }); }
@@ -64,15 +79,19 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       const go = async (p) => { await page.goto(BASE + p); await page.locator('#main h1, #main h2').first().waitFor({ timeout: 20000 }); await sleep(400); };
       const main = () => page.locator('#main').innerText();
 
-      // ---- not connected: Playlists asks to connect ----
+      // ---- not connected: Playlists asks to connect; Smart collections shown without ambush ----
       await go('/playlists');
       assert.match(await main(), /Collections/, 'a listener has Collections (not sent to Albums)');
       assert.match(await page.locator('#hsnote').innerText(), /collections are kept on your own homeserver/);
-      assert.doesNotMatch(await main(), /Import M3U|Smart collections/, 'imports and smart collections stay the owner’s');
-      assert.ok(!asked.some((a) => a.includes('/smart')), 'smart collections aren’t even asked for');
+      assert.match(await main(), /Smart collections/, 'smart collections section available to listener');
+      assert.doesNotMatch(await main(), /Import M3U/, 'imports stay the owner’s');
+      assert.ok(asked.some((a) => a === 'GET /smart'), 'smart collections are loaded cleanly without 409');
       await shot('collections-connect');
       // Creating one before connecting opens the Ring dialog; approved, it goes again
       await page.locator('#plnew').click();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'From tags' }).waitFor();
+      await page.locator('.popover.menu:not([hidden]) button', { hasText: 'From the queue' }).waitFor();
+      assert.equal(await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Import M3U' }).count(), 0);
       await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Empty collection' }).click();
       await page.locator('dialog.dialog input').fill('Road trip');
       await page.locator('dialog.dialog button.primary').click();
@@ -86,7 +105,7 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       await page.locator('[data-pl]').first().waitFor({ timeout: 5000 });
       assert.equal(await page.locator('#hsnote').count(), 0, 'connected, nothing to say');
       assert.match(await page.locator('[data-pl]').first().innerText(), /Road trip/i);
-      assert.doesNotMatch(await page.locator('[data-pl]').first().innerText(), /waiting/i, 'synced collection must not show waiting');
+      assert.doesNotMatch(await page.locator('[data-pl]').first().innerText(), /waiting|not synced/i, 'synced collection must not show not synced yet');
       await shot('collections-list');
       // Its row's Play, in this browser: what the library has of it, never the owner's play-from
       await page.locator('[data-plplay]').first().click(); await sleep(600);
@@ -135,7 +154,7 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       hs = { connected: true, lost: false, pending: 1, stale: false };
       await go('/playlists');
       assert.match(await page.locator('#hsnote').innerText(), /1 change waits on this node/);
-      assert.match(await page.locator('[data-pl]').first().innerText(), /waiting/i);
+      assert.match(await page.locator('[data-pl]').first().innerText(), /not synced yet/i);
       if (width < 1100) {
         for (const sel of ['#plnew', '[data-plplay]']) {
           const h = await page.locator(sel).first().evaluate((e) => e.getBoundingClientRect().height);
@@ -144,6 +163,18 @@ const QR = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4" width="120
       }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) <= 0, `no sideways scroll at ${width}`);
 
+      // Smart collection: create and open as listener
+      await page.locator('#smartnew').click();
+      await page.locator('#smname').waitFor();
+      await page.fill('#smname', 'Ann Dub');
+      await page.fill('#smtagq', 'dub');
+      await page.press('#smtagq', 'Enter');
+      await page.locator('#smsave').click();
+      await page.locator('#smedit').waitFor({ timeout: 5000 });
+      assert.equal(smarts.length, 1, 'listener smart collection created');
+      await shot('smart-detail');
+      await go('/playlists');
+      await page.locator('[data-smart="sm1"]').waitFor({ timeout: 5000 });
       // ---- the owner's pages are as they were ----
       listener = false;
       await go('/playlists');

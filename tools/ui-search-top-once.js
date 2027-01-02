@@ -6,7 +6,7 @@
 //     Top result) and the Songs stay (the log says where the first song is);
 //   * the Top result an album, the only album: no Albums row; the Artists row stays;
 //   * two artists: the Artists row stays with both;
-//   * Pubky has more artists than came ("1 of 5 on Pubky"): the row stays and says so;
+//   * Pubky has more artists than came: the row stays and says "more on Pubky";
 //   * the Top result a song, the only song: the Songs row stays (its ⋯ and Select are there);
 //   * the Kind filter on Artists (Albums) with that one artist (album) found: its row stays under
 //     the pressed chip and no Top result card draws it a second time above (the tile has its Play);
@@ -110,7 +110,7 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
         await settle(run.page, '#stop [data-sopen="top"]');
         const r = await run.page.evaluate(() => ({ href: document.querySelector('#stop [data-sopen="top"]')?.getAttribute('href') || '', badges: document.querySelectorAll('#stop .src-badges > *').length }));
         check(r.href.endsWith(want), `${at} one artist, four sources (${what}): opens ${want} (${r.href})`);
-        check(r.badges === 4, `${at} one artist, four sources (${what}): all four are named (${r.badges})`);
+        check(r.badges === 0, `${at} one artist, four sources (${what}): the card has no row of badges (${r.badges})`);
         await done(run, `four sources (${what})`);
       }
       // Joined by a shared id, the library's copy without a cover keeps the one a service has
@@ -146,7 +146,7 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
         const run = await open('sefa', 'library', [line('library', [sefa, ...songs], [['artist', 5]])]);
         await settle(run.page, '#sresults [data-skind="song"] .srow');
         const r = await read(run.page);
-        check(!!r.artist && r.artist.tiles.join() === 'Sefa' && /1 of 5 on Pubky/.test(r.artist.count), `${at} more on Pubky: the Artists row stays with its "1 of 5 on Pubky" (${r.artist ? `${r.artist.tiles} "${r.artist.count}"` : 'none'})`);
+        check(!!r.artist && r.artist.tiles.join() === 'Sefa' && /^1 · more on Pubky$/.test(r.artist.count), `${at} more on Pubky: the Artists row stays and says so (${r.artist ? `${r.artist.tiles} "${r.artist.count}"` : 'none'})`);
         await done(run, 'more on Pubky');
       }
       // The Top result a song, the only song: its row stays
@@ -196,7 +196,7 @@ const settle = (page, sel) => page.waitForSelector(sel, { timeout: 6000 }).then(
         const run = await open('sefa', 'library', [line('library', [{ ...ensemble }, sefa, ...songs])]);
         await settle(run.page, '#sresults [data-skind="song"] .srow');
         const a = await read(run.page);
-        check(a.top === 'Sefa' && !!a.artist && a.artist.tiles.join() === 'Sefa Ensemble,Sefa', `${at} two artists: without a filter the Top result and the row as they came (${a.top}; ${a.artist ? a.artist.tiles.join(', ') : 'none'})`);
+        check(a.top === 'Sefa' && !!a.artist && a.artist.tiles.join() === 'Sefa,Sefa Ensemble', `${at} two artists: without a filter the Top result, and the one named exactly so first in the row (${a.top}; ${a.artist ? a.artist.tiles.join(', ') : 'none'})`);
         const press = async (kind) => {
           const fb = run.page.locator('#sbar > [data-sfilters]');
           if (await fb.count() && (await fb.getAttribute('aria-expanded')) !== 'true') await fb.click();

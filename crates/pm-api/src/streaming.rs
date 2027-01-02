@@ -173,14 +173,25 @@ impl SourceRow {
     }
 }
 
+/// Catalogue-only streaming sources listeners can browse without owner server credentials.
+pub(crate) const LISTENER_PUBLIC_SOURCES: &[&str] = &["archive", "audius", "jamendo", "deezer"];
+
+/// Sources whose browse/search/item/artist routes listeners may use (per-person or public catalogue).
+pub(crate) fn listener_may_browse(source: &str) -> bool {
+    crate::access::PER_PERSON.contains(&source) || LISTENER_PUBLIC_SOURCES.contains(&source)
+}
+
 /// `GET /v1/sources`.
 pub(crate) async fn list(State(s): State<Arc<NodeState>>) -> ApiResult<Vec<SourceRow>> {
-    Ok(Json(
+    let who = crate::accounts::asking().own();
+    let owner = who.is_owner();
+    Ok(Json(crate::accounts::ASKING.sync_scope(who, || {
         services()
             .iter()
+            .filter(|svc| owner || listener_may_browse(svc.id()))
             .map(|svc| SourceRow::of(svc.as_ref(), &s, s.source_enabled(svc.id())))
-            .collect(),
-    ))
+            .collect()
+    })))
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]

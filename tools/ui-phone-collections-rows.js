@@ -2,6 +2,7 @@
 // collection titles wrap so names aren't cut off to a few letters at 320 px or under Android text
 // zoom; the shared-collection link hint stays readable, zoomed Create/Open toolbars wrap cleanly,
 // Tag page "Also tagged:" centers against its chips, and Person external link chips drop underlines.
+// A person's shared collections are tiles: a long name stays inside its tile and is said whole in its label.
 // Real candidate assets, isolated responses: node tools/ui-phone-collections-rows.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -112,27 +113,26 @@ async function checkPhone(browser, { width, android = false, zoom = 1, layout = 
     check(!!nb && nb.x >= 0 && nb.x + nb.width <= width + 1, `${at} /playlists: #plnew button fits cleanly inside viewport`);
     await page.screenshot({ path: path.join(SHOTS, `${at}-playlists.png`) });
 
-    // Person page: external link chip without underline + shared collection name wraps
+    // Person page: external link chip without underline + a long shared collection name stays inside its tile
     await fx.go(page, `/person/${PK1.slice(3)}`);
     await page.waitForSelector('[data-pshared]');
     if (zoom !== 1) await page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(zoom * 100)}%; text-size-adjust: ${Math.round(zoom * 100)}%; }` });
     const person = await page.evaluate(() => {
       const m = document.querySelector('#main');
       const linkChip = document.querySelector('.hero.person .chips a.chip');
-      const rowName = document.querySelector('[data-pshared] .name');
+      const tile = document.querySelector('[data-pshared]'); const rowName = tile && tile.querySelector('.t');
       return {
         deco: linkChip ? getComputedStyle(linkChip).textDecorationLine : null,
         chipRight: linkChip ? linkChip.getBoundingClientRect().right : 0,
         vw: innerWidth,
-        ws: rowName ? getComputedStyle(rowName).whiteSpace : null,
-        scrollW: rowName ? rowName.scrollWidth : 0,
-        clientW: rowName ? rowName.clientWidth : 0,
+        inTile: !!rowName && rowName.getBoundingClientRect().right <= tile.getBoundingClientRect().right + 0.5,
+        label: tile ? tile.getAttribute('aria-label') : null,
         overDoc: document.documentElement.scrollWidth - innerWidth,
         overMain: m ? m.scrollWidth - m.clientWidth : 0,
       };
     });
     check(person.deco === 'none' && person.chipRight <= person.vw + 1, `${at} /person: link chip has no underline and fits (${person.deco}, right=${person.chipRight.toFixed(0)}/${person.vw})`);
-    check(person.ws === 'normal' && person.scrollW <= person.clientW + 1 && person.overDoc <= 0 && person.overMain <= 0, `${at} /person: shared collection title wraps cleanly (${person.ws}, ${person.scrollW}/${person.clientW}, doc=${person.overDoc}, main=${person.overMain})`);
+    check(person.inTile && (person.label || '').startsWith('Long Shared Ambient Collection Name,') && person.overDoc <= 0 && person.overMain <= 0, `${at} /person: a long shared collection title stays inside its tile and is said whole (${person.label}, doc=${person.overDoc}, main=${person.overMain})`);
 
     // Shared list page: long collection name wraps
     await fx.go(page, `/shared/${PK1.slice(3)}`);
@@ -140,10 +140,10 @@ async function checkPhone(browser, { width, android = false, zoom = 1, layout = 
     if (zoom !== 1) await page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(zoom * 100)}%; text-size-adjust: ${Math.round(zoom * 100)}%; }` });
     const shList = await page.evaluate(() => {
       const m = document.querySelector('#main');
-      const n = document.querySelector('[data-shpl] .name');
-      return { ws: getComputedStyle(n).whiteSpace, scrollW: n.scrollWidth, clientW: n.clientWidth, overDoc: document.documentElement.scrollWidth - innerWidth, overMain: m ? m.scrollWidth - m.clientWidth : 0 };
+      const t = document.querySelector('[data-shpl]'); const n = t.querySelector('.t');
+      return { inTile: !!n && n.getBoundingClientRect().right <= t.getBoundingClientRect().right + 0.5, label: t.getAttribute('aria-label'), overDoc: document.documentElement.scrollWidth - innerWidth, overMain: m ? m.scrollWidth - m.clientWidth : 0 };
     });
-    check(shList.ws === 'normal' && shList.scrollW <= shList.clientW + 1 && shList.overDoc <= 0 && shList.overMain <= 0, `${at} /shared: collection title wraps cleanly (${shList.ws}, ${shList.scrollW}/${shList.clientW}, doc=${shList.overDoc}, main=${shList.overMain})`);
+    check(shList.inTile && (shList.label || '').startsWith('Long Shared Ambient Collection Name,') && shList.overDoc <= 0 && shList.overMain <= 0, `${at} /shared: a long collection title stays inside its tile and is said whole (${shList.label}, doc=${shList.overDoc}, main=${shList.overMain})`);
 
     // Tag page: "Also tagged:" aligns vertically with chip (when on same row) and never overflows
     await fx.go(page, '/tag/ambient');
@@ -779,6 +779,13 @@ async function checkPhoneAskPfTimeout(browser) {
     const heldWhileSpinning = await page.locator('#plsyncnote').innerText();
     await page.clock.fastForward(15500);
     await page.clock.fastForward(1200);
+    for (let i = 0; i < 40; i++) {
+      const ready = await page.evaluate(() => !!document.querySelector('#pfretry')
+        && !document.querySelector('#plplay')?.classList.contains('is-busy')
+        && /Public on Pubky/.test(document.querySelector('#plsyncnote')?.textContent || ''));
+      if (ready) break;
+      await page.clock.fastForward(250);
+    }
     const afterTimeout = await page.evaluate(() => ({
       hasRetry: !!document.querySelector('#pfretry'),
       playBusy: !!document.querySelector('#plplay')?.classList.contains('is-busy'),

@@ -67,6 +67,9 @@ impl FrameSource for WithReplayGain {
     fn duration_ms(&self) -> Option<u64> {
         self.inner.duration_ms()
     }
+    fn total_frames(&self) -> Option<u64> {
+        self.inner.total_frames()
+    }
     fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
         self.inner.next_block()
     }
@@ -134,6 +137,9 @@ impl FrameSource for SkipFrames {
     }
     fn duration_ms(&self) -> Option<u64> {
         self.inner.duration_ms()
+    }
+    fn total_frames(&self) -> Option<u64> {
+        self.inner.total_frames()
     }
     /// Leaves out at most 64 blocks a call (an empty block then), so the engine keeps answering
     /// stop, pause and next while a long stretch is skipped.
@@ -222,6 +228,10 @@ pub trait FrameSource: Send {
     /// The source's native format; every block has it.
     fn format(&self) -> AudioFormat;
     fn duration_ms(&self) -> Option<u64>;
+    /// The whole track's length to the frame, when the source knows it (a DSD file).
+    fn total_frames(&self) -> Option<u64> {
+        None
+    }
     /// Next block, `None` at the end of the track. An empty one: nothing yet (a seek under way),
     /// ask again. [`SourceError::Seek`]: the last seek didn't work after all, and the source goes
     /// on from [`Self::place_ms`] (where it was before the seek when it can't say).
@@ -277,6 +287,19 @@ pub trait Processor: Send {
     /// Flush stages with internal delay at the end of the track.
     fn finish(&mut self) -> Result<Option<AudioBlock>, SourceError> {
         Ok(None)
+    }
+    /// The source was sought: what the stages hold is from before it and is not to be heard.
+    fn sought(&mut self) {}
+    /// What the next track's chain may take over when this one's track has ended, in place of
+    /// [`Self::finish`]: a chain that can't be cut between two tracks without a seam (DSD to
+    /// PCM). `None` for any other.
+    fn tail(&mut self) -> Option<&mut dyn std::any::Any> {
+        None
+    }
+    /// Go on from the [`Self::tail`] of the track before; false (and nothing changed) when it
+    /// doesn't fit this chain: both tracks then end and begin on their own.
+    fn take_over(&mut self, _tail: &mut dyn std::any::Any) -> bool {
+        false
     }
 }
 

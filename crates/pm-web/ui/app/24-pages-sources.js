@@ -8,7 +8,7 @@
           const { source, id } = state.viewArg;
           const a = await api('GET', `/sources/${encodeURIComponent(source)}/artists/${encodeURIComponent(id)}`);
           if (gen !== navGen || state.view !== 'source-artist' || !state.viewArg || state.viewArg.source !== source || state.viewArg.id !== id) return;
-          main.innerHTML = backBtn('search', 'Back') + `<div class="artist-hero"><div class="portrait" style="background:hsl(${hue(a.name)} 35% 28%)"><span aria-hidden="true">${esc(initials(a.name))}</span>${a.image ? `<img src="${esc(a.image)}" alt="" data-err="remove">` : ''}</div><div class="grow"><div class="page-head"><div><div class="eyebrow">Artist · ${esc(source.toUpperCase())}</div><h1>${esc(a.name)}</h1><div class="muted">${countOf(a.albums.length, 'albums')} · <a href="${esc(webUrl(a.url))}" target="_blank" rel="noopener">open</a>${a.library_artist_id ? ` · <button class="link" data-artist="${a.library_artist_id}">in your library</button>` : ''}</div></div></div></div></div>` + (a.albums.length ? `<div class="grid">${a.albums.map((h) => `<button class="tile" data-sitem="${esc(h.id)}" title="${esc(h.title)}"><div class="art">${h.image ? `<img loading="lazy" alt="" src="${esc(h.image)}">` : ''}${coverBadge(source, true)}${h.library_album_id ? '<span class="src-badge lib">in library</span>' : ''}</div><div class="t">${esc(h.title)}</div><div class="a">${esc([h.year].filter(Boolean).join(' · '))}</div>${coverFrom(source)}</button>`).join('')}</div>` : '<p class="muted">No albums listed.</p>');
+          main.innerHTML = backBtn('search', 'Back') + `<div class="artist-hero"><div class="portrait" style="background:hsl(${hue(a.name)} 35% 28%)"><span aria-hidden="true">${esc(initials(a.name))}</span>${a.image ? `<img src="${esc(imgSrc(a.image))}" alt="" data-err="remove">` : ''}</div><div class="grow"><div class="page-head"><div><div class="eyebrow">Artist · ${esc(source.toUpperCase())}</div><h1>${esc(a.name)}</h1><div class="muted">${countOf(a.albums.length, 'albums')}${webUrl(a.url) ? ` · <a href="${esc(webUrl(a.url))}" target="_blank" rel="noopener">open</a>` : ''}${a.library_artist_id ? ` · <button class="link" data-artist="${a.library_artist_id}">in your library</button>` : ''}</div></div></div></div></div>` + (a.albums.length ? `<div class="grid">${a.albums.map((h) => `<button class="tile" data-sitem="${esc(h.id)}" title="${esc(h.title)}"><div class="art">${h.image ? `<img loading="lazy" alt="" src="${esc(imgSrc(h.image))}">` : ''}${coverBadge(source, true)}${h.library_album_id ? '<span class="src-badge lib">in library</span>' : ''}</div><div class="t">${esc(h.title)}</div><div class="a">${esc([h.year].filter(Boolean).join(' · '))}</div>${coverFrom(source)}</button>`).join('')}</div>` : '<p class="muted">No albums listed.</p>');
           $$('[data-sitem]', main).forEach((b) => b.onclick = () => setView('source-item', { source, id: b.dataset.sitem }));
           $$('[data-artist]', main).forEach((b) => b.onclick = () => setView('artist', Number(b.dataset.artist)));
           break;
@@ -63,7 +63,7 @@
           // that row itself has no ▶ or +, and a tap on it says why instead. Before, it went into the queue and
           // the player stayed on "Starting…")
           const playFrom = (i, replace = true) => playSourceItems(qitems.slice(i).filter((q) => q.uri), replace, 'end', replace ? { shuffle: false } : {}); // (Play: in order, shuffle off)
-          const canHeart = !!(await (async () => { try { await api('GET', '/favourites?uri=' + encodeURIComponent(it.url)); return true; } catch { return false; } })());
+          const canHeart = !!(it.url && await (async () => { try { await api('GET', '/favourites?uri=' + encodeURIComponent(it.url)); return true; } catch { return false; } })());
           if (!sameShow()) return;
           // (a song the service gives no address for can't play: the album's own buttons leave it out;
           // Shuffle shows from two of those, as on a library album: one would play the same as Play; with
@@ -89,7 +89,14 @@
           }) : null;
           const subBtn = source === 'podcasts' ? `<span class="pod-sub-wrap"><button class="btn ${it.subscribed ? '' : 'primary'}" id="podsub" data-sub="${it.subscribed ? '1' : '0'}">${it.subscribed ? 'Subscribed' : 'Subscribe'}</button></span>` : '';
           if (source === 'podcasts') state.itemTitle = it.title || srcName;
-          main.innerHTML = backBtn(backTo[0], backTo[1]) + `<div class="artist-hero${source === 'podcasts' ? ' pod-hero' : ''}"><div class="portrait" style="border-radius:12px;background:hsl(${hue(it.title)} 35% 28%)"><span aria-hidden="true">${esc(initials(it.title))}</span>${it.image ? `<img src="${esc(imgSrc(it.image))}" alt="" data-err="remove">` : ''}${coverBadge(source)}</div><div class="grow"><div class="page-head"><div><div class="eyebrow">${esc(source === 'podcasts' ? 'Podcast' : srcName)}</div><h1>${esc(it.title)}</h1><div class="muted">${esc([it.creator, it.year, countOf(it.tracks.length, source === 'podcasts' ? 'episodes' : 'songs')].filter(Boolean).join(' · '))}${webUrl(it.url) ? ` · <a href="${esc(webUrl(it.url))}" target="_blank" rel="noopener">open</a>` : ''}${it.licence ? (/^https?:/.test(it.licence) ? ` · <a href="${esc(webUrl(it.licence))}" target="_blank" rel="noopener">licence</a>` : ` · ${esc(it.licence)}`) : ''}${it.library_album_id ? ` · <button class="link" id="ainlib">in your library</button>` : ''}</div></div><div class="actions">${subBtn}<button class="btn ${source === 'podcasts' && !it.subscribed ? '' : 'primary'}" id="aplay"${none ? ' disabled' : ''}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="ashuffle">${icon('shuffle')} Shuffle</button>` : ''}${canHeart ? `<button class="btn icon-only ${state.favUris.has(it.url) ? 'on' : ''}" id="aheart" aria-pressed="${state.favUris.has(it.url)}" title="${state.favUris.has(it.url) ? 'Remove from Bookmarks' : 'Add to Bookmarks'}" aria-label="${esc(heartWords(state.favUris.has(it.url), it.title || (isList ? 'this list' : 'this album')))}">${icon(state.favUris.has(it.url) ? 'bookmark-fill' : 'bookmark')}</button>` : ''}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="amenu"${none ? ' disabled' : ''} title="More" aria-label="More">${icon('more')}</button></div></div>${it.description ? `<p class="bio">${esc(it.description.slice(0, 600))}${it.description.length > 600 ? '…' : ''}</p>` : ''}</div></div>`
+          const unit = source === 'podcasts' ? 'episodes' : 'songs';
+          const truncTotal = it.total_tracks && it.total_tracks > it.tracks.length ? it.total_tracks : null;
+          const truncCount = it.truncated ? `${countOf(it.tracks.length, unit)}${truncTotal ? ` of ${truncTotal}` : ''}` : countOf(it.tracks.length, unit);
+          const truncWarn = it.truncated
+            ? `<p class="notice warn" id="srctruncwarn" role="status">Showing the first ${countOf(it.tracks.length, unit)}${truncTotal ? ` of ${truncTotal}: ${countOf(truncTotal - it.tracks.length, unit)} omitted` : ': some were omitted to keep this page fast'}.</p>`
+            : '';
+          main.innerHTML = backBtn(backTo[0], backTo[1]) + `<div class="artist-hero${source === 'podcasts' ? ' pod-hero' : ''}"><div class="portrait" style="border-radius:12px;background:hsl(${hue(it.title)} 35% 28%)"><span aria-hidden="true">${esc(initials(it.title))}</span>${it.image ? `<img src="${esc(imgSrc(it.image))}" alt="" data-err="remove">` : ''}${coverBadge(source)}</div><div class="grow"><div class="page-head"><div><div class="eyebrow">${esc(source === 'podcasts' ? 'Podcast' : srcName)}</div><h1>${esc(it.title)}</h1><div class="muted">${esc([it.creator, it.year, truncCount].filter(Boolean).join(' · '))}${webUrl(it.url) ? ` · <a href="${esc(webUrl(it.url))}" target="_blank" rel="noopener">open</a>` : ''}${it.licence ? (/^https?:/.test(it.licence) ? ` · <a href="${esc(webUrl(it.licence))}" target="_blank" rel="noopener">licence</a>` : ` · ${esc(it.licence)}`) : ''}${it.library_album_id ? ` · <button class="link" id="ainlib">in your library</button>` : ''}</div></div><div class="actions">${subBtn}<button class="btn ${source === 'podcasts' && !it.subscribed ? '' : 'primary'}" id="aplay"${none ? ' disabled' : ''}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="ashuffle">${icon('shuffle')} Shuffle</button>` : ''}${canHeart ? `<button class="btn icon-only ${state.favUris.has(it.url) ? 'on' : ''}" id="aheart" aria-pressed="${state.favUris.has(it.url)}" title="${state.favUris.has(it.url) ? 'Remove from Bookmarks' : 'Add to Bookmarks'}" aria-label="${esc(heartWords(state.favUris.has(it.url), it.title || (isList ? 'this list' : 'this album')))}">${icon(state.favUris.has(it.url) ? 'bookmark-fill' : 'bookmark')}</button>` : ''}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="amenu"${none ? ' disabled' : ''} title="More" aria-label="More">${icon('more')}</button></div></div>${it.description ? `<p class="bio">${esc(it.description.slice(0, 600))}${it.description.length > 600 ? '…' : ''}</p>` : ''}</div></div>`
+            + truncWarn
             + (isList
               ? `<section class="section" id="srcsongs">${songRows(songs, { numbers: 'index', showAlbum: true, covers: true, rowClass: (t) => (t.unavailable ? 'noaddr unavail' : '') })}</section>`
               : `<div class="tracks src-tracks">${it.tracks.map((t, i) => { const on = !!t.url && t.url === npUri(); const pub = typeof t.published === 'number' ? new Date(t.published * 1000).toLocaleDateString() : t.published; const canResume = source === 'podcasts' && t.position_ms > 5000 && !t.played; const resumeText = canResume ? (t.duration_ms ? `${fmt(t.position_ms)} of ${fmt(t.duration_ms)}` : `at ${fmt(t.position_ms)}`) : ''; const epBadge = source === 'podcasts' && t.played ? ' <span class="pill ok">Played</span>' : ''; const titleHtml = source === 'podcasts' ? `<span class="pod-epname">${esc(t.title)}</span>${epBadge}` : `${esc(t.title)}${epBadge}`; const playTitle = canResume ? `Resume from ${fmt(t.position_ms)}` : 'Play from here'; const playLabel = canResume ? `Resume ${t.title} at ${fmt(t.position_ms)}` : rowWords.play(t.title); return `<div class="track compact${on ? ' cur' : ''}${t.url ? '' : ' noaddr'}"${t.url ? '' : ` title="${esc(`Can’t play: ${srcName} gives no address for this song`)}"`} data-i="${i}" data-np="${esc(t.url || '')}"${on ? ' aria-current="true"' : ''}><div class="no"><span class="num">${t.track_no ?? i + 1}</span>${t.url ? `<button class="rowplay" data-aplay="${i}" title="${esc(playTitle)}" aria-label="${esc(playLabel)}">${icon('play')}</button>` : ''}</div><div class="main-col"><div class="title${source === 'podcasts' ? ' pod-title' : ''}">${titleHtml}${t.url ? '' : '<span class="sr-only"> (can’t play)</span>'}</div><div class="by">${esc([t.artist || it.creator || '', pub, resumeText].filter(Boolean).join(' · '))}</div></div><div class="fmt-col"><span class="fmt">${esc(t.format)}</span></div><div class="dur">${t.duration_ms ? fmt(t.duration_ms) : ''}</div><div class="row-actions${t.url ? ' has-more' : ''}">${t.url ? `<button class="icon-btn" data-aadd1="${i}" title="Add to queue" aria-label="${esc(rowWords.add(t.title))}">${icon('plus')}</button><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-act="more" data-amore1="${i}" title="More" aria-label="${esc(rowWords.more(t.title))}">${icon('more')}</button>` : ''}</div></div>`; }).join('')}</div>`);
@@ -126,15 +133,19 @@
             { label: 'Play next', icon: 'playnext', run: () => playSourceItems(playable, false, 'next') },
             { label: 'Add to queue', icon: 'plus', run: () => playSourceItems(playable, false, 'end') },
             ...(offers('collections') && colUris.length ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => uriMenu(b, colUris, it.title)) }] : []),
-            ...((source === 'tidal' || source === 'qobuz' || ((source === 'archive' || source === 'podcasts') && phoneMode())) ? svcDlItems({ svc: source, id: dlId }, it.title) : [])]); };
-          const ah = $('#aheart'); if (ah) ah.onclick = async () => {
+            ...((source === 'tidal' || source === 'qobuz' || (['archive', 'podcasts', 'subsonic', 'jellyfin', 'plex'].includes(source) && phoneMode())) ? svcDlItems({ svc: source, id: dlId }, it.title) : [])]); };
+          const sameTarget = () => state.view === v && state.viewArg && state.viewArg.id === id && (isPod || state.viewArg.source === source);
+          const ah = $('#aheart');
+          sourceHeartPaint = () => {
+            const now = sameTarget() ? $('#aheart', main) : null;
+            if (now) setHeart(now, state.favUris.has(it.url), it.title || (isList ? 'this list' : 'this album'));
+          };
+          if (ah) ah.onclick = async () => {
             const on = state.favUris.has(it.url);
             try {
               if (!await setFavourite({ uri: it.url }, !on, true, false, favMeta({ title: it.title, artist: it.creator, image: it.image, kind: isList ? 'playlist' : 'album', site: srcName || source }))) return;
-              const sameTarget = () => state.view === v && state.viewArg && state.viewArg.id === id && (isPod || state.viewArg.source === source);
               // (this page drawn again, or left and opened again, meanwhile: the heart on it now)
-              const now = sameTarget() ? $('#aheart', main) : null;
-              if (now) setHeart(now, state.favUris.has(it.url), it.title || (isList ? 'this list' : 'this album'));
+              sourceHeartPaint();
             } catch (er) { toast(er.message, 'error'); }
           };
           const ainlib = $('#ainlib'); if (ainlib) ainlib.onclick = () => setView('album', it.library_album_id);
@@ -172,12 +183,12 @@
           // Add to playlist… only where playlists can be kept, as in the shared song menus: the Android app
           // without a node has no 'collections' (its /playlists answers 503), so there a left swipe picks
           // nothing instead of ending in "This needs an Odeion node".
-          $$('[data-amore1]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const i = Number(b.dataset.amore1); const t = it.tracks[i]; const dlRef = (source === 'podcasts' && phoneMode()) ? svcRefOf(t.url) : null; showMenu(b, [{ title: t.title },
+          $$('[data-amore1]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const i = Number(b.dataset.amore1); const t = it.tracks[i]; const dlRef = (['podcasts', 'subsonic', 'jellyfin', 'plex'].includes(source) && phoneMode()) ? svcRefOf(t.url) : null; const trackCol = canonTrackUri(t.url); showMenu(b, [{ title: t.title },
             ...(source === 'podcasts' && t.position_ms > 5000 && !t.played ? [{ label: 'Play from start', icon: 'play', run: () => playSourceItems([{ ...qitems[i], resume_ms: 0 }], true, 'end', { shuffle: false }) }] : []),
             { label: 'Play next', icon: 'playnext', run: () => playSourceItems([qitems[i]], false, 'next') },
             { label: 'Add to queue', icon: 'plus', run: () => add1(i) },
             ...(source === 'podcasts' && t.ep_id ? [{ label: t.played ? 'Mark unplayed' : 'Mark played', icon: 'check', run: async () => { try { await api('PUT', `/podcasts/progress/${encodeURIComponent(t.ep_id)}`, { position_ms: t.played ? 0 : (t.duration_ms || t.position_ms || 0), played: !t.played, ...nextPodMeta() }); homeCache.clear(); if (sameShow()) render(); } catch (er) { toast(er.message, 'error'); } } }] : []),
-            ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => uriMenu(b, [canonTrackUri(t.url) || t.url], t.title)) }] : []),
+            ...(offers('collections') && trackCol ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => uriMenu(b, [trackCol], t.title)) }] : []),
             ...(dlRef ? svcDlItems(dlRef, t.title) : [])]); });
           break;
         }
@@ -341,7 +352,7 @@
           const g = relGroups(pg.albums); const list = g[key];
           const name = pg.title || 'Artist'; const title = relTitle(key, g);
           // (the tab and the next page's Back say whose: "Albums by Sefa", not the library's Albums)
-          state.relTitle = pg.title ? `${title} by ${pg.title}` : title; state.itemSection = 'artists';
+          state.relTitle = pg.title ? (key === 'mine' ? `${pg.title} in your library` : `${title} by ${pg.title}`) : title; state.itemSection = 'artists';
           const pages = Math.max(1, Math.ceil(list.length / REL_PAGE));
           const page = Math.min(Math.max(1, Math.floor(Number(state.viewArg.page) || 1)), pages);
           const shown = list.slice((page - 1) * REL_PAGE, page * REL_PAGE);
@@ -368,6 +379,6 @@
           });
           bindRelRetry();
           state.drawnPage = pageKey; if (place) place();
-          if (pg.pending && !stuck) { const tries = (state.viewArg.tries || 0) + 1; setTimeout(() => { if (!live()) return; state.viewArg.tries = tries; render(); }, 3000); }
+          if ((pg.pending || pg.about_pending) && !stuck) { const tries = (state.viewArg.tries || 0) + 1; setTimeout(() => { if (!live()) return; state.viewArg.tries = tries; render(); }, 3000); }
           break;
         }

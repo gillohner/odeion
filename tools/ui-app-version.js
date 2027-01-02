@@ -170,6 +170,24 @@ const asked = (page) => page.evaluate(() => window.__app.calls.filter(([c]) => c
         const c = await until(page, 'That was checked several times just now. Try again in a minute.', 'Try again', false);
         check(c.ok, `${who}: too many checks says to try in a minute (${JSON.stringify(c.b)})`);
         await shot(page, '412-phone-10-too-many-checks');
+        // Ring hold: immediate available event clears the spinner; repeat tap explains why
+        await say(page, { state: 'available', version: '0.2.4-742' });
+        await until(page, 'Version 0.2.4-742 is available.', 'Install', false);
+        await page.evaluate(() => { window.__app.answers.update_install = { state: 'downloading', version: '0.2.4-742' }; });
+        await page.click('#appupdate'); await until(page, 'Downloading version 0.2.4-742…', 'Install', true);
+        await say(page, { state: 'available', version: '0.2.4-742' });
+        const rh = await until(page, 'Version 0.2.4-742 is available.', 'Install', false);
+        check(rh.ok, `${who}: held install clears the spinner at once (${JSON.stringify(rh.b)})`);
+        await page.evaluate(() => { window.__app.answers.update_install = { state: 'noinstall', version: '0.2.4-742', why: 'finish signing in with Pubky Ring first' }; });
+        await page.click('#appupdate');
+        const rhi = await until(page, 'Odeion was not updated: finish signing in with Pubky Ring first.', 'Try again', false);
+        check(rhi.ok, `${who}: repeat tap while held tells you to finish Ring sign-in (${JSON.stringify(rhi.b)})`);
+        await shot(page, '412-phone-11-ring-hold');
+        await say(page, { state: 'allowing', version: '0.2.4-742' });
+        const rha = await until(page, 'To install version 0.2.4-742, allow it when Odeion asks.', 'Install', true);
+        check(rha.ok, `${who}: resuming after Ring moves back to Android’s steps (${JSON.stringify(rha.b)})`);
+        await say(page, { state: 'handed', version: '0.2.4-742' });
+        await until(page, 'Version 0.2.4-742 is downloaded. Confirm when Android asks.', 'Install', false);
       } else check(false, `${who}: no button`);
       await done(run, who);
     }
