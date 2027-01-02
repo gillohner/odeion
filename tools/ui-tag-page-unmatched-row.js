@@ -15,6 +15,7 @@ let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) failed++; };
 
 const unmatched = { ...fx.track, id: 2, title: 'Not matched yet', mbid: null, canonical_uri: null, canonical: [] };
+const unmatched3 = { ...unmatched, id: 3, title: 'Library Bare Card' };
 // discover.rs suggested_discover_items: a library song with no publishable address
 const row = {
   uri: 'track:2', title: unmatched.title, artist: 'Sefa, Dr. Peacock', image: null, in_library: unmatched, kind: 'track', site: 'Your library',
@@ -25,10 +26,46 @@ const svcRow = {
   album: 'Complete Album', image: null, duration_ms: 200000, in_library: unmatched, kind: 'track', site: 'Qobuz',
   plays_from: { service: 'qobuz', kind: 'track', id: '201', label: 'Qobuz', url: 'https://open.qobuz.com/track/201', mode: 'full' },
 };
+const svcBareRow = {
+  uri: 'https://open.qobuz.com/track/202', page: 'https://open.qobuz.com/track/202', title: 'Stream Without Meta', artist: null,
+  album: null, image: null, duration_ms: null, in_library: unmatched, kind: 'track', site: 'Qobuz',
+  plays_from: { service: 'qobuz', kind: 'track', id: '202', label: 'Qobuz', url: 'https://open.qobuz.com/track/202', mode: 'full' },
+  sources: [
+    { service: 'qobuz', name: 'Qobuz', url: 'https://open.qobuz.com/track/202', stream_uri: 'qobuz:track:202', label: 'Qobuz', mode: 'full', available: true, duration_ms: null },
+    { service: 'tidal', name: 'TIDAL', url: 'https://tidal.com/track/102', stream_uri: 'tidal:track:102', label: 'TIDAL', mode: 'full', available: true, artist: 'Other Artist', album: 'Other Album', duration_ms: 300000 },
+  ],
+};
+const svcNoLibDurRow = {
+  uri: 'https://open.qobuz.com/track/203', page: 'https://open.qobuz.com/track/203', title: 'Stream No Dur', artist: 'Stream Artist',
+  album: null, image: null, duration_ms: null, in_library: null, kind: 'track', site: 'Qobuz',
+  plays_from: { service: 'qobuz', kind: 'track', id: '203', label: 'Qobuz', url: 'https://open.qobuz.com/track/203', mode: 'full' },
+  sources: [
+    { service: 'qobuz', name: 'Qobuz', url: 'https://open.qobuz.com/track/203', stream_uri: 'qobuz:track:203', label: 'Qobuz', mode: 'full', available: true, duration_ms: null },
+    { service: 'tidal', name: 'TIDAL', url: 'https://tidal.com/track/103', stream_uri: 'tidal:track:103', label: 'TIDAL', mode: 'full', available: true, duration_ms: 300000 },
+  ],
+};
+const svcWinDurRow = {
+  uri: 'https://open.qobuz.com/track/204', page: 'https://open.qobuz.com/track/204', title: 'Stream Winner Dur', artist: 'Stream Artist',
+  album: null, image: null, duration_ms: null, in_library: unmatched, kind: 'track', site: 'Qobuz',
+  plays_from: { service: 'qobuz', kind: 'track', id: '204', label: 'Qobuz', url: 'https://open.qobuz.com/track/204', mode: 'full' },
+  sources: [
+    { service: 'qobuz', name: 'Qobuz', url: 'https://open.qobuz.com/track/204', stream_uri: 'qobuz:track:204', label: 'Qobuz', mode: 'full', available: true, duration_ms: 195000 },
+    { service: 'tidal', name: 'TIDAL', url: 'https://tidal.com/track/104', stream_uri: 'tidal:track:104', label: 'TIDAL', mode: 'full', available: true, duration_ms: 300000 },
+  ],
+};
+const libBareRow = {
+  uri: 'https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69', page: 'https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69',
+  title: unmatched3.title, artist: null, album: null, image: null, duration_ms: null, in_library: unmatched3, kind: 'track', site: 'Your library',
+  plays_from: { service: 'library', kind: 'track', id: '3', label: 'Your library', url: null, mode: 'full' },
+  sources: [
+    { service: 'tidal', name: 'TIDAL', url: 'https://tidal.com/track/105', stream_uri: 'tidal:track:105', label: 'TIDAL', mode: 'full', available: true, duration_ms: 300000 },
+  ],
+};
 const fixtures = {
-  '/home/tag': { body: { items: [row, svcRow], tags: [] } },
-  '/library/tracks': { body: { tracks: [fx.track, unmatched], next: null } },
+  '/home/tag': { body: { items: [row, svcRow, svcBareRow, svcNoLibDurRow, svcWinDurRow, libBareRow], tags: [] } },
+  '/library/tracks': { body: { tracks: [fx.track, unmatched, unmatched3], next: null } },
   '/library/tracks/2': { body: unmatched },
+  '/library/tracks/3': { body: unmatched3 },
 };
 const labels = (page) => page.evaluate(() => [...document.querySelectorAll('.popover.menu:not([hidden]) .pop-item')].map((b) => b.textContent.trim()));
 
@@ -36,27 +73,41 @@ const labels = (page) => page.evaluate(() => [...document.querySelectorAll('.pop
   const browser = await chromium.launch();
   try {
     for (const w of [360, 412, 1280]) {
-      const { page, context, state } = await fx.create(browser, w, { touch: w < 600, tracks: [fx.track, unmatched], fixtures });
+      const { page, context, state } = await fx.create(browser, w, { touch: w < 600, tracks: [fx.track, unmatched, unmatched3], fixtures });
       try {
         await fx.go(page, '/tag/chill');
         await page.waitForSelector('#tagbody [data-smore="0"]', { timeout: 15000 });
         const shell = await page.evaluate(() => document.documentElement.dataset.shell || '');
         check(w >= 600 || shell === 'phone', `${w}: phone shell below 600 px (${shell})`);
-        const rowInfo = await page.evaluate(() => {
-          const r = document.querySelector('#tagbody .srow');
-          const spans = [...r.querySelectorAll(':scope > span.muted.small')];
+        const rowAt = (idx) => page.evaluate((i) => {
+          const r = document.querySelectorAll('#tagbody .srow')[i];
+          const spans = [...(r ? r.querySelectorAll(':scope > span.muted.small') : [])];
           const dur = spans.length ? spans[spans.length - 1].textContent.trim() : '';
-          const sub = r.querySelector('.sub')?.textContent.trim() || '';
-          const alb = r.querySelector('[data-salbum]')?.getAttribute('href') || '';
+          const sub = r?.querySelector('.sub')?.textContent.trim() || '';
+          const alb = r?.querySelector('[data-salbum]')?.getAttribute('href') || '';
           return { dur, sub, alb };
-        });
+        }, idx);
+        const rowInfo = await rowAt(0);
         check(rowInfo.dur === '4:00', `${w}: the library row shows its song length from in_library (${JSON.stringify(rowInfo.dur)})`);
         check(rowInfo.sub.includes('Journey') && rowInfo.alb === '/album/lib-7', `${w}: the library row shows its album and album link from in_library (${JSON.stringify(rowInfo)})`);
-        const svcInfo = await page.evaluate(() => {
-          const r = document.querySelectorAll('#tagbody .srow')[1];
-          return { sub: r?.querySelector('.sub')?.textContent.trim() || '', alb: r?.querySelector('[data-salbum]')?.getAttribute('href') || '' };
-        });
+        const svcInfo = await rowAt(1);
         check(svcInfo.sub.includes('Complete Album') && !svcInfo.alb, `${w}: a row with its own album name never links to in_library's album (${JSON.stringify(svcInfo)})`);
+        const svcBare = await rowAt(2);
+        check(!svcBare.sub && !svcBare.alb && !svcBare.dur, `${w}: a streaming-winner row with no artist, album or length leaves them empty instead of reading in_library or another source (${JSON.stringify(svcBare)})`);
+        const svcNoLibDur = await rowAt(3);
+        check(!svcNoLibDur.dur, `${w}: a streaming-winner row without length never takes a second source's duration (${JSON.stringify(svcNoLibDur)})`);
+        const svcWinDur = await rowAt(4);
+        check(svcWinDur.dur === '3:15' && !svcWinDur.alb && !svcWinDur.sub.includes('Journey'), `${w}: a streaming-winner row takes its winning source's duration without in_library's album (${JSON.stringify(svcWinDur)})`);
+        const libBare = await rowAt(5);
+        check(libBare.sub.includes('Sefa, Dr. Peacock') && libBare.sub.includes('Journey') && libBare.alb === '/album/lib-7' && libBare.dur === '4:00', `${w}: a library-winner row with empty card fields uses in_library artists, album and length (${JSON.stringify(libBare)})`);
+        await page.screenshot({ path: path.join(SHOTS, `tag-unmatched-rows-${w}.png`) });
+        await page.locator('#tagbody .srow').nth(2).hover().catch(() => {});
+        await page.click('#tagbody [data-smore="2"]');
+        await page.waitForSelector('.popover.menu:not([hidden]) .pop-item', { timeout: 10000 });
+        const bareMenu = await labels(page);
+        check(!bareMenu.includes('Go to album') && !bareMenu.some((x) => /Sefa|Dr\. Peacock/.test(x)), `${w}: streaming-winner menu omits in_library album and artists (${bareMenu.join(' · ')})`);
+        await page.keyboard.press('Escape');
+        await page.waitForSelector('.popover.menu[hidden]', { state: 'attached', timeout: 5000 }).catch(() => {});
         const tagWide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
         check(tagWide <= 0, `${w}: the tag page is no wider than the screen (${tagWide})`);
         await page.locator('#tagbody .srow').first().hover().catch(() => {}); // (the ⋯ shows on hover with a mouse)
