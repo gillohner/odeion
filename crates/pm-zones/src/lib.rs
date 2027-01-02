@@ -25,6 +25,7 @@ pub mod sink;
 pub mod source;
 pub mod zone;
 
+pub use outputs::{monotonic_ms, ClockOutput, SilentSource, SilentSourceFactory};
 pub use queue::{
     node_link_path, node_link_tokens, node_link_without_token, FetchLimit, Insert, Queue, QueueItem,
     QueueSnapshot, Repeat, ShuffleHint, TokenCheck, MAX_QUEUE_ITEMS,
@@ -40,5 +41,6 @@ pub use source::{
     FrameSource, Processor, ReplayGain, SkipFrames, SourceError, SourceFactory, StreamInfo, WithReplayGain,
 };
 pub use zone::{
-    cap_volume, ClearedQueue, NowPlaying, Transport, VolumeLimit, Zone, ZoneEvent, ZoneId, ZoneState, Zones,
+    cap_volume, ClearedQueue, ClockSample, NowPlaying, Transport, VolumeLimit, Zone, ZoneEvent, ZoneId,
+    ZoneState, Zones,
 };

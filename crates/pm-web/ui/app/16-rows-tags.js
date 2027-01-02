@@ -422,7 +422,7 @@
   // to the new Try again, else to the first group of releases or the page's heading (retryPage)
   const bindRelRetry = () => {
     const rr = $('#irelretry', main); if (!rr) return;
-    rr.onclick = () => retryPage(() => { state.viewArg.tries = 0; state.viewArg.refresh = 1; render(); return latestDraw(navGen); },
+    rr.onclick = () => retryPage(() => { state.viewArg.tries = 0; state.viewArg.aboutTries = 0; state.viewArg.refresh = 1; render(); return latestDraw(navGen); },
       () => $('#irelretry', main) || ($('[data-gone]', main) && $('[data-back]', main)) || $('#ialbums .relsec h3', main), rr);
   };
   const fmtOf = (id) => (state.formats && state.formats.get(id)) || null;

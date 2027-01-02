@@ -752,6 +752,7 @@ async fn a_release_section_path_serves_the_web_app() {
     for path in [
         "/artist/tidal-4805908/releases/albums",
         "/artist/lib-3/releases/eps-singles?page=2",
+        "/artist/lib-3/releases/library",
         "/artist/mb-b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d/releases/other",
     ] {
         let req = Request::builder().uri(path).body(Body::empty()).unwrap();
