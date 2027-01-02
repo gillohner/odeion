@@ -77,6 +77,7 @@ pub mod loudness;
 pub mod lrclib;
 pub mod mbproxy;
 pub mod new_releases;
+mod one_page;
 pub mod opensubsonic;
 pub mod party;
 pub mod peer;
@@ -5487,6 +5488,9 @@ mod tests {
 
     /// Artist release sections (their own file, so parallel work doesn't meet at one anchor).
     mod release_sections;
+
+    /// One page per artist and album.
+    mod one_page;
 
     /// TIDAL's segmented streams (`pm_sources::segmented`) through the node's frame sources.
     mod segmented_streams;

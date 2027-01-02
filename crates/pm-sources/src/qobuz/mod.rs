@@ -1541,6 +1541,42 @@ pub async fn artist(
     })
 }
 
+/// What tells an album apart: its title, barcode, best quality, and its artist's name and page.
+#[derive(Debug, Clone, Default)]
+pub struct AlbumFacts {
+    pub title: String,
+    pub upc: Option<String>,
+    pub quality: Option<String>,
+    pub artist: Option<(String, String)>,
+}
+
+pub async fn album_facts(
+    http: &reqwest::Client,
+    app: &App,
+    token: &str,
+    id: &str,
+) -> Result<AlbumFacts, CallError> {
+    let query = [("album_id", album_id(id)?.to_string())];
+    let a = get_json(http, app, token, "album/get", &query).await?;
+    let title = title_of(&a)
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| SourceError::new(StatusCode::BAD_GATEWAY, "Qobuz album had no title"))?;
+    let quality = a["maximum_bit_depth"]
+        .as_u64()
+        .zip(a["maximum_sampling_rate"].as_f64())
+        .map(|(bits, khz)| format!("FLAC {bits}/{khz}"));
+    let by = &a["artist"];
+    Ok(AlbumFacts {
+        title,
+        upc: a["upc"].as_str().map(str::to_string),
+        quality,
+        artist: by["name"]
+            .as_str()
+            .zip(by["id"].as_u64())
+            .map(|(name, aid)| (name.to_string(), page_url("artist", &aid.to_string()))),
+    })
+}
+
 /// An artist's most played songs (`artist:<id>` or the bare id), as the web player's artist page
 /// lists them: one call. It was never tried with a real account, so a 401 from it is only a failed
 /// read, never the end of the session: the calls beside it (`artist/get`, a song's file) say that.
@@ -2154,5 +2190,45 @@ mod tests {
             judge_file_url(403, &serde_json::json!({"message": "Format restricted"}), "tok"),
             Err(StreamError::Track(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn album_facts_keeps_version_with_title() {
+        let _guard = API_TEST_LOCK.lock().await;
+        let app = axum::Router::new().route(
+            "/album/get",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "id": "99",
+                    "title": "A Night at the Opera",
+                    "version": "Deluxe Edition",
+                    "upc": "00602547288264",
+                    "maximum_bit_depth": 24,
+                    "maximum_sampling_rate": 96.0,
+                    "artist": { "id": 10, "name": "Queen" }
+                }))
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        set_api_base(&format!("http://{addr}"));
+        let app_creds = App {
+            id: "100".into(),
+            secret: "sec".into(),
+            from: "test".into(),
+            bundle_url: None,
+            private_key: None,
+        };
+        let facts = album_facts(&reqwest::Client::new(), &app_creds, "tok", "99")
+            .await
+            .unwrap();
+        assert_eq!(facts.title, "A Night at the Opera (Deluxe Edition)");
+        assert_eq!(facts.upc.as_deref(), Some("00602547288264"));
+        assert_eq!(facts.quality.as_deref(), Some("FLAC 24/96"));
+        assert_eq!(
+            facts.artist,
+            Some(("Queen".into(), "https://open.qobuz.com/artist/10".into()))
+        );
     }
 }

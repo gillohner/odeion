@@ -690,6 +690,7 @@ pub(crate) fn artist_page(id: &str, svc: &str, a: &SourceArtist) -> Value {
             year: r.hit.year,
             image: r.hit.image.clone(),
             page: r.hit.url.clone(),
+            upc: r.hit.upc.clone(),
             release: r.release.clone(),
         })
         .collect();

@@ -101,7 +101,20 @@ async fn events_are_numbered_and_resync_on_request() {
     ))
     .await
     .unwrap();
-    assert_eq!(next_of(&mut a, "pong").await["id"], 42);
+    let pong1 = next_of(&mut a, "pong").await;
+    assert_eq!(pong1["id"], 42);
+    assert!(pong1["seq"].is_null());
+    let at1 = pong1["at"].as_u64().expect("pong carries steady clock `at`");
+    assert!(at1 >= 1);
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    a.send(Message::Text(
+        json!({"type": "ping", "id": 43}).to_string().into(),
+    ))
+    .await
+    .unwrap();
+    let pong2 = next_of(&mut a, "pong").await;
+    assert_eq!(pong2["id"], 43);
+    assert!(pong2["at"].as_u64().unwrap() >= at1 + 15);
 
     // A change reaches both controllers with the same next number.
     let http = reqwest::Client::new();

@@ -341,6 +341,13 @@
     else if (keyedLast) search.focus({ preventScroll: true });
     else if (lostFocus()) focusPage($('.page-head h2', main));
   };
+  // A song's row says one source, the one it plays from (its first); none for a page nothing plays from
+  const rowBadge = (h) => { const k = knownSvc(srcSvc(h.sources[0])); return k && k !== 'pubky' ? `<span class="src-badges">${svcBadge(k)}</span>` : ''; };
+  // How well an artist fits the search: 0 named exactly so ("Queen", before "Mahotella Queens"),
+  // 1 the words match, 2 only came with the search. Albums and songs keep their sources' order
+  // (an album by Queen needn't have the word in what its hit says)
+  const matchRank = (h, q) => { const name = searchWords(h.title).join(' '); return h.exact || (name && name === searchWords(q).join(' ')) ? 0 : closeMatch(h, q) ? 1 : 2; };
+  const matchesFirst = (byKind, q) => { byKind.artist = [0, 1, 2].flatMap((n) => byKind.artist.filter((h) => matchRank(h, q) === n)); return byKind; };
   const renderSearchBody = (run) => {
     if (!currentSearch(run)) return;
     const chips = $('#scopechips'); const box = $('#sresults'); if (!chips || !box) return;
@@ -357,7 +364,7 @@
       }).catch(() => { if (state.sourcesLoading === load) state.sourcesLoading = null; });
     }
     if (phoneMode() && (!state.svcRank || Date.now() - state.svcRank.at > 60000) && !state.svcRankLoading) loadSvcRank().then(() => { if (state.svcRank) renderSearchBody(displayedSearch()); }).catch(() => {});
-    const allKinds = mergeSearch(run);
+    const allKinds = matchesFirst(mergeSearch(run), run.q);
     run.facets = run.facets || {};
     const facetCounts = facetsOf(allKinds);
     const byKind = Object.fromEntries(Object.entries(allKinds).map(([k, list]) => [k, list.filter((h) => passesFacets(h, run.facets))]));
@@ -392,7 +399,9 @@
     // (the Top result opens an item page: songs, albums and artists have one)
     // (and only one with a page to open: a copy left without one when its library song was removed)
     const exactHit = ['song', 'album', 'artist'].map((k) => byKind[k].find((x) => x.exact && x.id != null)).find(Boolean);
-    const top = exactHit || [byKind.artist.find((x) => x.sources.includes('library')), byKind.song.find((x) => x.sources.includes('library')), byKind.artist[0], byKind.album[0], byKind.song[0]].find((x) => x && x.id != null && closeMatch(x, run.q));
+    // (your library's artist first, among those that fit the search equally well)
+    const bestArtists = byKind.artist.length ? byKind.artist.filter((x) => matchRank(x, run.q) === matchRank(byKind.artist[0], run.q)) : [];
+    const top = exactHit || [bestArtists.find((x) => x.sources.includes('library')), byKind.song.find((x) => x.sources.includes('library')), byKind.artist[0], byKind.album[0], byKind.song[0]].find((x) => x && x.id != null && closeMatch(x, run.q));
     const anyHits = SEARCH_KINDS.some(([k]) => byKind[k].length);
     const tg = run.tags;
     if (tg && ((tg.mine || []).length || (tg.others || []).length)) {
@@ -443,7 +452,7 @@
       }
     }
     // Its cover is drawn as the tiles' are (never an empty square): the picture over its initials
-    if (top && !topInRow) sections.push(`<section class="section fadein" id="stop"><div class="section-head"><h3>Top result</h3></div><div class="card toprow">${mosaic([top.image], top.title, top.kind === 'artist' ? 'round' : '')}<div class="grow"><div class="name big"><a class="lnk" data-sopen="top"${sourceItemOf(top) ? ' tabindex="0" role="button"' : hrefAttr(pathFor('item', { kind: top.kind, id: top.id }))}>${esc(top.title)}</a></div><div class="sub">${esc([{ song: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', podcast: 'Podcast', concert: 'Concert' }[top.kind], top.subtitle].filter(Boolean).join(' · '))} <span class="src-badges">${top.sources.map((x) => svcBadge(x === 'library' ? 'library' : x)).join('')}</span></div>${top.also && top.also.length ? `<div class="sub" id="stopalso">Also on ${esc(top.also.join(' · '))}</div>` : ''}</div><button class="btn primary" data-splaytop>${icon('play')} Play</button></div></section>`);
+    if (top && !topInRow) sections.push(`<section class="section fadein" id="stop"><div class="section-head"><h3>Top result</h3></div><div class="card toprow">${mosaic([top.image], top.title, top.kind === 'artist' ? 'round' : '')}<div class="grow"><div class="name big"><a class="lnk" data-sopen="top"${sourceItemOf(top) ? ' tabindex="0" role="button"' : hrefAttr(pathFor('item', { kind: top.kind, id: top.id }))}>${esc(top.title)}</a></div><div class="sub">${esc([{ song: 'Song', album: 'Album', artist: 'Artist', playlist: 'Collection', podcast: 'Podcast', concert: 'Concert' }[top.kind], top.kind === 'artist' ? '' : top.subtitle].filter(Boolean).join(' · '))}</div>${top.also && top.also.length ? `<div class="sub" id="stopalso">Also on ${esc(top.also.join(' · '))}</div>` : ''}</div><button class="btn primary" data-splaytop>${icon('play')} Play</button></div></section>`);
     const songCap = run.allSongs ? Infinity : 6;
     // An Artists or Albums row whose one cover is the Top result only drew it a second time (on a
     // phone a row half the screen tall above the songs): it is left out as a row with nothing found
@@ -454,10 +463,10 @@
     for (const [kind, label] of SEARCH_KINDS) {
       const items = shown[kind];
       if (!items.length && (!pendingAny || (run.facets.kind && run.facets.kind !== kind))) continue;
-      const head = `<div class="section-head"><h3>${label}</h3><span class="muted small">${items.length ? items.length : ''}${counts[kind] && counts[kind] > byKind[kind].length ? ` of ${counts[kind]} on Pubky` : ''}</span></div>`;
+      const head = `<div class="section-head"><h3>${label}</h3><span class="muted small">${items.length ? items.length : ''}${items.length && counts[kind] > byKind[kind].length ? ' · more on Pubky' : ''}</span></div>`;
       let body;
       if (!items.length) body = skel(kind === 'song' ? 4 : 1, kind === 'album' || kind === 'artist');
-      else if (kind === 'song') body = songRows(items.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle, id: h.id })), { showAlbum: true, numbers: 'index', extra: (t) => `${t.tagged || t.suggested ? `<span class="muted small tagged-by">tagged ${esc(t.tagged || t.suggested)}</span>` : ''}<span class="src-badges">${t.sources.map((x) => svcBadge(x === 'library' ? 'library' : x)).join('')}</span>` });
+      else if (kind === 'song') body = songRows(items.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle, id: h.id })), { showAlbum: true, numbers: 'index', extra: (t) => `${t.tagged || t.suggested ? `<span class="muted small tagged-by">tagged ${esc(t.tagged || t.suggested)}</span>` : ''}${rowBadge(t)}` });
       else if (kind === 'album' || kind === 'artist') body = itemTileGrid(items.slice(0, 12).map((h) => ({ ...h, year: h.year || h.subtitle })), kind);
       // People open their page; podcasts and your playlists open here; posts and the rest open on their site
       else body = `<div class="list">${items.slice(0, 10).map((h, k) => { const own = kind === 'playlist' && h.sources.includes('library'); const shared = kind === 'playlist' && !own && !!sharedOf(h); const pod = kind === 'podcast' && h.sources.includes('podcasts'); const inApp = kind === 'person' || own || shared || pod; const lead = kind === 'person' ? (h.image ? `<span class="thumbwrap"><span class="thumb round mono" aria-hidden="true" style="background:hsl(${hue(h.id || h.title || 'P')} 35% 30%)">${esc(initials(h.title || 'P'))}</span><img class="thumb round" src="${esc(imgSrc(h.image))}" alt="" loading="lazy" data-err="remove"></span>` : `<div class="avatar">${esc(initials(h.title || 'P'))}</div>`) : own || shared ? icon('playlist') : svcBadge(h.sources[0]); return `<div class="list-row clickable" data-sother="${kind}:${k}" tabindex="0" role="${inApp ? 'button' : 'link'}">${lead}<div class="grow"><div class="name">${esc(h.title)}</div><div class="sub">${esc(h.subtitle || '')}</div></div>${inApp ? icon('chevron', 'ic right') : (webUrl(h.page) ? icon('external') : '')}</div>`; }).join('')}</div>`;

@@ -3516,6 +3516,9 @@ body.phone #main > .hero .actions > #plshare { margin-left: auto; }
 .srcline .chiplink:hover, .srcline .chiplink:focus-visible { color: var(--accent-strong); background: var(--surface-2); opacity: 1; }
 .srcline .chiplink .ic { width: 13px; height: 13px; }
 .srcline .srcmore { font-size: var(--fs-sm); color: var(--muted); }
+/* An album's "Available in": a chip per source, the one that plays marked */
+#iavail { gap: var(--sp-1h); }
+#iavail .chip { display: inline-flex; align-items: center; gap: var(--sp-1); }
 html[data-shell="phone"] .srcline > .src { position: relative; z-index: var(--z-above); }
 html[data-shell="phone"] #main > .hero.item-hero .sub, html[data-shell="phone"] .to-global { position: relative; z-index: var(--z-above); }
 
@@ -4161,6 +4164,9 @@ html[data-shell="phone"] #main > .hero.item-hero > div:not(.art) > .srcline:has(
 html[data-shell="phone"] .srcline { row-gap: var(--sp-3); column-gap: var(--sp-3); }
 html[data-shell="phone"] .srcline .src,
 html[data-shell="phone"] .srcline .srcrest { row-gap: var(--sp-3); }
+html[data-shell="phone"] #main > .hero.item-hero > div:not(.art) > #iavail { grid-column: 1 / -1; gap: var(--sp-3) var(--sp-1h); margin-top: var(--sp-2); }
+html[data-shell="phone"] #iavail .chip { position: relative; }
+html[data-shell="phone"] #iavail .chip::before { content: ''; position: absolute; inset: -6px 0; }
 html[data-shell="phone"] .srcline .src { flex-wrap: wrap; gap: var(--sp-3); }
 html[data-shell="phone"] .srcline .src > .src-badge.ico { margin-right: calc(var(--sp-1h) - var(--sp-3)); }
 html[data-shell="phone"] .srcline :is(.chiplink, [data-also], .srcmore) { display: inline-flex; align-items: center; min-width: 34px; min-height: 34px; position: relative; isolation: isolate; }

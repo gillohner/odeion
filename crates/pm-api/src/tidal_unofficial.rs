@@ -737,6 +737,60 @@ pub(crate) async fn track_isrc(s: &NodeState, id: &str) -> Option<String> {
     asked.ok().flatten()
 }
 
+/// An album read with the asking person's own full-tracks sign-in: for a node without a TIDAL app.
+pub(crate) async fn album_facts(s: &NodeState, id: &str) -> crate::one_page::FactsAnswer {
+    use crate::one_page::FactsAnswer;
+    if id.is_empty() || id.len() > 20 || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return FactsAnswer::Missing;
+    }
+    let Some(sess) = session_of(s, &crate::accounts::asking()).await else {
+        return FactsAnswer::Unavailable;
+    };
+    let a = match pm_sources::tidal::catalog::get(
+        &s.http_client(),
+        &v1_base(s),
+        &sess,
+        &format!("/albums/{id}"),
+        &[],
+    )
+    .await
+    {
+        Ok(a) => a,
+        Err(e) if e.status == axum::http::StatusCode::NOT_FOUND => return FactsAnswer::Missing,
+        Err(_) => return FactsAnswer::Unavailable,
+    };
+    let Some(title) = a["title"]
+        .as_str()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+    else {
+        return FactsAnswer::Unavailable;
+    };
+    let by = if a["artist"]["id"].is_u64() {
+        &a["artist"]
+    } else {
+        &a["artists"][0]
+    };
+    let quality = match a["audioQuality"].as_str() {
+        Some("HI_RES_LOSSLESS" | "HI_RES") => Some("FLAC hi-res"),
+        Some("LOSSLESS") => Some("FLAC 16/44.1"),
+        Some(_) => Some("AAC"),
+        None => None,
+    };
+    FactsAnswer::Found(crate::one_page::AlbumFacts {
+        title,
+        upc: a["upc"].as_str().map(str::to_string),
+        quality: quality.map(str::to_string),
+        artist: by["name"].as_str().zip(by["id"].as_u64()).map(|(name, aid)| {
+            (
+                name.to_string(),
+                pm_sources::tidal::catalog::page_url("artist", &aid.to_string()),
+            )
+        }),
+    })
+}
+
 /// Full detail + ISRC for a TIDAL track via the asking person's full-tracks sign-in.
 pub(crate) async fn track_detail(
     s: &NodeState,
