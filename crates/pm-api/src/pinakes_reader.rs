@@ -56,6 +56,7 @@ struct CacheEntry {
 struct ReaderCache {
     epoch: u64,
     map: HashMap<String, CacheEntry>,
+    by_uri_misses: HashMap<String, Instant>,
 }
 
 impl ReaderCache {
@@ -157,7 +158,23 @@ impl PinakesReader {
                 empty_also_on_hits,
             },
         );
+        if matches!(card, Card::Found(_)) {
+            c.by_uri_misses.remove(uri);
+        }
         card.clone()
+    }
+
+    fn recent_by_uri_miss(&self, uri: &str, current_epoch: u64) -> bool {
+        let retry = *self.retry_after.lock().expect("reader retry");
+        let c = self.cache.lock().expect("reader cache");
+        c.epoch == current_epoch && c.by_uri_misses.get(uri).is_some_and(|at| at.elapsed() < retry)
+    }
+
+    fn note_by_uri_miss(&self, uri: &str, start_epoch: u64) {
+        let mut c = self.cache.lock().expect("reader cache");
+        if c.epoch == start_epoch {
+            c.by_uri_misses.insert(uri.to_string(), Instant::now());
+        }
     }
 
     fn preserve_found_and_backoff(&self, uri: &str, start_epoch: u64) -> Option<Card> {
@@ -172,6 +189,7 @@ impl PinakesReader {
         let mut c = self.cache.lock().expect("reader cache");
         c.epoch = new_epoch;
         c.map.clear();
+        c.by_uri_misses.clear();
     }
 
     /// Wait for the next resolve slot.
@@ -276,20 +294,50 @@ async fn lookup_by_uri(s: &std::sync::Arc<NodeState>, start_epoch: u64, uri: &st
     fut.await
 }
 
+async fn cached_or_by_uri(s: &std::sync::Arc<NodeState>, uri: &str) -> Result<Card, u64> {
+    if crate::activity::is_search_link(uri) {
+        return Ok(Card::Unknown);
+    }
+    let start_epoch = s.pinakes_epoch();
+    if let Some(c) = s.pinakes_reader.cached(uri, start_epoch) {
+        return Ok(c);
+    }
+    match lookup_by_uri(s, start_epoch, uri).await {
+        LookupOutcome::Card(c) => Ok(c),
+        LookupOutcome::NotFound => Err(start_epoch),
+        LookupOutcome::Error => Ok(Card::Unknown),
+    }
+}
+
 /// The card for `uri`: cached, else by-uri, else a (paced, deduplicated)
 /// resolve. Never an error: an unreachable Pinakes is `Unknown`.
 pub async fn card(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
     let uri = uri.trim().to_string();
-    if crate::activity::is_search_link(&uri) {
+    match cached_or_by_uri(s, &uri).await {
+        Ok(c) => c,
+        Err(_) => resolve(s, &uri).await,
+    }
+}
+
+/// Cached card or existing Pinakes `by-uri` entry without triggering a resolve.
+pub(crate) async fn card_by_uri(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
+    let uri = uri.trim();
+    if crate::activity::is_search_link(uri) {
         return Card::Unknown;
     }
     let start_epoch = s.pinakes_epoch();
-    if let Some(c) = s.pinakes_reader.cached(&uri, start_epoch) {
+    if let Some(c) = s.pinakes_reader.cached(uri, start_epoch) {
         return c;
     }
-    match lookup_by_uri(s, start_epoch, &uri).await {
+    if s.pinakes_reader.recent_by_uri_miss(uri, start_epoch) {
+        return Card::Unknown;
+    }
+    match lookup_by_uri(s, start_epoch, uri).await {
         LookupOutcome::Card(c) => c,
-        LookupOutcome::NotFound => resolve(s, &uri).await,
+        LookupOutcome::NotFound => {
+            s.pinakes_reader.note_by_uri_miss(uri, start_epoch);
+            Card::Unknown
+        }
         LookupOutcome::Error => Card::Unknown,
     }
 }
@@ -300,30 +348,21 @@ pub async fn card(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
 /// links never holds the browser's connections while the reads wait their turn.
 pub async fn card_now(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
     let uri = uri.trim().to_string();
-    if crate::activity::is_search_link(&uri) {
-        return Card::Unknown;
-    }
-    let start_epoch = s.pinakes_epoch();
-    if let Some(c) = s.pinakes_reader.cached(&uri, start_epoch) {
-        return c;
-    }
-    match lookup_by_uri(s, start_epoch, &uri).await {
-        LookupOutcome::Card(c) => c,
-        LookupOutcome::NotFound => {
+    match cached_or_by_uri(s, &uri).await {
+        Ok(c) => c,
+        Err(start_epoch) => {
             if s.discovery().is_some() {
                 let st = s.clone();
-                let u = uri.clone();
                 tokio::spawn(async move {
                     if st.pinakes_epoch() == start_epoch
-                        && st.pinakes_reader.cached(&u, start_epoch).is_none()
+                        && st.pinakes_reader.cached(&uri, start_epoch).is_none()
                     {
-                        resolve(&st, &u).await;
+                        resolve(&st, &uri).await;
                     }
                 });
             }
             Card::Reading(None)
         }
-        LookupOutcome::Error => Card::Unknown,
     }
 }
 
