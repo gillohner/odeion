@@ -114,15 +114,19 @@ const measure = (page, root) => page.evaluate(async (sel) => {
       };
       try {
         await fx.go(page, '/song/tidal-224104660');
-        await page.waitForFunction(() => document.querySelector('#htags .tagfaces') && document.querySelector('#htags .chipx') && !document.querySelector('#htags .tag-skel'));
+        await page.waitForFunction(() => document.querySelector('#htags .ptag[data-htag-chip]') && !document.querySelector('#htags .tag-skel'));
         await page.screenshot({ path: path.join(SHOTS, `song-${cfg.w}.png`) });
-        await see('song page', '#htags', 8);
-        const more = page.locator('#htags [data-htag-more]:visible').first();
-        if (await more.count()) { await more.click(); await see('song page, all tags', '#htags', 8); }
+        await see('song page', '#htags', 5);
         const plus = await page.locator('#htags .ptag-add').first().boundingBox();
-        check(Math.abs(plus.height - 32) < 0.6 && Math.abs(plus.width - 36) < 0.6, `${cfg.at}: the + is as high as a chip (${plus.width}×${plus.height})`);
-        const group = await page.locator('#htags .tgroup-name').first().evaluate((e) => ({ f: parseFloat(getComputedStyle(e).fontSize), h: e.getBoundingClientRect().height }));
-        check(group.f <= 12 && group.h <= 32.5, `${cfg.at}: a group's name is small and no higher than a chip (${group.f} px, ${group.h})`);
+        const wantPlusW = cfg.mouse ? 32 : 38;
+        check(Math.abs(plus.height - 32) < 0.6 && Math.abs(plus.width - wantPlusW) < 0.6, `${cfg.at}: the + is as high as a chip (${plus.width}×${plus.height})`);
+        const more = page.locator('#htags [data-htag-more]:visible').first();
+        if (await more.count()) {
+          await more.click();
+          await page.waitForSelector('dialog.tagsheet[open] .tagfaces');
+          await page.keyboard.press('Escape');
+          await page.waitForFunction(() => !document.querySelector('dialog.tagsheet[open]'));
+        }
 
         await fx.go(page, '/genres'); await page.waitForSelector('[data-mytag]');
         await see('Your Pubky tags', '#main', 3);

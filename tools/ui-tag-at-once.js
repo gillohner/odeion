@@ -1,12 +1,13 @@
 // A tag just added is on the page from the tap on and stays (Gil, 2027-01-01: "Tags don't show directly after adding").
 // Page, Now playing and the Tag dialog of a TIDAL song whose tags are kept under its MusicBrainz recording, on a node and
 // in phone mode, at 412 and 1280 px. The stand-in answers as the node does (tags.rs: one set for the link and the recording):
-//   1. Save held: the chip is there at once, yours, without ×; Pubky's answer without the tag and a read asked for before
+//   1. Save held: the chip is there at once, yours, not removable yet; Pubky's answer without the tag and a read asked for before
 //      the save don't take it away.
-//   2. Opened again meanwhile, with tags asked for before the save that answer after it: one chip for one person, with its ×, and no "move" between two addresses of the same song.
-//   3. × right after adding: gone, and an answer asked for earlier doesn't bring it back.
+//   2. Opened again meanwhile, with tags asked for before the save that answer after it: one chip for one person, settled and
+//      removable, with no duplicate or "move" between two addresses of the same song in Tag sheet.
+//   3. Removed right after adding: gone, and an answer asked for earlier doesn't bring it back.
 //   4. Refused: the chip goes and the page says why.
-//   5. Added on the page's TIDAL line (a node's song page): one chip too.
+//   5. Added on the page's TIDAL line in Tag sheet (a node's song page): one chip too.
 //   node tools/ui-tag-at-once.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs');
@@ -58,6 +59,7 @@ const zone = {
         ws.send(JSON.stringify({ type: 'snapshot', seq: 0, boot: 'fixture-boot', library_rev: 0, zones: [zone] }));
       });
       const json = (r, body, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {});
+      await context.route(/\/v1\/home\/tag/, (r) => json(r, { items: [], tags: [] }));
       await context.route(/\/v1\/discover\/uri/, async (r) => {
         const u = new URL(r.request().url());
         if (pubHeld.on) await new Promise((res) => pubHeld.push(res));
@@ -104,26 +106,52 @@ const zone = {
         await page.waitForSelector(`${tab}, #nppubky`); if (!await page.locator('#nppubky').isVisible()) await page.click(tab);
       };
       const dialog = async () => { await page.click('#imore'); await page.click('[role="menuitem"]:has-text("Tag…")'); await page.waitForSelector('dialog.tagdialog'); };
+      const openHeroSheet = async () => {
+        await page.locator('#htags .ptag').first().dispatchEvent('contextmenu');
+        await page.waitForSelector('dialog.tagsheet[open]');
+      };
+      const closeHeroSheet = async () => {
+        await page.click('#tsheetclose');
+        await page.waitForFunction(() => !document.querySelector('dialog.tagsheet[open]'));
+      };
+      const sheetRowsOf = (l) => page.evaluate((lbl) => [...document.querySelectorAll('dialog.tagsheet .tsheet-row')].filter((r) => {
+        const b = r.querySelector('[data-tsheet-open], [data-tsheet-adding]');
+        return (b && (b.dataset.tsheetOpen || b.dataset.tsheetAdding)) === lbl;
+      }).map((r) => ({
+        sec: r.closest('[data-tsheet-sec]')?.dataset.tsheetSec || '',
+        del: !!r.querySelector('[data-tsheet-del]'),
+        move: !!r.querySelector('[data-tsheet-move]'),
+      })), l);
       const places = {
         'song page': {
-          open: async () => { await fx.go(page, '/song/tidal-101'); await page.waitForSelector('#htags [data-htag-del]'); },
-          again: async () => { await page.click('#htags [data-htag-open="calm"]'); await page.waitForFunction(() => !document.querySelector('#htags')); await page.goBack(); },
-          read: () => page.evaluate(() => [...document.querySelectorAll('#htags .tagitem')].filter((x) => x.getClientRects().length).map((x) => ({ l: x.dataset.label, own: !!x.querySelector('.ptag.own'), x: !!x.querySelector('[data-htag-del]'), move: !!x.querySelector('[data-htag-move]') }))),
+          open: async () => { await fx.go(page, '/song/tidal-101'); await page.waitForSelector('#htags [data-htag-chip="calm"]'); },
+          again: async () => {
+            await openHeroSheet();
+            await page.click('dialog.tagsheet [data-tsheet-open="calm"]');
+            await page.waitForFunction(() => !document.querySelector('#htags'));
+            await page.goBack();
+          },
+          read: () => page.evaluate(() => [...document.querySelectorAll('#htags [data-htag-chip], #htags [data-htag-adding]')].filter((x) => x.getClientRects().length).map((x) => ({
+            l: x.dataset.htagChip || x.dataset.htagAdding,
+            own: x.classList.contains('own'),
+            x: !!x.dataset.htagChip,
+            move: false,
+          }))),
           type: async (l) => { await page.locator('#htags [data-htag-plus]').first().click(); await page.fill('#htags input[data-htag-add]', l); await page.press('#htags input[data-htag-add]', 'Enter'); },
-          off: (l) => page.click(`#htags [data-htag-del][data-label="${l}"]`),
+          off: (l) => page.click(`#htags [data-htag-chip="${l}"]`),
         },
         'Now playing': {
           open: async () => {
             if (phone) { await places['song page'].open(); await page.click('#iplay'); await page.waitForFunction(() => document.querySelector('.player #np')?.innerText.includes('Dawn Song')); } else await fx.go(page, '/');
             await nowPlaying();
-            await page.waitForSelector('#nppubky [data-nptagrm="calm"]');
+            await page.waitForSelector('#nppubky [data-np-tag="calm"]');
             await settled(); // (drawn again once the zone's queue has come)
-            await page.waitForSelector('#nppubky [data-nptagrm="calm"]');
+            await page.waitForSelector('#nppubky [data-np-tag="calm"]');
           },
           again: async () => { await page.evaluate(() => document.querySelector('#npclose').click()); await page.waitForFunction(() => document.querySelector('#nowplaying')?.hidden !== false); await nowPlaying(); },
-          read: () => page.evaluate(() => [...document.querySelectorAll('#nppubky [data-np-tag], #nppubky [data-np-adding]')].filter((x) => x.getClientRects().length).map((x) => ({ l: x.dataset.npTag || x.dataset.npAdding, own: !!x.closest('.ptag.own'), x: !!x.closest('.ptag').querySelector('[data-nptagrm]') }))),
+          read: () => page.evaluate(() => [...document.querySelectorAll('#nppubky [data-np-tag]:not([data-np-sugg]), #nppubky [data-np-adding]')].filter((x) => x.getClientRects().length).map((x) => ({ l: x.dataset.npTag || x.dataset.npAdding, own: x.classList.contains('own'), x: !!x.dataset.npTag }))),
           type: async (l) => { await page.fill('#nptagadd', l); await page.press('#nptagadd', 'Enter'); },
-          off: (l) => page.click(`#nppubky [data-nptagrm="${l}"]`),
+          off: (l) => page.click(`#nppubky [data-np-tag="${l}"]`),
         },
         'Tag dialog': {
           open: async () => { await places['song page'].open(); await dialog(); await page.waitForSelector('dialog.tagdialog [data-tdrm="calm"]'); },
@@ -159,9 +187,17 @@ const zone = {
         await until(() => tags.has('dawn')); await settledBut();
         stale = false; for (const go of late.splice(0)) go();
         const done = await until(async () => { const c = await of('dawn'); return c.length === 1 && c[0].x ? c : null; });
-        check(!!done && !done[0].move, `${at}: saved: one chip with its ×, no move to the same song's other address (${JSON.stringify(await of('dawn'))})`);
+        check(!!done, `${at}: saved: one settled chip (${JSON.stringify(await of('dawn'))})`);
+        if (name === 'song page') {
+          await openHeroSheet();
+          const dawnRows = await sheetRowsOf('dawn');
+          const calmRows = await sheetRowsOf('calm');
+          check(dawnRows.length === 1 && dawnRows[0].del && !dawnRows[0].move, `${at}: Tag sheet has one row for dawn with Delete and no move (${JSON.stringify(dawnRows)})`);
+          check(calmRows.length === 1 && calmRows[0].del && !calmRows[0].move, `${at}: Tag sheet has one row for a recording tag with no move (${JSON.stringify(calmRows)})`);
+          await closeHeroSheet();
+        }
         const calm = await of('calm');
-        check(calm.length === 1 && calm[0].x && !calm[0].move, `${at}: a tag kept under the recording is one chip, with no move to the same song's other address (${JSON.stringify(calm)})`);
+        check(calm.length === 1 && calm[0].x, `${at}: a tag kept under the recording is one settled chip (${JSON.stringify(calm)})`);
         await shot('2-saved');
 
         // 3. Off again at once
@@ -181,13 +217,18 @@ const zone = {
         check((await of('calm')).length === 1, `${at}: the other tags are as before`);
         await shot('4-refused');
 
-        // 5. Added on the TIDAL line of the page: this very song's tag, so one chip there too
+        // 5. Added on the TIDAL line of the page in Tag sheet: this very song's tag, so one chip there too
         if (name !== 'song page' || phone) continue;
         refuse = false;
-        await page.click('#htags [data-htag-plus="link"]'); await page.fill('#htags input[data-htag-add="link"]', 'rain'); await page.press('#htags input[data-htag-add="link"]', 'Enter');
+        await openHeroSheet();
+        await page.fill('dialog.tagsheet input[data-tsheet-in="link"]', 'rain');
+        await page.press('dialog.tagsheet input[data-tsheet-in="link"]', 'Enter');
+        const rainRow = await until(async () => { const rows = await sheetRowsOf('rain'); return rows.length === 1 && rows[0].del ? rows : null; });
+        check(!!rainRow && !rainRow[0].move, `${at}: added on the TIDAL line in Tag sheet it is one row with no move (${JSON.stringify(rainRow)})`);
+        await closeHeroSheet();
         const rain = await until(async () => { const c = await of('rain'); return c.length === 1 && c[0].x ? c : null; });
         await settled();
-        check(!!rain && (await of('rain')).length === 1 && !(await of('rain'))[0].move, `${at}: added on the TIDAL line it is one chip (${JSON.stringify(await of('rain'))})`);
+        check(!!rain && (await of('rain')).length === 1, `${at}: added on the TIDAL line it is one chip (${JSON.stringify(await of('rain'))})`);
       }
       check(!state.errors.length, `${where}: no page errors (${state.errors.join(' | ')})`);
       await context.close();

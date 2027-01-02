@@ -203,7 +203,7 @@
   const NP_COMPACT = [['queue', 'Up next', 'queue'], ['lyrics', 'Lyrics', 'notes'], ['more', 'More', 'info']];
   const NP_SHEETS_ALL = [['queue', 'Queue', 'queue'], ['lyrics', 'Lyrics', 'notes'], ['details', 'Details', 'info'], ['sources', 'Sources', 'archive'], ['tags', 'Tags', 'compass']];
   const npCompactTabs = () => NP_COMPACT.filter(([k]) => k !== 'lyrics' || offers('lyrics'));
-  const npSheets = () => NP_SHEETS_ALL.filter(([k]) => (k !== 'tags' || canTag() || offers('suggested-tags')) && (k !== 'lyrics' || offers('lyrics')));
+  const npSheets = () => NP_SHEETS_ALL.filter(([k]) => (k !== 'tags' || canTag() || offers('suggested-tags') || offers('discover') || offers('home')) && (k !== 'lyrics' || offers('lyrics')));
   // Compact: the phone arrangement (sheets over the player), also in a desktop window narrower than two columns need
   const npCompact = () => shellMode() === 'phone' || window.innerWidth <= 720;
   // The line under the open tab (two columns): its left, its width and the foot of the tab's own
@@ -269,7 +269,8 @@
       const where = a.closest('.np-dock') ? '.np-dock ' : a.closest('.np-sheet-tabs') ? '.np-sheet-tabs ' : a.closest('.np-tabs') ? '.np-tabs ' : a.closest('.np-strip') ? '.np-strip ' : a.closest('.np-transport') ? '.np-transport ' : '';
       if (a.id) { focus = '#' + CSS.escape(a.id); if (a.id === 'nptagadd') sel = [a.selectionStart, a.selectionEnd, a.selectionDirection || 'none']; }
       else if (a.hasAttribute('data-hsconnect')) focus = '[data-hsconnect]';
-      else for (const [attr, prop] of [['npsheet', 'npsheet'], ['npqi', 'npqi'], ['npt', 'npt'], ['nptagrm', 'nptagrm'], ['np-tag', 'npTag'], ['tsugg', 'tsugg'], ['npswitch', 'npswitch'], ['lnudge', 'lnudge']]) {
+      else if (a.hasAttribute('data-npsugg-more')) focus = `${where}[data-npsugg-more]`;
+      else for (const [attr, prop] of [['npsheet', 'npsheet'], ['npqi', 'npqi'], ['npt', 'npt'], ['nptagrm', 'nptagrm'], ['np-tag', 'npTag'], ['np-adding', 'npAdding'], ['tsugg', 'tsugg'], ['npswitch', 'npswitch'], ['lnudge', 'lnudge']]) {
         if (a.dataset && a.dataset[prop] != null) { focus = `${where}[data-${attr}="${CSS.escape(a.dataset[prop])}"]`; break; }
       }
     }
@@ -583,7 +584,7 @@
             + `<dl class="kv np-facts">${it.album ? `<dt>Album</dt><dd>${albPage ? `<a class="lnk" data-np-detail-album="${esc(albPage)}"${hrefAttr(pathFor('item', { kind: 'album', id: albPage }))}>${esc(it.album)}</a>` : esc(it.album)}</dd>` : ''}${it.artist ? `<dt>Artist</dt><dd>${esc(it.artist)}</dd>` : ''}${np.duration_ms ? `<dt>Length</dt><dd>${fmt(np.duration_ms)}</dd>` : ''}${(() => { const from = npSvc(np); return from && from !== 'stream' && from !== 'download' ? `<dt>Playing from</dt><dd data-npfrom>${esc(from === 'library' ? (phoneMode() ? 'This phone' : 'Your library') : srcName(from))}</dd>` : ''; })()}<dt>Playing on</dt><dd>${esc(z.name)}</dd>${(() => { const o = outputFacts(z); return o ? `<dt>Output</dt><dd class="np-output">${esc(o[0])}${o[1] ? `<span class="muted small np-output-why">${esc(o[1])}</span>` : ''}</dd>` : ''; })()}</dl>`;
       }
       // More (phones): Details, Sources and Tags, one heading each, and the song's page once at the end
-      if (k === 'more') return Object.keys(NP_PART).filter((x) => x !== 'tags' || canTag() || offers('suggested-tags')).map((x) => `<section class="np-part" id="nppart-${x}" aria-labelledby="nppart-h-${x}"><h3 id="nppart-h-${x}">${NP_PART[x]}</h3>${sheetBody(x)}</section>`).join('')
+      if (k === 'more') return Object.keys(NP_PART).filter((x) => x !== 'tags' || canTag() || offers('suggested-tags') || offers('discover') || offers('home')).map((x) => `<section class="np-part" id="nppart-${x}" aria-labelledby="nppart-h-${x}"><h3 id="nppart-h-${x}">${NP_PART[x]}</h3>${sheetBody(x)}</section>`).join('')
         + (songPage ? `<div class="np-sheet-foot"><button class="btn sm ghost" id="nppage">${icon('compass')} Go to song page</button></div>` : '');
       if (k === 'sources') return `<div id="npsources">${songPage ? '<div class="skeleton" style="height:80px"></div>' : '<p class="muted">This song has no page of its own yet, so its other sources are not known.</p>'}</div>`;
       return '<div class="np-pubky" id="nppubky" aria-live="polite"></div>';
@@ -725,7 +726,7 @@
     const songKey = `${it.id}|${it.track_id}|${it.uri}`;
     if (npTagWait && npTagWait.song !== songKey) clearNpTagWait();
     // (a tag's button, its Try again and a source's Play from here belong to their song: another song's don't take the focus)
-    const ofSong = (sel0) => (overlay.dataset.npuri !== (it.uri || '') && /#nptagretry|\[data-(nptagrm|np-tag|tsugg|npswitch)=/.test(sel0 || '') ? null : sel0);
+    const ofSong = (sel0) => (overlay.dataset.npuri !== (it.uri || '') && /#nptagretry|\[data-(nptagrm|np-tag|np-adding|tsugg|npswitch)=|\[data-npsugg-more\]/.test(sel0 || '') ? null : sel0);
     keep.focus = ofSong(keep.focus); if (state.npWant) state.npWant.focus = ofSong(state.npWant.focus);
     const sameZone = !npDrawn || npDrawn.zone === z.id;
     overlay.dataset.sheet = sheet || ''; overlay.dataset.npuri = it.uri || ''; npDrawn = { zone: z.id, id: it.id, uri: it.uri || '' }; overlay.dataset.layout = `${shellMode()}-${npCompact()}`; delete overlay.dataset.npidle;

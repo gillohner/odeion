@@ -876,6 +876,7 @@ html[data-shell="phone"] .notice .btn { max-width: 100%; white-space: normal; te
 html[data-shell="phone"] .notice:is([data-failed], [data-gone], .retry) .btn.sm { min-height: 44px; }
 /* (and the one in an item page's tag group, "Your tags didn't load": the same full target) */
 html[data-shell="phone"] .tgroup > .btn.sm:is([data-htag-retry], [data-htag-pubretry]) { min-height: 44px; }
+html[data-shell="phone"] .tgroup > .btn.sm:is([data-htag-retry], [data-htag-pubretry])::before { content: none; }
 .notice:is([data-failed], [data-gone], .retry) .btn { margin-block: var(--sp-1); } /* (under the words on a narrow page: not touching them) */
 /* A Try again at the end of a line of words (.again: a Home row's "did not answer", Comments' "couldn't
    be read just now", a drive's folder list, TIDAL's collection, the copy dialog's totals, an artist's
@@ -1397,26 +1398,26 @@ html[data-shell="phone"] #notesmore::before { content: ''; position: absolute; i
 .notes-edit textarea { resize: vertical; font: inherit; }
 
 /* ---- tags ---- */
-/* Tags as pubky.app draws them (its Tag and TaggedItem): the label's own colour at 0.3, yours with a
-   border at 0.5, a glow inside on hover; the people who used it beside it. --tag-bg and --tag-line
-   come with each chip (tagChip in app.js). One chip everywhere, 32 px high, on a phone too: there a
-   finger's target reaches past what is drawn, 6 px up and down and 4 px to the sides (--tag-up,
-   --tag-side), so it is 44 px high. Lines of chips stand 12 px apart and chips 8 px, so the targets
-   meet and never overlap. */
+/* Tags as pubky.app draws them (its PostTag and PostTagAddButton): the label's own colour at 0.3,
+   yours with a border at 0.5, a glow inside on hover; suggested labels dashed without fill.
+   One chip everywhere, 32 px high, 6 px gaps; on phone and coarse pointers the target extends
+   6 px vertically and 3 px horizontally (--tag-up, --tag-side), meeting neighbours without overlap. */
 :root { --tag-up: 0px; --tag-side: 0px; --tag-reach: none; }
-html[data-shell="phone"] { --tag-up: 6px; --tag-side: 4px; --tag-reach: ''; }
-@media (pointer: coarse) { :root { --tag-up: 6px; --tag-side: 4px; --tag-reach: ''; } }
-.ptag { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-1h); height: 32px; max-width: 100%; min-width: 36px; padding: 0 var(--sp-3); border-radius: var(--r-sm); border: 1px solid transparent; background: var(--tag-bg, var(--surface-2)); color: var(--fg); font: inherit; font-size: var(--fs-sm); font-weight: var(--fw-bold); line-height: 1; cursor: pointer; transition: box-shadow var(--dur-base); }
-.ptag:not(.own):not(.tag-skel):hover { box-shadow: inset 0 0 10px 2px var(--tag-line); }
+html[data-shell="phone"] { --tag-up: 6px; --tag-side: 3px; --tag-reach: ''; }
+@media (pointer: coarse) { :root { --tag-up: 6px; --tag-side: 3px; --tag-reach: ''; } }
+.ptag { display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-1h); height: 32px; max-width: 100%; min-width: 32px; padding: 0 var(--sp-3); border-radius: var(--r-sm); border: 1px solid transparent; background: var(--tag-bg, var(--surface-2)); color: var(--fg); font: inherit; font-size: var(--fs-sm); font-weight: var(--fw-bold); line-height: 1.45; cursor: pointer; transition: box-shadow var(--dur-base); }
+.ptag:not(.own):not(.tag-skel):not(.ptag-sugg):not(.ptag-add):hover { box-shadow: inset 0 0 10px 2px var(--tag-line); }
 .ptag.own { border-color: var(--tag-line); }
+.ptag-sugg { background: transparent; border: 1px dashed var(--tag-line); font-weight: var(--fw-medium); }
+.ptag-sugg:hover { background: var(--tag-bg); }
 .ptag:focus-visible, .ptag .chiplink:focus-visible, .ptag .chipsave:focus-visible, .ptag .chipx:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.ptag-l { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.3; }
+.ptag-l { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* (the count: lighter than the label, not fainter; at half strength it was under 4:1 on every tag colour) */
 .ptag-n { flex: none; font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
 /* (with a × the label and each icon are targets of their own, side by side) */
 span.ptag { padding-right: 0; gap: 0; }
 span.ptag:has(> .chiplink) { padding-left: 0; }
-.ptag .chiplink { justify-content: center; gap: var(--sp-1h); height: 100%; min-width: 40px; padding: 0 var(--sp-0h) 0 var(--sp-3); border-radius: 0; color: inherit; font-weight: inherit; }
+.ptag .chiplink { justify-content: center; gap: var(--sp-1h); height: 100%; min-width: 41px; padding: 0 var(--sp-0h) 0 var(--sp-3); border-radius: 0; color: inherit; font-weight: inherit; }
 .ptag .chiplink:hover { background: none; color: inherit; }
 .ptag .chipx { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 28px; height: 100%; background: none; border: 0; padding: 0; color: inherit; opacity: 0.7; cursor: pointer; font: inherit; font-size: var(--fs-md); }
 .ptag .chipx:hover { opacity: 1; }
@@ -1425,14 +1426,22 @@ span.ptag:has(> .chiplink) { padding-left: 0; }
 :is(button.ptag, .ptag .chiplink, .ptag .chipx)::before, .tagfaces::before { content: var(--tag-reach); position: absolute; inset: calc(-1px - var(--tag-up)) calc(-1px - var(--tag-side)); }
 .ptag .chiplink::before { right: 0; }
 .ptag .chipx::before { left: 0; }
+.ptag:has(> .chipx):not(:has(> .chiplink)) .chipx::before { left: calc(-1px - var(--sp-3)); }
 .ptag .chipx:not(:last-child)::before { right: 0; }
 .tagfaces::before { inset: calc(0px - var(--tag-up)) calc(0px - var(--tag-side)) calc(0px - var(--tag-up)) calc(0px - var(--tag-side) / 2); }
-:is(.tgroup, .np-tags, .chips:has(> .ptag)) { row-gap: max(var(--sp-2), calc(2 * var(--tag-up))); column-gap: var(--sp-2); }
+:is(.tgroup, .np-tags, .pl-tags, .chips:has(> .ptag)) { row-gap: max(var(--sp-1h), calc(2 * var(--tag-up))); column-gap: var(--sp-1h); }
 /* (room for that reach where a button of its own reach stands above or below a line of tags) */
 :is(#mytags > .chips, #tagpicked) { margin-top: calc(var(--sp-2) + var(--tag-up)); }
-.np-pubky .np-tags { margin-block: var(--tag-side); }
-.ptag-add { width: 36px; padding: 0; background: transparent; border: 1px dashed var(--line-strong); color: var(--muted); }
+.np-pubky .np-tags { margin-block: var(--tag-up); }
+.ptag-add { width: 32px; min-width: 32px; padding: 0; background: transparent; border: 1px solid transparent; color: var(--muted); }
+.ptag-add:hover { color: var(--fg); background: var(--surface-2); }
 .ptag-add .ic { width: 16px; height: 16px; }
+html[data-shell="phone"] .ptag { min-width: 38px; }
+html[data-shell="phone"] .ptag-add { width: 38px; min-width: 38px; }
+@media (pointer: coarse) {
+  .ptag { min-width: 38px; }
+  .ptag-add { width: 38px; min-width: 38px; }
+}
 .ptag-more { background: var(--surface-2); color: var(--fg-2); font-weight: var(--fw-medium); }
 .tag-skel { width: 72px; cursor: default; background: linear-gradient(90deg, var(--surface-2), var(--surface-3), var(--surface-2)); background-size: 200% 100%; animation: shimmer 1.2s infinite linear; }
 .tagitem { display: inline-flex; align-items: center; gap: var(--sp-1h); max-width: 100%; min-width: 0; }
@@ -1441,8 +1450,8 @@ span.ptag:has(> .chiplink) { padding-left: 0; }
 .tagfaces :is(.face, .facewrap) { width: 28px; height: 28px; }
 .tagfaces :is(.face, .facewrap) + :is(.face, .facewrap), .tagfaces .face-more { margin-left: -8px; }
 .face-more { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--muted); background: var(--bg); color: var(--fg); font-size: var(--fs-xs); font-weight: var(--fw-medium); position: relative; z-index: var(--z-above); }
-/* The item page's tags in its top card: one labelled group per identity (the item, the source link) */
-.htags { display: grid; gap: max(var(--sp-2), calc(2 * var(--tag-up))); margin-top: var(--sp-3); min-width: 0; }
+/* The item page's tags in its top card: one merged flow of chips */
+.htags { display: grid; gap: max(var(--sp-1h), calc(2 * var(--tag-up))); margin-top: var(--sp-3); min-width: 0; }
 .tgroup { display: flex; flex-wrap: wrap; align-items: center; min-width: 0; }
 .tgroup-name { display: inline-flex; align-items: center; gap: var(--sp-1h); flex: none; min-height: 32px; margin-right: var(--sp-0h); font-size: var(--fs-xs); color: var(--muted); }
 .tgroup > .muted.small { min-height: 32px; display: inline-flex; align-items: center; }
@@ -1499,7 +1508,7 @@ html[data-shell="phone"] #plhead > .count { flex-basis: 100%; text-align: right;
 .tile .art .tile-pill { position: absolute; left: 8px; top: 8px; margin: 0; background: rgba(0, 0, 0, 0.72); color: #fff; border: 0; font-size: var(--fs-xs); }
 .tile .art .tile-pill.ok { background: var(--accent); color: var(--on-accent); }
 .pl-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); }
-.pl-tags { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2h); max-width: 100%; min-width: 0; }
+.pl-tags { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h); row-gap: max(var(--sp-1h), calc(2 * var(--tag-up))); column-gap: var(--sp-1h); margin-top: var(--sp-2h); margin-bottom: var(--tag-up); max-width: 100%; min-width: 0; }
 .pl-tags .chips { margin: 0; max-width: 100%; min-width: 0; }
 .pl-tags .chip { max-width: 100%; min-width: 0; overflow-wrap: anywhere; text-align: left; }
 .plshare-btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-strong); }
@@ -3061,7 +3070,7 @@ html[data-shell="phone"] .list.queue :is([data-qi], .qmore) { position: relative
 #smtags { align-items: center; margin-bottom: 0; }
 #smtags .ptag { display: inline-flex; align-items: center; margin-bottom: 0; font-size: var(--fs-sm); color: var(--fg); cursor: default; }
 /* (its label is no button, so the × reaches over it: 44 px wide) */
-#smtags .ptag .chipx::before { left: calc(-3 * var(--tag-side)); }
+#smtags .ptag .chipx::before { left: calc(-1px - var(--sp-3)); }
 #smtags .ptag-l { display: inline; margin-bottom: 0; font-size: inherit; color: inherit; }
 html[data-shell="phone"] #smadd { margin-top: var(--sp-2); }
 @media not all and (pointer: coarse) {
@@ -3116,6 +3125,48 @@ html[data-shell="phone"] .smtaghits .chip { min-height: 44px; }
 .tagdlg-form .input { flex: 1 1 180px; min-width: 0; width: auto; max-width: 100%; }
 .tagdialog .chips { margin-bottom: var(--sp-1); }
 .tagdlg-form[hidden] { display: none; }
+.tagsheet { max-width: 520px; }
+.tsheet-body { display: grid; gap: var(--sp-3); overflow-y: auto; min-height: 0; padding: var(--sp-1); margin: calc(-1 * var(--sp-1)); }
+.tsheet-sec { display: grid; gap: var(--sp-2); padding-top: var(--sp-2); border-top: 1px solid var(--line); }
+.tsheet-sec:first-child { padding-top: 0; border-top: 0; }
+.tsheet-head { display: flex; align-items: center; gap: var(--sp-1h); margin: 0; font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--fg-2); }
+.tsheet-list { display: grid; gap: var(--sp-2); }
+.tsheet-item { display: grid; gap: var(--sp-1h); }
+.tsheet-item.focus { background: var(--surface); border-radius: var(--r-sm); padding: var(--sp-1h); }
+.tsheet-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h) var(--sp-2); min-width: 0; }
+.tsheet-acts { display: inline-flex; align-items: center; gap: var(--sp-2); margin-left: auto; flex: none; }
+.tsheet-who { display: flex; flex-wrap: wrap; gap: var(--sp-1h); padding-left: var(--sp-1); }
+.tsheet-person { display: inline-flex; align-items: center; gap: var(--sp-1h); }
+.tsheet-form { display: flex; align-items: center; gap: var(--sp-2); margin-top: var(--sp-1); }
+.tsheet-form .input { flex: 1 1 140px; min-width: 0; }
+html[data-shell="phone"] .tsheet-acts .icon-btn,
+html[data-shell="phone"] .tsheet-acts .btn.sm,
+html[data-shell="phone"] .tsheet-form .btn,
+html[data-shell="phone"] .tsheet-form .input,
+html[data-shell="phone"] .tsheet-row .faces.tagfaces,
+html[data-shell="phone"] .tsheet-person { min-height: 44px; min-width: 44px; }
+html[data-shell="phone"] .tsheet-list { row-gap: max(var(--sp-2), calc(2 * var(--tag-up))); }
+html[data-shell="phone"] .tsheet-acts button::before,
+html[data-shell="phone"] .tsheet-form .btn::before,
+html[data-shell="phone"] .tsheet-row .faces.tagfaces::before,
+html[data-shell="phone"] .tsheet-person::before { content: none; }
+html[data-shell="phone"] .tagsheet .tsheet-row .ptag { min-width: 38px; justify-content: center; }
+html[data-shell="phone"] .tagsheet .tsheet-row .ptag::before { inset: calc(-1px - var(--tag-up)) -4px; }
+@media (pointer: coarse) {
+  .tsheet-acts .icon-btn,
+  .tsheet-acts .btn.sm,
+  .tsheet-form .btn,
+  .tsheet-form .input,
+  .tsheet-row .faces.tagfaces,
+  .tsheet-person { min-height: 44px; min-width: 44px; }
+  .tsheet-list { row-gap: max(var(--sp-2), calc(2 * var(--tag-up))); }
+  .tsheet-acts button::before,
+  .tsheet-form .btn::before,
+  .tsheet-row .faces.tagfaces::before,
+  .tsheet-person::before { content: none; }
+  .tagsheet .tsheet-row .ptag { min-width: 38px; justify-content: center; }
+  .tagsheet .tsheet-row .ptag::before { inset: calc(-1px - var(--tag-up)) -4px; }
+}
 .yourtag-row { align-items: center; gap: var(--sp-2); }
 .yourtag-sel { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 32px; min-height: 32px; cursor: pointer; }
 .yourtag-sel input { width: 18px; height: 18px; }
@@ -3794,6 +3845,8 @@ html[data-shell="phone"] .page-head .actions > :is(#qtransfer, #qsave, #qclear) 
      need no -8px/-4px ::before expansion, so stacked buttons never overlap nearby rows or controls. */
   html[data-shell="phone"] :is(.np-pubky, #hsnote, .notice:is([data-failed], [data-gone], .retry), .ai-actions, .ai-queue-status) .btn.sm::before,
   html[data-shell="phone"] .btn.sm:is(.again, .lineact)::before { content: none; }
+  .tgroup > .btn.sm:is([data-htag-retry], [data-htag-pubretry]) { min-height: 44px; }
+  .tgroup > .btn.sm:is([data-htag-retry], [data-htag-pubretry])::before { content: none; }
   /* A zone card's Previous, Play and Next sit 6 px apart: 6 px round gave each gap to the later
      button (a tap just right of Previous played or paused, just right of Play skipped). The gaps
      are shared half and half instead; the outer edges keep their 6 px (45/46/45 px wide) */
@@ -4575,6 +4628,7 @@ html[data-shell="phone"] body.kb-open .player { display: none; }
 .hperson-row .avatar { position: relative; overflow: hidden; }
 .hperson-av img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
 .hperson-tags { margin-top: var(--sp-1h); margin-bottom: 0; }
+html[data-shell="phone"] .hperson-tags { margin-bottom: var(--tag-up); }
 /* Phone: wrap Follow below a person card's details when narrow or text-zoomed so their name,
    reason, and tags keep the row width instead of being squeezed beside Follow. Wrapped Follow
    already meets 44 px, so drop .btn.sm::before's -8 px top reach that would span the gap into

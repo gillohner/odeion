@@ -117,14 +117,19 @@ const tidalSong = () => ({
         if (!a || a === document.body) return 'BODY';
         return {
           tag: a.tagName, id: a.id || null,
-          plus: a.dataset.htagPlus || null, del: a.dataset.htagDel || null, move: a.dataset.htagMove || null,
+          plus: a.dataset.htagPlus || null, chip: a.dataset.htagChip || null,
+          tsheetDel: a.dataset.tsheetDel || null, tsheetMove: a.dataset.tsheetMove || null, tsheetIn: a.dataset.tsheetIn || null,
           label: a.dataset.label || null, ppi: a.dataset.ppi || null, ppnew: a.hasAttribute('data-ppnew'),
           ppretry: a.hasAttribute('data-ppretry'), add: a.dataset.htagAdd || null,
         };
       });
-      const expandAll = async () => {
-        const more = page.locator('#htags [data-htag-more]:visible');
-        for (let i = 0; i < 4 && await more.count(); i++) await more.first().click();
+      const openSheet = async () => {
+        await page.locator('#htags .tgroup').first().dispatchEvent('contextmenu');
+        await page.waitForSelector('dialog.tagsheet[open]');
+      };
+      const closeSheet = async () => {
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog.tagsheet[open]'));
       };
 
       // 1. Hero tags: Add via + -> Enter, IME guard, Delete -> next × -> +, Move -> next move
@@ -145,109 +150,99 @@ const tidalSong = () => ({
       check(typing && puts === 0, `${at}: hero add ignores IME Enter (keyCode 229) (${puts} sent)`);
 
       await page.keyboard.press('Enter');
-      await page.waitForSelector('#htags [data-htag-del="song"][data-label="melodic"]', { state: 'attached' });
+      await page.waitForSelector('#htags [data-htag-chip="melodic"].own', { state: 'attached' });
       await page.waitForFunction(() => document.activeElement?.dataset?.htagPlus === 'song', null, { timeout: 3000 }).catch(() => {});
       let a = await active();
       check(a !== 'BODY' && a.plus === 'song', `${at}: hero add keeps focus on group + (${JSON.stringify(a)})`);
 
-      // Expand any folded rows on narrow widths before testing individual ×/move buttons
-      await expandAll();
-
-      // Delete the second of four tags with Enter held down -> focus moves to the × that took its place,
-      // and the held key's repeats don't press that one
-      const xs = () => page.evaluate(() => [...document.querySelectorAll('#htags [data-htag-del="song"]')].filter((b) => b.getClientRects().length).map((b) => b.dataset.label));
+      // Delete & Move inside Tag sheet: held Enter deletes once, advances focus to next del -> input; move advances to next move
+      await openSheet();
+      const xs = () => page.evaluate(() => [...document.querySelectorAll('dialog.tagsheet [data-tsheet-del="song"]')].map((b) => b.dataset.label));
       const before = await xs(); const gone = before[1];
-      await page.focus(`#htags [data-htag-del="song"][data-label="${gone}"]`);
+      await page.focus(`dialog.tagsheet [data-tsheet-del="song"][data-label="${gone}"]`);
       delGate = gate();
       await page.keyboard.down('Enter');
-      // (a repeat while the answer is on its way isn't the person going elsewhere)
       await page.keyboard.down('Enter');
       delGate.go(); delGate = null;
-      await page.waitForFunction((l) => !document.querySelector(`#htags [data-htag-del="song"][data-label="${l}"]`), gone);
-      await page.waitForFunction(() => document.activeElement?.dataset?.htagDel === 'song', null, { timeout: 3000 }).catch(() => {});
+      await page.waitForFunction((l) => !document.querySelector(`dialog.tagsheet [data-tsheet-del="song"][data-label="${l}"]`), gone);
+      await page.waitForFunction(() => document.activeElement?.dataset?.tsheetDel === 'song', null, { timeout: 3000 }).catch(() => {});
       a = await active(); const rest = await xs();
-      check(before.length === 4 && a !== 'BODY' && a.del === 'song' && a.label === rest[Math.min(1, rest.length - 1)] && (width !== 1280 || rest.length === 3), `${at}: hero delete moves focus to the × that took its place (${before} -> ${rest}: ${JSON.stringify(a)})`);
+      check(before.length === 4 && a !== 'BODY' && a.tsheetDel === 'song' && a.label === rest[Math.min(1, rest.length - 1)] && rest.length === 3, `${at}: Tag sheet delete moves focus to next × (${before} -> ${rest}: ${JSON.stringify(a)})`);
       await page.keyboard.down('Enter'); await page.keyboard.down('Enter');
       await page.waitForTimeout(150);
       await page.keyboard.up('Enter');
-      check(dels === 1 && own[SONG].length === 3, `${at}: Enter held on × removes one tag (${dels} removed)`);
+      check(dels === 1 && own[SONG].length === 3, `${at}: Enter held on Tag sheet × removes one tag (${dels} removed)`);
 
-      // Delete remaining tags in song group -> focus falls onto group +
       for (const lbl of own[SONG].map((t) => t.label)) {
-        await expandAll();
-        await page.focus(`#htags [data-htag-del="song"][data-label="${lbl}"]`);
+        await page.focus(`dialog.tagsheet [data-tsheet-del="song"][data-label="${lbl}"]`);
         await page.keyboard.press('Enter');
-        await page.waitForFunction((l) => !document.querySelector(`#htags [data-htag-del="song"][data-label="${l}"]`), lbl);
+        await page.waitForFunction((l) => !document.querySelector(`dialog.tagsheet [data-tsheet-del="song"][data-label="${l}"]`), lbl);
       }
-      await page.waitForFunction(() => document.activeElement?.dataset?.htagPlus === 'song', null, { timeout: 3000 }).catch(() => {});
+      await page.waitForFunction(() => document.activeElement?.dataset?.tsheetIn === 'song', null, { timeout: 3000 }).catch(() => {});
       a = await active();
-      check(a !== 'BODY' && a.plus === 'song', `${at}: deleting last tag moves focus to group + (${JSON.stringify(a)})`);
+      check(a !== 'BODY' && a.tsheetIn === 'song', `${at}: deleting last song tag in Tag sheet moves focus to input (${JSON.stringify(a)})`);
 
       // Move first link tag -> focus moves to remaining link move button
-      await page.focus('#htags [data-htag-move="link"][data-label="cut1"]');
+      await page.focus('dialog.tagsheet [data-tsheet-move="link"][data-label="cut1"]');
       await page.keyboard.press('Enter');
-      await page.waitForFunction(() => !!document.querySelector('#htags [data-htag-del="song"][data-label="cut1"]'));
-      await page.waitForFunction(() => document.activeElement?.dataset?.htagMove === 'link', null, { timeout: 3000 }).catch(() => {});
+      await page.waitForFunction(() => !!document.querySelector('dialog.tagsheet [data-tsheet-del="song"][data-label="cut1"]'));
+      await page.waitForFunction(() => document.activeElement?.dataset?.tsheetMove === 'link', null, { timeout: 3000 }).catch(() => {});
       a = await active();
-      check(a !== 'BODY' && a.move === 'link' && a.label === 'cut2', `${at}: hero move advances focus to next move in source group (${JSON.stringify(a)})`);
+      check(a !== 'BODY' && a.tsheetMove === 'link' && a.label === 'cut2', `${at}: Tag sheet move advances focus to next move in source group (${JSON.stringify(a)})`);
+      await closeSheet();
 
-      // User activity guard during DELETE: clicking non-focusable shell/brand area (focusing BODY so
-      // lostFocus() is true, with pointerdown setting acted=true) while DELETE waits must not steal
-      // focus onto + when delete settles
+      // User activity guard during hero chip DELETE: clicking empty space while DELETE waits keeps BODY focus
       delGate = gate();
-      await page.focus('#htags [data-htag-del="link"][data-label="cut2"]');
+      await page.focus('#htags [data-htag-chip="cut2"].own');
       await page.keyboard.press('Enter');
       if (mobile) { const pb = await page.locator('footer.player').boundingBox(); await page.mouse.click(2, pb.y + 10); }
       else await page.locator('.sidebar .brand').click();
       a = await active();
       check(a === 'BODY', `${at}: clicking empty shell drops focus to BODY before delete settles (${JSON.stringify(a)})`);
       delGate.go(); delGate = null;
-      await page.waitForFunction(() => !document.querySelector('#htags [data-htag-del="link"][data-label="cut2"]'));
+      await page.waitForFunction(() => !document.querySelector('#htags [data-htag-chip="cut2"]'));
       a = await active();
       check(a === 'BODY', `${at}: user clicking empty space during tag delete is respected (${JSON.stringify(a)})`);
 
-      // Failed DELETE and failed move after disconnected #htags redraw restore focus to the redrawn button
+      // Failed DELETE after disconnected #htags redraw restores focus to the redrawn chip
       own[SONG] = [{ label: 'alpha', synced: true }];
       own[LINK] = [{ label: 'cut1', synced: true }];
       await fx.go(page, '/song/tidal-123');
-      await page.waitForSelector('#htags [data-htag-del="song"][data-label="alpha"]');
+      await page.waitForSelector('#htags [data-htag-chip="alpha"].own');
       putGate = gate();
-      await page.click('#htags [data-htag-plus="link"]');
-      await page.fill('input[data-htag-add="link"]', 'cut3');
+      await page.click('#htags [data-htag-plus="song"]');
+      await page.fill('input[data-htag-add="song"]', 'cut3');
       await page.keyboard.press('Enter');
       delGate = gate(); delStatus = 500;
-      await page.focus('#htags [data-htag-del="song"][data-label="alpha"]');
+      await page.focus('#htags [data-htag-chip="alpha"].own');
       await page.keyboard.press('Enter');
-      await page.evaluate(() => { window.__oldDel = document.querySelector('#htags [data-htag-del="song"][data-label="alpha"]'); });
+      await page.evaluate(() => { window.__oldDel = document.querySelector('#htags [data-htag-chip="alpha"]'); });
       putGate.go(); putGate = null;
-      await page.waitForFunction(() => window.__oldDel && !window.__oldDel.isConnected && !!document.querySelector('#htags [data-htag-del="song"][data-label="alpha"]'), null, { timeout: 3000 });
+      await page.waitForFunction(() => window.__oldDel && !window.__oldDel.isConnected && !!document.querySelector('#htags [data-htag-chip="alpha"].own'), null, { timeout: 3000 });
       delGate.go(); delGate = null;
-      await page.waitForFunction(() => document.activeElement?.dataset?.htagDel === 'song' && document.activeElement?.dataset?.label === 'alpha', null, { timeout: 3000 }).catch(() => {});
+      await page.waitForFunction(() => document.activeElement?.dataset?.htagChip === 'alpha', null, { timeout: 3000 }).catch(() => {});
       a = await active();
-      check(a !== 'BODY' && a.del === 'song' && a.label === 'alpha', `${at}: failed delete after disconnected redraw restores focus to redrawn × (${JSON.stringify(a)})`);
+      check(a !== 'BODY' && a.chip === 'alpha', `${at}: failed delete after disconnected redraw restores focus to redrawn chip (${JSON.stringify(a)})`);
       delStatus = 200;
 
-      await expandAll();
-      delGate = gate();
-      await page.click('#htags [data-htag-del="song"][data-label="alpha"]');
+      // Failed move in Tag sheet stays on that move button
+      await openSheet();
       putGate = gate(); putStatus = 500;
-      await page.focus('#htags [data-htag-move="link"][data-label="cut1"]');
+      await page.focus('dialog.tagsheet [data-tsheet-move="link"][data-label="cut1"]');
       await page.keyboard.press('Enter');
-      await page.evaluate(() => { window.__oldMove = document.querySelector('#htags [data-htag-move="link"][data-label="cut1"]'); });
-      delGate.go(); delGate = null;
-      await page.waitForFunction(() => window.__oldMove && !window.__oldMove.isConnected && !!document.querySelector('#htags [data-htag-move="link"][data-label="cut1"]'), null, { timeout: 3000 });
       putGate.go(); putGate = null;
-      await page.waitForFunction(() => document.activeElement?.dataset?.htagMove === 'link' && document.activeElement?.dataset?.label === 'cut1', null, { timeout: 3000 }).catch(() => {});
+      await page.waitForFunction(() => document.activeElement?.dataset?.tsheetMove === 'link' && document.activeElement?.dataset?.label === 'cut1', null, { timeout: 3000 }).catch(() => {});
       a = await active();
-      check(a !== 'BODY' && a.move === 'link' && a.label === 'cut1', `${at}: failed move after disconnected redraw restores focus to redrawn move (${JSON.stringify(a)})`);
+      check(a !== 'BODY' && a.tsheetMove === 'link' && a.label === 'cut1', `${at}: failed move keeps focus on move button (${JSON.stringify(a)})`);
       putStatus = 200;
+      await closeSheet();
 
       // The tag is removed, but the page can't be read again after it: the keyboard is on the page's Try again
       own[SONG] = [{ label: 'alpha', synced: true }];
       await fx.go(page, '/song/tidal-123');
-      await page.waitForSelector('#htags [data-htag-del="song"][data-label="alpha"]');
+      await page.waitForSelector('#htags [data-htag-chip="alpha"].own');
       itemStatus = 500;
-      await page.focus('#htags [data-htag-del="song"][data-label="alpha"]');
+      await page.focus('#htags [data-htag-chip="alpha"].own');
       await page.keyboard.press('Enter');
       await page.waitForSelector('#main [data-failed] [data-retry]', { timeout: 5000 });
       const onRetry = await page.waitForFunction(() => document.activeElement?.matches('#main [data-failed] [data-retry]'), null, { timeout: 3000 }).then(() => true, () => false);
@@ -258,13 +253,15 @@ const tidalSong = () => ({
       // focus waits for the latest draw instead of being wiped when the second draw replaces #htags
       own[SONG] = [{ label: 'alpha', synced: true }, { label: 'beta', synced: true }];
       await fx.go(page, '/song/tidal-123');
-      await page.waitForSelector('#htags [data-htag-del="song"][data-label="alpha"]');
+      await page.waitForSelector('#htags [data-htag-chip="alpha"].own');
+      delGate = gate();
       const g1 = gate(); const g2 = gate();
       const hits0 = itemGateHits;
       itemGates.push(g1, g2);
-      await page.focus('#htags [data-htag-del="song"][data-label="alpha"]');
+      await page.focus('#htags [data-htag-chip="alpha"].own');
       await page.keyboard.press('Enter');
-      await page.waitForFunction(() => document.querySelector('#htags [data-htag-del="song"][data-label="alpha"]')?.disabled === true);
+      await page.waitForFunction(() => document.querySelector('#htags [data-htag-chip="alpha"]')?.getAttribute('aria-disabled') === 'true');
+      delGate.go(); delGate = null;
       const reads = async (n) => { for (let k = 0; k < 300 && itemGateHits < hits0 + n; k++) await page.waitForTimeout(20); check(itemGateHits >= hits0 + n, `${at}: overtaking redraw: page read ${n} of 2 is on its way (${itemGateHits - hits0})`); };
       await reads(1);
       await page.evaluate(() => document.querySelector('#stars [data-rate="8"]').click());
@@ -272,18 +269,18 @@ const tidalSong = () => ({
       g1.go();
       await page.waitForTimeout(80);
       g2.go();
-      await page.waitForFunction(() => !document.querySelector('#htags [data-htag-del="song"][data-label="alpha"]'), null, { timeout: 3000 });
-      await page.waitForFunction(() => document.activeElement?.dataset?.htagDel === 'song' && document.activeElement?.dataset?.label === 'beta', null, { timeout: 3000 }).catch(() => {});
+      await page.waitForFunction(() => !document.querySelector('#htags [data-htag-chip="alpha"]'), null, { timeout: 3000 });
+      await page.waitForFunction(() => document.activeElement?.dataset?.htagChip === 'beta', null, { timeout: 3000 }).catch(() => {});
       a = await active();
-      check(a !== 'BODY' && a.del === 'song' && a.label === 'beta', `${at}: tag delete overtaken by newer redraw waits for latest draw to restore focus (${JSON.stringify(a)})`);
+      check(a !== 'BODY' && a.chip === 'beta', `${at}: tag delete overtaken by newer redraw waits for latest draw to restore focus (${JSON.stringify(a)})`);
 
       // 2. Failed add after a full render() disconnects inp (e.g. an earlier in-flight delete lands
       //    while PUT /tags is waiting) restores draft & focus via heroDraftFocus
       own[LINK] = [{ label: 'cut1', synced: true }];
       await fx.go(page, '/song/tidal-123');
-      await page.waitForSelector('#htags [data-htag-del="link"][data-label="cut1"]');
+      await page.waitForSelector('#htags [data-htag-chip="cut1"].own');
       delGate = gate();
-      await page.click('#htags [data-htag-del="link"][data-label="cut1"]');
+      await page.click('#htags [data-htag-chip="cut1"].own');
       putGate = gate(); putStatus = 500;
       await page.focus('#htags [data-htag-plus="song"]');
       await page.keyboard.press('Enter');
@@ -383,8 +380,8 @@ const tidalSong = () => ({
       await page.click('[data-htag-sugg="song"] [data-tsugg="techno"]');
       check(await page.evaluate(() => document.querySelector('[data-htag-sugg="song"] [data-tsugg="techno"]')?.getAttribute('aria-busy') === 'true'), `${at}: another suggestion pressed meanwhile is busy too`);
       putGate.go(); putGate = null;
-      await page.waitForSelector('#htags [data-htag-del="song"][data-label="house"]', { state: 'attached' });
-      await page.waitForSelector('#htags [data-htag-del="song"][data-label="techno"]', { state: 'attached' });
+      await page.waitForSelector('#htags [data-htag-chip="house"].own', { state: 'attached' });
+      await page.waitForSelector('#htags [data-htag-chip="techno"].own', { state: 'attached' });
       check(puts === putsBeforeDup + 2, `${at}: both tags were sent, each once (${puts - putsBeforeDup})`);
       await page.unroute('**/v1/tags/suggestions*');
 
@@ -414,13 +411,13 @@ const tidalSong = () => ({
         }, suggAttr, { timeout: 1500 }).then(() => true, () => false);
         check(chipBusy, `${at}: hero typing ${typed} marks suggestion ${suggAttr} busy`);
         putGate.go(); putGate = null;
-        await page.waitForSelector(`#htags [data-htag-del="song"][data-label="${typed}"]`, { state: 'attached' });
+        await page.waitForSelector(`#htags [data-htag-chip="${typed}"].own`, { state: 'attached' });
         await page.click('#htags [data-htag-plus="song"]');
         await page.waitForSelector('[data-htag-sugg="song"] [data-tsugg="#Deep-House"]');
       }
       // Failed `#Deep-House` tap (with a draft in the input) across a disconnected redraw restores focus to `#Deep-House`
       delGate = gate();
-      await page.click('#htags [data-htag-del="link"][data-label="cut1"]');
+      await page.click('#htags [data-htag-chip="cut1"].own');
       putGate = gate(); putStatus = 502;
       await page.fill('input[data-htag-add="song"]', 'draft');
       await page.focus('[data-htag-sugg="song"] [data-tsugg="#Deep-House"]');
@@ -592,7 +589,7 @@ const tidalSong = () => ({
         if (pubGate) await pubGate.p;
         return r.fulfill({ json: { uri: u, indexed: true, tags: pubTags, faces: pubTags.length ? { gamma: ['pk1'] } : {} } });
       });
-      const cachedChip = '#htags .tgroup[data-tag-scope="song"] [data-htag-open="gamma"]';
+      const cachedChip = '#htags .tgroup[data-tag-scope="song"] [data-htag-chip="gamma"]';
       await fx.go(page, '/song/tidal-123');
       await page.waitForSelector(cachedChip);
       pubGate = gate();

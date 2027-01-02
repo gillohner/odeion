@@ -124,10 +124,12 @@ const reach = (page, sel) => page.evaluate((sel) => {
         const rp = await reach(page, '.item-hero .ptag-add');
         check(rp.w >= 44 && rp.h >= 44, `${w}: the tag + is a 44 × 44 px tap (${rp.w} × ${rp.h}, drawn ${plus.w} × ${plus.h})`);
         check(rp.w <= 45 && rp.h <= 45, `${w}: … and no more, the 8 px between chips mostly stays a gap (${rp.w} × ${rp.h})`);
-        check(Math.abs(plus.w - 36) < 0.5 && Math.abs(plus.h - 32) < 0.5, `${w}: the tag + is drawn 36 × 32, as high as a chip (${plus.w} × ${plus.h})`);
-        const name = await rect(page, '.item-hero .tgroup-name');
-        const [nm] = await probe(page, [[name.r - 1, name.t + name.h / 2]]);
-        check(nm !== '.ptag-add', `${w}: the group's name beside it stays its own (${nm})`);
+        check(Math.abs(plus.w - 38) < 0.5 && Math.abs(plus.h - 32) < 0.5, `${w}: the tag + is drawn 38 × 32, as high as a chip (${plus.w} × ${plus.h})`);
+        const adj = await rect(page, '#htags [data-htag-chip]') || await rect(page, '.hero-src');
+        if (adj) {
+          const [nm] = await probe(page, [[adj.l + 4, adj.t + adj.h / 2]]);
+          check(nm !== '.ptag-add', `${w}: nearby tag/source stays its own (${nm})`);
+        }
         await page.mouse.click(plus.l - 1.5, plus.t + plus.h / 2);
         const field = await until(() => page.evaluate(() => !!document.querySelector('.item-hero input[data-htag-add]')));
         check(field, `${w}: a press 1.5 px left of the + opens the tag field`);
@@ -168,34 +170,38 @@ const reach = (page, sel) => page.evaluate((sel) => {
     for (const [kind, route] of PAGES.slice(0, 2)) {
       const { page, context, state } = await open(browser, width, route, android, tagged);
       const w = `${at} ${kind} tagged`;
-      await until(() => page.evaluate(() => document.querySelectorAll('.item-hero .tagfaces').length > 0 && !document.querySelector('.item-hero .tag-skel')));
-      // Each part of the hero's tags, scrolled into view and probed 1 px inside its edge middles, at its
-      // middle, and near its corners (30 % in, inside a rounded or round shape)
+      await until(() => page.evaluate(() => document.querySelectorAll('.item-hero .ptag[data-htag-chip]').length > 0 && !document.querySelector('.item-hero .tag-skel')));
+      // Each part of the hero's small-view tags, scrolled into view and probed inside its box
       const parts = () => page.evaluate(async () => {
-        const els = [...document.querySelectorAll('#htags :is(.chiplink, .chipx, .tagfaces, .tagitem > button.ptag, .tgroup-name, [data-htag-more])')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().width);
+        const els = [...document.querySelectorAll('#htags :is(button.ptag[data-htag-chip], button.ptag[data-htag-sugg], [data-htag-more])')].filter((e) => e.getClientRects().length && e.getBoundingClientRect().width);
         const bad = [];
         for (const e of els) {
           e.scrollIntoView({ block: 'center', behavior: 'instant' }); await new Promise(requestAnimationFrame);
           const b = e.getBoundingClientRect(); const ix = Math.min(b.width, b.height) * 0.3;
           const pts = [[b.left + 1, b.top + b.height / 2], [b.right - 1, b.top + b.height / 2], [b.left + b.width / 2, b.top + 1], [b.left + b.width / 2, b.bottom - 1], [b.left + b.width / 2, b.top + b.height / 2],
             [b.left + ix, b.top + ix], [b.right - ix, b.top + ix], [b.left + ix, b.bottom - ix], [b.right - ix, b.bottom - ix]];
-          for (const [x, y] of pts) { const t = document.elementFromPoint(x, y); if (!t || !(t === e || e.contains(t))) bad.push(`${e.className.split(' ')[0]}${e.dataset.label ? ` ${e.dataset.label}` : ''} at ${x.toFixed(0)},${y.toFixed(0)} → ${t ? (t.closest('.ptag-add') ? 'the +' : t.className || t.tagName) : 'nothing'}`); }
+          for (const [x, y] of pts) { const t = document.elementFromPoint(x, y); if (!t || !(t === e || e.contains(t))) bad.push(`${e.className.split(' ')[0]}${e.dataset.htagChip ? ` ${e.dataset.htagChip}` : ''} at ${x.toFixed(0)},${y.toFixed(0)} → ${t ? (t.closest('.ptag-add') ? 'the +' : t.className || t.tagName) : 'nothing'}`); }
         }
-        const shown = [...document.querySelectorAll('#htags .tgroup > *')].filter((e) => !e.hidden && e.getClientRects().length && !e.classList.contains('tgroup-name'));
+        const shown = [...document.querySelectorAll('#htags .tgroup > *')].filter((e) => !e.hidden && e.getClientRects().length);
         document.querySelectorAll('#htags .ptag-add').forEach((e, i) => { e.dataset.probeplus = String(i); });
-        return { n: els.length, bad, rows: new Set(shown.map((e) => Math.round(e.getBoundingClientRect().top + scrollY))).size, moves: document.querySelectorAll('#htags [data-htag-move]').length, plus: document.querySelectorAll('#htags .ptag-add').length };
+        return { n: els.length, bad, rows: new Set(shown.map((e) => Math.round(e.getBoundingClientRect().top + scrollY))).size, plus: document.querySelectorAll('#htags .ptag-add').length };
       });
-      for (const shown of ['folded', 'shown whole']) {
-        if (shown === 'shown whole') { for (let i = 0; i < 4; i++) { const more = page.locator('.item-hero [data-htag-more]:visible'); if (!(await more.count())) break; await more.first().click(); await sleep(150); } }
-        const r = await parts();
-        check(r.rows >= (shown === 'folded' ? 2 : 3) && r.plus >= 1 && (kind !== 'album' || r.moves > 0), `${w} ${shown}: tags over ${r.rows} rows, ${r.plus} +, ${r.moves} move handles, ${r.n} parts`);
-        check(!r.bad.length, `${w} ${shown}: every chip link, ×, move handle, faces and name keeps its whole box (${r.bad.slice(0, 4).join('; ') || 'all'})`);
-        for (let i = 0; i < r.plus; i++) {
-          const sel = `#htags [data-probeplus="${i}"]`;
-          await page.evaluate((sel) => document.querySelector(sel).scrollIntoView({ block: 'center', behavior: 'instant' }), sel); await sleep(50);
-          const rp = await reach(page, sel);
-          check(rp.w >= 44 && rp.h >= 44 && rp.w <= 45 && rp.h <= 45, `${w} ${shown}: group ${i + 1}'s + is a 44 × 44 px tap (${rp.w} × ${rp.h})`);
-        }
+      const r = await parts();
+      check(r.rows >= 2 && r.plus === 1, `${w} folded: tags over ${r.rows} rows, ${r.plus} +, ${r.n} parts`);
+      check(!r.bad.length, `${w} folded: every chip and +N keeps its whole box (${r.bad.slice(0, 4).join('; ') || 'all'})`);
+      for (let i = 0; i < r.plus; i++) {
+        const sel = `#htags [data-probeplus="${i}"]`;
+        await page.evaluate((sel) => document.querySelector(sel).scrollIntoView({ block: 'center', behavior: 'instant' }), sel); await sleep(50);
+        const rp = await reach(page, sel);
+        check(rp.w >= 44 && rp.h >= 44 && rp.w <= 45 && rp.h <= 45, `${w} folded: group ${i + 1}'s + is a 44 × 44 px tap (${rp.w} × ${rp.h})`);
+      }
+      const moreBtn = page.locator('.item-hero [data-htag-more]:visible').first();
+      if (await moreBtn.count()) {
+        await moreBtn.click();
+        await page.waitForSelector('dialog.tagsheet[open]');
+        const moves = await page.locator('dialog.tagsheet [data-tsheet-move]').count();
+        check(kind !== 'album' || moves > 0, `${w} tag sheet: album shows ${moves} move handles`);
+        await page.keyboard.press('Escape');
       }
       const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       check(wide <= 0, `${w}: nothing is wider than the screen (${wide})`);

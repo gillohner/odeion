@@ -544,15 +544,444 @@
     start();
   });
   const tagRgba = (hex, a) => { const [r, g, b] = hex.match(/\w\w/g).map((x) => parseInt(x, 16)); return `rgba(${r}, ${g}, ${b}, ${a})`; };
-  // One tag chip wherever tags show (pubky.app's Tag): the label in its colour, no "#", how many
-  // people used it, your own with a border. `attrs` go on the chip's button; `del` (the remove
-  // button's attributes) only where there is a remove, like the close on pubky.app's post tags.
-  const tagChip = (label, { count, own, attrs = '', title, del, extra = '' } = {}) => {
+  // One tag chip wherever tags show (pubky.app's PostTag): the label in its colour, no "#", how
+  // many people used it (`1 (3)` across item and link, or `2` alone), your own with a border,
+  // suggested labels dashed without fill.
+  const tagChip = (label, { count, own, suggested = false, ariaLabel = '', attrs = '', title, del, extra = '' } = {}) => {
     const c = tagColour(label);
-    const style = `--tag-bg:${tagRgba(c, 0.3)};--tag-line:${tagRgba(c, 0.5)}`;
-    const body = `<span class="ptag-l">${esc(label)}</span>${count ? `<span class="ptag-n">${count}</span>` : ''}`;
-    if (!del) return `<button class="ptag ${own ? 'own' : ''}" style="${style}" ${attrs} title="${esc(title || label)}">${body}</button>`;
-    return `<span class="ptag ${own ? 'own' : ''}" style="${style}"><button class="chiplink" ${attrs} title="${esc(title || label)}">${body}</button>${extra}<button class="chipx" ${del} aria-label="Remove ${esc(label)}" title="Remove">×</button></span>`;
+    const style = suggested
+      ? `--tag-bg:${tagRgba(c, 0.2)};--tag-line:${tagRgba(c, 0.6)}`
+      : `--tag-bg:${tagRgba(c, 0.3)};--tag-line:${tagRgba(c, 0.5)}`;
+    const al = ariaLabel ? ` aria-label="${esc(ariaLabel)}"` : '';
+    const extraCls = suggested ? 'ptag-sugg' : (own ? 'own' : '');
+    const body = `<span class="ptag-l">${esc(label)}</span>${!suggested && count ? `<span class="ptag-n">${esc(String(count))}</span>` : ''}`;
+    if (!del) return `<button type="button" class="ptag ${extraCls}" style="${style}" ${attrs}${al} title="${esc(title || label)}">${body}</button>`;
+    return `<span class="ptag ${own ? 'own' : ''}" style="${style}"><button type="button" class="chiplink" ${attrs}${al} title="${esc(title || label)}">${body}</button>${extra}<button type="button" class="chipx" ${del} aria-label="Remove ${esc(label)}" title="Remove">×</button></span>`;
+  };
+  const tagCountText = ({ count = 0, linkCount = 0, twoIdentities = false } = {}) => {
+    if (twoIdentities) return linkCount > 0 ? `${count} (${linkCount})` : count ? `${count}` : '';
+    const n = count || linkCount;
+    return n ? `${n}` : '';
+  };
+  const tagCountAria = (label, { count = 0, linkCount = 0, twoIdentities = false, kind = 'song', linkName = 'source', own = false, ownSong = false, ownLink = false, onlyLink = false, suggested = false } = {}) => {
+    if (suggested) return `${label}, genre or style`;
+    const parts = [label];
+    if (twoIdentities) {
+      parts.push(`${count} on this ${kind}`);
+      if (linkCount > 0) parts.push(`${linkCount} on the ${linkName} link`);
+      if (ownSong && ownLink) parts.push('your tag on both');
+      else if (ownSong) parts.push('your tag');
+      else if (ownLink) parts.push(`your tag on the ${linkName} link`);
+    } else if (onlyLink) {
+      parts.push(`${linkCount || count} on the ${linkName} link`);
+      if (own) parts.push('your tag');
+    } else {
+      const n = count || linkCount;
+      if (kind) parts.push(`${n} on this ${kind}`);
+      else parts.push(`${n} ${n === 1 ? 'person' : 'people'}`);
+      if (own) parts.push('your tag');
+    }
+    return parts.join(', ');
+  };
+  // Long press or context menu (right-click / Shift+F10) on any small-view tag opens the tag sheet.
+  const bindTagLongPress = (box, onOpen) => {
+    if (!box || box.dataset.lpBound) return;
+    box.dataset.lpBound = '1';
+    let timer = null; let sx = 0; let sy = 0; let firedAt = 0;
+    const clear = () => { clearTimeout(timer); timer = null; };
+    const labelOf = (t) => {
+      const el = t && t.closest ? t.closest('[data-htag-chip],.ptag[data-htag-sugg],[data-np-tag],[data-pltag-open],[data-shtag-open],[data-tag-open]') : null;
+      return el ? (el.dataset.htagChip || el.dataset.htagSugg || el.dataset.npTag || el.dataset.pltagOpen || el.dataset.shtagOpen || el.dataset.tagOpen || null) : null;
+    };
+    const anchorOf = (t) => (t && t.closest ? t.closest('button.ptag') : null) || box;
+    box.addEventListener('pointerdown', (e) => {
+      firedAt = 0;
+      if (e.button && e.button !== 0) return;
+      if (e.target && e.target.closest && e.target.closest('input, textarea, .ptag-add, .ptag-more')) return;
+      clear();
+      sx = e.clientX; sy = e.clientY;
+      const anchor = anchorOf(e.target);
+      const focusLabel = labelOf(e.target);
+      timer = setTimeout(() => {
+        timer = null;
+        firedAt = Date.now();
+        onOpen(focusLabel, anchor);
+      }, 520);
+    });
+    box.addEventListener('pointermove', (e) => {
+      if (!timer) return;
+      if (Math.hypot(e.clientX - sx, e.clientY - sy) > 10) clear();
+    }, { passive: true });
+    ['pointerup', 'pointercancel'].forEach((ev) => box.addEventListener(ev, clear));
+    box.addEventListener('click', (e) => {
+      if (Date.now() - firedAt < 450) { e.preventDefault(); e.stopImmediatePropagation(); firedAt = 0; }
+    }, true);
+    box.addEventListener('contextmenu', (e) => {
+      if (e.target && e.target.closest && e.target.closest('input, textarea')) return;
+      e.preventDefault();
+      clear();
+      onOpen(labelOf(e.target), anchorOf(e.target));
+    });
+  };
+  const tagDatalistHtml = (hereLabels, ownLabels) => newTagsOnly(
+    { mine: [...new Set([...hereLabels, ...(tagLabels.mine || [])])].map((label) => ({ label })) },
+    ownLabels,
+  ).mine.slice(0, 200).map(({ label: l }) => `<option value="${esc(l)}"></option>`).join('');
+  // Full tag sheet: everything removed from the small view (identity headings, who tagged each,
+  // remove, move between identities, add, and open each tag's /tag/<label> page).
+  const openTagSheet = ({ title = '', kind = 'song', linkName = 'source', groups = [], suggested = [], canEdit = false, readOnlyCounts = false, focusLabel = null, returnFocus = null, fallbackFocus = null, isLive = null, onMutate = null } = {}) => {
+    const active = groups.filter((g) => !(g.pub && g.pub.unknown));
+    const openGen = navGen;
+    const sameCtx = () => (typeof isLive === 'function' ? isLive() : openGen === navGen);
+    const d = document.createElement('dialog');
+    d.className = 'dialog tagdialog tagsheet';
+    d.innerHTML = `<div class="tagdlg-head"><h2>Tags${title ? ` · ${esc(title)}` : ''}</h2><button type="button" class="icon-btn" id="tsheetclose" aria-label="Close" title="Close">${icon('close')}</button></div><div class="tsheet-body" id="tsheetbody"></div>`;
+    document.body.appendChild(d);
+    const prevFocus = returnFocus || document.activeElement;
+    let closed = false;
+    let mutated = false;
+    const tr = { open: () => d.open, close: (fromBack) => close(fromBack) };
+    const close = (fromBack, keepFocus = false) => {
+      if (closed) return;
+      closed = true;
+      const k = transients.indexOf(tr);
+      if (k >= 0) transients.splice(k, 1);
+      if (d.open) { if (d.close) d.close(); else d.removeAttribute('open'); }
+      d.remove();
+      if (fromBack !== true) popTransient();
+      if (!keepFocus && lostFocus() && sameCtx()) {
+        const to = (prevFocus && prevFocus.isConnected && prevFocus)
+          || (mutated && typeof fallbackFocus === 'function' && fallbackFocus())
+          || (typeof returnFocus === 'function' && returnFocus())
+          || null;
+        if (to && to.focus) to.focus({ preventScroll: true });
+      }
+    };
+    transients.push(tr); pushTransient();
+    $('#tsheetclose', d).onclick = () => close(false);
+    d.addEventListener('cancel', (e) => { e.preventDefault(); close(false); });
+    d.addEventListener('click', (e) => { if (e.target === d) close(false); });
+    d.addEventListener('keydown', heldKey);
+    const body = $('#tsheetbody', d);
+    const openWho = new Set();
+    const drafts = new Map();
+    const groupOf = (sc) => active.find((g) => g.scope === sc);
+    const mutateLocal = (g, label, on, uri = '') => {
+      if (!g) return;
+      if (Array.isArray(g.own)) {
+        if (on && !g.own.some((t) => t.label === label)) g.own.push({ label, uri: uri || (g.ref && g.ref.uri) || '', synced: true });
+        if (!on) g.own = g.own.filter((t) => t.label !== label);
+      }
+      if (g.pub && Array.isArray(g.pub.tags)) {
+        const idx = g.pub.tags.findIndex(([l]) => l === label);
+        if (on) {
+          if (idx >= 0) g.pub.tags[idx][1] += 1;
+          else g.pub.tags.push([label, 1]);
+        } else if (idx >= 0) {
+          g.pub.tags[idx][1] = Math.max(0, g.pub.tags[idx][1] - 1);
+          if (g.pub.tags[idx][1] === 0) g.pub.tags.splice(idx, 1);
+        }
+      }
+    };
+    const showSheetAdd = (g, lbl) => {
+      const listEl = $(`.tsheet-sec[data-tsheet-sec="${CSS.escape(g.scope)}"] .tsheet-list`, body);
+      if (!listEl) return () => {};
+      const clean = cleanTag(lbl);
+      const wasItem = [...listEl.children].find((x) => x.classList.contains('tsheet-item') && (x.dataset.label === lbl || cleanTag(x.dataset.label) === clean)) || null;
+      const noneP = !wasItem ? $('p.muted.small', listEl) : null;
+      const c = tagColour(clean || lbl);
+      const style = `--tag-bg:${tagRgba(c, 0.3)};--tag-line:${tagRgba(c, 0.5)}`;
+      if (wasItem) {
+        const chip = $('[data-tsheet-open]', wasItem);
+        const addB = $('[data-tsheet-add]', wasItem);
+        const nEl = chip && $('.ptag-n', chip);
+        const wasCount = nEl ? nEl.textContent : '';
+        const wasOwn = chip && chip.classList.contains('own');
+        const wasAdding = chip && chip.hasAttribute('data-tsheet-adding');
+        const wasAddDis = addB && addB.getAttribute('aria-disabled');
+        if (chip) {
+          chip.classList.add('own');
+          if (!wasOwn) {
+            if (nEl) nEl.textContent = String((Number(wasCount) || 0) + 1);
+            else if (!readOnlyCounts) chip.insertAdjacentHTML('beforeend', '<span class="ptag-n">1</span>');
+          }
+          chip.removeAttribute('data-tsheet-open');
+          chip.setAttribute('data-tsheet-adding', lbl);
+        }
+        // Keep Add visible and focused while busy() shows progress; mark aria-disabled when triggered from form/sugg
+        if (addB && !wasAddDis) addB.setAttribute('aria-disabled', 'true');
+        return () => {
+          if (!wasItem.isConnected) return;
+          if (chip) {
+            if (!wasOwn) chip.classList.remove('own');
+            if (!wasAdding) { chip.removeAttribute('data-tsheet-adding'); chip.setAttribute('data-tsheet-open', lbl); }
+            const curN = $('.ptag-n', chip);
+            if (!wasOwn) { if (wasCount && curN) curN.textContent = wasCount; else if (!wasCount && curN) curN.remove(); }
+          }
+          if (addB && addB.isConnected && !wasAddDis && !addB.classList.contains('is-busy')) addB.removeAttribute('aria-disabled');
+        };
+      }
+      const itemEl = document.createElement('div');
+      itemEl.className = 'tsheet-item'; itemEl.dataset.label = clean || lbl;
+      itemEl.innerHTML = `<div class="tsheet-row"><button type="button" class="ptag own" data-tsheet-adding="${esc(clean || lbl)}" style="${style}" title="Open #${esc(clean || lbl)}"><span class="ptag-l">${esc(clean || lbl)}</span>${!readOnlyCounts ? '<span class="ptag-n">1</span>' : ''}</button></div>`;
+      $('[data-tsheet-adding]', itemEl).onclick = () => { close(false, true); setView('tag', clean || lbl); };
+      if (noneP) noneP.hidden = true;
+      listEl.append(itemEl);
+      return () => { if (itemEl.isConnected) itemEl.remove(); if (noneP && noneP.isConnected) noneP.hidden = false; };
+    };
+    const drawSheet = (wantFocusSel = null) => {
+      if (closed || !body.isConnected) return;
+      let keepAt = null;
+      if (!wantFocusSel && body.contains(document.activeElement)) {
+        const ae = document.activeElement;
+        if (ae.dataset.tsheetIn) keepAt = { sel: `[data-tsheet-in="${CSS.escape(ae.dataset.tsheetIn)}"]`, caret: [ae.selectionStart, ae.selectionEnd, ae.selectionDirection || 'none'] };
+        else if (ae.dataset.tsheetDel) keepAt = { sel: `[data-tsheet-del="${CSS.escape(ae.dataset.tsheetDel)}"][data-label="${CSS.escape(ae.dataset.label)}"]` };
+        else if (ae.dataset.tsheetMove) keepAt = { sel: `[data-tsheet-move="${CSS.escape(ae.dataset.tsheetMove)}"][data-label="${CSS.escape(ae.dataset.label)}"]` };
+        else if (ae.dataset.tsheetAdd) keepAt = { sel: `[data-tsheet-add="${CSS.escape(ae.dataset.tsheetAdd)}"][data-label="${CSS.escape(ae.dataset.label)}"]` };
+        else if (ae.dataset.tsheetFaces) keepAt = { sel: `[data-tsheet-faces="${CSS.escape(ae.dataset.tsheetFaces)}"][data-label="${CSS.escape(ae.dataset.label)}"]` };
+        else if (ae.dataset.tsheetOpen) keepAt = { sel: `[data-tsheet-open="${CSS.escape(ae.dataset.tsheetOpen)}"]` };
+        else if (ae.dataset.tsheetAdding) keepAt = { sel: `[data-tsheet-open="${CSS.escape(ae.dataset.tsheetAdding)}"], [data-tsheet-adding="${CSS.escape(ae.dataset.tsheetAdding)}"]` };
+        else if (ae.dataset.tsheetSugg) keepAt = { sel: `[data-tsheet-sugg="${CSS.escape(ae.dataset.tsheetSugg)}"]` };
+        else if (ae.dataset.tsheetPerson) keepAt = { sel: `[data-tsheet-person="${CSS.escape(ae.dataset.tsheetPerson)}"]` };
+      }
+      const existing = new Set(active.flatMap((g) => [...((g.pub && g.pub.tags) || []).map(([l]) => cleanTag(l)), ...ownNow(g).map((t) => cleanTag(t.label))]).filter(Boolean));
+      const extraSugg = [];
+      const seenS = new Set(existing);
+      for (const s of (suggested || [])) {
+        const l = s && s.label ? s.label : (typeof s === 'string' ? s : '');
+        const k = cleanTag(l);
+        if (k && !seenS.has(k)) { seenS.add(k); extraSugg.push(l); }
+      }
+      const songSeed = active.find((g) => g.scope === 'song') || active[0] || null;
+      const primary = canEdit && songSeed && !!songSeed.own && !!songSeed.ref && !songSeed.unread ? songSeed : null;
+      const secs = active.map((g) => {
+        const pub = g.pub || { state: 'none', tags: [], faces: {} };
+        const sh = heroOwnTags(g, { groups: active });
+        const counts = new Map(); const disp = new Map(); const rawPub = new Map(); const mine = new Map();
+        const orderKeys = [];
+        const addKey = (raw) => {
+          const s = String(raw || '').trim().replace(/^#+/, '');
+          const k = cleanTag(s);
+          if (!k) return '';
+          if (!disp.has(k)) { disp.set(k, s); orderKeys.push(k); }
+          else if (disp.get(k) !== k && s === k) disp.set(k, s);
+          return k;
+        };
+        for (const pair of sh.pub) { const k = addKey(pair && pair[0]); if (k) { counts.set(k, Math.max(counts.get(k) || 0, Number(pair[1]) || 0)); if (!rawPub.has(k)) rawPub.set(k, pair[0]); } }
+        for (const t of sh.own) { const k = addKey(t && t.label); if (k && !mine.has(k)) mine.set(k, t); }
+        const edit = canEdit && !!g.own && !!g.ref && !g.unread;
+        const other = active.find((x) => x !== g);
+        const otherOwn = other ? ownNow(other) : [];
+        const moves = edit && other && !!other.own && !!other.ref && !other.unread;
+        const list = orderKeys
+          .map((k, i) => ({ label: disp.get(k) || k, raw: rawPub.get(k) || disp.get(k) || k, count: Math.max(counts.get(k) || 0, mine.has(k) ? 1 : 0), own: mine.get(k), i }))
+          .sort((a, b) => b.count - a.count || a.i - b.i);
+        const rows = list.length ? list.map((t) => {
+          const ids = facesOf(pub, t.raw).length ? facesOf(pub, t.raw) : facesOf(pub, t.label);
+          const cards = ids.map(cardOf);
+          const wk = `${g.scope}|${t.label}`;
+          const c = tagColour(t.label);
+          const style = `--tag-bg:${tagRgba(c, 0.3)};--tag-line:${tagRgba(c, 0.5)}`;
+          const total = Math.max(t.count, ids.length);
+          const saving = tagAdding(t.own);
+          const focusCls = focusLabel && cleanTag(focusLabel) === cleanTag(t.label) ? ' focus' : '';
+          const chipBtn = `<button type="button" class="ptag ${t.own ? 'own' : ''}" data-tsheet-${saving ? 'adding' : 'open'}="${esc(t.label)}" style="${style}" title="Open #${esc(t.label)}"><span class="ptag-l">${esc(t.label)}</span>${!readOnlyCounts && t.count ? `<span class="ptag-n">${t.count}</span>` : ''}</button>`;
+          const facesBtn = ids.length ? `<button type="button" class="faces tagfaces" data-tsheet-faces="${esc(g.scope)}" data-label="${esc(t.label)}" aria-expanded="${openWho.has(wk) ? 'true' : 'false'}" aria-label="Who tagged ${esc(t.label)}" title="Who tagged ${esc(t.label)}">${tagFaces(cards, total)}</button>` : '';
+          const addBtn = edit && !t.own ? `<button type="button" class="btn sm ghost" data-tsheet-add="${esc(g.scope)}" data-label="${esc(t.label)}" aria-label="Add your #${esc(t.label)} tag ${esc(lower1(g.name))}">Add</button>` : '';
+          const moveBtn = edit && t.own && !t.own.add && moves && !otherOwn.some((x) => sameTag(x, t.own)) ? `<button type="button" class="icon-btn" data-tsheet-move="${esc(g.scope)}" data-label="${esc(t.label)}" aria-label="Move ${esc(t.label)} ${esc(lower1(other.name))}" title="${g.scope === 'link' ? `Move to this ${esc(kind)}` : `Move to the ${esc(linkName)} link`}">${icon(g.scope === 'link' ? 'compass' : 'disc')}</button>` : '';
+          const delBtn = edit && t.own && !saving ? `<button type="button" class="icon-btn" data-tsheet-del="${esc(g.scope)}" data-label="${esc(t.label)}" aria-label="Remove ${esc(t.label)} ${esc(lower1(g.name))}" title="Remove">${icon('close')}</button>` : '';
+          const whoDrawer = openWho.has(wk) && ids.length
+            ? `<div class="tsheet-who">${cards.map((p) => `<button type="button" class="btn sm ghost tsheet-person" data-tsheet-person="${esc(p.id)}">${face(p, 'sm')}<span>${esc(p.you ? `${p.name} (you)` : p.name)}</span></button>`).join('')}${total > cards.length ? `<span class="muted small">and ${total - cards.length} more on Pubky</span>` : ''}</div>`
+            : '';
+          return `<div class="tsheet-item${focusCls}" data-label="${esc(t.label)}"><div class="tsheet-row">${chipBtn}${facesBtn}<span class="tsheet-acts">${addBtn}${moveBtn}${delBtn}</span></div>${whoDrawer}</div>`;
+        }).join('') : `<p class="muted small">${g.unread ? 'Your tags didn’t load.' : 'No tags here yet.'}</p>`;
+        const form = edit ? `<form class="tsheet-form" data-tsheet-form="${esc(g.scope)}"><input class="input" data-tsheet-in="${esc(g.scope)}" list="tsheetsugg-${esc(g.scope)}" value="${esc(drafts.get(g.scope) || '')}" maxlength="20" autocomplete="off" enterkeyhint="done" placeholder="Add a tag ${esc(lower1(g.name))}…" aria-label="Add a tag ${esc(lower1(g.name))}"><button class="btn sm primary" type="submit">Add</button></form>` : '';
+        const badge = g.scope === 'link' ? svcBadge(String(linkName).toLowerCase()) : '';
+        return `<section class="tsheet-sec" data-tsheet-sec="${esc(g.scope)}"><h3 class="tsheet-head">${badge}${esc(g.name)}</h3><div class="tsheet-list">${rows}</div>${form}</section>`;
+      }).join('');
+      const hereLabels = active.flatMap((x) => [...((x.pub && x.pub.tags) || []).map(([l]) => l), ...ownNow(x).map((t) => t.label)]);
+      const listsHtml = active.filter((g) => canEdit && !!g.own && !!g.ref && !g.unread)
+        .map((g) => `<datalist id="tsheetsugg-${esc(g.scope)}">${tagDatalistHtml(hereLabels, ownNow(g).filter((t) => !tagAdding(t)).map((t) => t.label))}</datalist>`)
+        .join('');
+      const suggSec = extraSugg.length
+        ? `<section class="tsheet-sec"><h3 class="tsheet-head">Genres & styles</h3><div class="chips">${extraSugg.map((l) => tagChip(l, { suggested: true, ariaLabel: tagCountAria(l, { suggested: true }), attrs: `data-tsheet-sugg="${esc(l)}"`, title: primary ? `Add #${l}` : `Open #${l}` })).join('')}</div></section>`
+        : '';
+      body.innerHTML = `${secs}${suggSec}${listsHtml}`;
+      if (canEdit && !tagLabels.mine) {
+        api('GET', '/tags').then((r) => {
+          tagLabels.mine = [...new Set(((r && r.tags) || []).map((t) => t.label))];
+          if (closed || !body.isConnected) return;
+          active.forEach((g) => {
+            const dl = $(`#tsheetsugg-${CSS.escape(g.scope)}`, body);
+            if (dl) dl.innerHTML = tagDatalistHtml(hereLabels, ownNow(g).filter((t) => !tagAdding(t)).map((t) => t.label));
+          });
+        }).catch(() => {});
+      }
+      $$('[data-tsheet-open], [data-tsheet-adding]', body).forEach((b) => { b.onclick = () => { const l = b.dataset.tsheetOpen || b.dataset.tsheetAdding; close(false, true); setView('tag', l); }; });
+      $$('[data-tsheet-faces]', body).forEach((b) => { b.onclick = () => { const k = `${b.dataset.tsheetFaces}|${b.dataset.label}`; if (openWho.has(k)) openWho.delete(k); else openWho.add(k); drawSheet(`[data-tsheet-faces="${CSS.escape(b.dataset.tsheetFaces)}"][data-label="${CSS.escape(b.dataset.label)}"]`); }; });
+      $$('[data-tsheet-person]', body).forEach((b) => { b.onclick = () => { const id = b.dataset.tsheetPerson; close(false, true); setView('person', id); }; });
+      $$('[data-tsheet-in]', body).forEach((inp) => {
+        inp.oninput = () => drafts.set(inp.dataset.tsheetIn, inp.value);
+        inp.onkeydown = (e) => { if (e.key === 'Enter' && (e.repeat || e.isComposing || e.keyCode === 229)) e.preventDefault(); };
+      });
+      const runEdit = async (el, ev, fn, nextFocus) => {
+        if (!el || el.disabled || el.getAttribute('aria-disabled') === 'true') return undefined;
+        let ok = true;
+        try {
+          await busy(el, () => Promise.resolve(fn()), ev);
+          mutated = true;
+        } catch (er) {
+          toast((er && er.message) || 'Could not update tag', 'error');
+          ok = false;
+        }
+        if (ok) drawSheet(nextFocus);
+        else if (!closed && !el.isConnected) {
+          drawSheet(
+            el.dataset.tsheetAdd ? `[data-tsheet-add="${CSS.escape(el.dataset.tsheetAdd)}"][data-label="${CSS.escape(el.dataset.label)}"]`
+              : el.dataset.tsheetSugg ? `[data-tsheet-sugg="${CSS.escape(el.dataset.tsheetSugg)}"]`
+                : null,
+          );
+        }
+        return ok;
+      };
+      const putSheetTag = async (g, lbl, extraFn) => {
+        const saved = api('PUT', '/tags', { ...g.ref, label: lbl });
+        const takeOut = showSheetAdd(g, lbl);
+        let r;
+        try { r = await saved; } catch (er) { takeOut(); throw er; }
+        const targetG = (r && r.uri && active.find((x) => x.ref && x.ref.uri === r.uri)) || g;
+        if (extraFn) extraFn(targetG, r);
+        else mutateLocal(targetG, lbl, true, r && r.uri);
+        return targetG;
+      };
+      $$('[data-tsheet-form]', body).forEach((f) => {
+        const sc = f.dataset.tsheetForm;
+        f.onsubmit = (e) => {
+          e.preventDefault();
+          const inp = $('[data-tsheet-in]', f); const btn = $('button[type="submit"]', f);
+          const lbl = cleanTag(inp && inp.value); if (!lbl) { toast('Enter a tag', 'error'); if (inp) inp.focus(); return undefined; }
+          const g = groupOf(sc); if (!g || !g.ref) return undefined;
+          return runEdit(btn, e, async () => {
+            await putSheetTag(g, lbl);
+            drafts.set(sc, '');
+            markTagNoticeSeen(); invalidateTagCaches(); forgetHeroPub();
+            toast(`Tagged #${lbl}`);
+            if (onMutate) await onMutate();
+          }, `[data-tsheet-in="${CSS.escape(sc)}"]`);
+        };
+      });
+      $$('[data-tsheet-add]', body).forEach((b) => {
+        b.onclick = (e) => {
+          const g = groupOf(b.dataset.tsheetAdd); const lbl = b.dataset.label;
+          if (!g || !g.ref) return undefined;
+          return runEdit(b, e, async () => {
+            const targetG = await putSheetTag(g, lbl);
+            markTagNoticeSeen(); invalidateTagCaches(); forgetHeroPub();
+            toast(`Tagged #${lbl}`);
+            if (onMutate) await onMutate();
+          }, (root) => $(`[data-tsheet-del][data-label="${CSS.escape(lbl)}"]`, root) || $('#tsheetclose', d));
+        };
+      });
+      $$('[data-tsheet-sugg]', body).forEach((b) => {
+        b.onclick = (e) => {
+          const lbl = cleanTag(b.dataset.tsheetSugg);
+          if (!lbl) return undefined;
+          if (!canEdit) { close(false, true); setView('tag', lbl); return undefined; }
+          if (!primary) { toast('Your tags didn’t load yet', 'error'); return undefined; }
+          return runEdit(b, e, async () => {
+            await putSheetTag(primary, lbl);
+            markTagNoticeSeen(); invalidateTagCaches(); forgetHeroPub();
+            toast(`Tagged #${lbl}`, '', {
+              label: 'Undo',
+              run: async (had) => {
+                await api('DELETE', `/tags?${qsOf({ ...primary.ref, label: lbl })}`);
+                invalidateTagCaches(); forgetHeroPub();
+                if (!closed && d.open) {
+                  mutateLocal(primary, lbl, false);
+                  drawSheet(had && lostFocus() ? () => $(`[data-tsheet-sugg="${CSS.escape(lbl)}"]`, body) || $('#tsheetclose', d) : null);
+                }
+                if (onMutate && (!closed || sameCtx())) await onMutate();
+                if (had && (closed || !d.open) && sameCtx() && lostFocus() && !document.querySelector('dialog[open]')) {
+                  const backEl = typeof fallbackFocus === 'function' ? fallbackFocus(lbl) : null;
+                  if (backEl) backEl.focus({ preventScroll: true });
+                }
+              },
+            });
+            if (onMutate) await onMutate();
+          }, `[data-tsheet-del="${CSS.escape(primary.scope)}"][data-label="${CSS.escape(lbl)}"]`);
+        };
+      });
+      $$('[data-tsheet-del]', body).forEach((b) => {
+        b.onclick = (e) => {
+          const g = groupOf(b.dataset.tsheetDel); const lbl = b.dataset.label;
+          if (!g || !g.ref) return undefined;
+          const delLbl = (Array.isArray(g.own) && g.own.find((t) => cleanTag(t.label) === cleanTag(lbl))?.label) || lbl;
+          const idx = Math.max(0, $$(`[data-tsheet-del="${CSS.escape(g.scope)}"]`, body).indexOf(b));
+          return runEdit(b, e, async () => {
+            await api('DELETE', `/tags?${qsOf({ ...g.ref, label: delLbl })}`);
+            invalidateTagCaches(); forgetHeroPub();
+            mutateLocal(g, delLbl, false);
+            toast(`Removed #${lbl}`);
+            if (onMutate) await onMutate();
+          }, (root) => {
+            const rest = $$(`[data-tsheet-del="${CSS.escape(g.scope)}"]`, root);
+            return rest[Math.min(idx, rest.length - 1)] || $(`[data-tsheet-in="${CSS.escape(g.scope)}"]`, root);
+          });
+        };
+      });
+      $$('[data-tsheet-move]', body).forEach((b) => {
+        b.onclick = (e) => {
+          const g = groupOf(b.dataset.tsheetMove); const to = active.find((x) => x !== g); const lbl = b.dataset.label;
+          if (!g || !to || !g.ref || !to.ref) return undefined;
+          const rawLbl = (Array.isArray(g.own) && g.own.find((t) => cleanTag(t.label) === cleanTag(lbl))?.label) || lbl;
+          const idx = Math.max(0, $$(`[data-tsheet-move="${CSS.escape(g.scope)}"]`, body).indexOf(b));
+          return runEdit(b, e, async () => {
+            await api('PUT', '/tags', { ...to.ref, label: cleanTag(lbl) || lbl });
+            const now = await api('GET', `/tags?${qsOf(to.ref)}`); const there = (now.tags || []).find((t) => cleanTag(t.label) === cleanTag(lbl));
+            if (!there || (isListener() && !there.synced)) {
+              toast(`${lbl} isn’t saved ${lower1(to.name)} yet, so it stays here too. Try again in a moment.`, 'error');
+            } else if (there.uri && to.ref.uri && there.uri !== to.ref.uri) {
+              toast(`The ${linkName} link is this same ${kind}: ${lbl} is on both`);
+              mutateLocal(to, there.label || lbl, true, there.uri);
+            } else {
+              await api('DELETE', `/tags?${qsOf({ ...g.ref, exact: 1, label: rawLbl })}`);
+              mutateLocal(g, rawLbl, false); mutateLocal(to, (there && there.label) || lbl, true, (there && there.uri) || '');
+              toast(`${lbl} is ${lower1(to.name)} now`);
+            }
+            invalidateTagCaches(); forgetHeroPub();
+            if (onMutate) await onMutate();
+          }, (root) => {
+            const rest = $$(`[data-tsheet-move="${CSS.escape(g.scope)}"]`, root);
+            return rest[Math.min(idx, rest.length - 1)]
+              || $(`[data-tsheet-del="${CSS.escape(g.scope)}"]`, root)
+              || $(`[data-tsheet-del="${CSS.escape(to.scope)}"][data-label="${CSS.escape(lbl)}"]`, root)
+              || $(`[data-tsheet-in="${CSS.escape(g.scope)}"]`, root);
+          });
+        };
+      });
+      if (wantFocusSel) {
+        const picked = typeof wantFocusSel === 'function' ? wantFocusSel(body) : $(wantFocusSel, body);
+        const to = picked || $('#tsheetclose', d);
+        if (to) to.focus({ preventScroll: true });
+      } else if (keepAt) {
+        const to = $(keepAt.sel, body);
+        if (to) {
+          to.focus({ preventScroll: true });
+          if (keepAt.caret && to.value) { try { to.setSelectionRange(...keepAt.caret); } catch { /* non-selectable */ } }
+        }
+      }
+    };
+    const allIds = active.flatMap((g) => Object.values((g.pub && g.pub.faces) || {}).flat());
+    if (allIds.length && !allIds.every((id) => profileCache.has(id))) {
+      loadProfiles(allIds).then(() => { if (!closed) drawSheet(); }).catch(() => {});
+    }
+    nameDialog(d);
+    if (d.showModal) d.showModal(); else d.setAttribute('open', '');
+    drawSheet();
+    const focusedRow = focusLabel ? $(`.tsheet-item[data-label="${CSS.escape(focusLabel)}"]`, body) : null;
+    if (focusedRow) focusedRow.scrollIntoView({ block: 'nearest' });
+    const h = $('h2', d);
+    if (h) { h.tabIndex = -1; h.focus(); }
   };
   // Who used a label (pubky.app's TaggedItem): up to four faces, then "+N" for the rest
   const tagFaces = (cards, total) => { const shown = cards.slice(0, 4); return `${shown.map((c) => face(c, 'md')).join('')}${total > shown.length ? `<span class="face-more">+${total - shown.length}</span>` : ''}`; };
@@ -672,70 +1101,187 @@
   // Your tags of a group, with the ones being added. When the source's link is the page's own song for the node too, it
   // names the same tag (one address) for both: that is the song group's then, one chip for one person
   const ownNow = (g) => withTagAdds(g.ref, g.own) || []; // (without one refused since they were read)
-  const sameTag = (a, b) => a.label === b.label && !!a.uri && a.uri === b.uri;
+  const sameTag = (a, b) => cleanTag(a.label) === cleanTag(b.label) && !!a.uri && a.uri === b.uri;
   const heroOwnTags = (g, ht) => {
     const own = ownNow(g); const pub = g.pub.tags || []; const song = g.scope === 'link' && ht.groups.find((x) => x.scope === 'song');
     if (!song || !song.own) return { own, pub };
-    const both = new Set(own.filter((t) => song.own.some((x) => sameTag(x, t))).map((t) => t.label)); const me = state.me && (state.me.key || state.me.pubky);
-    return { own: own.filter((t) => !both.has(t.label)), pub: pub.map(([l, n]) => [l, both.has(l) && facesOf(g.pub, l).includes(me) ? n - 1 : n]).filter(([, n]) => n > 0) };
+    const songOwn = ownNow(song);
+    const both = new Set(own.filter((t) => songOwn.some((x) => sameTag(x, t))).map((t) => cleanTag(t.label))); const me = state.me && (state.me.key || state.me.pubky);
+    return { own: own.filter((t) => !both.has(cleanTag(t.label))), pub: pub.map(([l, n]) => [l, both.has(cleanTag(l)) && facesOf(g.pub, l).includes(me) ? n - 1 : n]).filter(([, n]) => n > 0) };
   };
-  const heroTagGroup = (g, ht, extraItems = '') => {
-    const pub = g.pub; const sh = heroOwnTags(g, ht); const counts = new Map(sh.pub);
-    const mine = new Map(sh.own.map((t) => [t.label, t]));
-    const edit = ht.canEdit && !!g.own;
-    const other = ht.groups.find((x) => x !== g);
-    const moves = edit && other && !!other.own;
-    const list = [...new Set([...sh.pub.map(([l]) => l), ...mine.keys()])]
-      .map((label, i) => ({ label, count: Math.max(counts.get(label) || 0, mine.has(label) ? 1 : 0), own: mine.get(label), i }))
-      .sort((a, b) => b.count - a.count || a.i - b.i);
-    const items = list.map((t) => {
-      const ids = facesOf(pub, t.label);
-      const saving = tagAdding(t.own); // (no × and no move until it is saved)
-      const move = t.own && !t.own.add && moves && !other.own.some((x) => sameTag(x, t.own)) ? `<button class="chipx" data-htag-move="${g.scope}" data-label="${esc(t.label)}" aria-label="Move ${esc(t.label)} ${esc(lower1(other.name))}" title="${g.scope === 'link' ? `Put it on the ${esc(ht.kind)} instead` : `Keep it on the ${esc(ht.linkName)} link only`}">${icon(g.scope === 'link' ? 'compass' : 'disc')}</button>` : '';
-      const chip = tagChip(t.label, { count: t.count, own: !!t.own, attrs: `data-htag-${saving ? 'adding' : 'open'}="${esc(t.label)}"`, title: `${t.own ? `Your tag${t.own.synced ? '' : ', not pushed yet'}` : `${t.count} ${t.count === 1 ? 'person' : 'people'}`} · open ${t.label}`, del: t.own && edit && !saving ? `data-htag-del="${g.scope}" data-label="${esc(t.label)}"` : null, extra: move });
-      const wait = t.own && t.own.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : '';
-      const who = ids.length ? `<button class="faces tagfaces" data-htag-faces="${g.scope}" data-label="${esc(t.label)}" aria-label="Who tagged ${esc(t.label)}" title="Who tagged ${esc(t.label)}">${tagFaces(ids.map(cardOf), t.count)}</button>` : '';
-      return `<span class="tagitem" data-label="${esc(t.label)}"${t.own && tagJustAdded(t.label) ? ' data-just-added' : ''}>${chip}${wait}${who}</span>`;
+  const heroPrimaryGroup = (ht) => ht.groups.find((g) => g.scope === 'song') || ht.groups[0] || null;
+  const mergeHeroTags = (ht) => {
+    const songGroup = ht.groups.find((g) => g.scope === 'song') || null;
+    const linkGroup = ht.groups.find((g) => g.scope === 'link') || null;
+    const songSh = songGroup ? heroOwnTags(songGroup, ht) : { own: [], pub: [] };
+    const linkSh = linkGroup ? heroOwnTags(linkGroup, ht) : { own: [], pub: [] };
+    const twoIdentities = !!(songGroup && linkGroup);
+    const labels = new Map();
+    const orderKeys = [];
+    const normKey = (raw) => {
+      const lbl = String(raw || '').trim().replace(/^#+/, '');
+      const k = cleanTag(lbl);
+      if (!k) return '';
+      const cur = labels.get(k);
+      if (!cur) { labels.set(k, lbl); orderKeys.push(k); }
+      else if (cur !== k && lbl === k) labels.set(k, lbl);
+      return k;
+    };
+    const fillGroup = (sh) => {
+      const counts = new Map();
+      const mine = new Map();
+      for (const pair of sh.pub) {
+        const k = normKey(pair && pair[0]);
+        if (k) counts.set(k, Math.max(counts.get(k) || 0, Number(pair[1]) || 0));
+      }
+      for (const t of sh.own) {
+        const k = normKey(t && t.label);
+        if (k && !mine.has(k)) mine.set(k, t);
+      }
+      return { counts, mine };
+    };
+    const s = songGroup ? fillGroup(songSh) : { counts: new Map(), mine: new Map() };
+    const l = linkGroup ? fillGroup(linkSh) : { counts: new Map(), mine: new Map() };
+    const items = orderKeys.map((k, order) => {
+      const ownSong = s.mine.get(k) || null;
+      const ownLink = l.mine.get(k) || null;
+      const songCount = songGroup ? Math.max(s.counts.get(k) || 0, ownSong ? 1 : 0) : 0;
+      const linkCount = linkGroup ? Math.max(l.counts.get(k) || 0, ownLink ? 1 : 0) : 0;
+      return {
+        label: labels.get(k) || k,
+        songCount,
+        linkCount,
+        ownSong,
+        ownLink,
+        own: !!(ownSong || ownLink),
+        pending: !!((ownSong && ownSong.pending) || (ownLink && ownLink.pending)),
+        order,
+      };
+    }).sort((a, b) => (b.songCount + b.linkCount) - (a.songCount + a.linkCount) || b.songCount - a.songCount || a.order - b.order);
+    return { songGroup, linkGroup, twoIdentities, items };
+  };
+  // Collection / shared-collection tags (case-insensitive, "#" stripped, lowest-case text preferred; keeps the
+  // raw own label so DELETE targets whatever string the homeserver stores).
+  const mergeCollectionTags = (ownTags, pubTags) => {
+    const byKey = new Map();
+    const entries = [];
+    const slot = (raw) => {
+      const lbl = String(raw || '').trim().replace(/^#+/, '');
+      const key = cleanTag(lbl);
+      if (!key) return null;
+      let e = byKey.get(key);
+      if (!e) { e = { key, label: lbl, count: 0, own: null, i: entries.length }; byKey.set(key, e); entries.push(e); }
+      else if (e.label !== key && lbl === key) e.label = lbl;
+      return e;
+    };
+    for (const pair of (pubTags || [])) {
+      const e = slot(pair && pair[0]);
+      if (e) e.count = Math.max(e.count, Number(pair[1]) || 0);
+    }
+    for (const t of (ownTags || [])) {
+      const e = slot(t && t.label);
+      if (e) { if (!e.own) e.own = t; e.count = Math.max(e.count, 1); }
+    }
+    return entries.sort((a, b) => b.count - a.count || a.i - b.i);
+  };
+  const heroTagFlow = (ht, extraItems = '') => {
+    const { songGroup, linkGroup, twoIdentities, items } = mergeHeroTags(ht);
+    const primary = heroPrimaryGroup(ht);
+    const edit = !!(ht.canEdit && primary && primary.own);
+    const onlyLink = !songGroup && !!linkGroup;
+    const chips = items.map((t) => {
+      const count = twoIdentities
+        ? tagCountText({ count: t.songCount, linkCount: t.linkCount, twoIdentities: true })
+        : tagCountText({ count: t.songCount || t.linkCount });
+      const aria = tagCountAria(t.label, {
+        count: t.songCount, linkCount: t.linkCount, twoIdentities,
+        kind: ht.kind, linkName: ht.linkName, own: t.own, ownSong: !!t.ownSong, ownLink: !!t.ownLink, onlyLink,
+      });
+      const tip = twoIdentities
+        ? `${t.label} · ${t.songCount} on this ${ht.kind}${t.linkCount > 0 ? ` · ${t.linkCount} on the ${ht.linkName} link` : ''}`
+        : `${t.own ? `Your tag${(t.ownSong || t.ownLink).synced ? '' : ', not pushed yet'}` : `${t.songCount || t.linkCount} ${(t.songCount || t.linkCount) === 1 ? 'person' : 'people'}`}`;
+      const saving = !!((t.ownSong && tagAdding(t.ownSong)) || (t.ownLink && tagAdding(t.ownLink)));
+      const just = !!(t.own && tagJustAdded(t.label));
+      const chip = tagChip(t.label, {
+        count, own: t.own, ariaLabel: aria, title: tip,
+        attrs: `data-htag-${saving ? 'adding' : 'chip'}="${esc(t.label)}"${just ? ' data-just-added' : ''}${ht.canEdit && !saving ? ` aria-pressed="${t.own}"` : ''}`,
+      });
+      const wait = t.pending ? '<span class="muted small tag-wait" title="Published once this file is matched to a song">waits for a match</span>' : '';
+      return `${chip}${wait}`;
     }).join('');
-    const unread = ht.canEdit && !g.own && g.unread;
-    const pubFailed = pub.state === 'error';
-    const status = pub.state === 'loading' ? '<span class="ptag tag-skel" aria-hidden="true"></span><span class="ptag tag-skel" aria-hidden="true"></span>'
-      : pubFailed && !unread ? `<span class="muted small">Pubky tags didn't load</span><button class="btn sm" data-htag-pubretry="${g.scope}" aria-label="Try again: Pubky tags ${esc(lower1(g.name))}">Try again</button>` : list.length || extraItems || unread ? '' : '<span class="muted small">No tags yet</span>';
-    // The node couldn't read your own tags: say so with Try again (it said "No tags yet" beside it,
-    // and with no + there was nothing to press); Try again reads the page again. Pubky's tags alone
-    // failing: their Try again asks Pubky again for this group (the page stays). Both: one Try again,
-    // the page's read, which asks Pubky again too
-    const mineFailed = unread ? `<span class="muted small">${pubFailed ? 'Tags didn\'t load' : 'Your tags didn\'t load'}</span><button class="btn sm" data-htag-retry="${g.scope}" aria-label="Try again: ${pubFailed ? '' : 'your '}tags ${esc(lower1(g.name))}">Try again</button>` : '';
-    const more = ht.open.has(g.scope) ? '' : `<button class="ptag ptag-more" data-htag-more="${g.scope}" hidden></button>`;
-    const add = edit ? `<button class="ptag ptag-add" data-htag-plus="${g.scope}" aria-label="Add a tag ${esc(lower1(g.name))}" title="Add a tag: public on your homeserver">${icon('plus')}</button>` : '';
-    return `<div class="tgroup" data-tag-scope="${g.scope}" role="group" aria-label="Tags ${esc(lower1(g.name))}"><span class="tgroup-name">${g.scope === 'link' ? svcBadge(String(ht.linkName).toLowerCase()) : ''}${esc(g.name)}</span>${items}${extraItems}${status}${mineFailed}${more}${add}</div>`;
+    const errGroup = ht.groups.find((g) => !g.pub.unknown && g.pub.state === 'error');
+    const pubFailed = !!errGroup;
+    const loading = !items.length && !extraItems && !pubFailed && ht.groups.some((g) => g.pub.state === 'loading');
+    const unread = !!(ht.canEdit && ht.groups.some((g) => !g.own && g.unread));
+    const status = pubFailed && !unread ? `<span class="muted small">Pubky tags didn't load</span><button type="button" class="btn sm" data-htag-pubretry="${errGroup.scope}" aria-label="Try again: Pubky tags ${esc(lower1(errGroup.name))}">Try again</button>`
+      : loading ? '<span class="ptag tag-skel" aria-hidden="true"></span><span class="ptag tag-skel" aria-hidden="true"></span>'
+      : chips || extraItems || unread ? ''
+      : (ht.canEdit ? '<span class="muted small">No tags yet</span>' : '');
+    const unreadGroup = ht.groups.find((g) => !g.own && g.unread);
+    const mineFailed = unread && unreadGroup ? `<span class="muted small">${pubFailed ? 'Tags didn\'t load' : 'Your tags didn\'t load'}</span><button type="button" class="btn sm" data-htag-retry="${unreadGroup.scope}" aria-label="Try again: ${pubFailed ? '' : 'your '}tags ${esc(lower1(unreadGroup.name))}">Try again</button>` : '';
+    const scope = primary ? primary.scope : 'song';
+    const more = `<button type="button" class="ptag ptag-more" data-htag-more="${scope}" hidden></button>`;
+    const add = edit ? `<button type="button" class="ptag ptag-add" data-htag-plus="${scope}" aria-label="Add a tag" title="Add a tag: public on your homeserver">${icon('plus')}</button>` : '';
+    return `<div class="tgroup" data-tag-scope="${scope}" role="group" aria-label="Tags">${chips}${extraItems}${status}${mineFailed}${more}${add}</div>`;
   };
-  // About two rows: the chips that would start a third wait behind "+N more" (measured, so it
-  // holds at any width; a row is chips whose tops are within a few pixels)
+  // About two rows: chips that would start a third fold into "+N", which opens the full Tag sheet.
   const foldHeroTags = (box) => {
     const rows = (els) => { const tops = els.map((el) => el.getBoundingClientRect().top).sort((a, b) => a - b); return tops.filter((t, k) => k === 0 || t - tops[k - 1] > 8).length; };
     $$('.tgroup', box).forEach((gr) => {
       const more = $('[data-htag-more]', gr); if (!more) return;
-      const items = $$('.tagitem', gr); items.forEach((it) => { it.hidden = false; }); more.hidden = true;
-      const shown = () => [...items.filter((it) => !it.hidden), ...$$('.tgroup-name, [data-htag-more]:not([hidden]), [data-htag-plus]:not([hidden]), input[data-htag-add], .tag-hint, .tgroup > .muted.small, [data-htag-retry], [data-htag-pubretry]', gr)].filter((el) => el.getClientRects().length);
+      const items = $$(':scope > .ptag[data-htag-chip], :scope > .ptag[data-htag-adding], :scope > .ptag[data-htag-sugg]:not([data-tag-suppressed])', gr);
+      items.forEach((it) => { it.hidden = false; if (it.nextElementSibling && it.nextElementSibling.classList.contains('tag-wait')) it.nextElementSibling.hidden = false; });
+      more.hidden = true;
+      const shown = () => [...items.filter((it) => !it.hidden), ...$$('[data-htag-more]:not([hidden]), [data-htag-plus]:not([hidden]), input[data-htag-add], .tag-hint, .tgroup > .muted.small:not(.tag-wait), [data-htag-retry], [data-htag-pubretry]', gr)].filter((el) => el.getClientRects().length);
       // (one just added stays in sight)
       let n = 0;
-      for (let k = items.length - 1; k > 0 && rows(shown()) > 2; k--) { if (items[k].dataset.justAdded != null) continue; items[k].hidden = true; more.hidden = false; more.textContent = `+${++n} more`; }
+      for (let k = items.length - 1; k > 0 && rows(shown()) > 2; k--) {
+        if (items[k].dataset.justAdded != null) continue;
+        items[k].hidden = true;
+        if (items[k].nextElementSibling && items[k].nextElementSibling.classList.contains('tag-wait')) items[k].nextElementSibling.hidden = true;
+        more.hidden = false;
+        more.textContent = `+${++n}`;
+        more.setAttribute('aria-label', `${n} more tags, open tag sheet`);
+      }
     });
   };
   // The chip of a tag at the tap, before the node has it: put in beside the others, so the box it was typed in stays.
   // Gives back how to take it out again when it is refused (a page drawn again meanwhile leaves it out by itself)
   const showHeroAdd = (box, ht, g, label) => {
-    const gr = $(`.tgroup[data-tag-scope="${g.scope}"]`, box); if (!gr || !gr.isConnected) return () => {};
-    const made = document.createElement('div'); made.innerHTML = heroTagGroup(g, ht);
-    const of = (root) => $(`.tagitem[data-label="${CSS.escape(label)}"]`, root);
-    const chip = of(made); const was = of(gr); if (!chip) return () => {};
-    const none = $$('.muted.small', gr).find((x) => x.textContent === 'No tags yet');
-    if (was) was.replaceWith(chip);
-    else ($$('.tagitem', gr).pop() || $('.tgroup-name', gr)).after(chip);
+    const gr = $('.tgroup', box); if (!gr || !gr.isConnected) return () => {};
+    const clean = cleanTag(label);
+    const made = document.createElement('div'); made.innerHTML = heroTagFlow(ht);
+    const matchTag = (el, attr) => el && (el.dataset[attr] === label || cleanTag(el.dataset[attr]) === clean);
+    const chip = [...made.firstElementChild.children].find((el) => el.hasAttribute('data-htag-adding') && matchTag(el, 'htagAdding'));
+    if (!chip) return () => {};
+    const kids = [...gr.children];
+    const wasChip = kids.find((el) => el.hasAttribute('data-htag-chip') && matchTag(el, 'htagChip')) || null;
+    const wasSugg = !wasChip ? (kids.find((el) => el.classList.contains('ptag') && el.hasAttribute('data-htag-sugg') && matchTag(el, 'htagSugg')) || null) : null;
+    const was = wasChip || wasSugg;
+    const wasFocus = !!(was && document.activeElement === was);
+    const none = kids.find((x) => x.matches('.muted.small:not(.tag-wait)') && x.textContent === 'No tags yet');
+    chip.onclick = () => setView('tag', clean || label);
+    if (wasChip) {
+      wasChip.replaceWith(chip);
+    } else {
+      if (wasSugg) { wasSugg.setAttribute('data-tag-suppressed', '1'); wasSugg.hidden = true; }
+      const last = $$(':scope > [data-htag-chip], :scope > [data-htag-adding], :scope > .tag-wait', gr).pop();
+      if (last) last.after(chip);
+      else {
+        const before = $(':scope > .ptag-sugg, :scope > [data-htag-more], :scope > [data-htag-plus], :scope > input[data-htag-add], :scope > .muted.small', gr);
+        if (before) before.before(chip); else gr.append(chip);
+      }
+    }
     if (none) none.hidden = true;
-    $('[data-htag-adding]', chip).onclick = () => setView('discover', { tag: label });
-    return () => { if (was) chip.replaceWith(was); else chip.remove(); if (none) none.hidden = false; };
+    if (wasFocus) chip.focus({ preventScroll: true });
+    foldHeroTags(box);
+    return () => {
+      const hadChip = document.activeElement === chip;
+      if (wasChip) { if (chip.isConnected) chip.replaceWith(wasChip); if (hadChip) wasChip.focus({ preventScroll: true }); }
+      else { if (chip.isConnected) chip.remove(); if (wasSugg) { wasSugg.removeAttribute('data-tag-suppressed'); wasSugg.hidden = false; if (hadChip) wasSugg.focus({ preventScroll: true }); } }
+      if (none && none.isConnected) none.hidden = false;
+      if (box.isConnected) foldHeroTags(box);
+    };
   };
   // Suggestions while adding: the labels on this page, then your own from everywhere (read once)
   const tagLabels = { mine: null };
@@ -759,7 +1305,6 @@
   let heroPubAsk = 0;
   function forgetHeroPub() { heroPub.by = new Map(); }
   // (the page itself couldn't be read: its Try again; or it is gone: Back)
-  const firstShown = (sel, root) => $$(sel, root).find(shown) || null;
   const heroFallbackFocus = () => firstShown('[data-failed] [data-retry]', main) || firstShown('[data-back]', main);
   // Tracks keyboard focus on an in-flight hero tag action (add/remove/move) so a redraw returns
   // focus unless the user acted elsewhere or left the page meanwhile.
@@ -823,7 +1368,7 @@
         try {
           const saved = api('PUT', '/tags', { ...g.ref, label }); takeOut = showHeroAdd(box, ht, g, label);
           await saved;
-          markTagNoticeSeen(); invalidateTagCaches();
+          markTagNoticeSeen(); invalidateTagCaches(); forgetHeroPub();
           if (!fromSugg) { heroSending.delete(jobKey); heroDraftFocus.delete(dk); }
           if (cleanTag(heroDrafts.get(dk)) === label) heroDrafts.delete(dk);
           toast(`Tagged #${label}`);
@@ -868,7 +1413,7 @@
     suggEl.addEventListener('focusout', inp.onblur);
     const own = () => ownNow(g).filter((t) => !tagAdding(t)).map((t) => t.label); // (one being saved: its suggestion waits with it)
     const here = ht.groups.flatMap((x) => [...(x.pub.tags || []).map(([l]) => l), ...ownNow(x).map((t) => t.label)]);
-    const fill = () => { const dl = $(`#htagsugg-${g.scope}`, box); if (dl) dl.innerHTML = newTagsOnly({ mine: [...new Set([...here, ...(tagLabels.mine || [])])].map((label) => ({ label })) }, own()).mine.slice(0, 200).map(({ label: l }) => `<option value="${esc(l)}"></option>`).join(''); };
+    const fill = () => { const dl = $(`#htagsugg-${g.scope}`, box); if (dl) dl.innerHTML = tagDatalistHtml(here, own()); };
     fill();
     if (!tagLabels.mine) { try { tagLabels.mine = [...new Set(((await api('GET', '/tags')).tags || []).map((t) => t.label))]; if (suggEl.isConnected) fill(); } catch { /* this page's labels will do */ } }
     if (suggEl.isConnected && canTag()) {
@@ -906,62 +1451,155 @@
   // first, and a tag before the box
   const heroTagFallback = (box, scope, pub = false) => {
     const first = (l) => l.map((s) => firstShown(s, box)).find(Boolean) || null;
-    const retry = [`[data-htag-retry="${scope}"]`, `[data-htag-pubretry="${scope}"]`]; const rest = [`input[data-htag-add="${scope}"]`, `.tgroup[data-tag-scope="${scope}"] [data-htag-open]`];
-    return first([...(pub ? retry.reverse() : retry), `[data-htag-plus="${scope}"]`, ...(pub ? rest.reverse() : rest)]);
+    const retry = [`[data-htag-retry="${scope}"]`, `[data-htag-pubretry="${scope}"]`]; const rest = [`input[data-htag-add="${scope}"]`, `.tgroup [data-htag-chip]`, `.tgroup [data-htag-adding]`, `.tgroup .ptag[data-htag-sugg]`];
+    return first([...(pub ? retry.reverse() : retry), `[data-htag-plus="${scope}"]`, '[data-htag-plus]', ...(pub ? rest.reverse() : rest)]);
+  };
+  const openHeroTagSheet = (ht, focusLabel = null, returnFocus = null) => {
+    const gen = navGen; const pageKey = ht.page;
+    return openTagSheet({
+      title: ht.title || state.itemTitle || '',
+      kind: ht.kind,
+      linkName: ht.linkName,
+      groups: ht.groups,
+      suggested: ht.suggested,
+      canEdit: ht.canEdit,
+      focusLabel,
+      returnFocus,
+      isLive: () => gen === navGen && !!heroNow && heroNow.page === pageKey,
+      fallbackFocus: (unLbl = null) => {
+        const nb = $('#htags'); if (!nb) return heroFallbackFocus();
+        const key = focusLabel || unLbl;
+        return (key && firstShown(`[data-htag-chip="${CSS.escape(key)}"], [data-htag-adding="${CSS.escape(key)}"], .ptag[data-htag-sugg="${CSS.escape(key)}"]`, nb))
+          || firstShown('[data-htag-more], [data-htag-plus], .tgroup [data-htag-chip], .tgroup [data-htag-adding]', nb)
+          || heroFallbackFocus();
+      },
+      onMutate: async () => {
+        if (gen !== navGen || !heroNow || heroNow.page !== pageKey) return;
+        await render().catch(() => {});
+        await latestDraw(gen);
+        if (gen === navGen && heroNow && heroNow.page === pageKey) {
+          await Promise.all(heroNow.groups.map((g) => g.pubAsking).filter(Boolean)).catch(() => {});
+        }
+      },
+    });
   };
   const bindHeroTags = (box, ht) => {
-    const groupOf = (scope) => ht.groups.find((g) => g.scope === scope);
     const del = (ref, label) => api('DELETE', `/tags?${qsOf({ ...ref, label })}`);
-    $$('[data-htag-open], [data-htag-adding]', box).forEach((b) => b.onclick = () => setView('discover', { tag: b.dataset.htagOpen || b.dataset.htagAdding }));
-    $$('[data-htag-more]', box).forEach((b) => b.onclick = () => { ht.open.add(b.dataset.htagMore); const gr = b.closest('.tgroup'); const next = $('.tagitem[hidden] button', gr); $$('.tagitem', gr).forEach((it) => { it.hidden = false; }); b.remove(); if (next) next.focus(); });
-    $$('[data-htag-faces]', box).forEach((b) => b.onclick = () => { const g = groupOf(b.dataset.htagFaces); const label = b.dataset.label; const ids = facesOf(g.pub, label); const cards = ids.map(cardOf); peopleMenu(b, label, cards, (new Map(g.pub.tags || []).get(label) || ids.length) - cards.length); });
+    const toggleHeroChip = async (label, isSugg, b, ev) => {
+      if (!ht.canEdit) { setView('tag', label); return; }
+      const { songGroup, linkGroup, items } = mergeHeroTags(ht);
+      const primary = heroPrimaryGroup(ht);
+      const entry = items.find((x) => x.label === label || cleanTag(x.label) === cleanTag(label));
+      const writeGroup = isSugg || !(entry && entry.own)
+        ? (primary && !primary.unread && primary.own ? primary : null)
+        : (entry.ownSong ? songGroup : linkGroup);
+      if (!writeGroup || !writeGroup.ref || writeGroup.unread || !writeGroup.own) {
+        toast('Your tags didn’t load yet — tap Try again', 'error');
+        const rt = firstShown('[data-htag-retry]', $('#htags'));
+        if (rt) rt.focus({ preventScroll: true });
+        return;
+      }
+      const adding = isSugg || !(entry && entry.own);
+      const clean = cleanTag(label);
+      const ownObj = entry && (entry.ownSong || entry.ownLink);
+      const exactLabel = adding ? clean : (ownObj ? ownObj.label : (entry ? entry.label : label));
+      const jobKey = `${ht.page}|toggle|${clean || exactLabel}`;
+      const cur = heroTagJobs.get(jobKey);
+      if (cur && cur.p) return cur.p;
+      const tr = trackHeroFocus(b, ht.page);
+      const chipBox = $('#htags');
+      const chipIdx = chipBox ? Math.max(0, $$('[data-htag-chip]', chipBox).indexOf(b)) : 0;
+      const sel = (root) => [
+        ...$$('[data-htag-chip]', root).filter((el) => el.dataset.htagChip === exactLabel || cleanTag(el.dataset.htagChip) === clean),
+        ...$$('.ptag[data-htag-sugg]', root).filter((el) => el.dataset.htagSugg === label || cleanTag(el.dataset.htagSugg) === clean),
+      ];
+      return trackBusyJob(heroTagJobs, jobKey, sel, ev, async () => {
+        try {
+          if (adding) {
+            const saved = api('PUT', '/tags', { ...writeGroup.ref, label: exactLabel });
+            const takeOut = showHeroAdd(box, ht, writeGroup, exactLabel);
+            try { await saved; } catch (err) { takeOut(); throw err; }
+            markTagNoticeSeen();
+          } else {
+            await del(writeGroup.ref, exactLabel);
+          }
+          invalidateTagCaches(); forgetHeroPub();
+          if (Array.isArray(writeGroup.own)) {
+            if (adding && !writeGroup.own.some((t) => cleanTag(t.label) === clean)) writeGroup.own.push({ label: exactLabel, synced: true });
+            if (!adding) writeGroup.own = writeGroup.own.filter((t) => t.label !== exactLabel && cleanTag(t.label) !== clean);
+          }
+          if (writeGroup.pub && Array.isArray(writeGroup.pub.tags)) {
+            const idx = writeGroup.pub.tags.findIndex(([l]) => l === exactLabel || cleanTag(l) === clean);
+            if (adding) {
+              if (idx >= 0) writeGroup.pub.tags[idx][1] += 1;
+              else writeGroup.pub.tags.push([exactLabel, 1]);
+            } else if (idx >= 0) {
+              writeGroup.pub.tags[idx][1] = Math.max(0, writeGroup.pub.tags[idx][1] - 1);
+              if (writeGroup.pub.tags[idx][1] === 0) writeGroup.pub.tags.splice(idx, 1);
+            }
+          }
+          drawHeroTags(ht);
+          const msg = adding
+            ? `Tagged #${exactLabel}`
+            : (writeGroup.scope === 'link' ? `Removed #${exactLabel} from ${ht.linkName} link` : `Removed #${exactLabel}`);
+          const pageKey = ht.page;
+          const undoGen = navGen;
+          toast(msg, '', {
+            label: 'Undo',
+            run: async (had) => {
+              if (adding) await del(writeGroup.ref, exactLabel);
+              else await api('PUT', '/tags', { ...writeGroup.ref, label: exactLabel });
+              invalidateTagCaches(); forgetHeroPub();
+              if (undoGen !== navGen) return;
+              await render().catch(() => {});
+              await latestDraw(undoGen);
+              if (undoGen === navGen && heroNow && heroNow.page === pageKey) {
+                await Promise.all(heroNow.groups.map((g) => g.pubAsking).filter(Boolean)).catch(() => {});
+              }
+              if (had && undoGen === navGen && lostFocus() && !document.querySelector('dialog[open]') && heroNow && heroNow.page === pageKey) {
+                const nb = $('#htags');
+                if (nb) {
+                  const to = firstShown(`[data-htag-chip="${CSS.escape(exactLabel)}"]`, nb)
+                    || $$('.ptag[data-htag-sugg]', nb).find((el) => shown(el) && cleanTag(el.dataset.htagSugg) === clean)
+                    || heroAddFocus(nb, writeGroup.scope);
+                  if (to) to.focus({ preventScroll: true });
+                }
+              }
+            },
+          });
+          render().catch(() => {});
+          await latestDraw(tr.gen);
+          tr.done((nb) => {
+            const rest = $$('[data-htag-chip]', nb);
+            return firstShown(`[data-htag-chip="${CSS.escape(exactLabel)}"]`, nb)
+              || (rest.length ? rest[Math.min(chipIdx, rest.length - 1)] : null)
+              || heroAddFocus(nb, writeGroup.scope);
+          });
+        } catch (er) {
+          if (!b.isConnected && heroNow && heroNow.page === ht.page) {
+            const stay = tr.active() && !document.querySelector('dialog[open]') && (lostFocus() || $('#htags')?.contains(document.activeElement));
+            tr.clear();
+            drawHeroTags(heroNow);
+            if (stay) {
+              const nb = $('#htags');
+              const to = (nb && (sel(nb).find(shown) || heroAddFocus(nb, writeGroup.scope))) || heroFallbackFocus();
+              if (to && (lostFocus() || nb?.contains(document.activeElement))) to.focus({ preventScroll: true });
+            }
+          } else {
+            tr.clear();
+            if (b.isConnected && tr.active() && (lostFocus() || $('#htags')?.contains(document.activeElement))) b.focus({ preventScroll: true });
+          }
+          toast(er.message, 'error');
+        }
+      }, { dk: `${ht.page}|${writeGroup.scope}`, label: exactLabel });
+    };
     const noRepeat = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault(); };
-    $$('[data-htag-del]', box).forEach((b) => { b.onkeydown = noRepeat; b.onclick = async () => {
-      const g = groupOf(b.dataset.htagDel); if (!g || b.disabled) return;
-      const idx = Math.max(0, $$(`[data-htag-del="${g.scope}"]`, box).filter(shown).indexOf(b));
-      const tr = trackHeroFocus(b, ht.page); b.disabled = true;
-      try {
-        await del(g.ref, b.dataset.label); invalidateTagCaches(); render().catch(() => {});
-        await latestDraw(tr.gen);
-        tr.done((nb) => { const rest = $$(`[data-htag-del="${g.scope}"]`, nb).filter(shown); return rest[Math.min(idx, rest.length - 1)] || firstShown(`[data-htag-plus="${g.scope}"]`, nb) || firstShown(`[data-htag-more="${g.scope}"]`, nb) || firstShown(`.tgroup[data-tag-scope="${g.scope}"] button`, nb); });
-      } catch (er) {
-        if (b.isConnected) { b.disabled = false; if (tr.active() && lostFocus()) b.focus({ preventScroll: true }); tr.clear(); }
-        else tr.done((nb) => firstShown(`[data-htag-del="${g.scope}"][data-label="${CSS.escape(b.dataset.label)}"]`, nb) || firstShown(`[data-htag-plus="${g.scope}"]`, nb) || firstShown(`[data-htag-more="${g.scope}"]`, nb) || firstShown(`.tgroup[data-tag-scope="${g.scope}"] button`, nb));
-        toast(er.message, 'error');
-      }
-    }; });
-    // A move writes the other URI first: when that fails, the tag stays where it was
-    $$('[data-htag-move]', box).forEach((b) => { b.onkeydown = noRepeat; b.onclick = async () => {
-      const g = groupOf(b.dataset.htagMove); const to = ht.groups.find((x) => x !== g); const label = b.dataset.label; if (!g || !to || b.disabled) return;
-      const idx = Math.max(0, $$(`[data-htag-move="${g.scope}"]`, box).filter(shown).indexOf(b));
-      const tr = trackHeroFocus(b, ht.page); b.disabled = true;
-      try {
-        await api('PUT', '/tags', { ...to.ref, label });
-        // (kept under another address: both are one song for the node by now, and the tag stays as it is. Else off this one
-        // address only: a plain × takes it off all the song's, the one just written too)
-        const now = await api('GET', `/tags?${qsOf(to.ref)}`); const there = (now.tags || []).find((t) => t.label === label);
-        // (not there, or a listener's still on its way: their homeserver can refuse it yet, so the one here stays)
-        if (!there || (isListener() && !there.synced)) toast(`${label} isn’t saved ${lower1(to.name)} yet, so it stays here too. Try again in a moment.`, 'error');
-        else if (there.uri && to.ref.uri && there.uri !== to.ref.uri) toast(`The ${ht.linkName} link is this same ${ht.kind}: ${label} is on both`);
-        else { await del({ ...g.ref, exact: 1 }, label); toast(`${label} is ${lower1(to.name)} now`); }
-        render().catch(() => {});
-        await latestDraw(tr.gen);
-        tr.done((nb) => { const rest = $$(`[data-htag-move="${g.scope}"]`, nb).filter(shown); return rest[Math.min(idx, rest.length - 1)] || firstShown(`[data-htag-del="${g.scope}"]`, nb) || firstShown(`[data-htag-plus="${g.scope}"]`, nb) || firstShown(`[data-htag-move="${to.scope}"][data-label="${CSS.escape(label)}"]`, nb) || firstShown(`[data-htag-del="${to.scope}"][data-label="${CSS.escape(label)}"]`, nb); });
-      } catch (er) {
-        if (b.isConnected) { b.disabled = false; if (tr.active() && lostFocus()) b.focus({ preventScroll: true }); tr.clear(); }
-        else tr.done((nb) => firstShown(`[data-htag-move="${g.scope}"][data-label="${CSS.escape(label)}"]`, nb) || firstShown(`[data-htag-del="${g.scope}"][data-label="${CSS.escape(label)}"]`, nb) || firstShown(`[data-htag-plus="${g.scope}"]`, nb) || firstShown(`[data-htag-more="${g.scope}"]`, nb) || firstShown(`.tgroup[data-tag-scope="${g.scope}"] button`, nb));
-        toast(er.message, 'error');
-      }
-    }; });
-    // Opening the input is at once: the suggestions it reads after aren't the button's to wait for
+    $$('[data-htag-adding]', box).forEach((b) => { b.onkeydown = noRepeat; b.onclick = () => setView('tag', b.dataset.htagAdding); });
+    $$('[data-htag-chip]', box).forEach((b) => { b.onkeydown = noRepeat; b.onclick = (e) => toggleHeroChip(b.dataset.htagChip, false, b, e); });
+    $$('.ptag[data-htag-sugg]', box).forEach((b) => { b.onkeydown = noRepeat; b.onclick = (e) => toggleHeroChip(b.dataset.htagSugg, true, b, e); });
+    $$('[data-htag-more]', box).forEach((b) => { b.onkeydown = noRepeat; b.onclick = () => openHeroTagSheet(ht, null, b); });
+    bindTagLongPress($('.tgroup', box) || box, (lbl, anchor) => openHeroTagSheet(ht, lbl, anchor));
     $$('[data-htag-plus]', box).forEach((b) => { b.onkeydown = noRepeat; b.onclick = () => { openHeroAdd(box, ht, b); }; });
-    // Try again on your tags draws the page again. It spins until the page's latest draw is done (a
-    // second redraw meanwhile, a rating saved, ends the first one early). A Try again drawn while it
-    // waits (Pubky's late answer draws the group again), or the other group's (the same read brings
-    // both), shows the same wait and asks nothing more.
-    // Then the focus goes to the group's new Try again when the read failed again, else to its +
-    // (only when the focus fell to the page meanwhile, nothing was pressed or typed, and the same
-    // page is on screen). Its listeners go with the page (navCtl).
     $$('[data-htag-retry]', box).forEach((b) => {
       const scope = b.dataset.htagRetry; const page = ht.page; const rk = page;
       const waiting = () => { const fl = heroRetrying.get(rk); return fl && fl.gen === navGen ? fl : null; };
@@ -977,29 +1615,30 @@
           for (const e of ['pointerdown', 'keydown']) document.removeEventListener(e, mine, { capture: true });
           if (heroRetrying.get(rk) === mark) heroRetrying.delete(rk);
           if (gen !== navGen || !had || acted || !lostFocus() || !heroNow || heroNow.page !== page) return;
-          // (the page itself failed to read this time: its own Try again, or Back when 404 gone)
           const nb = $('#htags'); const to = nb ? heroTagFallback(nb, scope) : heroFallbackFocus();
           if (to) to.focus({ preventScroll: true });
         };
         render();
         mark.p = latestDraw(gen).then(place, place);
         heroRetrying.set(rk, mark);
-        // (the other group's Try again on screen waits with it, its Pubky one too: the read asks Pubky again)
         $$('[data-htag-retry], [data-htag-pubretry]', box).forEach((x) => { if (x !== b) busy(x, () => mark.p); });
         return mark.p;
       };
     });
-    // Pubky tags didn't load: Try again asks Pubky again for this group only and spins until its answer
-    // is drawn; the focus then stays on the group (see drawHeroTags)
-    // (drawn while its ask, or the page's read for a tags Try again, is on its way: it spins with it and asks nothing more)
     $$('[data-htag-pubretry]', box).forEach((b) => {
-      const g = groupOf(b.dataset.htagPubretry); if (!g) return;
       const pageRead = () => { const fl = heroRetrying.get(ht.page); return fl && fl.gen === navGen ? fl.p : null; };
-      const on = g.pubAsking || pageRead(); if (on) busy(b, () => on);
+      const tg = ht.groups.find((x) => x.scope === b.dataset.htagPubretry);
+      const on = (tg && tg.pubAsking) || ht.groups.find((g) => !g.pub.unknown && g.pub.state === 'error' && g.pubAsking)?.pubAsking || pageRead();
+      if (on) busy(b, () => on);
       b.onkeydown = noRepeat;
-      b.onclick = () => g.pubAsking || pageRead() || (ht.askPub ? ht.askPub(g) : undefined);
+      b.onclick = () => {
+        const pr = pageRead(); if (pr) return pr;
+        const ask = ht.groups.filter((g) => !g.pub.unknown && (g.pub.state === 'error' || g.scope === b.dataset.htagPubretry));
+        return ht.askPub && ask.length ? Promise.all(ask.map((g) => g.pubAsking || ht.askPub(g))) : undefined;
+      };
     });
     const m = $('[data-htag-match]', box); if (m) bindHeroMatch(m, ht);
+    reapplyBusyJobs(box, heroTagJobs, (j) => j.dk && j.dk.startsWith(`${ht.page}|`));
   };
   // Match on a song's page asks "Which song is this?" here, as the song's row does; the page drawn again
   // meanwhile (or left and opened again while the ask is still out) shows the same wait. Then the focus
@@ -1120,14 +1759,13 @@
     // no + (a listener), to its first tag
     // (a listener's group given the focus with nothing in it to press, below, keeps it too)
     const fb = document.activeElement;
-    const fbScope = box.contains(fb) && fb.matches('[data-htag-plus], [data-htag-retry], [data-htag-pubretry], [data-htag-del], [data-htag-move], [data-htag-open], [data-htag-adding], [data-htag-more], [data-htag-faces], .tgroup[data-navfocus]') ? (fb.closest('.tgroup')?.dataset.tagScope || fb.dataset.tagScope) : null;
-    const fbPub = !!fbScope && fb.matches('[data-htag-pubretry], [data-htag-open], [data-htag-adding], [data-htag-more], [data-htag-faces], .tgroup[data-navfocus]');
-    const fbSel = fbScope && fb.matches('[data-htag-del], [data-htag-move], [data-htag-open], [data-htag-adding], [data-htag-more], [data-htag-faces]') ? (
-      fb.dataset.htagDel ? `[data-htag-del="${fb.dataset.htagDel}"][data-label="${CSS.escape(fb.dataset.label)}"]`
-      : fb.dataset.htagMove ? `[data-htag-move="${fb.dataset.htagMove}"][data-label="${CSS.escape(fb.dataset.label)}"]`
-      : fb.dataset.htagOpen || fb.dataset.htagAdding ? ['open', 'adding'].map((x) => `.tgroup[data-tag-scope="${fbScope}"] [data-htag-${x}="${CSS.escape(fb.dataset.htagOpen || fb.dataset.htagAdding)}"]`).join(', ')
-      : fb.dataset.htagMore ? `[data-htag-more="${fb.dataset.htagMore}"]`
-      : `[data-htag-faces="${fb.dataset.htagFaces}"][data-label="${CSS.escape(fb.dataset.label)}"]`
+    const fbScope = box.contains(fb) && fb.matches('[data-htag-plus], [data-htag-retry], [data-htag-pubretry], [data-htag-chip], [data-htag-adding], .ptag[data-htag-sugg], [data-htag-more], .tgroup[data-navfocus]') ? (fb.closest('.tgroup')?.dataset.tagScope || fb.dataset.tagScope) : null;
+    const fbPub = !!fbScope && fb.matches('[data-htag-pubretry], [data-htag-chip], [data-htag-adding], .ptag[data-htag-sugg], [data-htag-more], .tgroup[data-navfocus]');
+    const fbChipIdx = fb && fb.matches('[data-htag-chip], [data-htag-adding]') ? Math.max(0, $$('[data-htag-chip], [data-htag-adding]', box).indexOf(fb)) : -1;
+    const fbSel = fbScope && fb.matches('[data-htag-chip], [data-htag-adding], .ptag[data-htag-sugg], [data-htag-more]') ? (
+      fb.dataset.htagChip || fb.dataset.htagAdding ? ['chip', 'adding'].map((x) => `.tgroup [data-htag-${x}="${CSS.escape(fb.dataset.htagChip || fb.dataset.htagAdding)}"]`).join(', ')
+      : fb.dataset.htagSugg ? `.tgroup .ptag[data-htag-sugg="${CSS.escape(fb.dataset.htagSugg)}"]`
+      : `[data-htag-more="${fb.dataset.htagMore}"]`
     ) : null;
     // What was typed on this page before it was drawn again, except one being sent
     let plusWant = null; // (a suggestion refused after a redraw: no box to open again, the + gets the focus)
@@ -1153,11 +1791,11 @@
       const k = t && t.label ? cleanTag(t.label) : '';
       if (k && !seenExtra.has(k)) { seenExtra.add(k); extraList.push(t); }
     }
-    const extraItems = extraList.map((t) => `<span class="tagitem" data-label="${esc(t.label)}">${tagChip(t.label, { attrs: `data-htag-open="${esc(t.label)}"` })}</span>`).join('');
+    const extraItems = extraList.map((t) => tagChip(t.label, { suggested: true, ariaLabel: tagCountAria(t.label, { suggested: true }), attrs: `data-htag-sugg="${esc(t.label)}"` })).join('');
     const groupsHtml = ht.groups.length
-      ? ht.groups.map((g, k) => heroTagGroup(g, ht, k === 0 ? extraItems : '')).join('')
+      ? heroTagFlow(ht, extraItems)
       : extraItems
-        ? `<div class="tgroup" data-tag-scope="song" role="group" aria-label="Tags"><span class="tgroup-name">On this ${esc(ht.kind)}</span>${extraItems}${ht.open.has('song') ? '' : '<button class="ptag ptag-more" data-htag-more="song" hidden></button>'}</div>`
+        ? `<div class="tgroup" data-tag-scope="song" role="group" aria-label="Tags">${extraItems}${ht.open.has('song') ? '' : '<button type="button" class="ptag ptag-more" data-htag-more="song" hidden></button>'}</div>`
         : '';
     box.innerHTML = `${groupsHtml}${ht.note && !matchRow ? `<p class="hnote small"><span class="muted">${esc(ht.note)}</span>${ht.match ? ` <button class="btn sm" data-htag-match>${esc(ht.match.label)}</button>` : ''}</p>` : ''}${ht.groups.map((g) => `<datalist id="htagsugg-${g.scope}"></datalist>`).join('')}`;
     box.hidden = !box.textContent.trim() && !ht.groups.length && !extraItems;
@@ -1171,9 +1809,12 @@
     if (plusWant && lostFocus()) { const p = firstShown(`[data-htag-plus="${plusWant}"]`, box); if (p) p.focus({ preventScroll: true }); }
     if (fbScope && lostFocus()) {
       const want = fbSel && box.querySelector(fbSel);
+      const nextChips = fbChipIdx >= 0 ? $$('[data-htag-chip], [data-htag-adding]', box).filter(shown) : [];
+      const nextChip = nextChips.length ? nextChips[Math.min(fbChipIdx, nextChips.length - 1)] : null;
       const more = fbSel && box.querySelector(`[data-htag-more="${fbScope}"]`);
       const plus = fb.matches('[data-htag-plus]') && firstShown(`[data-htag-plus="${fbScope}"]`, box); // (the + keeps it, whatever Pubky answered)
       const to = plus || (want && shown(want) && want)
+        || nextChip
         || (more && shown(more) && more)
         || heroTagFallback(box, fbScope, fbPub);
       // (nothing to press in it now, a listener's group with no tags: the group itself, no ring; else the tags)

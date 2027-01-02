@@ -109,12 +109,14 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       const go = async (p) => { await page.goto(BASE + p); await page.locator('#main .hero').first().waitFor({ timeout: 20000 }); await sleep(400); };
       const hero = () => page.locator('#main .hero');
       const group = (scope) => page.locator(`#htags [data-tag-scope="${scope}"]`);
-      const chip = (scope, label) => group(scope).locator(`.tagitem[data-label="${label}"]`);
-      // Shows every chip of the page's groups (a narrow hero folds them behind "+N more")
-      const expandAll = async () => { const more = page.locator('#htags [data-htag-more]:visible'); for (let i = 0; i < 4 && await more.count(); i++) await more.first().click(); };
-      const labels = async (scope) => group(scope).locator('.tagitem:visible').evaluateAll((els) => els.map((e) => e.dataset.label));
+      const chip = (label) => page.locator(`#htags [data-htag-chip="${label}"]`);
+      const openSheet = async () => { await page.locator('#htags .tgroup').first().dispatchEvent('contextmenu'); await page.locator('dialog.tagsheet[open]').waitFor(); };
+      const closeSheet = async () => { await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.querySelector('dialog.tagsheet[open]')); };
+      const sheetSec = (scope) => page.locator(`dialog.tagsheet [data-tsheet-sec="${scope}"]`);
+      const sheetRow = (scope, label) => sheetSec(scope).locator(`.tsheet-item[data-label="${label}"]`);
+      const labels = async () => page.locator('#htags [data-htag-chip]:visible').evaluateAll((els) => els.map((e) => e.dataset.htagChip));
 
-      // ---- A: a TIDAL song with a MusicBrainz recording: both groups in the hero ----
+      // ---- A: a TIDAL song with a MusicBrainz recording: merged flow + counts, full details in Tag sheet ----
       pages['song/tidal-a'] = item('song', 'tidal-a', { source: 'TIDAL', source_id: 'tidal', target: { uri: LINK }, uri: CANON, song_uri: CANON, link: LINK, on_pubky: { uri: `${CANON}-older`, indexed: true, tags: [['wrong-scope', 90]], taggers: 90 } });
       own = { [CANON]: [{ label: 'shared', synced: true }], [LINK]: [] };
       pub = {
@@ -122,134 +124,136 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
         [LINK]: { tags: [['link-only', 1], ['shared', 1]], taggers: 1, faces: { 'link-only': [P[4]], shared: [P[4]] } },
       };
       await go('/song/tidal-a');
-      await group('song').locator('.tagitem').first().waitFor();
+      await chip('frenchcore').waitFor();
       assert.equal(await page.locator('#itags').count(), 0, 'no Tags section at the bottom');
       assert.equal(await hero().locator('#htags').count(), 1, 'the tags are in the hero');
       assert.ok(await page.evaluate(() => { const t = document.querySelector('#htags'), a = document.querySelector('.hero .actions'); return !!(t && a && (t.compareDocumentPosition(a) & Node.DOCUMENT_POSITION_FOLLOWING)); }), 'tags come before the Play actions');
       assert.equal(await page.locator('#tagscope').count(), 0, 'no scope switch');
-      assert.match(await group('song').locator('.tgroup-name').textContent(), /On this song/);
-      assert.match(await group('link').locator('.tgroup-name').textContent(), /TIDAL/);
+      assert.equal(await page.locator('#htags .tgroup-name, #htags .tagfaces, #htags [data-htag-del], #htags [data-htag-move]').count(), 0, 'small view hides group headings, faces, inline × and move');
       await shot('album-folded');
-      await expandAll();
-      assert.deepEqual(await labels('song'), ['frenchcore', 'hardcore', 'shared'], 'most used first; never the page-wide on_pubky');
-      assert.deepEqual(await labels('link'), ['link-only', 'shared']);
-      // The chip: label without "#", count, the label's colour at 0.3, your own with its border
-      const fc = chip('song', 'frenchcore').locator('.ptag');
+      assert.deepEqual(await labels(), ['frenchcore', 'hardcore', 'shared', 'link-only'], 'merged most-used flow; never the page-wide on_pubky');
+      // The chip: label without "#", merged count / bracket count, the label's colour at 0.3, your own with its border
+      const fc = chip('frenchcore');
       assert.equal(await fc.locator('.ptag-l').textContent(), 'frenchcore');
       assert.equal(await fc.locator('.ptag-n').textContent(), '7');
+      assert.equal(await chip('shared').locator('.ptag-n').textContent(), '2 (1)');
+      assert.equal(await chip('link-only').locator('.ptag-n').textContent(), '0 (1)');
       assert.equal(await bgOf(fc), tagRgba(tagColour('frenchcore'), 0.3));
-      const mine = chip('song', 'shared').locator('.ptag');
+      const mine = chip('shared');
       assert.ok(await mine.evaluate((e) => e.classList.contains('own')), 'your tag is marked');
       assert.equal(await mine.evaluate((e) => getComputedStyle(e).borderTopColor), tagRgba(tagColour('shared'), 0.5));
       assert.equal(await fc.evaluate((e) => getComputedStyle(e).borderTopColor), 'rgba(0, 0, 0, 0)', 'others\' tags have no border');
-      assert.equal(await chip('song', 'frenchcore').locator('[data-htag-del]').count(), 0, 'no remove on others\' tags');
-      assert.equal(await chip('song', 'shared').locator('[data-htag-del]').count(), 1, 'remove on your own');
-      // Taggers: up to 4 faces, then +N (7 people, 4 shown)
-      const ff = chip('song', 'frenchcore').locator('.tagfaces');
+      // Tag sheet: both identities named, taggers (up to 4 faces then +N), remove/move, add, open tag
+      await openSheet();
+      assert.match(await sheetSec('song').locator('.tsheet-head').textContent(), /On this song/);
+      assert.match(await sheetSec('link').locator('.tsheet-head').textContent(), /TIDAL/);
+      assert.equal(await sheetRow('song', 'frenchcore').locator('[data-tsheet-del]').count(), 0, 'no remove on others\' tags');
+      assert.equal(await sheetRow('song', 'shared').locator('[data-tsheet-del]').count(), 1, 'remove on your own');
+      const ff = sheetRow('song', 'frenchcore').locator('.tagfaces');
       await ff.locator('.face').first().waitFor();
       assert.equal(await ff.locator('.face').count(), 4);
       assert.equal((await ff.locator('.face-more').textContent()).trim(), '+3');
       // Per scope and label: "shared" on the album is Ann and Bo, on the TIDAL link only Ed
-      await chip('song', 'shared').locator('.tagfaces').click();
-      let menu = (await page.locator('.popover.menu').innerText()).replace(/\s+/g, ' ');
-      assert.match(menu, /Ann \(you\)/); assert.match(menu, /Bo/); assert.doesNotMatch(menu, /Ed/);
-      await page.keyboard.press('Escape');
-      await chip('link', 'shared').locator('.tagfaces').click();
-      menu = (await page.locator('.popover.menu').innerText()).replace(/\s+/g, ' ');
-      assert.match(menu, /Ed/); assert.doesNotMatch(menu, /Ann|Bo\b/);
-      await page.keyboard.press('Escape');
-      await chip('song', 'frenchcore').locator('.tagfaces').click();
-      menu = (await page.locator('.popover.menu').innerText()).replace(/\s+/g, ' ');
-      assert.match(menu, /and 1 more/i, 'the people not listed are counted');
-      assert.ok(await page.locator('.popover.menu .pop-item .face').count() >= 6, 'each person with their face');
-      await page.locator('.popover.menu .pop-item').filter({ hasText: 'Bo' }).click();
-      await page.waitForURL(/\/person\//); await page.goBack(); await page.locator('#htags .tagitem').first().waitFor(); await sleep(300);
+      await sheetRow('song', 'shared').locator('.tagfaces').click();
+      let who = (await sheetRow('song', 'shared').locator('.tsheet-who').innerText()).replace(/\s+/g, ' ');
+      assert.match(who, /Ann \(you\)/); assert.match(who, /Bo/); assert.doesNotMatch(who, /Ed/);
+      await sheetRow('link', 'shared').locator('.tagfaces').click();
+      who = (await sheetRow('link', 'shared').locator('.tsheet-who').innerText()).replace(/\s+/g, ' ');
+      assert.match(who, /Ed/); assert.doesNotMatch(who, /Ann|Bo\b/);
+      await ff.click();
+      who = (await sheetRow('song', 'frenchcore').locator('.tsheet-who').innerText()).replace(/\s+/g, ' ');
+      assert.match(who, /and 1 more/i, 'the people not listed are counted');
+      assert.ok(await sheetRow('song', 'frenchcore').locator('.tsheet-who .face').count() >= 6, 'each person with their face');
+      await sheetRow('song', 'frenchcore').locator('.tsheet-who [data-tsheet-person]').filter({ hasText: 'Bo' }).click();
+      await page.waitForURL(/\/person\//); await page.goBack(); await chip('frenchcore').waitFor(); await sleep(300);
       await shot('album-both');
-      // Add on the album, add on the link: each on its own URI (keyboard: + then type, Enter)
-      await group('song').locator('[data-htag-plus]').click();
-      const inSong = group('song').locator('input[data-htag-add]');
+      // Add on the song via small-view +, add on the link via Tag sheet: each on its own URI
+      await page.locator('#htags [data-htag-plus]').click();
+      const inSong = page.locator('#htags input[data-htag-add]');
       assert.ok(await inSong.evaluate((e) => e === document.activeElement), 'the input takes the focus');
       assert.ok(await inSong.evaluate((e) => e.list && [...e.list.options].some((o) => o.value === 'link-only')), 'suggestions from labels in use');
       await inSong.fill('Gabber'); await inSong.press('Enter'); await sleep(500);
       assert.deepEqual(writes.at(-1), { m: 'PUT', k: CANON, label: 'gabber' }); // (small letters, as the node keeps every tag)
-      await group('link').locator('[data-htag-plus]').focus(); await page.keyboard.press('Enter');
-      const inLink = group('link').locator('input[data-htag-add]');
+      await openSheet();
+      const inLink = sheetSec('link').locator('input[data-tsheet-in="link"]');
       await inLink.fill('rawstyle'); await inLink.press('Enter'); await sleep(500);
       assert.deepEqual(writes.at(-1), { m: 'PUT', k: LINK, label: 'rawstyle' });
+      await closeSheet();
       // Escape closes the input without writing
-      await group('song').locator('[data-htag-plus]').click(); await group('song').locator('input[data-htag-add]').fill('nope'); await page.keyboard.press('Escape'); await sleep(200);
-      assert.equal(await group('song').locator('input[data-htag-add]').count(), 0); assert.ok(!writes.some((w) => w.label === 'nope'));
-      // Remove your "shared" on the album: the link's stays
+      await page.locator('#htags [data-htag-plus]').click(); await page.locator('#htags input[data-htag-add]').fill('nope'); await page.keyboard.press('Escape'); await sleep(200);
+      assert.equal(await page.locator('#htags input[data-htag-add]').count(), 0); assert.ok(!writes.some((w) => w.label === 'nope'));
+      // Remove your "shared" on the song in Tag sheet: the link's stays
       own[LINK].push({ label: 'shared', synced: true });
-      await go('/song/tidal-a'); await group('song').locator('.tagitem').first().waitFor(); await expandAll();
-      await chip('song', 'shared').locator('[data-htag-del]').click(); await sleep(500);
+      await go('/song/tidal-a'); await chip('shared').waitFor();
+      await openSheet();
+      await sheetRow('song', 'shared').locator('[data-tsheet-del]').click(); await sleep(500);
       assert.deepEqual(writes.at(-1), { m: 'DELETE', k: CANON, label: 'shared' });
       assert.ok(own[LINK].some((t) => t.label === 'shared'), 'the link keeps its tag');
-      // Move your "rawstyle" from the link to the song: the song's write first; when it fails, nothing is deleted
-      await go('/song/tidal-a'); await chip('link', 'rawstyle').waitFor({ state: 'attached' }); await expandAll();
+      await closeSheet();
+      // Move your "rawstyle" from the link to the song in Tag sheet: the song's write first; when it fails, nothing is deleted
+      await go('/song/tidal-a'); await chip('rawstyle').waitFor();
+      await openSheet();
       failPut = CANON; const n = writes.length;
-      await chip('link', 'rawstyle').locator('[data-htag-move]').click(); await sleep(500);
+      await sheetRow('link', 'rawstyle').locator('[data-tsheet-move]').click(); await sleep(500);
       assert.equal(writes.length, n, 'a refused move deletes nothing'); assert.ok(own[LINK].some((t) => t.label === 'rawstyle'));
       // (the node has learned meanwhile that both are one song: × on one takes a tag off both, a move must not)
       failPut = null; oneSong = [CANON, LINK];
-      await chip('link', 'rawstyle').locator('[data-htag-move]').click(); await sleep(600);
+      await sheetRow('link', 'rawstyle').locator('[data-tsheet-move]').click(); await sleep(600);
       assert.deepEqual(writes.slice(-2), [{ m: 'PUT', k: CANON, label: 'rawstyle' }, { m: 'DELETE', k: LINK, label: 'rawstyle' }]);
       assert.ok(own[CANON].some((t) => t.label === 'rawstyle') && !own[LINK].some((t) => t.label === 'rawstyle'), 'moved, not lost'); oneSong = null;
-      // A chip opens the tag (keyboard)
-      await chip('song', 'frenchcore').locator('.ptag').focus(); await page.keyboard.press('Enter');
+      // A chip in Tag sheet opens the tag (keyboard)
+      await sheetRow('song', 'frenchcore').locator('[data-tsheet-open="frenchcore"]').focus(); await page.keyboard.press('Enter');
       await page.waitForURL(/\/tag\/frenchcore/);
       // ---- touch targets, no sideways scroll ----
-      await go('/song/tidal-a'); await chip('song', 'frenchcore').waitFor();
+      await go('/song/tidal-a'); await chip('frenchcore').waitFor();
       if (width < 1100) {
         // Drawn 32 px high as on pubky.app; a finger's target reaches past that
-        for (const sel of ['.tagitem .ptag:not(span)', '.tagitem .ptag .chiplink', '.tagitem .tagfaces', '[data-htag-plus]']) {
+        for (const sel of ['[data-htag-chip]', '[data-htag-plus]']) {
           const seen = page.locator(`#htags ${sel}:visible`);
-          if (!await seen.count()) { assert.equal(sel, '.tagitem .ptag .chiplink', `${sel} is there at ${width}`); continue; } // (your own can wait behind +N more)
           const bb = await seen.first().evaluate(reach);
           assert.ok(bb.height >= 43.5 && bb.width >= 43.5 && bb.drawn <= 32.5, `${sel} takes a press on 44 px and is drawn 32 at ${width} (${bb.width}×${bb.height}, drawn ${bb.drawn})`);
         }
-        // ×, and move, beside your own tag: each its own target, tight to the label
-        await expandAll();
-        for (const sel of ['[data-htag-del]', '[data-htag-move]']) {
-          const bb = await page.locator(`#htags ${sel}`).first().evaluate(reach);
-          assert.ok(bb.height >= 43.5 && bb.width >= 27.5, `${sel} takes a press on 44 px of height and its own width at ${width} (${bb.width}×${bb.height})`);
+        await openSheet();
+        for (const sel of ['[data-tsheet-del]', '[data-tsheet-move]', '.tagfaces']) {
+          const bb = await page.locator(`dialog.tagsheet ${sel}`).first().evaluate(reach);
+          assert.ok(bb.height >= 43.5 && bb.width >= 43.5, `${sel} in Tag sheet reaches 44 px at ${width} (${bb.width}×${bb.height})`);
         }
+        await closeSheet();
       }
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth) <= 0, `no sideways scroll at ${width}`);
 
-      // ---- B: many tags fold to about two rows and "+N more" ----
+      // ---- B: many tags fold to about two rows and "+N" opening Tag sheet ----
       own = { [CANON]: [], [LINK]: [] };
       pub[CANON] = { tags: Array.from({ length: 30 }, (_, i) => [`tag-${String(i).padStart(2, '0')}`, 30 - i]), taggers: 30, faces: {} };
-      await go('/song/tidal-a'); await chip('song', 'tag-00').waitFor(); await sleep(300);
-      const rows = async () => group('song').locator('.tagitem:visible, [data-htag-more]:visible, [data-htag-plus]:visible').evaluateAll((els) => { const t = els.map((e) => e.getBoundingClientRect().top).sort((a, b) => a - b); return t.filter((x, k) => k === 0 || x - t[k - 1] > 8).length; });
+      await go('/song/tidal-a'); await chip('tag-00').waitFor(); await sleep(300);
+      const rows = async () => group('song').locator('.ptag:visible').evaluateAll((els) => { const t = els.map((e) => e.getBoundingClientRect().top).sort((a, b) => a - b); return t.filter((x, k) => k === 0 || x - t[k - 1] > 8).length; });
       assert.ok(await rows() <= 2, `at most two rows of tags at ${width} (${await rows()})`);
       const more = group('song').locator('[data-htag-more]');
-      const hidden = 30 - (await labels('song')).length;
-      assert.ok(hidden > 0, 'some tags wait behind +N more');
-      assert.equal((await more.textContent()).trim(), `+${hidden} more`);
+      const hidden = 30 - (await labels()).length;
+      assert.ok(hidden > 0, 'some tags wait behind +N');
+      assert.equal((await more.textContent()).trim(), `+${hidden}`);
       await shot('album-many');
-      await more.click(); await sleep(200);
-      assert.equal((await labels('song')).length, 30, '+N more shows them all, in place');
-      assert.equal(await group('song').locator('[data-htag-more]').count(), 0);
+      await more.click();
+      await page.locator('dialog.tagsheet[open]').waitFor();
+      assert.equal(await sheetSec('song').locator('[data-tsheet-open]').count(), 30, '+N opens Tag sheet with all 30');
+      await closeSheet();
 
       // ---- C: loading, then the public tags fill in; D: Pubky doesn't answer; E: no tags ----
       let release; pubHold = new Promise((r) => { release = r; });
       pub[CANON] = { tags: [['frenchcore', 7]], taggers: 7, faces: { frenchcore: [P[1]] } };
       own[CANON] = [{ label: 'mine-first', synced: true }, { label: 'constructor', synced: true }, { label: 'hasownproperty', synced: false }];
       await go('/song/tidal-a');
-      await chip('song', 'mine-first').waitFor({ timeout: 5000 });
-      assert.equal(await chip('song', 'constructor').count(), 1, 'a tag named like Object\'s own is a tag');
-      assert.equal(await chip('song', 'constructor').locator('.tagfaces').count(), 0, 'and has no people of Object\'s');
+      await chip('mine-first').waitFor({ timeout: 5000 });
+      assert.equal(await chip('constructor').count(), 1, 'a tag named like Object\'s own is a tag');
       assert.ok(await group('song').locator('.tag-skel').count() > 0, 'a quiet placeholder while Pubky answers');
       await shot('album-loading');
       release(); pubHold = null;
-      await chip('song', 'frenchcore').waitFor();
+      await chip('frenchcore').waitFor();
       assert.equal(await group('song').locator('.tag-skel').count(), 0);
-      assert.equal(await chip('song', 'constructor').count(), 1);
+      assert.equal(await chip('constructor').count(), 1);
       // An add on its way when Pubky answers: the input stays read-only and keeps focus (no second send),
-      // and after a refusal it is editable again with what was typed. The other group's half-typed tag stays
-      // too, whichever input is the one being sent
-      const inputState = (scope) => group(scope).locator('input[data-htag-add]').evaluate((el) => ({
+      // and after a refusal it is editable again with what was typed
+      const inputState = () => page.locator('#htags input[data-htag-add]').evaluate((el) => ({
         dis: el.disabled,
         ro: el.readOnly,
         busy: el.getAttribute('aria-busy'),
@@ -257,73 +261,39 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       }));
       let releaseDiscover; pubHold = new Promise((r) => { releaseDiscover = r; });
       let releasePut; putHold = new Promise((r) => { releasePut = r; }); failPut = CANON;
-      await go('/song/tidal-a'); await chip('song', 'mine-first').waitFor();
-      await group('link').locator('[data-htag-plus]').click();
-      await group('link').locator('input[data-htag-add]').fill('linkdraft');
-      await group('song').locator('[data-htag-plus]').click();
-      const held = group('song').locator('input[data-htag-add]');
+      await go('/song/tidal-a'); await chip('mine-first').waitFor();
+      await page.locator('#htags [data-htag-plus]').click();
+      const held = page.locator('#htags input[data-htag-add]');
       const before = tries.length;
       await held.fill('slowtag'); await held.press('Enter'); await sleep(200);
-      assert.deepEqual(await inputState('song'), { dis: false, ro: true, busy: 'true', focused: true }, 'sending keeps focus and marks read-only');
+      assert.deepEqual(await inputState(), { dis: false, ro: true, busy: 'true', focused: true }, 'sending keeps focus and marks read-only');
       releaseDiscover(); pubHold = null; await sleep(400);
-      assert.deepEqual(await inputState('song'), { dis: false, ro: true, busy: 'true', focused: true }, 'still read-only and focused after Pubky answered');
-      assert.equal(await group('link').locator('input[data-htag-add]').inputValue(), 'linkdraft', 'the other group keeps what was typed');
-      await group('song').locator('input[data-htag-add]').press('Enter'); await sleep(200);
+      assert.deepEqual(await inputState(), { dis: false, ro: true, busy: 'true', focused: true }, 'still read-only and focused after Pubky answered');
+      await page.locator('#htags input[data-htag-add]').press('Enter'); await sleep(200);
       releasePut(); putHold = null; await sleep(500);
       assert.deepEqual(tries.slice(before), [{ m: 'PUT', k: CANON, label: 'slowtag' }], 'one send only');
-      const back = group('song').locator('input[data-htag-add]');
-      assert.deepEqual(await inputState('song'), { dis: false, ro: false, busy: null, focused: true }, 'editable again after the refusal with focus kept');
+      const back = page.locator('#htags input[data-htag-add]');
+      assert.deepEqual(await inputState(), { dis: false, ro: false, busy: null, focused: true }, 'editable again after the refusal with focus kept');
       assert.equal(await back.inputValue(), 'slowtag');
-      assert.equal(await group('link').locator('input[data-htag-add]').inputValue(), 'linkdraft', 'and the other group’s draft is still there');
-      // The mirror: the second group's add on its way (the link's), the first group's half typed
-      const addIn = async (scope) => { const i = group(scope).locator('input[data-htag-add]'); if (!(await i.count())) await group(scope).locator('[data-htag-plus]').click(); return group(scope).locator('input[data-htag-add]'); };
-      failPut = LINK;
-      let releaseDiscover2; pubHold = new Promise((r) => { releaseDiscover2 = r; });
-      let releasePut2; putHold = new Promise((r) => { releasePut2 = r; });
-      await go('/song/tidal-a'); await chip('song', 'mine-first').waitFor();
-      await (await addIn('song')).fill('songdraft');
-      const held2 = await addIn('link');
-      const before2 = tries.length;
-      await held2.fill('slowlink'); await held2.press('Enter'); await sleep(200);
-      releaseDiscover2(); pubHold = null; await sleep(400);
-      assert.deepEqual(await inputState('link'), { dis: false, ro: true, busy: 'true', focused: true }, 'the second group’s add stays read-only and focused after Pubky answered');
-      assert.equal(await group('song').locator('input[data-htag-add]').inputValue(), 'songdraft');
-      await group('link').locator('input[data-htag-add]').press('Enter'); await sleep(200);
-      releasePut2(); putHold = null; await sleep(500);
-      assert.deepEqual(tries.slice(before2), [{ m: 'PUT', k: LINK, label: 'slowlink' }], 'one send only, the second group too');
-      assert.deepEqual(await inputState('link'), { dis: false, ro: false, busy: null, focused: true }, 'editable again with focus kept, second group too');
-      assert.equal(await group('link').locator('input[data-htag-add]').inputValue(), 'slowlink');
-      assert.equal(await group('song').locator('input[data-htag-add]').inputValue(), 'songdraft');
-      failPut = null;
-      // A tag that lands draws the page again: the other group's half-typed tag stays
-      await group('link').locator('input[data-htag-add]').fill('keepme');
-      await group('song').locator('input[data-htag-add]').fill('quicktag'); await group('song').locator('input[data-htag-add]').press('Enter');
-      await chip('song', 'quicktag').waitFor({ state: 'attached' }); await sleep(300);
-      assert.equal(await group('link').locator('input[data-htag-add]').inputValue(), 'keepme', 'kept when the other group’s tag landed');
-      assert.equal(await group('song').locator('input[data-htag-add]').count(), 0, 'the one that landed is closed');
-      // Escape closes it and forgets it: the next tag that lands doesn't bring it back
-      await group('link').locator('input[data-htag-add]').press('Escape');
-      await (await addIn('song')).fill('quicktwo'); await group('song').locator('input[data-htag-add]').press('Enter');
-      await chip('song', 'quicktwo').waitFor({ state: 'attached' }); await sleep(300);
-      assert.equal(await page.locator('#htags input[data-htag-add]').count(), 0, 'nothing left open on the page');
-      own[CANON] = (own[CANON] || []).filter((t) => !['quicktag', 'quicktwo'].includes(t.label));
+      await page.locator('#htags input[data-htag-add]').press('Escape');
       failPut = null;
       pubFail = true;
-      await go('/song/tidal-a'); await chip('song', 'mine-first').waitFor(); await sleep(400);
+      await go('/song/tidal-a'); await chip('mine-first').waitFor(); await sleep(400);
       assert.match(await page.locator('#htags').innerText(), /Pubky tags didn.t load/);
-      assert.equal(await group('song').locator('[data-htag-plus]').count(), 1, 'your own tags still work');
+      assert.equal(await page.locator('#htags [data-htag-plus]').count(), 1, 'your own tags still work');
       await shot('album-error');
       pubFail = false;
-      // Your own tags on the link don't load: it says so, offers no add there, and the album's still work
+      // Your own tags on the link don't load: link notes error in Tag sheet while album's still work
       ownFail = LINK;
-      await go('/song/tidal-a'); await chip('song', 'mine-first').waitFor(); await sleep(300);
-      assert.match(await group('link').innerText(), /Your tags didn.t load/);
-      assert.equal(await group('link').locator('[data-htag-plus]').count(), 0);
-      assert.equal(await group('song').locator('[data-htag-plus]').count(), 1);
+      await go('/song/tidal-a'); await chip('mine-first').waitFor(); await sleep(300);
+      assert.equal(await page.locator('#htags [data-htag-plus]').count(), 1);
+      await openSheet();
+      assert.match(await sheetSec('link').innerText(), /Your tags didn.t load/);
+      await closeSheet();
       ownFail = null;
       own = { [CANON]: [], [LINK]: [] }; pub = {};
-      await go('/song/tidal-a'); await group('song').locator('[data-htag-plus]').waitFor(); await sleep(300);
-      assert.match(await group('song').innerText(), /No tags yet/);
+      await go('/song/tidal-a'); await page.locator('#htags [data-htag-plus]').waitFor(); await sleep(300);
+      assert.match(await page.locator('#htags').innerText(), /No tags yet/);
       await shot('album-empty');
 
       // ---- F: a library song and a library artist, matched: one group each ----
@@ -332,18 +302,22 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       own = { 'track:1': [{ label: 'hardcore', synced: true }], 'artist:2': [] }; uris = { 'track:1': SONG, 'artist:2': ARTIST };
       pub = { 'track:1': { tags: [['hardcore', 2]], taggers: 2, faces: { hardcore: [P[0], P[2]] } }, 'artist:2': { tags: [['dutch', 4]], taggers: 4, faces: { dutch: P.slice(2, 6) } } };
       asked.length = 0;
-      await go('/song/lib-1'); await chip('song', 'hardcore').waitFor();
+      await go('/song/lib-1'); await chip('hardcore').waitFor();
       assert.equal(await group('link').count(), 0);
       assert.equal(await group('song').locator('.tag-skel').count(), 0, 'the item\'s own on_pubky, about exactly this URI: no waiting');
       assert.deepEqual(asked, [], 'and no second lookup');
-      assert.match(await group('song').locator('.tgroup-name').textContent(), /song/i);
-      await group('song').locator('[data-htag-plus]').click(); await group('song').locator('input[data-htag-add]').fill('euphoric'); await page.keyboard.press('Enter'); await sleep(500);
+      await openSheet();
+      assert.match(await sheetSec('song').locator('.tsheet-head').textContent(), /song/i);
+      await closeSheet();
+      await page.locator('#htags [data-htag-plus]').click(); await page.locator('#htags input[data-htag-add]').fill('euphoric'); await page.keyboard.press('Enter'); await sleep(500);
       assert.deepEqual(writes.at(-1), { m: 'PUT', k: 'track:1', label: 'euphoric' });
       await shot('song');
-      await go('/artist/lib-2'); await chip('song', 'dutch').waitFor();
-      assert.match(await group('song').locator('.tgroup-name').textContent(), /artist/i);
-      assert.equal(await chip('song', 'dutch').locator('.tagfaces .face').count(), 4);
-      assert.equal(await chip('song', 'dutch').locator('.tagfaces .face-more').count(), 0, '4 people: no +N');
+      await go('/artist/lib-2'); await chip('dutch').waitFor();
+      await openSheet();
+      assert.match(await sheetSec('song').locator('.tsheet-head').textContent(), /artist/i);
+      assert.equal(await sheetRow('song', 'dutch').locator('.tagfaces .face').count(), 4);
+      assert.equal(await sheetRow('song', 'dutch').locator('.tagfaces .face-more').count(), 0, '4 people: no +N');
+      await closeSheet();
       await shot('artist');
 
       // ---- G: the screenshot's case: a library album with no MusicBrainz match ----
@@ -382,30 +356,35 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       pages['album/lib-7'] = item('album', 'lib-7', { target: { album_id: 7 }, on_pubky: { uri: RELEASE, indexed: true, tags: [['gabber', 5]], taggers: 5, faces: { gabber: [P[2]] } } });
       own = { 'album:7': [] }; uris = { 'album:7': RELEASE }; pub = { 'album:7': { tags: [['gabber', 5]], taggers: 5, faces: { gabber: [P[2]] } }, 'album:137': 422 };
       asked.length = 0;
-      await go('/album/lib-7'); await chip('song', 'gabber').waitFor();
+      await go('/album/lib-7'); await chip('gabber').waitFor();
       assert.deepEqual(asked, []); assert.doesNotMatch(await page.locator('#htags').innerText(), /Not matched/);
       // Not matched but on TIDAL: the link's tags (others' too) and a note, no album group
       pages['album/tidal-u'] = item('album', 'tidal-u', { source: 'TIDAL', source_id: 'tidal', target: { uri: ALINK }, uri: ALINK, link: ALINK });
       own = { [ALINK]: [] }; pub = { [ALINK]: { tags: [['raw', 3]], taggers: 3, faces: { raw: [P[3]] } } };
-      await go('/album/tidal-u'); await chip('link', 'raw').waitFor();
-      assert.equal(await group('song').count(), 0);
-      assert.match(await page.locator('#htags').innerText(), /on this TIDAL link only/);
+      await go('/album/tidal-u'); await chip('raw').waitFor();
+      await openSheet();
+      assert.equal(await sheetSec('song').count(), 0);
+      assert.match(await sheetSec('link').locator('.tsheet-head').textContent(), /on the TIDAL link/i);
+      await closeSheet();
       await shot('album-link-only');
 
-      // ---- H: a listener sees the tags and their people, and adds their own; no remove on others' ----
+      // ---- H: a listener sees the tags and their people in Tag sheet, and adds their own; no remove on others' ----
       me = { role: 'listener', key: P[3], zones: null };
       pub = { [CANON]: { tags: [['frenchcore', 7]], taggers: 7, faces: { frenchcore: [P[1]] } }, [LINK]: { tags: [], taggers: 0 }, 'album:7': { tags: [['gabber', 5]], taggers: 5, faces: { gabber: [P[2]] } }, 'album:137': 422 };
-      await go('/song/tidal-a'); await chip('song', 'frenchcore').waitFor();
-      assert.equal(await page.locator('#htags [data-htag-del]').count(), 0);
+      await go('/song/tidal-a'); await chip('frenchcore').waitFor();
+      await openSheet();
+      assert.equal(await page.locator('dialog.tagsheet [data-tsheet-del]').count(), 0);
+      await closeSheet();
       assert.ok(await page.locator('#htags [data-htag-plus]').count() > 0, 'a listener adds tags of their own');
       // On a library album: Pubky says which URI (matched: its tags, read-only; not matched: the note, no button)
-      await go('/album/lib-7'); await chip('song', 'gabber').waitFor();
+      await go('/album/lib-7'); await chip('gabber').waitFor();
       assert.doesNotMatch(await page.locator('#htags').innerText(), /Not matched/);
       // Their tag moved while their homeserver can't be reached: it can still refuse the new one, so the old one stays
       own = { [CANON]: [], [LINK]: [{ label: 'waits', synced: true }] };
-      await go('/song/tidal-a'); await chip('link', 'waits').locator('[data-htag-move]').click();
+      await go('/song/tidal-a'); await chip('waits').waitFor(); await openSheet(); await sheetRow('link', 'waits').locator('[data-tsheet-move]').click();
       await page.waitForFunction(() => /so it stays here too/.test(document.querySelector('#toast.show')?.textContent || ''), null, { timeout: 10000 });
       assert.deepEqual(writes.at(-1), { m: 'PUT', k: CANON, label: 'waits' }); assert.ok(own[LINK].some((t) => t.label === 'waits'), 'not taken off the link');
+      await closeSheet();
       own = { 'album:137': 'needs_match' }; // (the node says so to a listener too)
       await go('/album/lib-137'); await page.locator('#htags .hnote').waitFor();
       assert.equal(await group('song').count(), 0);
@@ -459,7 +438,10 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       uris['track:99'] = outageUri;
       profileCalls = 0;
       await go('/song/lib-99');
-      await chip('song', 'acid').locator('.tagfaces').waitFor();
+      await chip('acid').waitFor();
+      await openSheet();
+      await sheetRow('song', 'acid').locator('.tagfaces').waitFor();
+      await closeSheet();
       await sleep(300);
       assert.equal(profileCalls, 1, 'a name that was missing during an outage makes one request per draw, no loop');
       outage = false;
@@ -467,13 +449,15 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       await page.locator('#iartist').click();
       await page.locator('#main h1').filter({ hasText: 'Various' }).waitFor();
       await page.goBack();
-      await chip('song', 'acid').locator('.tagfaces').waitFor();
+      await chip('acid').waitFor();
+      await openSheet();
+      await sheetRow('song', 'acid').locator('.tagfaces').waitFor();
       await sleep(300);
-      await chip('song', 'acid').locator('.tagfaces').click();
-      const recMenu = (await page.locator('.popover.menu').innerText()).replace(/\s+/g, ' ');
+      await sheetRow('song', 'acid').locator('.tagfaces').click();
+      const recMenu = (await sheetRow('song', 'acid').locator('.tsheet-who').innerText()).replace(/\s+/g, ' ');
       assert.match(recMenu, /Recovered Name/, 'a name that was missing during an outage is asked again at the next draw');
       assert.equal(profileCalls, 1, 'asks once on the next draw once recovered');
-      await page.keyboard.press('Escape');
+      await closeSheet();
       assert.deepEqual(errors, []);
 
       await ctx.close();
