@@ -54,12 +54,14 @@ whose node it is.
 
 To disconnect at any time, choose **Leave this node** in the profile menu, in **Settings › This
 device**, or when the node is out of reach; on Android you can also choose **Use on this phone**.
-Leaving tries to sign out that device on the node without signing you out of your homeserver. If the
-node is off or unreachable, or if the node answered with `ended: false` because you connected using
-the node's own API token, leaving still clears the app and opens the connect page with a note:
-either warning that the device may still be signed in on the node and letting you try again (until
-confirmed or dismissed), or noting that the node's own API token still works and must be replaced on
-the node. When your account already has a kept phone session on this device (from using phone mode),
+Leaving first moves `node.json` into the pending sign-outs folder and tries to sign out that device
+on the node without signing you out of your homeserver. If the move fails, nothing is left and no
+sign-out request goes out so you can try again. If the node is off or unreachable, or if the node
+answered with `ended: false` because you connected using the node's own API token, leaving still
+clears the app and opens the connect page with a note: either warning that the device may still be
+signed in on the node and letting you try again (until confirmed or dismissed), noting that the
+node's own API token still works and must be replaced on the node, or reporting an unreadable
+pending sign-out file with Dismiss. When your account already has a kept phone session on this device (from using phone mode),
 **Connect to my node** and **Use on this phone** stay ready on the connect page without asking Pubky
 Ring again; an ordinary Pubky Ring node sign-in without a prior phone session ends its Step 1 session
 after connecting. Each person's phone data folder stays separate on the device, though on a shared

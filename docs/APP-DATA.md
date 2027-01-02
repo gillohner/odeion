@@ -83,7 +83,7 @@ Settings is in four groups, the same in the app, the API and this page (`GET /v1
   `pm.searches.<person>` (Search's Recent: the last 10 searches and results opened; removed at logout and when
   another person logs in, never sent anywhere), `pm.searchesOff` (Remember searches switched off),
   and `pm.token` (the device's API token: a credential, never in a backup);
-  in the apps, the offline store (`pm-offline`), the desktop app's `node.json` and pending origin-wipe list `left-origins.json`, and Android's USB DAC choice.
+  in the apps, the offline store (`pm-offline`), the desktop app's `node.json`, pending sign-outs folder `pending-signouts/` (each moved `node.json` until confirmed or dismissed), and pending origin-wipe list `left-origins.json`, and Android's USB DAC choice.
   Phone mode keeps `phone.json` (whose phone mode it is) and `phone-account.json` (last-left account offered on the connect screen without auto-opening phone mode) in the app's config folder, and one folder per
   person in the app's own storage, `phone/<pubky>/`: `pubky-session` (the Ring session), `sign-ins.json`
   (streaming sign-ins, local trusted-network hashes and account lineage tokens in `media_server.*` that never sync, and the `phone.files_on_homeserver` choice; both files readable only by the app; Android's Auto Backup may copy the app's storage),

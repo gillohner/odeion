@@ -168,13 +168,19 @@ pub fn save(path: &Path, s: Option<&Settings>) -> anyhow::Result<()> {
 
 /// Write `bytes` atomically with `0o600` permissions via a unique sibling temp file and rename.
 pub(crate) fn write_atomic_0600(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_atomic_0600_via(path, path.parent().unwrap_or_else(|| Path::new(".")), bytes)
+}
+
+/// Write `bytes` atomically with `0o600` permissions via a unique temp file in `temp_dir` and rename.
+pub(crate) fn write_atomic_0600_via(path: &Path, temp_dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    std::fs::create_dir_all(temp_dir)?;
     static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("settings");
-    let side = path.with_file_name(format!(".{name}.{}-{n}.tmp", std::process::id()));
+    let side = temp_dir.join(format!(".{name}.{}-{n}.tmp", std::process::id()));
     let _ = std::fs::remove_file(&side);
     let written = (|| -> std::io::Result<()> {
         use std::io::Write;

@@ -35,6 +35,7 @@ const CONNECT_STUB = (answers) => {
         if (cmd === 'sign_in' && answers.sign_in_outcome) return Promise.resolve(answers.sign_in_outcome);
         if (cmd === 'use_phone_for_now') return Promise.resolve({ outcome: 'connected' });
         if (cmd === 'resume_phone') return Promise.resolve(null);
+        if (cmd === 'dismiss_leave_notice' && answers.dismiss_err) return Promise.reject(new Error(answers.dismiss_err));
         return Promise.resolve(cmd in answers ? answers[cmd] : null);
       },
     },
@@ -535,6 +536,26 @@ async function openConnect(browser, width, answers) {
       await keptNote.page.screenshot({ path: path.join(SHOTS, `leave-note-kept-${width}.png`) });
       assert.deepEqual(keptNote.errors, []);
       await keptNote.ctx.close();
+
+      // Unreadable pending sign-out blocks auto-opening phone mode, hides Retry, keeps Dismiss,
+      // and keeps the note visible if dismiss fails.
+      const unreadableNote = await openConnect(browser, width, {
+        leave_notice: { node: '', api_token: false, unreadable: true },
+        phone_saved: { pubky: ANN },
+        dismiss_err: 'disk read-only',
+      });
+      await unreadableNote.page.waitForSelector('#leave-note:not([hidden])', { timeout: 5000 });
+      const unreadMsg = (await unreadableNote.page.locator('#leave-note-msg').textContent()).trim();
+      assert.ok(/sign-out could not be read/i.test(unreadMsg), `${width}: unreadable note wording (${unreadMsg})`);
+      assert.equal(await unreadableNote.page.locator('#leave-retry:not([hidden])').count(), 0, `${width}: unreadable note hides retry`);
+      assert.ok(!(await unreadableNote.page.evaluate(() => window.__calls.includes('open_phone'))), `${width}: unreadable note blocks phone auto-open`);
+      assert.ok((await unreadableNote.page.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 0, `${width}: unreadable note no overflow`);
+      await unreadableNote.page.screenshot({ path: path.join(SHOTS, `leave-note-unreadable-${width}.png`) });
+      await unreadableNote.page.locator('#leave-dismiss').click({ timeout: 5000 });
+      await unreadableNote.page.waitForSelector('#err:not([hidden])', { timeout: 5000 });
+      assert.ok(await unreadableNote.page.locator('#leave-note').isVisible(), `${width}: failed dismiss keeps note`);
+      assert.deepEqual(unreadableNote.errors, []);
+      await unreadableNote.ctx.close();
     }
 
     // 10. Profile menu & Log out dialog leave controls stay busy while leaving and fire once

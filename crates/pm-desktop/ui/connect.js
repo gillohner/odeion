@@ -66,21 +66,24 @@
     $('ring').className = 'secondary';
   }
 
-  let currentLeaveNode = '';
+  let currentLeaveNode = null;
   function showLeaveNote(note) {
     const box = $('leave-note');
     if (!box) return;
-    if (!note || !note.node) {
-      currentLeaveNode = '';
+    if (!note || (!note.node && !note.unreadable)) {
+      currentLeaveNode = null;
       box.hidden = true;
       return;
     }
-    currentLeaveNode = note.node;
-    const apiToken = !!note.api_token;
-    $('leave-note-msg').textContent = apiToken
-      ? `This device left ${note.node}, but the node’s own API token still works and has to be replaced on the node.`
-      : `This device may still be signed in on ${note.node}; its owner can remove it in Settings › People.`;
-    show('leave-retry', !apiToken);
+    currentLeaveNode = note;
+    const unreadable = !!note.unreadable;
+    const apiToken = !unreadable && !!note.api_token;
+    $('leave-note-msg').textContent = unreadable
+      ? 'A sign-out could not be read; its owner can check Settings › People on the node.'
+      : apiToken
+        ? `This device left ${note.node}, but the node’s own API token still works and has to be replaced on the node.`
+        : `This device may still be signed in on ${note.node}; its owner can remove it in Settings › People.`;
+    show('leave-retry', !unreadable && !apiToken);
     box.hidden = false;
   }
 
@@ -504,7 +507,7 @@
           showLeaveNote(res.next || null);
           announce('Signed out on the node.');
         } else if (res && res.api_token) {
-          showLeaveNote({ node: currentLeaveNode, api_token: true });
+          showLeaveNote({ node: (currentLeaveNode && currentLeaveNode.node) || '', api_token: true });
           announce(res.message || '');
         } else {
           fail(res && res.message ? `Still couldn’t sign out: ${res.message}` : 'Still couldn’t sign out.');
@@ -521,11 +524,17 @@
   if ($('leave-dismiss')) {
     $('leave-dismiss').onclick = async () => {
       clearErr();
-      showLeaveNote(null);
+      $('leave-dismiss').disabled = true;
+      if ($('leave-retry')) $('leave-retry').disabled = true;
       try {
         const next = await invoke('dismiss_leave_notice');
-        if (next && next.node) showLeaveNote(next);
-      } catch (e) {}
+        showLeaveNote(next || null);
+      } catch (e) {
+        fail(e);
+      } finally {
+        $('leave-dismiss').disabled = false;
+        if ($('leave-retry')) $('leave-retry').disabled = false;
+      }
     };
   }
   if ($('back-phone')) {
@@ -693,7 +702,7 @@
     .then(async (s) => {
       if (s) return reconnect(s.node_url);
       const notice = await invoke('leave_notice').catch(() => null);
-      if (notice && notice.node) return connectView();
+      if (notice && (notice.node || notice.unreadable)) return connectView();
       const phone = await invoke('phone_saved').catch(() => null);
       return phone ? openPhone() : connectView();
     })
