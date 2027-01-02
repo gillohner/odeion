@@ -228,7 +228,16 @@ async fn raw_page(
             return library_song(s, n, lang).await;
         }
         if let Ok(u) = MusicUri::parse(&url) {
-            let owned = {
+            let multi = match &u {
+                MusicUri::Isrc { isrc } => crate::song_identity::is_multi_recording_isrc(
+                    &s.library.lock().expect("library poisoned"),
+                    &isrc.to_string(),
+                ),
+                _ => false,
+            };
+            let owned = if multi {
+                None
+            } else {
                 let lib = s.library.lock().expect("library poisoned");
                 lib.tracks_by_canonical(&u)
                     .ok()
