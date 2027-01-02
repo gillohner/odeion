@@ -10312,3 +10312,69 @@ async fn tag_page_runs_name_placeholders_once_for_unresolved_rows() {
         "each of the 2 unresolved placeholders must be looked up once, not twice"
     );
 }
+
+#[tokio::test]
+async fn search_tags_includes_pending_tags_on_unmatched_tracks_without_double_counting() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    let (t_pend, t_canon) = {
+        let lib = s.library.lock().unwrap();
+        let tr_p = untagged_track(dir.path().join("unmatched.flac"), "Pending Song", "A");
+        let mut tr_c = untagged_track(dir.path().join("matched.flac"), "Matched Song", "A");
+        tr_c.canonical = Some((
+            pm_model::MusicUri::Isrc {
+                isrc: pm_model::Isrc::parse("USDDD1111111").unwrap(),
+            },
+            pm_model::Confidence::TaggedIsrc,
+        ));
+        let tp = lib.upsert_track(&tr_p).unwrap().0;
+        let tc = lib.upsert_track(&tr_c).unwrap().0;
+        lib.add_tag(
+            "t-canon-1",
+            "https://musicbrainz.org/isrc/USDDD1111111",
+            "ambient",
+            10,
+        )
+        .unwrap();
+        // Simulate a track that already has the published canonical tag, a stale pending entry on
+        // that track, and a stale pending entry on a removed track.
+        let pending_json = serde_json::to_string(&std::collections::BTreeMap::from([
+            (tp, vec![("ambient", 11_i64), ("ambient-dub", 12_i64)]),
+            (tc, vec![("ambient", 13_i64)]),
+            (99_999_i64, vec![("ambient", 14_i64), ("ambient-gone", 15_i64)]),
+        ]))
+        .unwrap();
+        lib.set_setting("tags.pending", &pending_json).unwrap();
+        (tp, tc)
+    };
+    let _ = (t_pend, t_canon);
+    let app = router(s);
+    let (st, sug) = call(&app, "GET", "/v1/search/tags?prefix=amb", None).await;
+    assert_eq!(st, StatusCode::OK, "{sug}");
+    let mine = sug["mine"].as_array().unwrap();
+    assert_eq!(
+        mine,
+        &vec![
+            serde_json::json!({"label": "ambient", "count": 2}),
+            serde_json::json!({"label": "ambient-dub", "count": 1}),
+        ],
+        "pending tags on unmatched songs must appear in /v1/search/tags without double-counting or deleted tracks: {sug}"
+    );
+    let (st, listed) = call(&app, "GET", "/v1/tags?include_pending=1", None).await;
+    assert_eq!(st, StatusCode::OK, "{listed}");
+    let listed_pairs: Vec<(&str, &str)> = listed["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| (x["uri"].as_str().unwrap(), x["label"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        listed_pairs,
+        vec![
+            ("https://musicbrainz.org/isrc/USDDD1111111", "ambient"),
+            (&format!("track:{t_pend}"), "ambient"),
+            (&format!("track:{t_pend}"), "ambient-dub"),
+        ],
+        "/v1/tags?include_pending=1 must skip deleted and already-promoted tracks: {listed}"
+    );
+}
