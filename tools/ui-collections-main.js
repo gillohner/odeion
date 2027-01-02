@@ -350,7 +350,7 @@ const ZONES = [{
       await fx.go(page, '/playlist/c1');
       await page.locator('#plshare').waitFor();
       check(await page.locator('#plunshare, #plcopylink').count() === 0, `${at}: Share is a single button (no separate unshare/copylink buttons)`);
-      check((await page.locator('#plshare').getAttribute('aria-pressed')) === 'false' && (await page.locator('#plvis').textContent()).trim() === 'Private', `${at}: initial plain Private state`);
+      check(await page.locator('#plvis').count() === 0 && (await page.locator('#plshare').getAttribute('aria-pressed')) === 'false' && /Private/.test(await page.locator('#plsyncnote').textContent()) && /No tags yet/.test(await page.locator('#pltags').textContent()), `${at}: initial plain Private state without duplicate visibility pill`);
 
       // Cancel Share & tag keeps collection private (never sends /visibility) and opens no tag dialog
       const visBeforeCancel = visPayloads.length;
@@ -385,7 +385,7 @@ const ZONES = [{
       await page.locator('#pltags [data-pltag-open="ambient"]').waitFor();
       check(visPayloads.length === visBeforeCancel + 1 && visPayloads[visBeforeCancel]?.public === true, `${at}: Share & tag sends exactly one {public: true} visibility change`);
       check(tagPutPayloads.some((p) => p.uri === `pubky://${KEY}/pub/social/v1/posts/c1` && p.label === 'ambient'), `${at}: collection tag sent to pubky:// post URI`);
-      check(pub === true && (await page.locator('#plshare').getAttribute('aria-pressed')) === 'true' && (await page.locator('#plvis').textContent()).trim() === 'Public', `${at}: Share & tag publishes collection and attaches #ambient tag`);
+      check(pub === true && await page.locator('#plvis').count() === 0 && (await page.locator('#plshare').getAttribute('aria-pressed')) === 'true' && /Public/.test(await page.locator('#plsyncnote').textContent()) && !/No tags yet/.test(await page.locator('#pltags').textContent()), `${at}: Share & tag publishes collection and attaches #ambient tag without duplicate visibility pill`);
 
       // Public Share button & ⋯ use Copy Pubky link (distinct from Copy node link)
       await page.locator('#plshare').click();
@@ -612,7 +612,8 @@ const ZONES = [{
       await fx.go(page, '/playlist/c1');
       await page.locator('#plshare').click();
       await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Make private' }).click();
-      await page.locator('#plvis', { hasText: 'Private' }).waitFor();
+      await page.locator('#plsyncnote', { hasText: 'Private' }).waitFor();
+      check(await page.locator('#plvis').count() === 0, `${at}: Make private leaves no duplicate visibility pill`);
       await context.unroute('**/v1/playlists/c1/visibility');
       await context.route('**/v1/playlists/c1/visibility', async (r) => {
         const b = JSON.parse(r.request().postData() || '{}');
@@ -646,10 +647,13 @@ const ZONES = [{
         }
         return r.fulfill({ json: { ...mkCol(pub), summary: { ...mkCol(pub).summary, visibility: pub ? 'public' : 'private', synced: !keptOnC1, public_kept: keptOnC1 } } });
       });
-      // Make public cleanly first, then Make private with public_kept: true
+      // Make public cleanly first, verify untagged public collection shows "No tags yet", then Make private with public_kept: true
       pub = true;
       keptOnC1 = false;
+      plTags = [];
       await fx.go(page, '/playlist/c1');
+      await page.locator('#pltags', { hasText: 'No tags yet' }).waitFor({ timeout: 3000 }).catch(() => {});
+      check(await page.locator('#plvis').count() === 0 && /No tags yet/.test(await page.locator('#pltags').textContent()), `${at}: public collection with no tags shows No tags yet without duplicate visibility pill`);
       await page.locator('#plshare').click();
       await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Make private' }).click();
       await page.locator('#toast', { hasText: /public copy goes/ }).waitFor();

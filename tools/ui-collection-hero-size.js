@@ -89,26 +89,28 @@ const shape = (r) => r.boxes.map((b, i) => (i < 2 ? `${b.h}` : `${b.w}×${b.h}`)
     }
 
     // Desktop keeps its compact row, and each hero's buttons are as tall as its Play (the icon-only ones were 2 px
-    // shorter: an 18 px icon against the words' line)
-    for (const w of [1280, 1024, 768]) for (const touch of [false, true]) {
-      if (touch && w !== 768) continue;
-      const { context, page } = await fx.create(browser, w, { touch, tracks: [fx.track, fx.track2], fixtures: { ...fx.twoSongs, ...sourceAlbum } });
+    // shorter: an 18 px icon against the words' line), including touch screens with larger text
+    for (const [w, touch, zoom] of [[1280, false, 1], [1024, false, 1], [768, false, 1], [768, true, 1], [768, true, 1.5]]) {
+      const { context, page } = await fx.create(browser, w, { touch, mobile: touch && zoom > 1, tracks: [fx.track, fx.track2], fixtures: { ...fx.twoSongs, ...sourceAlbum } });
       try {
         const coarse = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
-        check(coarse === touch, `${w}${touch ? ' touch' : ''}: the pointer is ${touch ? 'coarse' : 'fine'} (${coarse ? 'coarse' : 'fine'})`);
+        const tag = `${w}${touch ? ' touch' : ''}${zoom > 1 ? ` ${Math.round(zoom * 100)}%` : ''}`;
+        check(coarse === touch, `${tag}: the pointer is ${touch ? 'coarse' : 'fine'} (${coarse ? 'coarse' : 'fine'})`);
         for (const [where, play, more] of [['/album/lib-7', 'iplay', 'imore'], ['/artist/lib-11', 'iplay', 'imore'], ['/song/lib-1', 'iplay', 'imore'], ['/playlist/c1', 'plplay', 'plmore'], ['/sources/soundcloud', 'aplay', 'amenu']]) {
-          const at = `${w}${touch ? ' touch' : ''} ${where}${play === 'aplay' ? ' › a set' : ''}`;
+          const at = `${tag} ${where}${play === 'aplay' ? ' › a set' : ''}`;
           await fx.go(page, where);
           if (play === 'aplay') await page.click('[data-sitem="abc"]');
           await page.waitForSelector(`#main :is(.hero, .artist-hero) .actions > #${play}`);
           await page.waitForSelector(`#main :is(.hero, .artist-hero) .actions > #${more}`);
+          if (zoom > 1) await textZoom(page, zoom);
           await page.waitForTimeout(200);
           const r = await row(page, play);
           const h = r && r.boxes[0].h;
           check(r && r.lines === 1 && r.overflow <= 0, `${at}: one line, nothing scrolls sideways (${r && fmt(r)})`);
           check(r && r.boxes.every((b) => b.h === h), `${at}: every button is as tall as Play, ${h} px (${r && fmt(r)})`);
-          check(h === (coarse ? 40 : 38), `${at}: Play is ${coarse ? 40 : 38} px, as before (${h})`);
-          if (w === 768) await page.locator('#main :is(.hero, .artist-hero)').screenshot({ path: path.join(SHOTS, `desktop-${w}${touch ? '-touch' : ''}-${where.split('/')[1]}.png`) });
+          if (zoom > 1) check(h > 42 && (await page.evaluate(() => document.documentElement.dataset.shell === 'desktop')), `${at}: Play grows in desktop shell (${h} px)`);
+          else check(h === (coarse ? 40 : 38), `${at}: Play is ${coarse ? 40 : 38} px, as before (${h})`);
+          if (w === 768) await page.locator('#main :is(.hero, .artist-hero)').screenshot({ path: path.join(SHOTS, `desktop-${w}${touch ? '-touch' : ''}${zoom > 1 ? `-${Math.round(zoom * 100)}` : ''}-${where.split('/')[1]}.png`) });
         }
       } finally { await context.close(); }
     }

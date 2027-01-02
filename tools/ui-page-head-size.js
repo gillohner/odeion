@@ -17,6 +17,8 @@ let failed = 0; let passed = 0;
 const check = (ok, what) => { console.log(`${ok ? 'ok  ' : 'FAIL'} ${what}`); if (ok) passed++; else failed++; };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (page, fn, what, arg = null, ms = 10000) => { const end = Date.now() + ms; for (;;) { if (await page.evaluate(fn, arg).catch(() => false)) return; if (Date.now() > end) throw new Error(`timed out: ${what}`); await sleep(50); } };
+const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blink-features=TextSizeAdjust,TextSizeAdjustImprovements'];
+const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(k * 100)}%; text-size-adjust: ${Math.round(k * 100)}%; }` });
 
 const items = [fx.track, fx.track2].map((t, k) => ({ id: 101 + k, uri: `track:${t.id}`, track_id: t.id, title: t.title, artist: 'Sefa', album: 'Journey', duration_ms: t.duration_ms }));
 const TAG = { count: 2, taggers: 1, tags: [], items: [fx.track, fx.track2].map((t) => ({ uri: t.canonical_uri, title: t.title, artist: 'Sefa', kind: 'track', taggers: 1, in_library: { id: t.id, duration_ms: t.duration_ms }, plays_from: { service: 'library', kind: 'track', id: String(t.id), label: 'Your library' } })) };
@@ -39,11 +41,11 @@ const head = (page) => page.evaluate(() => {
 const say = (bs) => bs.map((b) => `${b.id} ${Math.round(b.w)}×${Math.round(b.h * 10) / 10}`).join(', ');
 
 (async () => {
-  const browser = await chromium.launch();
-  for (const [width, touch] of [[1280, false], [1024, false], [900, false], [768, false], [720, false], [640, false], [768, true], [720, true]]) {
-    const at = `${width}${touch ? ' touch' : ''}`;
+  const browser = await chromium.launch({ args: ZOOM_ARGS });
+  for (const [width, touch, zoom] of [[1280, false, 1], [1024, false, 1], [900, false, 1], [768, false, 1], [720, false, 1], [640, false, 1], [768, true, 1], [720, true, 1], [768, true, 1.5], [720, true, 1.5]]) {
+    const at = `${width}${touch ? ' touch' : ''}${zoom > 1 ? ` ${Math.round(zoom * 100)}%` : ''}`;
     const { page, context, state } = await fx.create(browser, width, {
-      touch, tracks: [fx.track, fx.track2], collections: [fx.summary],
+      touch, mobile: touch && zoom > 1, tracks: [fx.track, fx.track2], collections: [fx.summary],
       fixtures: { '/home/tag': { body: TAG }, '/bookmarks': { body: FAVS }, '/favourites': { body: FAVS } },
     });
     await context.addInitScript((q) => { localStorage.setItem('pm.zone', 'browser'); localStorage.setItem('pm.browserQueue', q); localStorage.setItem('pm.browserAt', JSON.stringify({ index: 0, id: 101, pos: 0 })); }, JSON.stringify(items));
@@ -51,21 +53,23 @@ const say = (bs) => bs.map((b) => `${b.id} ${Math.round(b.w)}×${Math.round(b.h 
     for (const [name, url, primary, shown] of PAGES) {
       await fx.go(page, url);
       await until(page, () => !!document.querySelector('#main .page-head .actions > .btn'), `${at} ${name}: the head's buttons`);
+      if (zoom > 1) await textZoom(page, zoom);
       for (const s of new Set([primary, shown].filter(Boolean))) await until(page, (q) => !!document.querySelector(q)?.getClientRects().length, `${at} ${name}: ${s} shows`, s);
       await sleep(250);
       const r = await head(page);
       const main = primary ? r.bs.find((b) => b.id === primary.slice(1)) : r.bs[0];
       check(!!main && r.bs.length >= 2 && (!shown || r.bs.some((b) => b.id === shown.slice(1))), `${at} ${name}: the head has its buttons (${say(r.bs)})`);
       if (!main) continue;
-      const want = touch ? 40 : main.h;
+      const want = touch ? (zoom > 1 ? Math.max(40, main.h) : 40) : main.h;
       if (!touch) check(Math.abs(main.h - 38) < 1, `${at} ${name}: ${main.id} is 38 px tall (${main.h})`);
+      if (touch && zoom > 1) check(main.h > 42 && (await page.evaluate(() => document.documentElement.dataset.shell === 'desktop')), `${at} ${name}: desktop shell zoomed (${main.h})`);
       const off = r.bs.filter((b) => Math.abs(b.h - want) > 0.5);
       check(!off.length, `${at} ${name}: every button is as tall as ${main.id} (${want}); off: ${say(off) || 'none'}`);
       check(r.bs.every((b) => Math.abs(b.top - main.top) <= 0.5), `${at} ${name}: one row, tops in line (${r.bs.map((b) => Math.round(b.top * 10) / 10).join(', ')})`);
       const ideas = r.bs.find((b) => b.id === 'plideas');
       if (ideas && width <= 720) check(Math.abs(ideas.w - ideas.h) <= 0.5, `${at} ${name}: Ideas as its icon stays round (${Math.round(ideas.w * 10) / 10}×${Math.round(ideas.h * 10) / 10})`);
       check(r.over <= 0, `${at} ${name}: nothing wider than the window (${r.over})`);
-      await page.locator('#main .page-head').first().screenshot({ path: path.join(SHOTS, `${name}-${width}${touch ? '-touch' : ''}.png`) }).catch(() => {});
+      await page.locator('#main .page-head').first().screenshot({ path: path.join(SHOTS, `${name}-${width}${touch ? '-touch' : ''}${zoom > 1 ? `-${Math.round(zoom * 100)}` : ''}.png`) }).catch(() => {});
     }
     check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
     await context.close();
