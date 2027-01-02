@@ -2213,14 +2213,22 @@ async fn two_people_may_use_same_tidal_account_and_pasted_claims_stay_unconfirme
 async fn two_people_may_sign_in_with_the_same_spotify_account() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let issued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let mock = Router::new()
         .route(
             "/api/token",
-            post(|| async {
-                (
-                    StatusCode::OK,
-                    Json(serde_json::json!({"access_token": "new-at", "refresh_token": "r", "expires_in": 3600, "scope": spotify::DEFAULT_SCOPES})),
-                )
+            post({
+                let issued = issued.clone();
+                move || {
+                    let issued = issued.clone();
+                    async move {
+                        let n = issued.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({"access_token": "new-at", "refresh_token": format!("r-{n}"), "expires_in": 3600, "scope": spotify::DEFAULT_SCOPES})),
+                        )
+                    }
+                }
             }),
         )
         .route(
@@ -2477,4 +2485,351 @@ async fn concurrent_polls_for_the_same_login_serialize_without_breaking() {
     assert_eq!((st1, v1["status"].as_str()), (StatusCode::OK, Some("pending")));
     assert_eq!((st2, v2["status"].as_str()), (StatusCode::OK, Some("pending")));
     *POLL_HOLD.lock().unwrap() = None;
+}
+
+/// Saving a pasted or imported TIDAL session whose refresh token another person on this node
+/// already holds is refused (409) without naming anyone or altering the first person's session;
+/// re-pasting one's own session and sessions without a refresh token stay allowed.
+#[tokio::test]
+async fn pasting_same_tidal_refresh_token_as_another_person_is_refused_while_first_still_works() {
+    use base64::Engine;
+    let flac = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../pm-audio/tests/fixtures/60_mono_audio.flac"
+    ))
+    .unwrap();
+    let (base, _) = full_tracks_mock(flac).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, ben) = two_people_node(dir.path(), "http://127.0.0.1:9").await;
+    point_tidal_at(&s, &base, true);
+    let app = router(s.clone());
+    let anna_tok = accounts::mint(&s, anna).unwrap();
+    let ben_tok = accounts::mint(&s, ben).unwrap();
+    let anna_who = accounts::Who::Listener(anna.to_string());
+    let ben_who = accounts::Who::Listener(ben.to_string());
+    let jwt = |uid: u64| {
+        let b = |v: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v);
+        format!(
+            "{}.{}.{}",
+            b(r#"{"alg":"RS256"}"#),
+            b(&format!(r#"{{"uid":{uid},"cc":"CH","exp":4000000000}}"#)),
+            b("s")
+        )
+    };
+    let tok77 = jwt(77);
+    let import = "/v1/sources/tidal/signin/import";
+
+    // Anna pastes a session with refresh token `rt-shared`.
+    let pasted = serde_json::json!({"text": format!("{tok77}\nrt-shared")});
+    let (st, v, _) = send_as(&app, "POST", import, Some(&anna_tok), &[], Some(pasted.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let anna_before = tidal_unofficial::load(&s.library.lock().unwrap(), &anna_who);
+    assert_eq!(
+        anna_before
+            .session
+            .as_ref()
+            .and_then(|s| s.refresh_token.as_deref()),
+        Some("rt-shared")
+    );
+
+    // Ben tries to paste the same refresh token -> refused (409), names nobody, plain guidance.
+    let (st, v, _) = send_as(&app, "POST", import, Some(&ben_tok), &[], Some(pasted.clone())).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    let msg = v["error"].as_str().unwrap_or("");
+    let low = msg.to_ascii_lowercase();
+    assert!(
+        low.contains("sign in to tidal yourself"),
+        "guidance missing: {msg}"
+    );
+    assert!(low.contains("same"), "account may be the same missing: {msg}");
+    assert!(
+        !msg.contains(anna) && !msg.contains(ben) && !msg.contains("77"),
+        "leaked identity: {msg}"
+    );
+    assert!(
+        tidal_unofficial::load(&s.library.lock().unwrap(), &ben_who)
+            .session
+            .is_none(),
+        "refused paste must not store Ben's session"
+    );
+
+    // Owner trying to paste Anna's refresh token is refused too.
+    let (st, v, _) = send_as(&app, "POST", import, Some("s3cret"), &[], Some(pasted.clone())).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert!(
+        tidal_unofficial::load(&s.library.lock().unwrap(), &accounts::Who::Owner)
+            .session
+            .is_none()
+    );
+
+    // Anna's session is unchanged and still streams.
+    let anna_after = tidal_unofficial::load(&s.library.lock().unwrap(), &anna_who);
+    assert_eq!(anna_after.session, anna_before.session);
+    let (st, _, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/tidal/stream/1",
+        Some(&anna_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "Anna's session still plays");
+
+    // Anna may paste her own session again.
+    let (st, v, _) = send_as(&app, "POST", import, Some(&anna_tok), &[], Some(pasted)).await;
+    assert_eq!(st, StatusCode::OK, "re-pasting own session: {v}");
+
+    // Sessions without a refresh token stay allowed for both people (even with the same token).
+    let no_rt = serde_json::json!({"text": tok77});
+    let (st, v, _) = send_as(&app, "POST", import, Some(&ben_tok), &[], Some(no_rt.clone())).await;
+    assert_eq!(st, StatusCode::OK, "without refresh token: {v}");
+    let (st, v, _) = send_as(&app, "POST", import, Some("s3cret"), &[], Some(no_rt)).await;
+    assert_eq!(st, StatusCode::OK, "owner without refresh token: {v}");
+
+    // Spotify also refuses a duplicate refresh token across people and allows empty/own ones.
+    {
+        let lib = s.library.lock().unwrap();
+        let owner = accounts::Who::Owner;
+        owner
+            .put(
+                &lib,
+                "spotify.user",
+                Some(&serde_json::json!({"access_token": "o-at", "refresh_token": "sp-rt-1", "expires_at": 4_000_000_000i64}).to_string()),
+            )
+            .unwrap();
+        let err = ben_who
+            .put(
+                &lib,
+                "spotify.user",
+                Some(&serde_json::json!({"access_token": "b-at", "refresh_token": "sp-rt-1", "expires_at": 4_000_000_000i64}).to_string()),
+            )
+            .unwrap_err();
+        assert_eq!(err.status, StatusCode::CONFLICT, "{err:?}");
+        owner
+            .put(
+                &lib,
+                "spotify.user",
+                Some(&serde_json::json!({"access_token": "o-at2", "refresh_token": "sp-rt-1", "expires_at": 4_000_000_000i64}).to_string()),
+            )
+            .unwrap();
+    }
+}
+
+/// Two concurrent pastes of the same TIDAL refresh token are checked and saved atomically under
+/// the library lock: exactly one wins (200) and the other is refused (409).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_pastes_of_same_tidal_refresh_token_allow_only_one() {
+    use base64::Engine;
+    let (base, _) = full_tracks_mock(Vec::new()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, ben) = two_people_node(dir.path(), "http://127.0.0.1:9").await;
+    point_tidal_at(&s, &base, true);
+    let app = router(s.clone());
+    let anna_tok = accounts::mint(&s, anna).unwrap();
+    let ben_tok = accounts::mint(&s, ben).unwrap();
+    let anna_who = accounts::Who::Listener(anna.to_string());
+    let ben_who = accounts::Who::Listener(ben.to_string());
+    let b = |v: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v);
+    let tok77 = format!(
+        "{}.{}.{}",
+        b(r#"{"alg":"RS256"}"#),
+        b(r#"{"uid":77,"cc":"CH","exp":4000000000}"#),
+        b("s")
+    );
+    let pasted = serde_json::json!({"text": format!("{tok77}\nrt-race")});
+    let (r_a, r_b) = tokio::join!(
+        send_as(
+            &app,
+            "POST",
+            "/v1/sources/tidal/signin/import",
+            Some(&anna_tok),
+            &[],
+            Some(pasted.clone()),
+        ),
+        send_as(
+            &app,
+            "POST",
+            "/v1/sources/tidal/signin/import",
+            Some(&ben_tok),
+            &[],
+            Some(pasted),
+        ),
+    );
+    let mut statuses = [r_a.0, r_b.0];
+    statuses.sort_by_key(|s| s.as_u16());
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::CONFLICT],
+        "r_a={r_a:?} r_b={r_b:?}"
+    );
+    let lib = s.library.lock().unwrap();
+    let anna_has = tidal_unofficial::load(&lib, &anna_who).session.is_some();
+    let ben_has = tidal_unofficial::load(&lib, &ben_who).session.is_some();
+    assert_ne!(anna_has, ben_has, "exactly one winner must hold the session");
+}
+
+/// Two people may hold the same TIDAL account with two different refresh tokens, and renewing
+/// one person's session rotates only theirs and leaves the other person's stored session untouched.
+#[tokio::test]
+async fn same_tidal_account_with_different_refresh_tokens_renews_independently() {
+    use base64::Engine;
+    let flac = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../pm-audio/tests/fixtures/60_mono_audio.flac"
+    ))
+    .unwrap();
+    let bts_b64 = |base: &str| {
+        base64::engine::general_purpose::STANDARD.encode(format!(
+            r#"{{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["{base}/file.flac"]}}"#
+        ))
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+    let bts = bts_b64(&base);
+    let mock = Router::new()
+        .route(
+            "/v1/oauth2/token",
+            post(|body: String| async move {
+                let q: std::collections::HashMap<String, String> =
+                    url::form_urlencoded::parse(body.as_bytes())
+                        .into_owned()
+                        .collect();
+                let rt = q.get("refresh_token").map(String::as_str).unwrap_or("");
+                match rt {
+                    "rt-anna-1" => (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "access_token": "at-anna-2",
+                            "refresh_token": "rt-anna-2",
+                            "expires_in": 3600,
+                            "user_id": 77
+                        })),
+                    ),
+                    "rt-ben-1" => (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "access_token": "at-ben-2",
+                            "refresh_token": "rt-ben-2",
+                            "expires_in": 3600,
+                            "user_id": 77
+                        })),
+                    ),
+                    _ => (
+                        StatusCode::UNAUTHORIZED,
+                        Json(serde_json::json!({"error": "invalid_grant"})),
+                    ),
+                }
+            }),
+        )
+        .route(
+            "/v1/sessions",
+            get(|| async {
+                Json(serde_json::json!({"userId": 77, "countryCode": "CH", "sessionId": "sid"}))
+            }),
+        )
+        .route(
+            "/v1/tracks/{id}/playbackinfopostpaywall",
+            get(move || {
+                let bts = bts.clone();
+                async move {
+                    Json(serde_json::json!({
+                        "trackId": 1,
+                        "assetPresentation": "FULL",
+                        "audioMode": "STEREO",
+                        "audioQuality": "LOSSLESS",
+                        "manifestMimeType": "application/vnd.tidal.bts",
+                        "manifest": bts,
+                        "bitDepth": 16,
+                        "sampleRate": 44100
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/file.flac",
+            get(move || {
+                let f = flac.clone();
+                async move { f }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, ben) = two_people_node(dir.path(), "http://127.0.0.1:9").await;
+    point_tidal_at(&s, &base, false);
+    // Use an explicit device client in settings so pasted sessions renew against the mock.
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            tidal_unofficial::CLIENT_KEY,
+            r#"{"id":"dev-id","secret":"dev-secret","from":"settings"}"#,
+        )
+        .unwrap();
+    let app = router(s.clone());
+    let anna_tok = accounts::mint(&s, anna).unwrap();
+    let ben_tok = accounts::mint(&s, ben).unwrap();
+    let anna_who = accounts::Who::Listener(anna.to_string());
+    let ben_who = accounts::Who::Listener(ben.to_string());
+    let b = |v: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v);
+    let jwt = |sub: &str| {
+        format!(
+            "{}.{}.{}",
+            b(r#"{"alg":"RS256"}"#),
+            b(&format!(r#"{{"uid":77,"cc":"CH","exp":1,"sub":"{sub}"}}"#)),
+            b("s")
+        )
+    };
+    let import = "/v1/sources/tidal/signin/import";
+    let anna_paste = serde_json::json!({"text": format!("{}\nrt-anna-1", jwt("anna"))});
+    let ben_paste = serde_json::json!({"text": format!("{}\nrt-ben-1", jwt("ben"))});
+    let (st, v, _) = send_as(&app, "POST", import, Some(&anna_tok), &[], Some(anna_paste)).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, v, _) = send_as(&app, "POST", import, Some(&ben_tok), &[], Some(ben_paste)).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let ben_before = tidal_unofficial::load(&s.library.lock().unwrap(), &ben_who)
+        .session
+        .unwrap();
+
+    // Anna plays -> renews rt-anna-1 -> rt-anna-2; Ben's stored session stays untouched.
+    let (st, _, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/tidal/stream/9901",
+        Some(&anna_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let anna_after = tidal_unofficial::load(&s.library.lock().unwrap(), &anna_who)
+        .session
+        .unwrap();
+    assert_eq!(anna_after.access_token, "at-anna-2");
+    assert_eq!(anna_after.refresh_token.as_deref(), Some("rt-anna-2"));
+    let ben_mid = tidal_unofficial::load(&s.library.lock().unwrap(), &ben_who)
+        .session
+        .unwrap();
+    assert_eq!(
+        ben_mid, ben_before,
+        "Anna's renewal must not change Ben's stored session"
+    );
+
+    // Ben plays -> renews rt-ben-1 -> rt-ben-2 independently.
+    let (st, _, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/tidal/stream/9902",
+        Some(&ben_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let ben_after = tidal_unofficial::load(&s.library.lock().unwrap(), &ben_who)
+        .session
+        .unwrap();
+    assert_eq!(ben_after.access_token, "at-ben-2");
+    assert_eq!(ben_after.refresh_token.as_deref(), Some("rt-ben-2"));
 }

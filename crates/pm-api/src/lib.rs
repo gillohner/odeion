@@ -4942,11 +4942,19 @@ mod tests {
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen2 = seen.clone();
+        let issued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mock = Router::new()
             .route(
                 "/v1/oauth2/token",
-                post(move || async move {
-                    Json(serde_json::json!({"access_token": token, "refresh_token": "r", "expires_in": 3600, "user_id": 77}))
+                post({
+                    let issued = issued.clone();
+                    move || {
+                        let issued = issued.clone();
+                        async move {
+                            let n = issued.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            Json(serde_json::json!({"access_token": token, "refresh_token": format!("r-{n}"), "expires_in": 3600, "user_id": 77}))
+                        }
+                    }
                 }),
             )
             .route(

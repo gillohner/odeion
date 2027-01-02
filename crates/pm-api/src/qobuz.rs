@@ -1292,8 +1292,10 @@ async fn stream_with_query(
     let key = format!("qobuz/{tag}/{id}/{format}");
     let (s2, id2, who2, key2) = (s.clone(), id.clone(), who.clone(), key.clone());
     let (player, seq) = crate::tidal::stream_player(&headers, raw_query);
-    if let Some(msg) = crate::tidal::check_stream_refusal(&key, player.as_deref(), seq) {
-        return Err(ApiError::new(StatusCode::CONFLICT, msg));
+    if !ahead {
+        if let Some(msg) = crate::tidal::check_stream_refusal(&key, player.as_deref(), seq) {
+            return Err(ApiError::new(StatusCode::CONFLICT, msg));
+        }
     }
     let player2 = player.clone();
     let ask = crate::growing::Ask {
@@ -1338,7 +1340,9 @@ async fn stream_with_query(
                 StreamError::Mode(m) => fail(502, m),
                 StreamError::Ended(e) => fail(502, e.to_string()),
                 StreamError::PlayingElsewhere(m) => {
-                    crate::tidal::record_stream_refusal(&key2, player2.as_deref(), seq, &m);
+                    if !ahead {
+                        crate::tidal::record_stream_refusal(&key2, player2.as_deref(), seq, &m);
+                    }
                     fail(409, m)
                 }
                 StreamError::Track(m) => fail(404, m),
@@ -1349,7 +1353,9 @@ async fn stream_with_query(
                     .map_err(|e| {
                         if pm_sources::readahead::is_elsewhere_text(&e) {
                             let msg = "Qobuz is playing on another device with this account";
-                            crate::tidal::record_stream_refusal(&key2, player2.as_deref(), seq, msg);
+                            if !ahead {
+                                crate::tidal::record_stream_refusal(&key2, player2.as_deref(), seq, msg);
+                            }
                             fail(409, msg.into())
                         } else {
                             fail(502, e)
@@ -1371,7 +1377,9 @@ async fn stream_with_query(
                         let s = e.to_string();
                         if pm_sources::readahead::is_elsewhere_text(&s) {
                             let msg = "Qobuz is playing on another device with this account";
-                            crate::tidal::record_stream_refusal(&key2, player2.as_deref(), seq, msg);
+                            if !ahead {
+                                crate::tidal::record_stream_refusal(&key2, player2.as_deref(), seq, msg);
+                            }
                             return Err(fail(409, msg.into()));
                         }
                         return Err(fail(502, s));

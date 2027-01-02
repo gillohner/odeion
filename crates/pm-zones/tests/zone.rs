@@ -4586,6 +4586,12 @@ async fn zone_stops_when_seek_reopen_is_refused_as_playing_elsewhere() {
     let st = tokio::time::timeout(Duration::from_secs(3), zone.wait_stopped())
         .await
         .expect("stopped within timeout");
+    let mut started_uris = Vec::new();
+    while let Ok(ev) = events.try_recv() {
+        if let ZoneEvent::TrackStarted { item, .. } = ev {
+            started_uris.push(item.uri);
+        }
+    }
     assert_eq!(
         st.error.as_deref(),
         Some("TIDAL is playing on another device with this account")
@@ -4607,6 +4613,10 @@ async fn zone_stops_when_seek_reopen_is_refused_as_playing_elsewhere() {
     assert!(
         !opened.iter().any(|u| u == "after2"),
         "seek reopen refusal must stop without advancing to `after` / `after2`: {opened:?}"
+    );
+    assert!(
+        !started_uris.iter().any(|u| u == "after" || u == "after2"),
+        "seek reopen refusal must never emit TrackStarted for `after` or `after2`: {started_uris:?}"
     );
 }
 

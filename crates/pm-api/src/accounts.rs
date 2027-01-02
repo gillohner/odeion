@@ -372,6 +372,9 @@ impl Who {
                 ));
             }
         }
+        if let Some(v) = value {
+            self.refresh_token_free(lib, base, v)?;
+        }
         match value {
             Some(v) => lib.set_setting(&key, v)?,
             None => {
@@ -380,6 +383,89 @@ impl Who {
         }
         Ok(())
     }
+
+    /// Whether `self` may store `value` under `base` without taking a refresh token already held
+    /// by someone else on this node. Checked under the caller's library guard right before writing,
+    /// so concurrent pastes cannot both pass. Sessions without a refresh token and re-saving one's
+    /// own refresh token stay allowed.
+    fn refresh_token_free(&self, lib: &pm_library::Library, base: &str, value: &str) -> Result<(), ApiError> {
+        let Some((service, keys)) = REFRESH_TOKEN_KEYS.iter().find(|(_, keys)| keys.contains(&base)) else {
+            return Ok(());
+        };
+        let Some(rt) = refresh_token_of(value) else {
+            return Ok(());
+        };
+        let Some(target_key) = self.setting(base) else {
+            return Ok(());
+        };
+        if lib
+            .get_setting(&target_key)?
+            .as_deref()
+            .and_then(refresh_token_of)
+            .as_deref()
+            == Some(rt.as_str())
+        {
+            return Ok(());
+        }
+        let me = target_key
+            .strip_prefix(PERSON_PREFIX)
+            .and_then(|rest| rest.strip_suffix(&format!(".{base}")));
+        let matches = |stored: Option<String>| {
+            stored
+                .as_deref()
+                .and_then(refresh_token_of)
+                .is_some_and(|other| other == rt)
+        };
+        let mut taken = false;
+        if me.is_some() {
+            for b in keys.iter() {
+                if matches(lib.get_setting(b)?) {
+                    taken = true;
+                    break;
+                }
+            }
+        }
+        if !taken {
+            for (k, v) in lib.settings_with_prefix(PERSON_PREFIX)? {
+                let Some(rest) = k.strip_prefix(PERSON_PREFIX) else {
+                    continue;
+                };
+                let Some((who_key, b)) = rest.split_once('.') else {
+                    continue;
+                };
+                if Some(who_key) != me && keys.contains(&b) && matches(Some(v)) {
+                    taken = true;
+                    break;
+                }
+            }
+        }
+        if taken {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                format!(
+                    "Someone else on this node already uses this sign-in token. \
+                     Sign in to {service} yourself here (the account may be the same)."
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Settings that hold a sign-in with a refresh token replaced on renewal, grouped by service.
+const REFRESH_TOKEN_KEYS: &[(&str, &[&str])] = &[
+    ("TIDAL", &["tidal.user", "tidal.unofficial"]),
+    ("Spotify", &["spotify.user"]),
+];
+
+fn refresh_token_of(stored: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(stored).ok()?;
+    v["refresh_token"]
+        .as_str()
+        .or(v["session"]["refresh_token"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// A TIDAL account id written one way, so that the same account compares equal however TIDAL or

@@ -3032,8 +3032,11 @@ async fn stream_with_query(
             .map(|(_, _, b, mime)| (b.clone(), mime.clone()))
     };
     let (player, seq) = stream_player(&headers, raw_query);
-    if let Some(msg) = check_stream_refusal(&key, player.as_deref(), seq) {
-        return Err(ApiError::new(StatusCode::CONFLICT, msg));
+    let ahead = headers.get("x-pm-ahead").is_some_and(|v| v.as_bytes() == b"1");
+    if !ahead {
+        if let Some(msg) = check_stream_refusal(&key, player.as_deref(), seq) {
+            return Err(ApiError::new(StatusCode::CONFLICT, msg));
+        }
     }
     let ask = crate::growing::Ask {
         key: &key,
@@ -3043,7 +3046,7 @@ async fn stream_with_query(
         mime: "audio/flac",
         // The app's player asking for the next song while one plays: an early open (it waits for
         // the account's download under way, however long)
-        ahead: headers.get("x-pm-ahead").is_some_and(|v| v.as_bytes() == b"1"),
+        ahead,
         player: player.as_deref(),
         seq,
     };
@@ -3082,7 +3085,9 @@ async fn stream_with_query(
                         return Err("the play was given up".into());
                     }
                     Err(pm_sources::tidal::full::FullError::PlayingElsewhere(msg)) => {
-                        record_stream_refusal(&key3, player2.as_deref(), seq, &msg);
+                        if !ahead {
+                            record_stream_refusal(&key3, player2.as_deref(), seq, &msg);
+                        }
                         return Err(format!("409 {msg}"));
                     }
                     Err(e) => {
@@ -3111,7 +3116,9 @@ async fn stream_with_query(
                             let s = e.to_string();
                             if pm_sources::readahead::is_elsewhere_text(&s) {
                                 let msg = "TIDAL is playing on another device with this account";
-                                record_stream_refusal(&key3, player2.as_deref(), seq, msg);
+                                if !ahead {
+                                    record_stream_refusal(&key3, player2.as_deref(), seq, msg);
+                                }
                                 return Err(format!("409 {msg}"));
                             }
                             return Err(s);

@@ -4331,3 +4331,102 @@ async fn tidal_playing_on_another_device_never_falls_back_to_preview_or_disables
         "expected SourceError::Stopped on official HLS, got {err:?}"
     );
 }
+
+/// An ahead-of-time (`x-pm-ahead: 1`) 409 refusal must not populate or read the short-lived
+/// refusal cache, so a fresh non-ahead open seconds later still reaches TIDAL.
+#[tokio::test]
+async fn ahead_409_does_not_block_fresh_playback_ask_on_tidal() {
+    use base64::Engine;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    let flac = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../pm-audio/tests/fixtures/60_mono_audio.flac"
+    ))
+    .unwrap();
+    let busy = Arc::new(AtomicBool::new(true));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let bts = base64::engine::general_purpose::STANDARD.encode(format!(
+        r#"{{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["{base}/file.flac"]}}"#
+    ));
+    let (busy_c, hits_c) = (busy.clone(), hits.clone());
+    let mock = Router::new()
+        .route(
+            "/v1/tracks/{id}/playbackinfopostpaywall",
+            get(move || {
+                let (busy, hits, bts) = (busy_c.clone(), hits_c.clone(), bts.clone());
+                async move {
+                    hits.fetch_add(1, SeqCst);
+                    if busy.load(SeqCst) {
+                        (
+                            StatusCode::FORBIDDEN,
+                            Json(serde_json::json!({"subStatus": 4012, "userMessage": "Concurrent playback limit reached on another device"})),
+                        )
+                    } else {
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "trackId": 1,
+                                "assetPresentation": "FULL",
+                                "audioMode": "STEREO",
+                                "audioQuality": "LOSSLESS",
+                                "manifestMimeType": "application/vnd.tidal.bts",
+                                "manifest": bts
+                            })),
+                        )
+                    }
+                }
+            }),
+        )
+        .route("/file.flac", get(move || { let f = flac.clone(); async move { f } }));
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    point_tidal_at(&s, &base, false);
+    tidal_unofficial::update(&s, &accounts::Who::Owner, |st| {
+        st.enabled = true;
+        st.session = Some(tidal_unofficial::Session {
+            access_token: "full".into(),
+            expires_at: 4_000_000_000,
+            user_id: Some("42".into()),
+            country: "CH".into(),
+            ..Default::default()
+        });
+    });
+    let app = router(s.clone());
+    let (st, r, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/tidal/stream/997",
+        None,
+        &[
+            ("x-pm-ahead", "1"),
+            ("x-pm-player", "app-tidal"),
+            ("x-pm-seq", "42"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{r}");
+    assert_eq!(hits.load(SeqCst), 1);
+
+    // Other device stopped; fresh open (without x-pm-ahead) with same player/seq must ask TIDAL again.
+    busy.store(false, SeqCst);
+    let (st, _, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/tidal/stream/997",
+        None,
+        &[("x-pm-player", "app-tidal"), ("x-pm-seq", "42")],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hits.load(SeqCst),
+        2,
+        "fresh open must reach TIDAL instead of hitting cached ahead 409"
+    );
+}
