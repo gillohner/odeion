@@ -335,7 +335,13 @@ fn write_track(
             }
             Ok(k) => k,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(fail(format!("stream read failed ({:?})", e.kind()))),
+            Err(e) => {
+                let msg = e.to_string();
+                if pm_sources::readahead::is_elsewhere_text(&msg) {
+                    return Err(fail(msg));
+                }
+                return Err(fail(format!("stream read failed ({:?})", e.kind())));
+            }
         };
         n += k as u64;
         if n > MAX_BYTES {
@@ -531,7 +537,17 @@ pub(crate) async fn tidal(
                         p2.streams.trim();
                         Fetch::Done(path)
                     }
-                    Err(e) => Fetch::Failed(StatusCode::BAD_GATEWAY, format!("TIDAL: {e}")),
+                    Err(e) => {
+                        let s = e.to_string();
+                        if pm_sources::readahead::is_elsewhere_text(&s) {
+                            Fetch::Failed(
+                                StatusCode::CONFLICT,
+                                "TIDAL is playing on another device with this account".into(),
+                            )
+                        } else {
+                            Fetch::Failed(StatusCode::BAD_GATEWAY, format!("TIDAL: {s}"))
+                        }
+                    }
                 }
             }
             Ok(None) => Fetch::Failed(
@@ -539,6 +555,9 @@ pub(crate) async fn tidal(
                 "Sign in to TIDAL first (Settings › Music services)".into(),
             ),
             Err(pm_sources::tidal::full::FullError::Mode(m)) => Fetch::Failed(StatusCode::PRECONDITION_FAILED, m),
+            Err(pm_sources::tidal::full::FullError::PlayingElsewhere(m)) => {
+                Fetch::Failed(StatusCode::CONFLICT, m)
+            }
             Err(pm_sources::tidal::full::FullError::Track(m)) => Fetch::Failed(StatusCode::NOT_FOUND, m),
         };
         let _ = tx.send(end);
@@ -663,18 +682,40 @@ pub(crate) async fn qobuz(
                         Fetch::Failed(StatusCode::BAD_GATEWAY, e.to_string())
                     }
                     pm_sources::qobuz::StreamError::Track(m) => Fetch::Failed(StatusCode::NOT_FOUND, m),
+                    pm_sources::qobuz::StreamError::PlayingElsewhere(m) => {
+                        Fetch::Failed(StatusCode::CONFLICT, m)
+                    }
                     pm_sources::qobuz::StreamError::Unavailable(m) => {
                         Fetch::Failed(StatusCode::SERVICE_UNAVAILABLE, m)
                     }
                 })?;
             let mut reader = pm_sources::qobuz::open_file_blocking(qobuz_client(), &url, hold)
-                .map_err(|m| Fetch::Failed(StatusCode::BAD_GATEWAY, m))?;
+                .map_err(|m| {
+                    if pm_sources::readahead::is_elsewhere_text(&m) {
+                        Fetch::Failed(
+                            StatusCode::CONFLICT,
+                            "Qobuz is playing on another device with this account".into(),
+                        )
+                    } else {
+                        Fetch::Failed(StatusCode::BAD_GATEWAY, m)
+                    }
+                })?;
             let progress = |part: &FsPath, n: u64| {
                 let _ = tx.send(Fetch::Running(part.to_path_buf(), n, mime));
             };
             let keep_on = || !stop.load(std::sync::atomic::Ordering::SeqCst);
             write_track(&p2.streams.dir, &n2, ext, &mut reader, &progress, &keep_on)
-                .map_err(|e| Fetch::Failed(StatusCode::BAD_GATEWAY, format!("Qobuz: {e}")))
+                .map_err(|e| {
+                    let s = e.to_string();
+                    if pm_sources::readahead::is_elsewhere_text(&s) {
+                        Fetch::Failed(
+                            StatusCode::CONFLICT,
+                            "Qobuz is playing on another device with this account".into(),
+                        )
+                    } else {
+                        Fetch::Failed(StatusCode::BAD_GATEWAY, format!("Qobuz: {s}"))
+                    }
+                })
         });
         let end = match end {
             Ok(path) => {

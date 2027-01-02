@@ -458,7 +458,31 @@ pub(crate) fn parse_icy_title(meta: &[u8]) -> Option<String> {
 }
 
 /// An HTTP stream as a frame source: the decoded audio plus the ICY titles.
+fn service_stop_reason(uri: &str) -> &'static str {
+    if uri.starts_with("qobuz:") {
+        "Qobuz is playing on another device with this account"
+    } else if uri.starts_with("tidal:") {
+        "TIDAL is playing on another device with this account"
+    } else {
+        "Playing on another device with this account"
+    }
+}
+
+fn stop_or<F>(uri: &str, msg: String, other: F) -> SourceError
+where
+    F: FnOnce(String) -> SourceError,
+{
+    if pm_sources::readahead::is_elsewhere_text(&msg) {
+        return SourceError::Stopped {
+            uri: uri.to_string(),
+            reason: service_stop_reason(uri).to_string(),
+        };
+    }
+    other(msg)
+}
+
 struct HttpStream {
+    uri: String,
     inner: pm_audio::play::Source,
     title: SharedTitle,
     last: Option<String>,
@@ -474,12 +498,12 @@ impl FrameSource for HttpStream {
     fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
         self.inner
             .next_block()
-            .map_err(|e| SourceError::Decode(e.to_string()))
+            .map_err(|e| stop_or(&self.uri, e.to_string(), SourceError::Decode))
     }
     fn seek_ms(&mut self, ms: u64) -> Result<(), SourceError> {
         self.inner
             .seek_ms(ms)
-            .map_err(|e| SourceError::Seek(e.to_string()))
+            .map_err(|e| stop_or(&self.uri, e.to_string(), SourceError::Seek))
     }
     fn finalize(&mut self) -> Option<bool> {
         self.inner.finalize()
@@ -825,6 +849,7 @@ fn open_http_stream_via(
             }
             .map_err(|e| err(e.to_string()))?;
             return Ok(Box::new(HttpStream {
+                uri: uri.to_string(),
                 inner,
                 title,
                 last: None,
@@ -842,6 +867,7 @@ pub(crate) fn frame_source_from_read_ahead(
     name: &str,
 ) -> Result<Box<dyn FrameSource>, SourceError> {
     Ok(Box::new(HttpStream {
+        uri: name.to_string(),
         inner: decoder_over(reader, ext, name)?,
         title: Arc::new(Mutex::new(None)),
         last: None,
@@ -856,9 +882,11 @@ fn decoder_over(
 ) -> Result<pm_audio::play::Source, SourceError> {
     let body = HttpBody(std::sync::Mutex::new(reader));
     let media = symphonia::core::io::ReadOnlySource::new(body);
-    pm_audio::play::Source::from_media_source(Box::new(media), ext, name).map_err(|e| SourceError::Open {
-        uri: name.to_string(),
-        reason: e.to_string(),
+    pm_audio::play::Source::from_media_source(Box::new(media), ext, name).map_err(|e| {
+        stop_or(name, e.to_string(), |reason| SourceError::Open {
+            uri: name.to_string(),
+            reason,
+        })
     })
 }
 
@@ -957,7 +985,7 @@ impl FrameSource for SegmentedStream {
             let Some(mut b) = self
                 .inner
                 .next_block()
-                .map_err(|e| SourceError::Decode(e.to_string()))?
+                .map_err(|e| stop_or(&self.name, e.to_string(), SourceError::Decode))?
             else {
                 return Ok(None);
             };
@@ -991,16 +1019,26 @@ impl FrameSource for SegmentedStream {
                     pm_sources::readahead::ReadAhead::new(Box::new(reader), hold)
                 });
                 let control = ahead.control();
-                let inner = decoder_over(Box::new(ahead), self.ext, &self.name)
-                    .map_err(|e| SourceError::Seek(e.to_string()))?;
+                let inner = decoder_over(Box::new(ahead), self.ext, &self.name).map_err(|e| {
+                    if e.stops_playback() {
+                        e
+                    } else {
+                        SourceError::Seek(e.to_string())
+                    }
+                })?;
                 (inner, Some(control))
             }
             // Opened before the old decoder is let go: a seek that fails leaves playback as it was
             None => {
                 let reader = crate::segmented::SegmentReader::new(self.client, self.segments.urls_from(k));
                 (
-                    decoder_for(Box::new(reader), self.ext, &self.name)
-                        .map_err(|e| SourceError::Seek(e.to_string()))?,
+                    decoder_for(Box::new(reader), self.ext, &self.name).map_err(|e| {
+                        if e.stops_playback() {
+                            e
+                        } else {
+                            SourceError::Seek(e.to_string())
+                        }
+                    })?,
                     None,
                 )
             }

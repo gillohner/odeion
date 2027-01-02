@@ -972,7 +972,8 @@ pub(crate) async fn renew_tidal_in_turn(
                             *refused2.lock().unwrap_or_else(|e| e.into_inner()) = Some(m.clone());
                             m
                         }
-                        pm_sources::tidal::full::FullError::Track(m) => m,
+                        pm_sources::tidal::full::FullError::Track(m)
+                        | pm_sources::tidal::full::FullError::PlayingElsewhere(m) => m,
                     })
                 })?;
             let mut travels = travels;

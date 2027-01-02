@@ -37,6 +37,15 @@
     } catch { /* unsupported */ }
   };
   const podReady = () => (state.natOn ? !!(nat.status && nat.status()) : !state.ytOn && audio.readyState >= 1);
+  const stopMidPickUp = () => {
+    const m = state.midRetry;
+    if (!m) return null;
+    m.cancelled = true;
+    const active = !!(m.timer || m.asking);
+    if (m.asking) { m.asking.abort(); m.asking = null; }
+    if (m.timer) { clearTimeout(m.timer); m.timer = null; }
+    return active ? m : null;
+  };
   const browserPlay = (i, startAt, press = false, preloaded = null) => {
     const preloadedBlobUrl = preloaded && typeof preloaded === 'object' ? preloaded.url : preloaded;
     const preloadedBytes = preloaded && typeof preloaded === 'object' ? (preloaded.bytes || 0) : 0;
@@ -45,7 +54,7 @@
     state.restoredAt = null;
     // A pick-up still due for a song that broke off mid-song is off: this play is the one on. A
     // new play gets its own pick-up; a retry of the same song where it was keeps the one it used.
-    if (state.midRetry) { clearTimeout(state.midRetry.timer); state.midRetry.timer = null; if (!(state.midRetry.it === it && effStart > 0)) state.midRetry = null; }
+    if (state.midRetry) { stopMidPickUp(); if (!(state.midRetry.it === it && effStart > 0)) state.midRetry = null; }
     // The end of the queue: the last song stays on the bar, stopped, ready to play again
     if (!it && i >= state.browserQueue.length && state.browserQueue.length) { clearPreload(); audio.pause(); if (activeBlobUrl) { releaseActiveBlob(); if (!state.natOn && !state.ytOn) { audioEl.removeAttribute('src'); audioEl.load(); } } try { audio.currentTime = 0; } catch { /* not loaded */ } renderBar(); return; }
     if (!it) { clearPreload(); audio.pause(); releaseActiveBlob(); if (state.ytOn) { yt.stop(); state.ytOn = false; ytPanel(null); } state.browserIndex = -1; renderBar(); return; }
@@ -164,7 +173,7 @@
       const still = () => !!it && state.browserQueue[state.browserIndex] === it;
       const retry = state.browserRetry;
       const probe = new AbortController(); let probeEnd = setTimeout(() => probe.abort(), 35000);
-      const mine = { ac: probe, at: startAt, stopped: false };
+      const mine = { ac: probe, at: effStart, stopped: false };
       if (retry && retry.it === it && still()) retry.asking = mine;
       try {
         const r = await fetch(audio.src, { headers: { range: 'bytes=0-1' }, signal: probe.signal });
@@ -177,6 +186,12 @@
         } else if (!isAudioMime(ct)) why = `the node sent ${ct.split(';')[0] || 'something'} instead of audio`;
       } catch { if (!mine.stopped) why = 'the node did not answer'; } finally { clearTimeout(probeEnd); if (retry && retry.asking === mine) retry.asking = null; }
       if (mine.stopped || !still()) return;
+      if (elsewhereRefusal(why)) {
+        state.browserRetry.gaveUp = { at: mine.at };
+        barSays(why);
+        toast(`\u201c${itemName(it)}\u201d: ${why}.`, 'error');
+        return;
+      }
       if (ytRefusal(it, why)) {
         state.browserRetry.gaveUp = { at: mine.at };
         barSays(`Can\u2019t play here: ${why}`);
@@ -406,7 +421,7 @@
       const dur = audioEl.duration;
       const fullRangeZero = !!cur && Number.isFinite(dur) && dur > 0 && bufferedHasRange(0, bufferedEndTarget(dur), 0.05, 0);
       if (cur && !state.natOn && !state.ytOn && (String(audioEl.getAttribute('src') || '').startsWith('blob:') || fullRangeZero)) {
-        if (state.midRetry) { clearTimeout(state.midRetry.timer); state.midRetry = null; }
+        if (state.midRetry) { stopMidPickUp(); state.midRetry = null; }
         recordBrowserListen(cur);
         audio.currentTime = 0;
         mediaSessionUpdate(cur);
@@ -428,7 +443,8 @@
     browserPlay(nextIdx, undefined, false, pre);
   });
   // A stream that breaks off mid-song (a dropped connection) picks up where it was, once
-  audio.addEventListener('error', () => {
+  // (unless TIDAL or Qobuz stopped it because another device is playing with this account)
+  audio.addEventListener('error', async () => {
     if (state.ytOn) return;
     clearPreload();
     const i = state.browserIndex; const it = state.browserQueue[i]; const at = audio.currentTime;
@@ -440,11 +456,33 @@
     const mine = state.midRetry;
     if (mine.n >= 1) return;
     mine.n++;
+    mine.cancelled = false;
     // (only while this play is still the one on: a song started meanwhile keeps playing; songs
     // taken out or moved before it in the queue meanwhile don't matter)
     mine.src = String(audio.src || '').startsWith('blob:') ? webStreamUrl(itemUrl(it)) : audio.src;
     mine.at = at;
-    mine.timer = setTimeout(() => { mine.timer = null; if (state.browserQueue[state.browserIndex] !== it || (state.natOn && nat.held)) return; if (!String(mine.src || '').startsWith('blob:') && activeBlobUrl) releaseActiveBlob(); audio.src = mine.src; applyPodcastSpeed(it); audio.currentTime = at; audio.play().catch(() => {}); renderBar(); hereCardAgain(); if (!$('#nowplaying').hidden) renderNowPlaying(); }, 1500);
+    const stillHere = () => !mine.cancelled && state.midRetry === mine && state.browserQueue[state.browserIndex] === it && !(state.natOn && nat.held);
+    if (/\/v1\/sources\/(?:tidal|qobuz)\/stream\//.test(mine.src || '')) {
+      const ac = new AbortController(); const end = setTimeout(() => ac.abort(), 3000);
+      mine.asking = ac;
+      let elsewhere = '';
+      try {
+        const r = await fetch(mine.src, { headers: { range: 'bytes=0-1' }, signal: ac.signal });
+        if (!r.ok && /json/i.test(r.headers.get('content-type') || '')) {
+          const j = await r.json().catch(() => null);
+          const msg = j && typeof j.error === 'string' ? j.error.trim().replace(/\.$/, '') : '';
+          if (elsewhereRefusal(msg)) elsewhere = msg;
+        }
+      } catch { /* probe timeout/abort falls through unless cancelled */ } finally { clearTimeout(end); if (mine.asking === ac) mine.asking = null; }
+      if (!stillHere()) return;
+      if (elsewhere) {
+        state.startError = { zone: BROWSER, title: 'Stopped', msg: elsewhere, at: Date.now() };
+        toast(`\u201c${itemName(it)}\u201d: ${elsewhere}.`, 'error');
+        renderBar(); setTimeout(renderBar, 10500);
+        return;
+      }
+    }
+    mine.timer = setTimeout(() => { mine.timer = null; if (!stillHere()) return; if (!String(mine.src || '').startsWith('blob:') && activeBlobUrl) releaseActiveBlob(); audio.src = mine.src; applyPodcastSpeed(it); audio.currentTime = at; audio.play().catch(() => {}); renderBar(); hereCardAgain(); if (!$('#nowplaying').hidden) renderNowPlaying(); }, 1500);
   });
   // A pick-up still due is off when the listener pauses (the bar, a media key, the sleep timer, a
   // Move): before, 1.5 s later the song went back to where it broke off and played. A seek or
@@ -455,7 +493,7 @@
     if (pauseFromApp > 0) { pauseFromApp--; return; }
     browserPauseSeq++;
   });
-  const cancelPickUp = () => { const m = state.midRetry; if (!m || !m.timer) return null; clearTimeout(m.timer); m.timer = null; return m; };
+  const cancelPickUp = stopMidPickUp;
   const browserPause = () => {
     browserPauseSeq++;
     clearPreload();
@@ -525,8 +563,15 @@
   const ytRefusal = (it, why) => !!(it && ytOf(it.uri) && /(?:^|:\s*)YouTube refused\b/i.test(String(why || '')));
   // A song that didn't start in the app (the node busy, the link down): once more after 2 s, as
   // for <audio>, then said; a YouTube refusal says so and moves on with the queue
-  const nativeRetry = (i, why, at = 0) => {
+  const nativeRetry = (i, why, at = 0, mid = null) => {
     const it = state.browserQueue[i]; if (!it) return;
+    if (elsewhereRefusal(why)) {
+      const isMid = mid != null ? mid : (!state.starting || state.starting.zone !== BROWSER || at > 0);
+      state.startError = { zone: BROWSER, ...(isMid ? { title: 'Stopped' } : {}), msg: why, at: Date.now() };
+      toast(`\u201c${itemName(it)}\u201d: ${why}.`, 'error');
+      setTimeout(renderBar, 10500);
+      return;
+    }
     if (ytRefusal(it, why)) {
       toast(`\u201c${itemName(it)}\u201d: ${why}.`, 'error');
       if (state.browserIndex === i && state.browserQueue[i] === it && i + 1 < state.browserQueue.length) browserPlay(i + 1);
@@ -539,7 +584,16 @@
     if (state.nativeRetry.n < 1 && state.browserIndex === i) { state.nativeRetry.n++; toast(`“${itemName(it)}” did not start: ${why}. Trying again…`); setTimeout(() => { if (state.browserIndex !== i || state.browserQueue[i] !== it || (state.natOn && nat.held)) return; it.moved = true; browserPlay(i, at); }, 2000); return; }
     toast(`“${itemName(it)}” can't play here: ${why}.`, 'error');
   };
-  nat.addEventListener('nativefailed', (e) => { const d = (e && e.detail) || {}; const why = (typeof d === 'string' ? d : d.why) || 'it did not start'; if (!state.natOn || state.browserIndex < 0) return; if (state.starting && state.starting.zone === BROWSER && !state.starting.reads) startFail(why, true); nativeRetry(state.browserIndex, why, d.at || 0); renderBar(); });
+  nat.addEventListener('nativefailed', (e) => {
+    const d = (e && e.detail) || {};
+    const why = (typeof d === 'string' ? d : d.why) || 'it did not start';
+    if (!state.natOn || state.browserIndex < 0) return;
+    const at = d.at || 0;
+    const isMid = d.mid != null ? !!d.mid : at > 0;
+    if (state.starting && state.starting.zone === BROWSER && !state.starting.reads) startFail(why, true);
+    nativeRetry(state.browserIndex, why, at, isMid);
+    renderBar();
+  });
   // Opened, then found unplayable by the app (the song handed ahead): the page plays it itself
   nat.addEventListener('nativerefused', () => { const i = state.browserIndex; const it = state.browserQueue[i]; if (!it || !state.natOn) return; it.nativeNo = true; browserPlay(i); });
   // The Zones page's card for this device is drawn again too: it says playing or paused, and why

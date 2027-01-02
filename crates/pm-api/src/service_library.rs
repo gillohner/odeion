@@ -48,7 +48,9 @@ pub(crate) async fn page(
             } else {
                 None
             };
-            let new_key = new_key(&source, &who.tag(), account.as_deref()).unwrap_or_default();
+            let new_key = new_key(&source, &who.tag(), account.as_deref())
+                .map(|k| format!("{}|{k}", s.db_path.display()))
+                .unwrap_or_default();
             let _new_turn = if kind == Kind::New && account.is_some() {
                 let turn = new_turn(&new_key).lock_owned().await;
                 if let Some((at, p)) = new_cache().lock().expect("new cache").get(&new_key) {
@@ -104,8 +106,15 @@ fn new_key(source: &str, who: &str, account: Option<&str>) -> Option<String> {
     account.map(|a| format!("{source}|{who}|{a}"))
 }
 
-/// The account `who` is signed in to `source` with (its id; empty when the service names none), or
-/// `None` when not signed in: what new releases are kept under.
+fn account_key(user_id: Option<&str>, secret: &str) -> String {
+    user_id
+        .map(str::to_string)
+        .filter(|x| !x.is_empty())
+        .unwrap_or_else(|| blake3::hash(secret.as_bytes()).to_hex()[..16].to_string())
+}
+
+/// The account `who` is signed in to `source` with (its id; token hash when the service names
+/// none), or `None` when not signed in: what new releases and saved tracks are kept under.
 pub(crate) async fn signed_in_account(
     s: &NodeState,
     who: &crate::accounts::Who,
@@ -113,14 +122,20 @@ pub(crate) async fn signed_in_account(
 ) -> Option<String> {
     match source {
         "tidal" => match tidal::load_user(s, who) {
-            Some(u) => Some(u.user_id.unwrap_or_default()),
-            None => crate::tidal_unofficial::session_of(s, who)
-                .await
-                .map(|sess| sess.user_id.unwrap_or_default()),
+            Some(u) => Some(account_key(
+                u.user_id.as_deref(),
+                u.refresh_token.as_deref().unwrap_or(&u.access_token),
+            )),
+            None => crate::tidal_unofficial::session_of(s, who).await.map(|sess| {
+                account_key(
+                    sess.user_id.as_deref(),
+                    sess.refresh_token.as_deref().unwrap_or(&sess.access_token),
+                )
+            }),
         },
         "qobuz" => crate::qobuz::ready(s, who)
             .ok()
-            .map(|(_, sess)| sess.user_id.unwrap_or_default()),
+            .map(|(_, sess)| account_key(sess.user_id.as_deref(), &sess.token)),
         _ => None,
     }
 }
@@ -187,15 +202,20 @@ const SAVED_MAX: u32 = 500;
 pub(crate) async fn saved_tracks(s: &Arc<NodeState>) -> SavedTracks {
     let who = asking().own();
     let until = tokio::time::Instant::now() + SAVED_WAIT;
-    let mut wanted: Vec<(&str, Option<String>)> = Vec::new();
+    let mut wanted: Vec<(&str, Option<SavedKey>)> = Vec::new();
     for src in ["tidal", "qobuz"] {
         if !s.source_enabled(src) {
             continue;
         }
         match tokio::time::timeout_at(until, signed_in_account(s, &who, src)).await {
             Ok(Some(account)) => {
-                let key = format!("{src}|{}|{account}", who.tag());
-                start_saved_read(s, &who, src, &key);
+                let key = SavedKey {
+                    db: s.db_path.clone(),
+                    service: src,
+                    who: who.tag(),
+                    account,
+                };
+                start_saved_read(s, &who, &key);
                 wanted.push((src, Some(key)));
             }
             Ok(None) => {}
@@ -211,7 +231,7 @@ pub(crate) async fn saved_tracks(s: &Arc<NodeState>) -> SavedTracks {
         if let Some(mut done) = reading {
             let _ = tokio::time::timeout_at(until, done.changed()).await;
         }
-        let kept = key.as_ref().and_then(|k| kept_saved(k));
+        let kept = key.as_ref().and_then(kept_saved);
         let Some((mut items, note)) = kept else {
             notes.push(format!(
                 "Your saved {} tracks are still being read; they join in when you look again",
@@ -233,34 +253,43 @@ pub(crate) async fn saved_tracks(s: &Arc<NodeState>) -> SavedTracks {
     SavedTracks { items: out, notes }
 }
 
-fn kept_saved(key: &str) -> Option<(Vec<SourceHit>, Option<String>)> {
-    saved_cache()
+fn kept_saved(key: &SavedKey) -> Option<(Vec<SourceHit>, Option<String>)> {
+    saved_store()
         .lock()
         .expect("saved cache")
+        .entries
         .get(key)
         .filter(|(until, _, _)| *until > std::time::Instant::now())
         .map(|(_, items, note)| (items.clone(), note.clone()))
 }
 
 /// Starts the read of `key` unless one runs or its answer is kept.
-fn start_saved_read(s: &Arc<NodeState>, who: &crate::accounts::Who, src: &'static str, key: &str) {
+fn start_saved_read(s: &Arc<NodeState>, who: &crate::accounts::Who, key: &SavedKey) {
     let mut reads = saved_reads().lock().expect("saved reads");
     if reads.contains_key(key) || kept_saved(key).is_some() {
         return;
     }
     let (done, wait) = tokio::sync::watch::channel(());
-    reads.insert(key.to_string(), wait);
+    reads.insert(key.clone(), wait);
     drop(reads);
     /// Ends the read's entry however the task ends (`done` goes with it, waking who waits).
-    struct Ended(String, #[allow(dead_code)] tokio::sync::watch::Sender<()>);
+    struct Ended(SavedKey, #[allow(dead_code)] tokio::sync::watch::Sender<()>);
     impl Drop for Ended {
         fn drop(&mut self) {
             saved_reads().lock().expect("saved reads").remove(&self.0);
         }
     }
-    let ended = Ended(key.to_string(), done);
-    let (s, who, key) = (s.clone(), who.clone(), key.to_string());
-    let round = SAVED_ROUND.load(std::sync::atomic::Ordering::SeqCst);
+    let scope = key.scope();
+    let src = key.service;
+    let ended = Ended(key.clone(), done);
+    let (s, who, key) = (s.clone(), who.clone(), key.clone());
+    let round = saved_store()
+        .lock()
+        .expect("saved cache")
+        .rounds
+        .get(&scope)
+        .copied()
+        .unwrap_or(0);
     crate::accounts::spawn_asking(async move {
         let _ended = ended;
         let mut items = Vec::new();
@@ -282,11 +311,11 @@ fn start_saved_read(s: &Arc<NodeState>, who: &crate::accounts::Who, src: &'stati
             SAVED_RETRY
         };
         let now = std::time::Instant::now();
-        let mut cache = saved_cache().lock().expect("saved cache");
-        // (signed out meanwhile: what was read under the old sign-in is not kept)
-        if SAVED_ROUND.load(std::sync::atomic::Ordering::SeqCst) == round {
-            cache.retain(|_, (until, _, _)| *until > now);
-            cache.insert(key, (now + keep, items, note));
+        let mut store = saved_store().lock().expect("saved cache");
+        // (signed out meanwhile for this person and service on this node: discard stale results)
+        if store.rounds.get(&scope).copied().unwrap_or(0) == round {
+            store.entries.retain(|_, (until, _, _)| *until > now);
+            store.entries.insert(key, (now + keep, items, note));
         }
     });
 }
@@ -325,16 +354,44 @@ async fn read_saved(
     }
 }
 
-/// `(good until, tracks, note)` per key.
-type SavedCache =
-    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Vec<SourceHit>, Option<String>)>>;
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct SavedScope {
+    db: std::path::PathBuf,
+    service: &'static str,
+    who: String,
+}
 
-fn saved_cache() -> &'static SavedCache {
-    static C: std::sync::OnceLock<SavedCache> = std::sync::OnceLock::new();
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct SavedKey {
+    db: std::path::PathBuf,
+    service: &'static str,
+    who: String,
+    account: String,
+}
+
+impl SavedKey {
+    fn scope(&self) -> SavedScope {
+        SavedScope {
+            db: self.db.clone(),
+            service: self.service,
+            who: self.who.clone(),
+        }
+    }
+}
+
+/// `(good until, tracks, note)` and per-`(node, service, person)` invalidation rounds.
+#[derive(Default)]
+struct SavedStore {
+    rounds: std::collections::HashMap<SavedScope, u64>,
+    entries: std::collections::HashMap<SavedKey, (std::time::Instant, Vec<SourceHit>, Option<String>)>,
+}
+
+fn saved_store() -> &'static std::sync::Mutex<SavedStore> {
+    static C: std::sync::OnceLock<std::sync::Mutex<SavedStore>> = std::sync::OnceLock::new();
     C.get_or_init(Default::default)
 }
 
-type SavedReads = std::sync::Mutex<std::collections::HashMap<String, tokio::sync::watch::Receiver<()>>>;
+type SavedReads = std::sync::Mutex<std::collections::HashMap<SavedKey, tokio::sync::watch::Receiver<()>>>;
 
 /// The reads on their way, by key; the channel closes when one ends.
 fn saved_reads() -> &'static SavedReads {
@@ -342,23 +399,24 @@ fn saved_reads() -> &'static SavedReads {
     R.get_or_init(Default::default)
 }
 
-/// Counts the sign-outs: a read that began before one keeps nothing.
-static SAVED_ROUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Drops cached saved tracks for one person and service (on sign-out so a switch of accounts
-/// never sees the previous account's tracks).
-pub(crate) fn clear_saved_tracks_for(who: &crate::accounts::Who, service: &str) {
-    let prefix = format!("{service}|{}|", who.tag());
-    SAVED_ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    saved_cache()
-        .lock()
-        .expect("saved cache")
-        .retain(|k, _| !k.starts_with(&prefix));
+/// Drops cached saved tracks for one person and service on `s` (on sign-out so a switch of
+/// accounts never sees the previous account's tracks, without disturbing anyone else).
+pub(crate) fn clear_saved_tracks_for(s: &NodeState, who: &crate::accounts::Who, service: &'static str) {
+    let scope = SavedScope {
+        db: s.db_path.clone(),
+        service,
+        who: who.tag(),
+    };
+    let mut store = saved_store().lock().expect("saved cache");
+    let r = store.rounds.entry(scope.clone()).or_insert(0);
+    *r = r.wrapping_add(1);
+    store.entries.retain(|k, _| k.scope() != scope);
 }
 
 #[cfg(test)]
 pub(crate) fn clear_saved_tracks_cache() {
-    saved_cache().lock().expect("saved cache").clear();
+    // Entries are keyed per node `db_path`, so separate tests never share cached tracks; clearing
+    // globally here would evict other parallel tests mid-run.
 }
 
 /// How long new releases are kept per person and service.
@@ -742,11 +800,11 @@ pub(crate) async fn discover(
         .scope(who.clone(), async move {
             // The sign-in first: the week's copy is the TIDAL account's, and none shows once signed out
             enum Way {
-                Official(Option<String>),
+                Official(Option<String>, String),
                 Full(pm_sources::tidal::full::Session),
             }
             let way = if let Some(u) = tidal::load_user(&s, &who) {
-                Way::Official(u.user_id)
+                Way::Official(u.user_id, u.refresh_token.unwrap_or(u.access_token))
             } else if let Some(sess) = crate::tidal_unofficial::session_of(&s, &who).await {
                 Way::Full(sess)
             } else {
@@ -756,10 +814,18 @@ pub(crate) async fn discover(
                 ));
             };
             let account = match &way {
-                Way::Official(u) => u.clone().unwrap_or_default(),
-                Way::Full(sess) => sess.user_id.clone().unwrap_or_default(),
+                Way::Official(u, secret) => account_key(u.as_deref(), secret),
+                Way::Full(sess) => account_key(
+                    sess.user_id.as_deref(),
+                    sess.refresh_token.as_deref().unwrap_or(&sess.access_token),
+                ),
             };
-            let key = format!("{source}|{}|{account}|{}", who.tag(), pm_sources::library::week());
+            let key = format!(
+                "{}|{source}|{}|{account}|{}",
+                s.db_path.display(),
+                who.tag(),
+                pm_sources::library::week()
+            );
             // One read at a time per person and account (a second ask, another tab, waits for it and
             // takes its answer: dozens of TIDAL calls are not made twice)
             let _turn = new_turn(&format!("discover|{key}")).lock_owned().await;
@@ -773,7 +839,7 @@ pub(crate) async fn discover(
                 return r.map(Json).map_err(ApiError::from);
             }
             let picks = match way {
-                Way::Official(_) => official_discover(&s).await,
+                Way::Official(..) => official_discover(&s).await,
                 Way::Full(sess) => {
                     let v1 = tidal::endpoints(&s).v1_base;
                     pm_sources::tidal::library::discover(&s.http_client(), &v1, &sess)

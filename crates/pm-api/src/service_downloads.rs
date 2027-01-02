@@ -336,7 +336,9 @@ fn one(
                     .into(),
             ),
             Err(
-                pm_sources::tidal::full::FullError::Mode(m) | pm_sources::tidal::full::FullError::Track(m),
+                pm_sources::tidal::full::FullError::Mode(m)
+                | pm_sources::tidal::full::FullError::Track(m)
+                | pm_sources::tidal::full::FullError::PlayingElsewhere(m),
             ) => return Err(m),
         }
     } else {
@@ -355,7 +357,8 @@ fn one(
                     pm_sources::qobuz::StreamError::Ended(e) => e.to_string(),
                     pm_sources::qobuz::StreamError::Mode(m)
                     | pm_sources::qobuz::StreamError::Track(m)
-                    | pm_sources::qobuz::StreamError::Unavailable(m) => m,
+                    | pm_sources::qobuz::StreamError::Unavailable(m)
+                    | pm_sources::qobuz::StreamError::PlayingElsewhere(m) => m,
                 })
             },
         )?;

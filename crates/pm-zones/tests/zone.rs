@@ -4023,6 +4023,603 @@ async fn a_next_during_a_slow_open_goes_to_the_song_after_it() {
     r.zone.wait_stopped().await;
 }
 
+/// A play stopped or refused because the account plays elsewhere never skips to the next song,
+/// never retries ahead-of-time, asks once more when an ahead-of-time refused song is due, moves the
+/// queue to the refused song before stopping so Play opens it, and stops on a seek-reopen refusal.
+#[tokio::test]
+async fn zone_stops_without_retrying_or_skipping_when_playing_elsewhere() {
+    use std::sync::atomic::AtomicUsize;
+
+    #[derive(Default)]
+    struct Signal {
+        done: Mutex<bool>,
+        cv: Condvar,
+    }
+    impl Signal {
+        fn set(&self) {
+            *self.done.lock().unwrap() = true;
+            self.cv.notify_all();
+        }
+        fn wait(&self) {
+            let mut g = self.done.lock().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while !*g {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                let (ng, res) = self.cv.wait_timeout(g, left).unwrap();
+                g = ng;
+                if res.timed_out() {
+                    break;
+                }
+            }
+        }
+    }
+
+    struct StoppedFactory {
+        opens: Arc<AtomicUsize>,
+        uris: Arc<Mutex<Vec<String>>>,
+        mid_fail: bool,
+        refuse_open: Arc<AtomicBool>,
+        clear_after_first_refusal: Arc<AtomicBool>,
+        prefetch_done: Arc<Signal>,
+        fmt: AudioFormat,
+    }
+    struct MidStopSource {
+        fmt: AudioFormat,
+        left: usize,
+        reason: String,
+        seek_stop: Option<String>,
+        wait_prefetch: Option<Arc<Signal>>,
+        fail_after_seek: bool,
+        sought: bool,
+    }
+    impl FrameSource for MidStopSource {
+        fn format(&self) -> AudioFormat {
+            self.fmt
+        }
+        fn duration_ms(&self) -> Option<u64> {
+            (self.seek_stop.is_some() || self.fail_after_seek).then_some(10_000)
+        }
+        fn seek_ms(&mut self, _ms: u64) -> Result<(), SourceError> {
+            if let Some(reason) = &self.seek_stop {
+                return Err(SourceError::Stopped {
+                    uri: "elsewhere:seek".into(),
+                    reason: reason.clone(),
+                });
+            }
+            if self.fail_after_seek {
+                self.sought = true;
+                return Ok(());
+            }
+            Err(SourceError::Seek("unsupported".into()))
+        }
+        fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
+            if self.sought && self.fail_after_seek {
+                return Err(SourceError::Decode("read broken".into()));
+            }
+            if self.left > 0 {
+                self.left -= 1;
+                return Ok(Some(AudioBlock::pcm_i32(
+                    self.fmt,
+                    vec![0; BLOCK as usize * self.fmt.channels as usize],
+                )));
+            }
+            if let Some(sig) = self.wait_prefetch.take() {
+                sig.wait();
+            }
+            if self.reason.is_empty() {
+                return Ok(None);
+            }
+            Err(SourceError::Decode(self.reason.clone()))
+        }
+    }
+    impl SourceFactory for StoppedFactory {
+        fn open(&self, item: &QueueItem) -> Result<Box<dyn FrameSource>, SourceError> {
+            let n = self.opens.fetch_add(1, Ordering::SeqCst);
+            self.uris.lock().unwrap().push(item.uri.clone());
+            if item.uri == "elsewhere:open" {
+                let refuse = self.refuse_open.load(Ordering::SeqCst);
+                if self.clear_after_first_refusal.swap(false, Ordering::SeqCst) {
+                    self.refuse_open.store(false, Ordering::SeqCst);
+                }
+                self.prefetch_done.set();
+                if refuse {
+                    return Err(SourceError::Stopped {
+                        uri: item.uri.clone(),
+                        reason: "TIDAL is playing on another device with this account".into(),
+                    });
+                }
+            }
+            if item.uri == "elsewhere:mid" && self.mid_fail {
+                return Ok(Box::new(MidStopSource {
+                    fmt: self.fmt,
+                    left: 2,
+                    reason: "Qobuz is playing on another device with this account".into(),
+                    seek_stop: None,
+                    wait_prefetch: None,
+                    fail_after_seek: false,
+                    sought: false,
+                }));
+            }
+            if item.uri == "elsewhere:seek" {
+                return Ok(Box::new(MidStopSource {
+                    fmt: self.fmt,
+                    left: 500,
+                    reason: String::new(),
+                    seek_stop: Some("TIDAL is playing on another device with this account".into()),
+                    wait_prefetch: None,
+                    fail_after_seek: false,
+                    sought: false,
+                }));
+            }
+            if item.uri == "elsewhere:seek-reopen" {
+                if n > 0 {
+                    return Err(SourceError::Stopped {
+                        uri: item.uri.clone(),
+                        reason: "TIDAL is playing on another device with this account".into(),
+                    });
+                }
+                return Ok(Box::new(MidStopSource {
+                    fmt: self.fmt,
+                    left: 500,
+                    reason: String::new(),
+                    seek_stop: None,
+                    wait_prefetch: None,
+                    fail_after_seek: true,
+                    sought: false,
+                }));
+            }
+            Ok(Box::new(MidStopSource {
+                fmt: self.fmt,
+                left: 1,
+                reason: String::new(),
+                seek_stop: None,
+                wait_prefetch: (item.uri == "ok:wait-prefetch").then(|| self.prefetch_done.clone()),
+                fail_after_seek: false,
+                sought: false,
+            }))
+        }
+        fn plan(
+            &self,
+            src: &dyn FrameSource,
+            _caps: &OutputCaps,
+            _output: &OutputId,
+        ) -> Result<Box<dyn Processor>, SourceError> {
+            let fmt = src.format();
+            Ok(Box::new(Identity(fmt, SignalPath::default())))
+        }
+    }
+
+    let make_zone = |mid_fail: bool, clear_after_first: bool| {
+        let opens = Arc::new(AtomicUsize::new(0));
+        let uris = Arc::new(Mutex::new(Vec::new()));
+        let refuse_open = Arc::new(AtomicBool::new(true));
+        let clear_after_first_refusal = Arc::new(AtomicBool::new(clear_after_first));
+        let prefetch_done = Arc::new(Signal::default());
+        let factory = Arc::new(StoppedFactory {
+            opens: opens.clone(),
+            uris: uris.clone(),
+            mid_fail,
+            refuse_open: refuse_open.clone(),
+            clear_after_first_refusal,
+            prefetch_done,
+            fmt: AudioFormat::pcm(44_100, 16, 2),
+        });
+        let output = Arc::new(NullOutput::new());
+        let zone = Zone::new(ZoneId::new("z"), "Z", output, factory);
+        (zone, opens, uris, refuse_open)
+    };
+
+    // 1. Refused on open (`start_index`): stops on first song, never skips to `ok`.
+    let (zone, opens, uris, _) = make_zone(false, false);
+    zone.enqueue(
+        vec![QueueItem::new("elsewhere:open"), QueueItem::new("ok")],
+        Insert::End,
+    );
+    zone.play();
+    let st = tokio::time::timeout(Duration::from_secs(3), zone.wait_stopped())
+        .await
+        .expect("case 1 stopped within timeout");
+    assert_eq!(
+        opens.load(Ordering::SeqCst),
+        1,
+        "must not skip to next item: {:?}",
+        *uris.lock().unwrap()
+    );
+    assert_eq!(
+        st.error.as_deref(),
+        Some("TIDAL is playing on another device with this account")
+    );
+
+    // 2. Refused during prefetch and when due: queue moves to the refused song before stopping,
+    // and a later Play opens it (covered in `zone_moves_queue_to_refused_song_at_boundary_so_play_opens_it`).
+    let (zone, opens, uris, _) = make_zone(false, false);
+    zone.enqueue(
+        vec![
+            QueueItem::new("ok:wait-prefetch"),
+            QueueItem::new("elsewhere:open"),
+            QueueItem::new("ok2"),
+        ],
+        Insert::End,
+    );
+    zone.play();
+    let st = tokio::time::timeout(Duration::from_secs(3), zone.wait_stopped())
+        .await
+        .expect("case 2 stopped within timeout");
+    assert!(
+        opens.load(Ordering::SeqCst) <= 3 && !uris.lock().unwrap().iter().any(|u| u == "ok2"),
+        "must never skip to ok2: {:?}",
+        *uris.lock().unwrap()
+    );
+    assert_eq!(
+        st.error.as_deref(),
+        Some("TIDAL is playing on another device with this account")
+    );
+
+    // 3. Stopped mid-track (`read_failed`): stops zone immediately instead of advancing queue.
+    let (zone, opens, uris, _) = make_zone(true, false);
+    let mut events = zone.subscribe();
+    zone.enqueue(
+        vec![
+            QueueItem::new("elsewhere:mid"),
+            QueueItem::new("after"),
+            QueueItem::new("after2"),
+        ],
+        Insert::End,
+    );
+    zone.play();
+    let st = tokio::time::timeout(Duration::from_secs(3), zone.wait_stopped())
+        .await
+        .expect("case 3 stopped within timeout");
+    let mut started = Vec::new();
+    while let Ok(ev) = events.try_recv() {
+        if let ZoneEvent::TrackStarted { item, .. } = ev {
+            started.push(item.uri);
+        }
+    }
+    assert_eq!(
+        started,
+        vec!["elsewhere:mid".to_string()],
+        "must not advance to `after` on mid-track stop ({} opens, uris={:?})",
+        opens.load(Ordering::SeqCst),
+        *uris.lock().unwrap()
+    );
+    assert!(
+        !uris.lock().unwrap().iter().any(|u| u == "after2"),
+        "must never reach after2: {:?}",
+        *uris.lock().unwrap()
+    );
+    assert_eq!(
+        st.error.as_deref(),
+        Some("Qobuz is playing on another device with this account")
+    );
+
+    // 4. Stopped on seek (`seek_ms`): stops zone immediately instead of ignoring seek failure.
+    let (zone, _opens, uris, _) = make_zone(false, false);
+    let mut events = zone.subscribe();
+    zone.enqueue(
+        vec![QueueItem::new("elsewhere:seek"), QueueItem::new("after")],
+        Insert::End,
+    );
+    zone.play();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while let Ok(ev) = events.recv().await {
+            if matches!(ev, ZoneEvent::TrackStarted { .. }) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    zone.seek_ms(1000);
+    let st = tokio::time::timeout(Duration::from_secs(3), zone.wait_stopped())
+        .await
+        .expect("case 4 stopped within timeout");
+    assert_eq!(
+        st.error.as_deref(),
+        Some("TIDAL is playing on another device with this account")
+    );
+    assert!(
+        !uris.lock().unwrap().iter().any(|u| u == "after2"),
+        "seek stop must not advance: {:?}",
+        *uris.lock().unwrap()
+    );
+}
+
+#[derive(Default)]
+struct BoundarySignal {
+    done: Mutex<bool>,
+    cv: Condvar,
+}
+impl BoundarySignal {
+    fn set(&self) {
+        *self.done.lock().unwrap() = true;
+        self.cv.notify_all();
+    }
+    fn wait(&self) {
+        let mut g = self.done.lock().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !*g {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            let (ng, res) = self.cv.wait_timeout(g, left).unwrap();
+            g = ng;
+            if res.timed_out() {
+                break;
+            }
+        }
+    }
+}
+
+fn boundary_elsewhere_zone(clear_after_first: bool) -> (Zone, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
+    boundary_elsewhere_zone_with(clear_after_first, None)
+}
+
+fn boundary_elsewhere_zone_with(
+    clear_after_first: bool,
+    seek_gate: Option<Arc<Gate>>,
+) -> (Zone, Arc<Mutex<Vec<String>>>, Arc<AtomicBool>) {
+    struct Factory {
+        uris: Arc<Mutex<Vec<String>>>,
+        refuse_open: Arc<AtomicBool>,
+        clear_after_first: Arc<AtomicBool>,
+        prefetch_done: Arc<BoundarySignal>,
+        seek_gate: Option<Arc<Gate>>,
+        fmt: AudioFormat,
+    }
+    struct Source {
+        fmt: AudioFormat,
+        left: usize,
+        wait_prefetch: Option<Arc<BoundarySignal>>,
+        seek_gate: Option<Arc<Gate>>,
+        fail_after_seek: bool,
+        sought: bool,
+    }
+    impl FrameSource for Source {
+        fn format(&self) -> AudioFormat {
+            self.fmt
+        }
+        fn duration_ms(&self) -> Option<u64> {
+            self.fail_after_seek.then_some(10_000)
+        }
+        fn seek_ms(&mut self, _ms: u64) -> Result<(), SourceError> {
+            if self.fail_after_seek {
+                self.sought = true;
+                return Ok(());
+            }
+            Err(SourceError::Seek("unsupported".into()))
+        }
+        fn next_block(&mut self) -> Result<Option<AudioBlock>, SourceError> {
+            if self.sought && self.fail_after_seek {
+                return Err(SourceError::Decode("read broken".into()));
+            }
+            if let Some(g) = &self.seek_gate {
+                g.take();
+            }
+            if self.left > 0 {
+                self.left -= 1;
+                return Ok(Some(AudioBlock::pcm_i32(
+                    self.fmt,
+                    vec![0; BLOCK as usize * self.fmt.channels as usize],
+                )));
+            }
+            if let Some(sig) = self.wait_prefetch.take() {
+                sig.wait();
+            }
+            Ok(None)
+        }
+    }
+    impl SourceFactory for Factory {
+        fn open(&self, item: &QueueItem) -> Result<Box<dyn FrameSource>, SourceError> {
+            let mut uris = self.uris.lock().unwrap();
+            let prev = uris.iter().filter(|u| *u == &item.uri).count();
+            uris.push(item.uri.clone());
+            drop(uris);
+            if item.uri == "elsewhere:open" {
+                let refuse = self.refuse_open.load(Ordering::SeqCst);
+                if self.clear_after_first.swap(false, Ordering::SeqCst) {
+                    self.refuse_open.store(false, Ordering::SeqCst);
+                }
+                self.prefetch_done.set();
+                if refuse {
+                    return Err(SourceError::Stopped {
+                        uri: item.uri.clone(),
+                        reason: "TIDAL is playing on another device with this account".into(),
+                    });
+                }
+            }
+            if item.uri == "elsewhere:seek-reopen" {
+                if prev > 0 {
+                    return Err(SourceError::Stopped {
+                        uri: item.uri.clone(),
+                        reason: "TIDAL is playing on another device with this account".into(),
+                    });
+                }
+                return Ok(Box::new(Source {
+                    fmt: self.fmt,
+                    left: 500,
+                    wait_prefetch: None,
+                    seek_gate: self.seek_gate.clone(),
+                    fail_after_seek: true,
+                    sought: false,
+                }));
+            }
+            Ok(Box::new(Source {
+                fmt: self.fmt,
+                left: 1,
+                wait_prefetch: (item.uri == "ok:wait-prefetch").then(|| self.prefetch_done.clone()),
+                seek_gate: None,
+                fail_after_seek: false,
+                sought: false,
+            }))
+        }
+        fn plan(
+            &self,
+            src: &dyn FrameSource,
+            _caps: &OutputCaps,
+            _output: &OutputId,
+        ) -> Result<Box<dyn Processor>, SourceError> {
+            Ok(Box::new(Identity(src.format(), SignalPath::default())))
+        }
+    }
+
+    let uris = Arc::new(Mutex::new(Vec::new()));
+    let refuse_open = Arc::new(AtomicBool::new(true));
+    let factory = Arc::new(Factory {
+        uris: uris.clone(),
+        refuse_open: refuse_open.clone(),
+        clear_after_first: Arc::new(AtomicBool::new(clear_after_first)),
+        prefetch_done: Arc::new(BoundarySignal::default()),
+        seek_gate,
+        fmt: AudioFormat::pcm(44_100, 16, 2),
+    });
+    let zone = Zone::new(ZoneId::new("z"), "Z", Arc::new(NullOutput::new()), factory);
+    (zone, uris, refuse_open)
+}
+
+#[tokio::test]
+async fn zone_moves_queue_to_refused_song_at_boundary_so_play_opens_it() {
+    let (zone, uris, refuse_open) = boundary_elsewhere_zone(false);
+    zone.enqueue(
+        vec![
+            QueueItem::new("ok:wait-prefetch"),
+            QueueItem::new("elsewhere:open"),
+            QueueItem::new("ok2"),
+        ],
+        Insert::End,
+    );
+    zone.play();
+    let st = tokio::time::timeout(Duration::from_secs(3), zone.wait_stopped())
+        .await
+        .expect("stopped within timeout");
+    assert_eq!(
+        *uris.lock().unwrap(),
+        vec![
+            "ok:wait-prefetch".to_string(),
+            "elsewhere:open".to_string(),
+            "elsewhere:open".to_string(),
+        ],
+        "must ask once ahead and once when due, never skip to ok2"
+    );
+    assert_eq!(
+        st.error.as_deref(),
+        Some("TIDAL is playing on another device with this account")
+    );
+    assert_eq!(
+        st.queue_index,
+        Some(1),
+        "queue must stand on the refused song before stopping"
+    );
+
+    uris.lock().unwrap().clear();
+    refuse_open.store(false, Ordering::SeqCst);
+    zone.play();
+    let st_after = tokio::time::timeout(Duration::from_secs(3), zone.wait_stopped())
+        .await
+        .expect("play after stop finished within timeout");
+    assert_eq!(st_after.error, None);
+    assert_eq!(
+        *uris.lock().unwrap(),
+        vec!["elsewhere:open".to_string(), "ok2".to_string()],
+        "Play after stop must open the refused song, not the finished one"
+    );
+}
+
+#[tokio::test]
+async fn zone_asks_once_more_when_ahead_refused_song_is_due_and_recovers() {
+    let (zone, uris, _) = boundary_elsewhere_zone(true);
+    zone.enqueue(
+        vec![
+            QueueItem::new("ok:wait-prefetch"),
+            QueueItem::new("elsewhere:open"),
+            QueueItem::new("ok2"),
+        ],
+        Insert::End,
+    );
+    zone.play();
+    let st = tokio::time::timeout(Duration::from_secs(3), zone.wait_stopped())
+        .await
+        .expect("finished within timeout");
+    assert_eq!(st.error, None, "early refusal must recover when account is free");
+    assert_eq!(
+        *uris.lock().unwrap(),
+        vec![
+            "ok:wait-prefetch".to_string(),
+            "elsewhere:open".to_string(),
+            "elsewhere:open".to_string(),
+            "ok2".to_string(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn zone_stops_when_seek_reopen_is_refused_as_playing_elsewhere() {
+    let gate = Arc::new(Gate::default());
+    gate.allow(1);
+    let (zone, uris, _) = boundary_elsewhere_zone_with(false, Some(gate.clone()));
+    let mut events = zone.subscribe();
+    zone.enqueue(
+        vec![
+            QueueItem::new("elsewhere:seek-reopen"),
+            QueueItem::new("after"),
+            QueueItem::new("after2"),
+        ],
+        Insert::End,
+    );
+    zone.play();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while let Ok(ev) = events.recv().await {
+            if matches!(ev, ZoneEvent::TrackStarted { .. }) {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    gate.blocked().await;
+    zone.seek_ms(1000);
+    gate.allow(5);
+    let st = tokio::time::timeout(Duration::from_secs(3), zone.wait_stopped())
+        .await
+        .expect("stopped within timeout");
+    let mut started_uris = Vec::new();
+    while let Ok(ev) = events.try_recv() {
+        if let ZoneEvent::TrackStarted { item, .. } = ev {
+            started_uris.push(item.uri);
+        }
+    }
+    assert_eq!(
+        st.error.as_deref(),
+        Some("TIDAL is playing on another device with this account")
+    );
+    assert_eq!(
+        st.queue_index,
+        Some(0),
+        "seek reopen refusal must leave the queue on the sought song"
+    );
+    let opened = uris.lock().unwrap().clone();
+    assert_eq!(
+        opened
+            .iter()
+            .filter(|u| u.as_str() == "elsewhere:seek-reopen")
+            .count(),
+        2,
+        "sought track must open once before seek and once on reopen: {opened:?}"
+    );
+    assert!(
+        !opened.iter().any(|u| u == "after2"),
+        "seek reopen refusal must stop without advancing to `after` / `after2`: {opened:?}"
+    );
+    assert!(
+        !started_uris.iter().any(|u| u == "after" || u == "after2"),
+        "seek reopen refusal must never emit TrackStarted for `after` or `after2`: {started_uris:?}"
+    );
+}
+
 #[tokio::test]
 async fn queued_items_resume_once_across_track_transitions() {
     let mut r = rig(&[("a", RATE, 80_000), ("b", RATE, 80_000)]);
