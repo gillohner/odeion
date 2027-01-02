@@ -484,6 +484,16 @@ async fn a_listener_reaches_only_their_own_collection_routes() {
             ("DELETE", format!("/v1/playlists/{c}/local/0"), None),
             (
                 "POST",
+                format!("/v1/collections/{c}/local/remove"),
+                Some(serde_json::json!({ "items": [{ "index": 0, "track_id": 1 }] })),
+            ),
+            (
+                "POST",
+                format!("/v1/playlists/{c}/local/remove"),
+                Some(serde_json::json!({ "items": [{ "index": 0, "track_id": 1 }] })),
+            ),
+            (
+                "POST",
                 "/v1/playlists/import".to_string(),
                 Some(serde_json::json!({"url": "https://example.com/x"})),
             ),

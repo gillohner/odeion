@@ -1139,6 +1139,35 @@ pub struct RestorePlaylistResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoveLocalSpec {
+    pub index: usize,
+    pub track_id: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RemoveLocalItems {
+    #[serde(default)]
+    pub items: Vec<RemoveLocalSpec>,
+    #[serde(default)]
+    pub op_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemovedLocalEntry {
+    pub index: usize,
+    pub track_id: i64,
+    pub after_copies: usize,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoveLocalResult {
+    #[serde(flatten)]
+    pub detail: PlaylistDetail,
+    pub removed: Vec<RemovedLocalEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayPlaylist {
     pub zone: String,
     /// Replace the zone's queue and start (default true); false appends.

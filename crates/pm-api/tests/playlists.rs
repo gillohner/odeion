@@ -2646,3 +2646,324 @@ async fn restore_items_keeps_order_pins_local_tracks_and_reports_missing_library
     .await;
     assert_eq!(st404, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn batch_remove_local_checks_index_and_track_id_under_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = dir.path().join("music");
+    std::fs::create_dir(&music).unwrap();
+    write_wav(&music.join("la.wav"), "Local A", None);
+    write_wav(&music.join("lb.wav"), "Local B", None);
+    write_wav(&music.join("lc.wav"), "Local C", None);
+    write_wav(&music.join("ld.wav"), "Local D", None);
+    write_wav(&music.join("le.wav"), "Local E", None);
+    let db = dir.path().join("lib.sqlite");
+    let outputs = OutputRegistry::new();
+    outputs.register(Arc::new(NullOutput::new()));
+    let s = NodeState::new(
+        NodeSettings {
+            name: "t".into(),
+            version: "0".into(),
+            db_path: db.clone(),
+            scan_folders: vec![music.clone()],
+            art_dir: dir.path().join("art"),
+            mirror_dir: dir.path().join("homeserver"),
+            pipeline: PipelineConfig::default(),
+            token: None,
+            subsonic_user: "pubky".into(),
+            pubky: Default::default(),
+            public_url: "http://127.0.0.1:7788".into(),
+            upnp: false,
+            cast: false,
+            slimproto_port: 0,
+            session_secret_path: None,
+            tidal: Default::default(),
+            spotify: Default::default(),
+            acoustid_key: String::new(),
+            jamendo: Default::default(),
+        },
+        Library::open(&db).unwrap(),
+        outputs,
+    );
+    let app = router(s.clone());
+    let (st, _) = call(&app, "POST", "/v1/library/scan", Some(serde_json::json!({}))).await;
+    assert_eq!(st, StatusCode::OK);
+    for _ in 0..500 {
+        if !s.is_scanning() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let (_, found) = call(&app, "GET", "/v1/library/tracks?limit=10", None).await;
+    let tracks = found["tracks"].as_array().unwrap();
+    let tid = |title: &str| -> i64 {
+        tracks.iter().find(|t| t["title"] == title).unwrap()["id"]
+            .as_i64()
+            .unwrap()
+    };
+    let (a_id, b_id, c_id, d_id, e_id) = (
+        tid("Local A"),
+        tid("Local B"),
+        tid("Local C"),
+        tid("Local D"),
+        tid("Local E"),
+    );
+
+    // 1. Concurrent edit between selecting [B(1), D(3)] and pressing Remove:
+    //    another device removes A(0), leaving [B, C, D, E]. The atomic batch call MUST fail 409
+    //    and preserve C untouched (no blind index-based delete).
+    let (st, made) = call(
+        &app,
+        "POST",
+        "/v1/playlists",
+        Some(serde_json::json!({
+            "name": "Concurrent Local",
+            "track_ids": [a_id, b_id, c_id, d_id, e_id],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{made}");
+    let id1 = made["summary"]["id"].as_str().unwrap().to_string();
+
+    assert_eq!(
+        call(&app, "DELETE", &format!("/v1/playlists/{id1}/local/0"), None)
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    let (st_conflict, conflict_body) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id1}/local/remove"),
+        Some(serde_json::json!({
+            "op_id": "op-stale-1",
+            "items": [
+                { "index": 3, "track_id": d_id },
+                { "index": 1, "track_id": b_id }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st_conflict, StatusCode::CONFLICT, "{conflict_body}");
+    let (_, after_conflict) = call(&app, "GET", &format!("/v1/playlists/{id1}"), None).await;
+    let remaining_ids: Vec<i64> = after_conflict["local_tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(remaining_ids, vec![b_id, c_id, d_id, e_id]);
+
+    // 2. Empty items, duplicate index, out-of-range index, missing collection validation.
+    let (st_empty, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id1}/local/remove"),
+        Some(serde_json::json!({ "items": [] })),
+    )
+    .await;
+    assert_eq!(st_empty, StatusCode::BAD_REQUEST);
+
+    let (st_dup_idx, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id1}/local/remove"),
+        Some(serde_json::json!({
+            "items": [
+                { "index": 0, "track_id": b_id },
+                { "index": 0, "track_id": b_id }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st_dup_idx, StatusCode::BAD_REQUEST);
+
+    let (st_missing, _) = call(
+        &app,
+        "POST",
+        "/v1/playlists/0000000000000/local/remove",
+        Some(serde_json::json!({
+            "items": [{ "index": 0, "track_id": b_id }]
+        })),
+    )
+    .await;
+    assert_eq!(st_missing, StatusCode::NOT_FOUND);
+
+    // 3. Duplicate local songs [B, B, E]: select copy at index 1 and E at index 2 via
+    //    /v1/collections/{id}/local/remove alias, verify op_id idempotency and Undo restore.
+    let (st, made2) = call(
+        &app,
+        "POST",
+        "/v1/collections",
+        Some(serde_json::json!({
+            "name": "Duplicate Local",
+            "track_ids": [b_id, b_id, e_id],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{made2}");
+    let id2 = made2["summary"]["id"].as_str().unwrap().to_string();
+
+    let batch_body = serde_json::json!({
+        "op_id": "op-dup-1",
+        "items": [
+            { "index": 1, "track_id": b_id },
+            { "index": 2, "track_id": e_id }
+        ]
+    });
+    let (st_rm, rm_res) = call(
+        &app,
+        "POST",
+        &format!("/v1/collections/{id2}/local/remove"),
+        Some(batch_body.clone()),
+    )
+    .await;
+    assert_eq!(st_rm, StatusCode::OK, "{rm_res}");
+    let left_ids: Vec<i64> = rm_res["local_tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(left_ids, vec![b_id]);
+    let removed = rm_res["removed"].as_array().unwrap();
+    assert_eq!(removed.len(), 2, "{rm_res}");
+    let rm_b = removed.iter().find(|x| x["index"] == 1).unwrap();
+    assert_eq!(rm_b["track_id"], b_id);
+    assert_eq!(rm_b["after_copies"], 1);
+    assert_eq!(rm_b["title"], "Local B");
+    let rm_e = removed.iter().find(|x| x["index"] == 2).unwrap();
+    assert_eq!(rm_e["track_id"], e_id);
+    assert_eq!(rm_e["after_copies"], 0);
+    assert_eq!(rm_e["title"], "Local E");
+
+    // Repeating same op_id returns cached result idempotently without failing 409.
+    let (st_retry, rm_retry) = call(
+        &app,
+        "POST",
+        &format!("/v1/collections/{id2}/local/remove"),
+        Some(batch_body),
+    )
+    .await;
+    assert_eq!(st_retry, StatusCode::OK, "{rm_retry}");
+    assert_eq!(rm_retry["local_tracks"].as_array().unwrap().len(), 1);
+    assert_eq!(rm_retry["removed"].as_array().unwrap().len(), 2);
+
+    // Same indices without matching op_id fails 409 now that those entries are gone.
+    let (st_stale, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id2}/local/remove"),
+        Some(serde_json::json!({
+            "items": [{ "index": 1, "track_id": b_id }]
+        })),
+    )
+    .await;
+    assert_eq!(st_stale, StatusCode::CONFLICT);
+
+    // Undo using `removed` entries restores both duplicate B and E accurately.
+    let restore_local: Vec<serde_json::Value> = removed
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "index": r["index"],
+                "track_id": r["track_id"],
+                "after_copies": r["after_copies"],
+            })
+        })
+        .collect();
+    let (st_undo, undo_res) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id2}/items/restore"),
+        Some(serde_json::json!({ "local": restore_local })),
+    )
+    .await;
+    assert_eq!(st_undo, StatusCode::OK, "{undo_res}");
+    assert_eq!(undo_res["restored"], 2, "{undo_res}");
+    let restored_ids: Vec<i64> = undo_res["local_tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(restored_ids, vec![b_id, b_id, e_id]);
+
+    // 4. Out-of-range index -> 409 Conflict; same op_id with DIFFERENT items -> 409 Conflict;
+    //    same op_id after deleting collection -> 404 Not Found.
+    let (st_oob, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id2}/local/remove"),
+        Some(serde_json::json!({
+            "items": [{ "index": 99, "track_id": b_id }]
+        })),
+    )
+    .await;
+    assert_eq!(st_oob, StatusCode::CONFLICT);
+
+    let (st_mismatch_op, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/collections/{id2}/local/remove"),
+        Some(serde_json::json!({
+            "op_id": "op-dup-1",
+            "items": [{ "index": 0, "track_id": b_id }]
+        })),
+    )
+    .await;
+    assert_eq!(st_mismatch_op, StatusCode::CONFLICT);
+
+    // Deleting the collection makes even a cached op_id return 404 Not Found.
+    let (st_del_col, _) = call(&app, "DELETE", &format!("/v1/playlists/{id2}"), None).await;
+    assert_eq!(st_del_col, StatusCode::NO_CONTENT);
+    let (st_after_del, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/collections/{id2}/local/remove"),
+        Some(serde_json::json!({
+            "op_id": "op-dup-1",
+            "items": [
+                { "index": 1, "track_id": b_id },
+                { "index": 2, "track_id": e_id }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st_after_del, StatusCode::NOT_FOUND);
+
+    // 5. Concurrent identical op_id requests on duplicate tracks [B, B] serialize under library lock:
+    //    only 1 copy is deleted and both return 200 OK with the identical cached result.
+    let (st, made3) = call(
+        &app,
+        "POST",
+        "/v1/playlists",
+        Some(serde_json::json!({
+            "name": "Concurrent OpId Dup",
+            "track_ids": [b_id, b_id],
+        })),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{made3}");
+    let id3 = made3["summary"]["id"].as_str().unwrap().to_string();
+    let conc_body = serde_json::json!({
+        "op_id": "op-race-1",
+        "items": [{ "index": 0, "track_id": b_id }]
+    });
+    let conc_path = format!("/v1/playlists/{id3}/local/remove");
+    let ((st_a, res_a), (st_b, res_b)) = tokio::join!(
+        call(&app, "POST", &conc_path, Some(conc_body.clone())),
+        call(&app, "POST", &conc_path, Some(conc_body)),
+    );
+    assert_eq!(st_a, StatusCode::OK, "{res_a}");
+    assert_eq!(st_b, StatusCode::OK, "{res_b}");
+    let (_, after_conc) = call(&app, "GET", &format!("/v1/playlists/{id3}"), None).await;
+    let conc_left: Vec<i64> = after_conc["local_tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(conc_left, vec![b_id]);
+}

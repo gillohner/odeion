@@ -1024,6 +1024,94 @@ pub(crate) async fn remove_local(
     Ok(Json(d))
 }
 
+/// `POST /v1/playlists/{id}/local/remove`: atomically validate `{index, track_id}` pairs under
+/// the library lock and take those node-only songs out together, returning removed entries for Undo.
+pub(crate) async fn remove_local_batch(
+    State(s): State<Arc<NodeState>>,
+    Path(id): Path<String>,
+    Json(body): Json<RemoveLocalItems>,
+) -> ApiResult<RemoveLocalResult> {
+    if body.items.is_empty() {
+        return Err(ApiError::bad_request("nothing to remove"));
+    }
+    let mut seen_idx = std::collections::HashSet::with_capacity(body.items.len());
+    for spec in &body.items {
+        if !seen_idx.insert(spec.index) {
+            return Err(ApiError::bad_request(format!(
+                "duplicate node-only song index {}",
+                spec.index
+            )));
+        }
+    }
+    let op_key = body
+        .op_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|o| !o.is_empty())
+        .map(|o| format!("owner:{id}:{o}"));
+    let mut sorted = body.items;
+    sorted.sort_by_key(|s| s.index);
+    let items_sig: Vec<(usize, i64)> = sorted.iter().map(|s| (s.index, s.track_id)).collect();
+    // Hold the library lock across load, op_id lookup, mutation, and op_id insert (order:
+    // library -> collection_local_remove_ops) so deleted collections return 404, concurrent retries
+    // serialize safely without double-deleting duplicate tracks, and op_id reuse with other items
+    // returns 409 Conflict.
+    let lib = s.library.lock().expect("library poisoned");
+    let (row, p) = load(&lib, &id)?;
+    if let Some(ref k) = op_key {
+        if let Some((cached_sig, cached_res)) = s.collection_local_remove_ops.get(k) {
+            if cached_sig != items_sig {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "This remove action already ran with different songs",
+                ));
+            }
+            return Ok(Json(cached_res));
+        }
+    }
+    let mut ids = local_ids(&lib, &id);
+    for spec in &sorted {
+        if ids.get(spec.index) != Some(&spec.track_id) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "This collection changed elsewhere — review the songs and try again",
+            ));
+        }
+    }
+    let mut titles = Vec::with_capacity(sorted.len());
+    for spec in &sorted {
+        let title = lib
+            .get_track(TrackId(spec.track_id))?
+            .map(|t| t.title)
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "this song".to_string());
+        titles.push(title);
+    }
+    for spec in sorted.iter().rev() {
+        ids.remove(spec.index);
+    }
+    set_local_ids(&lib, &id, &ids)?;
+    let removed = sorted
+        .iter()
+        .zip(titles)
+        .map(|(spec, title)| RemovedLocalEntry {
+            index: spec.index,
+            track_id: spec.track_id,
+            after_copies: ids.iter().filter(|&&tid| tid == spec.track_id).count(),
+            title,
+        })
+        .collect();
+    let d = detail(&lib, &row, &p);
+    let result = RemoveLocalResult { detail: d, removed };
+    if let Some(k) = op_key {
+        s.collection_local_remove_ops
+            .insert(k, (items_sig, result.clone()));
+    }
+    drop(lib);
+    s.notify_library();
+    Ok(Json(result))
+}
+
 /// `PUT /v1/playlists/{id}/items/{index}/source`: pin where this item plays from, or Auto.
 pub(crate) async fn pin_source(
     State(s): State<Arc<NodeState>>,

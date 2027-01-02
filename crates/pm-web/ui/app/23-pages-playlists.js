@@ -1677,22 +1677,34 @@
             const uris = d.playlist.items.map((it) => it.uri);
             return plWrite(plId, async () => {}, uri ? plSongFocus('plsongs', [...uris, uri], uris.length, PL_MORE) : null);
           };
+          const removePlLocalSelect = (idx, tf, noun) => plWrite(plId, async (signal) => {
+            const items = idx.map((k) => {
+              const t = d.local_tracks[k];
+              return t && t.id != null ? { index: k, track_id: t.id } : null;
+            }).filter(Boolean);
+            if (!items.length) return;
+            if (items.length !== idx.length) throw new Error('Some selected songs cannot be removed yet');
+            const opId = `lrm-${Date.now()}-${state.plLocalRmSeq = (state.plLocalRmSeq || 0) + 1}`;
+            try {
+              const res = await api('POST', `/playlists/${d.summary.id}/local/remove`, { op_id: opId, items }, { signal });
+              const removed = Array.isArray(res && res.removed) ? res.removed : [];
+              if (removed.length) {
+                const snap = {
+                  items: [],
+                  local: removed.map((r) => ({
+                    index: r.index,
+                    track_id: r.track_id,
+                    after_copies: r.after_copies,
+                    title: r.title || 'this song',
+                  })),
+                };
+                collectionUndoToast(d.summary.id, snap, `Removed ${countOf(removed.length, noun || 'songs')}`, { noun, fallbackToast: true });
+              }
+            } finally { clearPlPf(); }
+          }, null, tf);
           if (localSongs.length) {
             bindSongRows($('#pllocal'), localSongs, { identify: identifyLocal });
-            enableSelect($('#pllocal'), localSongs, { keys: localKeys, held: () => plHeld(plId), remove: removePlSelect('local', (removedIdx) => {
-              const removedSet = new Set(removedIdx);
-              const keptCounts = new Map();
-              d.local_tracks.forEach((t, j) => {
-                if (!removedSet.has(j) && t && t.id != null) keptCounts.set(t.id, (keptCounts.get(t.id) || 0) + 1);
-              });
-              return {
-                items: [],
-                local: removedIdx.map((k) => {
-                  const t = d.local_tracks[k];
-                  return t && t.id != null ? { index: k, track_id: t.id, after_copies: keptCounts.get(t.id) || 0, title: t.title || 'this song' } : null;
-                }).filter(Boolean),
-              };
-            }) });
+            enableSelect($('#pllocal'), localSongs, { keys: localKeys, held: () => plHeld(plId), remove: removePlLocalSelect });
           }
           // (the last one there: to the Songs card's last song that shows, its ⋯)
           $$('[data-lrm]', main).forEach((b) => b.onclick = (e) => {

@@ -394,6 +394,10 @@ fn v1_routes() -> access::Routes {
             axum::routing::delete(personal_collections::remove_item),
         )
         .route(
+            "/collections/{id}/local/remove",
+            axum::routing::post(playlists::remove_local_batch),
+        )
+        .route(
             "/collections/{id}/local/{index}",
             axum::routing::delete(playlists::remove_local),
         )
@@ -458,6 +462,10 @@ fn v1_routes() -> access::Routes {
         .route(
             "/playlists/{id}/items/restore",
             post(personal_collections::restore_items),
+        )
+        .route(
+            "/playlists/{id}/local/remove",
+            axum::routing::post(playlists::remove_local_batch),
         )
         .route(
             "/playlists/{id}/local/{index}",

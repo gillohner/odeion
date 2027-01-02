@@ -1,6 +1,6 @@
 // Node-only / unidentified songs in a collection (#pllocal) offer Select (and phone long-press)
 // just like every other song list: multi-select Play, Queue, Add to collection…, Tag…, and Remove
-// (with multi-item Undo restore, partial-failure handling, and focus restoration back to #pllocal
+// (with multi-item Undo restore, atomic failure handling, and focus restoration back to #pllocal
 // or #plsongs), while keeping #pllocal's phone section head unwrapped/unclipped across text zoom.
 // At 320, 360 (Android stub, 100%-200% zoom), 412, 768, and 1280 px.
 //   node tools/ui-collection-local-select.js [repo] [shots]
@@ -38,7 +38,9 @@ const tSync = { ...fx.track, id: 1, title: 'Synced Song', canonical_uri: U1, mbi
 const l1 = { ...fx.track, id: 101, title: 'Local One', canonical_uri: null, mbid: null };
 const l2 = { ...fx.track, id: 102, title: 'Local Two', canonical_uri: null, mbid: null };
 const l3 = { ...fx.track, id: 103, title: 'Local Three', canonical_uri: null, mbid: null };
-const LOCAL_MAP = new Map([l1, l2, l3].map((t) => [t.id, t]));
+const l4 = { ...fx.track, id: 104, title: 'Local Four', canonical_uri: null, mbid: null };
+const l5 = { ...fx.track, id: 105, title: 'Local Five', canonical_uri: null, mbid: null };
+const LOCAL_MAP = new Map([l1, l2, l3, l4, l5].map((t) => [t.id, t]));
 
 async function openHarness(browser, width, opts = {}) {
   const phone = width < 600;
@@ -46,29 +48,51 @@ async function openHarness(browser, width, opts = {}) {
     c_local: { name: 'Local Only', items: [], locals: [l1, l2] },
     c_one: { name: 'Single Local', items: [], locals: [l1] },
     c_mix: { name: 'Mixed Homeserver', items: [{ uri: U1, added_at: 1 }], locals: [l1, l2, l3] },
+    c_concurrent: { name: 'Concurrent Local', items: [], locals: [l1, l2, l3, l4, l5] },
+    c_dups: { name: 'Duplicate Locals', items: [], locals: [l1, l2, l1] },
+    c_listener: { name: 'Listener Mix', items: [{ uri: U1, added_at: 1 }], locals: [] },
+    c_phone: { name: 'Phone Synced', items: [{ uri: U1, added_at: 1 }, { uri: U1, added_at: 2 }], locals: [] },
     c_target: { name: 'Target Mix', items: [], locals: [] },
   };
-  const reqs = { deletes: [], restores: [], adds: [], tags: [], plays: [] };
-  let failDeleteLocalIndex = null;
+  const reqs = { deletes: [], batchDeletes: [], restores: [], adds: [], tags: [], plays: [] };
+  const batchOpCache = new Map();
+  let failBatchLocal = false;
+  let delayBatchLocalMs = 0;
   const pubkySignedIn = !!opts.pubkySignedIn;
+  const listenerRole = !!opts.listener;
+  const genuinePhone = !!opts.phoneMode;
   const kitchenZone = { id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen', queue: [], queue_index: 0, queue_version: 1, transport: 'stopped', shuffle: false, repeat: 'off', volume: 50, outputs: [], now_playing: null };
 
   const { context, page, state } = await fx.create(browser, width, {
     mobile: phone,
-    tracks: [tSync, l1, l2, l3],
+    tracks: [tSync, l1, l2, l3, l4, l5],
     zone: 'kitchen',
     fixtures: {
       '/info': {
-        body: {
-          name: 'Fixture node',
-          offline: false,
-          collection_undo: true,
-          library: { tracks: 4, albums: 1, artists: 2, files: 4, missing_files: 0 },
-        },
+        body: genuinePhone
+          ? {
+            name: 'Phone',
+            mode: 'phone',
+            offline: false,
+            collection_undo: true,
+            capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'songs', 'add-songs', 'homeserver-files', 'service-library', 'home', 'collection-undo'],
+            library: { tracks: 6, albums: 1, artists: 2, files: 6, missing_files: 0 },
+          }
+          : {
+            name: 'Fixture node',
+            offline: false,
+            collection_undo: true,
+            library: { tracks: 6, albums: 1, artists: 2, files: 6, missing_files: 0 },
+          },
       },
-      '/me': { body: { role: 'owner', key: pubkySignedIn ? 'pk_owner' : null, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] } },
-      '/pubky': { body: { user: pubkySignedIn ? 'pk_owner' : null, sync: { running: false } } },
-      '/storage': { body: { homeserver: { mode: pubkySignedIn ? 'pubky' : 'none' }, saving: { state: 'saved' } } },
+      '/me': {
+        body: listenerRole
+          ? { role: 'listener', key: 'pk_listener', pubky: 'pk_listener', zones: null, can: ['session', 'library', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] }
+          : { role: 'owner', key: pubkySignedIn ? 'pk_owner' : null, pubky: pubkySignedIn ? 'pk_owner' : null, zones: null, can: ['session', 'library', 'owner_music', 'zone_list', 'zone_use', 'own', 'tags', 'bookmarks', 'collections'] },
+      },
+      '/me/homeserver': { body: { connected: true, user: 'pk_listener' } },
+      '/pubky': { body: { user: listenerRole ? 'pk_listener' : (pubkySignedIn ? 'pk_owner' : null), sync: { running: false } } },
+      '/storage': { body: { homeserver: { mode: (pubkySignedIn || listenerRole) ? 'pubky' : 'none' }, saving: { state: 'saved' } } },
       '/zones': { body: [kitchenZone] },
       '/zones/kitchen/queue': { body: [] },
       '/outputs': { body: [{ id: 'upnp:kitchen', name: 'Kitchen', kind: 'upnp', available: true }] },
@@ -76,6 +100,8 @@ async function openHarness(browser, width, opts = {}) {
       '/library/tracks/101': { body: l1 },
       '/library/tracks/102': { body: l2 },
       '/library/tracks/103': { body: l3 },
+      '/library/tracks/104': { body: l4 },
+      '/library/tracks/105': { body: l5 },
     },
   });
   await context.routeWebSocket(/\/v1\/events/, (w) => {
@@ -129,24 +155,77 @@ async function openHarness(browser, width, opts = {}) {
         }
         return json(detailOf(id));
       }
+      if (m === 'POST' && sub === 'local/remove') {
+        const b = JSON.parse(req.postData() || '{}');
+        if (listenerRole) return json({ error: 'Only the owner can edit node-only songs' }, 403);
+        reqs.batchDeletes.push({ id, body: b });
+        if (delayBatchLocalMs > 0) {
+          const ms = delayBatchLocalMs;
+          delayBatchLocalMs = 0;
+          await sleep(ms);
+        }
+        if (b.op_id && batchOpCache.has(`${id}:${b.op_id}`)) {
+          return json(batchOpCache.get(`${id}:${b.op_id}`));
+        }
+        if (failBatchLocal) {
+          failBatchLocal = false;
+          return json({ error: 'Local batch delete failed' }, 500);
+        }
+        const items = Array.isArray(b.items) ? b.items : [];
+        if (!items.length) return json({ error: 'Nothing to remove' }, 400);
+        const seen = new Set();
+        for (const spec of items) {
+          if (typeof spec.index !== 'number' || seen.has(spec.index)) return json({ error: 'Duplicate index' }, 400);
+          seen.add(spec.index);
+          const cur = c.locals[spec.index];
+          if (!cur || cur.id !== spec.track_id) {
+            return json({ error: 'This collection changed elsewhere — review the songs and try again' }, 409);
+          }
+        }
+        const desc = [...items].sort((a, b2) => b2.index - a.index);
+        for (const spec of desc) c.locals.splice(spec.index, 1);
+        const remCounts = new Map();
+        for (const t of c.locals) remCounts.set(t.id, (remCounts.get(t.id) || 0) + 1);
+        const removed = [...items]
+          .sort((a, b2) => a.index - b2.index)
+          .map((spec) => {
+            const t = LOCAL_MAP.get(spec.track_id);
+            return { index: spec.index, track_id: spec.track_id, after_copies: remCounts.get(spec.track_id) || 0, title: t ? t.title : 'this song' };
+          });
+        const out = { ...detailOf(id), removed };
+        if (b.op_id) batchOpCache.set(`${id}:${b.op_id}`, out);
+        return json(out);
+      }
       if (m === 'DELETE' && sub.startsWith('local/')) {
         const idx = Number(sub.slice('local/'.length));
         reqs.deletes.push({ id, idx });
-        if (failDeleteLocalIndex === idx) {
-          failDeleteLocalIndex = null;
-          return json({ error: 'Local delete failed' }, 500);
-        }
         c.locals.splice(idx, 1);
         return json(detailOf(id));
       }
       if (m === 'POST' && sub === 'items/restore') {
         const b = JSON.parse(req.postData() || '{}');
         reqs.restores.push({ id, body: b });
+        let restored = 0;
+        let already_present = 0;
+        const seenLocal = new Map();
         for (const entry of [...(b.local || [])].sort((a, b2) => a.index - b2.index)) {
+          if (entry.after_copies != null) {
+            const handled = seenLocal.get(entry.track_id) || 0;
+            const cur = c.locals.filter((t) => t.id === entry.track_id).length;
+            if (cur > entry.after_copies + handled) {
+              already_present += 1;
+              seenLocal.set(entry.track_id, handled + 1);
+              continue;
+            }
+          }
           const lt = LOCAL_MAP.get(entry.track_id);
-          if (lt) c.locals.splice(Math.min(entry.index, c.locals.length), 0, lt);
+          if (lt) {
+            c.locals.splice(Math.min(entry.index, c.locals.length), 0, lt);
+            restored += 1;
+            seenLocal.set(entry.track_id, (seenLocal.get(entry.track_id) || 0) + 1);
+          }
         }
-        return json({ ...detailOf(id), restored: (b.local || []).length, already_present: 0, failed: [] });
+        return json({ ...detailOf(id), restored, already_present, failed: [] });
       }
     }
     if (p === '/tags' && m === 'GET') {
@@ -170,7 +249,8 @@ async function openHarness(browser, width, opts = {}) {
 
   return {
     context, page, state, cols, reqs,
-    setFailDeleteLocal: (idx) => { failDeleteLocalIndex = idx; },
+    setFailBatchLocal: (v = true) => { failBatchLocal = v; },
+    setDelayBatchLocal: (ms) => { delayBatchLocalMs = ms; },
   };
 }
 
@@ -284,20 +364,24 @@ const localTitles = (page) => page.evaluate(() => [...document.querySelectorAll(
         check(JSON.stringify(taggedIds) === '[101,102]', `${at}: Tag dialog tags both local track_ids (${JSON.stringify(taggedIds)})`);
         await until(() => page.evaluate(() => !document.querySelector('.tagdialog')), `${at}: Tag dialog closes`);
 
-        // 1e. Re-open Select -> Remove both -> deletes index 1 then 0 -> focus lands on empty state heading -> Undo restores both in order
+        // 1e. Re-open Select -> Remove both -> atomic POST /local/remove -> focus lands on #plsongs heading -> Undo restores both in order
         await page.click('#pllocal [data-selstart]');
         await page.click('.selbar [data-sel="all"]');
         await page.focus('.selbar [data-sel="remove"]');
         const del0 = reqs.deletes.length;
+        const batch0 = reqs.batchDeletes.length;
         await page.keyboard.press('Enter');
         await until(() => page.evaluate(() => !document.querySelector('#pllocal') && !document.querySelector('.selbar')), `${at}: removing all local songs hides #pllocal`);
-        const delIdx = reqs.deletes.slice(del0).map((d) => d.idx);
-        check(JSON.stringify(delIdx) === '[1,0]', `${at}: Remove deletes local indices descending [1,0] (${JSON.stringify(delIdx)})`);
+        check(reqs.deletes.length === del0 && reqs.batchDeletes.length === batch0 + 1, `${at}: multi-select Remove uses one POST /local/remove (deletes+=${reqs.deletes.length - del0}, batch+=${reqs.batchDeletes.length - batch0})`);
+        const sentPairs = [...((reqs.batchDeletes[reqs.batchDeletes.length - 1] || {}).body?.items || [])].sort((a, b) => a.index - b.index);
+        check(JSON.stringify(sentPairs) === JSON.stringify([{ index: 0, track_id: 101 }, { index: 1, track_id: 102 }]), `${at}: Remove sends {index, track_id} pairs (${JSON.stringify(sentPairs)})`);
         const focusAfterEmpty = await page.evaluate(() => {
           const a = document.activeElement;
-          return a && a !== document.body && a.id !== 'main' ? `${a.tagName}:${a.id || a.closest('#plsongs') ? 'plsongs' : a.className}` : 'lost';
+          if (!a || a === document.body || a.id === 'main') return 'lost';
+          if (a.matches('#plsongs .section-head h3')) return 'plsongs-heading';
+          return `${a.tagName}:${a.id || a.className}`;
         });
-        check(focusAfterEmpty !== 'lost', `${at}: removing all local songs does not lose focus (${focusAfterEmpty})`);
+        check(focusAfterEmpty === 'plsongs-heading', `${at}: removing all local songs moves focus to #plsongs section heading (${focusAfterEmpty})`);
 
         // Undo restores both in original order
         const tUndo = await until(() => page.evaluate(() => {
@@ -359,10 +443,10 @@ const localTitles = (page) => page.evaluate(() => [...document.querySelectorAll(
       }
     }
 
-    // 3. Focus transitions (3->2->1->0) and partial delete error on #pllocal at 360 Android and 1280 desktop
+    // 3. Focus transitions (3->2->1->0) and atomic batch error on #pllocal at 360 Android and 1280 desktop
     for (const [width, android] of [[360, true], [1280, false]]) {
       const at = `${width}-focus`;
-      const { context, page, state, setFailDeleteLocal } = await openHarness(browser, width, { android, pubkySignedIn: true });
+      const { context, page, state, cols, setFailBatchLocal } = await openHarness(browser, width, { android, pubkySignedIn: true });
       try {
         await fx.go(page, '/playlist/c_mix');
         await until(() => page.evaluate(() => document.querySelectorAll('#pllocal .srow').length === 3), `${at}: 3 local songs`);
@@ -379,21 +463,21 @@ const localTitles = (page) => page.evaluate(() => [...document.querySelectorAll(
         }), `${at}: focus returns to #pllocal Select`);
         check(await page.evaluate(() => document.activeElement?.matches('#pllocal [data-selstart]')), `${at}: 3->2 keeps focus on #pllocal Select`);
 
-        // 3b. Partial failure when removing 2 remaining (idx 1 succeeds, idx 0 fails)
-        setFailDeleteLocal(0);
+        // 3b. Atomic server error (500) leaves all 2 songs intact with an error toast and no Undo button
+        setFailBatchLocal(true);
         await page.click('#pllocal [data-selstart]');
         await page.click('.selbar [data-sel="all"]');
         await page.click('.selbar [data-sel="remove"]');
-        await until(() => localTitles(page).then((xs) => xs.length === 1), `${at}: partial failure leaves 1 local song`);
-        const partToast = await until(() => page.evaluate(() => {
+        const errToast = await until(() => page.evaluate(() => {
           const t = document.getElementById('toast');
-          return t && t.classList.contains('show') && /Removed 1 of 2/.test(t.textContent) ? t.textContent : false;
-        }), `${at}: partial error toast`);
-        check(/Removed 1 of 2/.test(partToast), `${at}: partial remove toast (${partToast})`);
+          const b = t && t.querySelector('.toast-act');
+          return t && t.classList.contains('show') && /Local batch delete failed/.test(t.textContent)
+            ? { text: t.textContent, hasAct: !!(b && b.textContent.trim()) }
+            : false;
+        }), `${at}: atomic server error toast`);
+        check(errToast && !errToast.hasAct && cols.c_mix.locals.length === 2 && (await localTitles(page)).length === 2, `${at}: failed batch remove leaves both songs intact without Undo (${JSON.stringify(errToast)})`);
 
-        // Restore the failed-batch song so we have 2 again, then remove 1 of 2 -> focus to remaining #pllocal ⋯
-        await page.click('#toast .toast-act');
-        await until(() => localTitles(page).then((xs) => xs.length === 2), `${at}: restored back to 2`);
+        // 3c. Remove 1 of 2 -> focus to remaining #pllocal ⋯
         await page.click('#pllocal [data-selstart]');
         await page.locator('#pllocal .selbox input').nth(1).check();
         await page.focus('.selbar [data-sel="remove"]');
@@ -405,7 +489,7 @@ const localTitles = (page) => page.evaluate(() => [...document.querySelectorAll(
         }), `${at}: 2->1 moves focus to remaining #pllocal ⋯`);
         check(focusOnRem, `${at}: 2->1 moves focus to remaining #pllocal song ⋯`);
 
-        // 3c. Also check 2->0 local songs in mixed collection -> focus lands on #plsongs last song ⋯
+        // 3d. Also check 2->0 local songs in mixed collection -> focus lands on #plsongs last song ⋯
         await page.click('#toast .toast-act');
         await until(() => localTitles(page).then((xs) => xs.length === 2), `${at}: restored back to 2`);
         await page.click('#pllocal [data-selstart]');
@@ -419,6 +503,94 @@ const localTitles = (page) => page.evaluate(() => [...document.querySelectorAll(
         }), `${at}: 2->0 moves focus to #plsongs song ⋯`);
         check(focusOnSynced, `${at}: removing all #pllocal in mixed collection moves focus to #plsongs ⋯`);
         check(!state.errors.length, `${at}: no page errors`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 4. Concurrent edit safety (review HIGH), duplicate track IDs + after_copies Undo, and double-press guard
+    {
+      const { context, page, state, cols, reqs, setDelayBatchLocal } = await openHarness(browser, 1280, { pubkySignedIn: true });
+      try {
+        // 4a. Select index 1 (l2) & 3 (l4) of [l1,l2,l3,l4,l5], another device deletes l1 -> 409 rejects and preserves [l2,l3,l4,l5]
+        await fx.go(page, '/playlist/c_concurrent');
+        await until(() => localTitles(page).then((xs) => xs.length === 5), 'concurrent: 5 local songs');
+        await page.click('#pllocal [data-selstart]');
+        await page.locator('#pllocal .selbox input').nth(1).check();
+        await page.locator('#pllocal .selbox input').nth(3).check();
+        cols.c_concurrent.locals.shift();
+        await page.click('.selbar [data-sel="remove"]');
+        const conflictToast = await until(() => page.evaluate(() => {
+          const t = document.getElementById('toast');
+          const b = t && t.querySelector('.toast-act');
+          return t && t.classList.contains('show') && /changed/i.test(t.textContent)
+            ? { text: t.textContent, hasAct: !!(b && b.textContent.trim()) }
+            : false;
+        }), 'concurrent: conflict toast appears');
+        check(conflictToast && !conflictToast.hasAct, `concurrent: shows conflict toast without Undo (${JSON.stringify(conflictToast)})`);
+        check(JSON.stringify(cols.c_concurrent.locals.map((t) => t.id)) === '[102,103,104,105]', `concurrent: preserves unselected l3 and all server songs (${JSON.stringify(cols.c_concurrent.locals.map((t) => t.id))})`);
+        await until(() => localTitles(page).then((xs) => JSON.stringify(xs) === JSON.stringify(['Local Two', 'Local Three', 'Local Four', 'Local Five'])), 'concurrent: UI refreshes to server list');
+
+        // 4b. Duplicate songs [l1, l2, l1]: double-pressing Remove sends only ONE batch request, removes indices 1 & 2, Undo restores copy count 2 of l1
+        await fx.go(page, '/playlist/c_dups');
+        await until(() => localTitles(page).then((xs) => xs.length === 3), 'dups: 3 local songs');
+        await page.click('#pllocal [data-selstart]');
+        await page.locator('#pllocal .selbox input').nth(1).check();
+        await page.locator('#pllocal .selbox input').nth(2).check();
+        setDelayBatchLocal(250);
+        const batchBefore = reqs.batchDeletes.length;
+        const doubleCheck = await page.evaluate(() => {
+          const btn1 = document.querySelector('.selbar [data-sel="remove"]');
+          btn1.click();
+          const btn2 = document.querySelector('.selbar [data-sel="remove"]');
+          const secondDisabled = !!btn2 && btn2.disabled;
+          if (btn2) btn2.click();
+          return { secondDisabled };
+        });
+        await until(() => localTitles(page).then((xs) => xs.length === 1), 'dups: removes selected copy & l2');
+        await sleep(80);
+        check(doubleCheck.secondDisabled && reqs.batchDeletes.length === batchBefore + 1, `dups: live Remove button is disabled during flight and rapid double press sends 1 POST /local/remove (${reqs.batchDeletes.length - batchBefore}, disabled=${doubleCheck.secondDisabled})`);
+        check(JSON.stringify(cols.c_dups.locals.map((t) => t.id)) === '[101]', `dups: leaves first Local One (${JSON.stringify(cols.c_dups.locals.map((t) => t.id))})`);
+        await until(() => page.evaluate(() => {
+          const t = document.getElementById('toast');
+          const b = t && t.querySelector('.toast-act');
+          return t && t.classList.contains('show') && b && b.textContent.trim() === 'Undo';
+        }), 'dups: Undo toast ready');
+        const restBefore = reqs.restores.length;
+        await page.click('#toast .toast-act');
+        await until(() => localTitles(page).then((xs) => xs.length === 3), 'dups: Undo restores both back to 3');
+        const restBody = reqs.restores[reqs.restores.length - 1]?.body;
+        const dupEntry = (restBody?.local || []).find((x) => x.track_id === 101);
+        check(reqs.restores.length === restBefore + 1 && dupEntry && dupEntry.after_copies === 1 && JSON.stringify(cols.c_dups.locals.map((t) => t.id)) === '[101,102,101]', `dups: Undo keeps after_copies=1 and restores exact duplicate order (${JSON.stringify(restBody)})`);
+        check(!state.errors.length, 'concurrent/dups: no page errors');
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 5. Listener role and genuine phoneMode (/info mode: 'phone')
+    {
+      const { context, page, state } = await openHarness(browser, 412, { listener: true, pubkySignedIn: true });
+      try {
+        await fx.go(page, '/playlist/c_listener');
+        await until(() => page.evaluate(() => document.querySelectorAll('#plsongs .srow').length === 1), 'listener: synced item renders');
+        const hasLocalSec = await page.evaluate(() => !!document.querySelector('#pllocal'));
+        check(!hasLocalSec && !state.errors.length, `listener: no #pllocal section and no page errors (hasLocalSec=${hasLocalSec})`);
+      } finally {
+        await context.close();
+      }
+    }
+    {
+      const { context, page, state } = await openHarness(browser, 360, { phoneMode: true, pubkySignedIn: true });
+      try {
+        await fx.go(page, '/playlist/c_phone');
+        await until(() => page.evaluate(() => document.querySelectorAll('#plsongs .srow').length === 2), 'phoneMode: 2 synced songs');
+        const hasLocal = await page.evaluate(() => !!document.querySelector('#pllocal'));
+        const hasSel = await page.evaluate(() => {
+          const b = document.querySelector('#plsongs [data-selstart]');
+          return !!b && b.getClientRects().length > 0;
+        });
+        check(!hasLocal && hasSel && !state.errors.length, `phoneMode: renders synced #plsongs with Select and no #pllocal (hasLocal=${hasLocal}, hasSel=${hasSel})`);
       } finally {
         await context.close();
       }

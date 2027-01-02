@@ -771,6 +771,7 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
         &[
             (Get, "/me/music"),
             (Post, "/library/new-releases/refresh"),
+            (Post, "/collections/{id}/local/remove"),
             (Delete, "/collections/{id}/local/{index}"),
             (Get, "/collections/{id}/play-from"),
             (Put, "/collections/{id}/order"),
@@ -787,6 +788,7 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Get, "/reviews"),
             (Put, "/reviews"),
             (Delete, "/reviews"),
+            (Post, "/playlists/{id}/local/remove"),
             (Delete, "/playlists/{id}/local/{index}"),
             (Get, "/playlists/{id}/play-from"),
             (Put, "/playlists/{id}/order"),
