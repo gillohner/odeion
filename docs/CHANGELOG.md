@@ -6,6 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2027-01-02
 
+- **Tag autocomplete includes tags used only on unmatched library songs.** Typing in the `+` box on a song, album, or artist, in the *Tag* sheet, or in the `Tag…` dialog now suggests your tags from unmatched local songs alongside published tags (`tools/ui-tags-like-app.js`).
 - **Your contact (your Pubky profile address or typed email/website) now goes only to services that ask for one (MusicBrainz, Wikimedia, OpenStreetMap Nominatim, Pinakes, and Nexus); all other services receive only `pubky-music-node/<version>`.** Lyrics from LRCLIB now also work on a node without a contact set. Tests: `crates/pm-api/src/podcasts.rs` (`podcast_feed_request_carries_no_contact`), `crates/pm-api/src/tests/library_core.rs` (`lrclib_request_carries_no_contact`, `musicbrainz_proxy_carries_contact`).
 - **The Android app no longer copies its storage into cloud backups or phone-to-phone transfers.** On a new phone you sign in again. Checks: `tools/release/android-label-check.py`, `tools/release/android-backup-check.py`, `tools/release/aab-check.py`.
 - **On a computer, the round icon buttons at the top of Songs and Collections are as tall as *Play all* and *New* beside them.** In a narrower window Songs shows *Shuffle* and *Add music* as their icons, and Collections shows *Ideas* as its icon. They were 2 px shorter, so the row of buttons didn't line up. *Ideas* stays round. Touch screens and phones keep their larger buttons. Test: `tools/ui-page-head-size.js`.

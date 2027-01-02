@@ -81,7 +81,8 @@ const waitUntil = async (fn, ms = 15000, step = 25) => {
         });
         await context.route(/\/v1\/tags(\?.*)?$/, (r) => {
           if (r.request().method() === 'GET') {
-            if (!new URL(r.request().url()).search) {
+            const s = new URL(r.request().url()).search;
+            if (!s || s === '?include_pending=1') {
               tagGets++;
               return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: [{ uri: 'https://musicbrainz.org/recording/1', label: 'oldtag' }, ...(bulkPosts ? [{ uri: 'https://musicbrainz.org/recording/2', label: bulkTagLabel }] : [])] }) });
             }

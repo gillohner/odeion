@@ -623,10 +623,18 @@
       onOpen(labelOf(e.target), anchorOf(e.target));
     });
   };
-  const tagDatalistHtml = (hereLabels, ownLabels) => newTagsOnly(
-    { mine: [...new Set([...hereLabels, ...(tagLabels.mine || [])])].map((label) => ({ label })) },
-    ownLabels,
-  ).mine.slice(0, 200).map(({ label: l }) => `<option value="${esc(l)}"></option>`).join('');
+  const tagDatalistHtml = (hereLabels, ownLabels) => {
+    const seen = new Set((ownLabels || []).map(cleanTag).filter(Boolean));
+    const out = [];
+    for (const raw of [...hereLabels, ...(tagLabels.mine || [])]) {
+      const l = cleanTag(raw);
+      if (!l || seen.has(l)) continue;
+      seen.add(l);
+      out.push(`<option value="${esc(l)}"></option>`);
+      if (out.length >= 200) break;
+    }
+    return out.join('');
+  };
   // Full tag sheet: everything removed from the small view (identity headings, who tagged each,
   // remove, move between identities, add, and open each tag's /tag/<label> page).
   const openTagSheet = ({ title = '', kind = 'song', linkName = 'source', groups = [], suggested = [], canEdit = false, readOnlyCounts = false, focusLabel = null, returnFocus = null, fallbackFocus = null, isLive = null, onMutate = null } = {}) => {
@@ -808,8 +816,7 @@
         : '';
       body.innerHTML = `${secs}${suggSec}${listsHtml}`;
       if (canEdit && !tagLabels.mine) {
-        api('GET', '/tags').then((r) => {
-          tagLabels.mine = [...new Set(((r && r.tags) || []).map((t) => t.label))];
+        loadMineTagLabels().then(() => {
           if (closed || !body.isConnected) return;
           active.forEach((g) => {
             const dl = $(`#tsheetsugg-${CSS.escape(g.scope)}`, body);
@@ -1284,8 +1291,22 @@
       if (box.isConnected) foldHeroTags(box);
     };
   };
-  // Suggestions while adding: the labels on this page, then your own from everywhere (read once)
-  const tagLabels = { mine: null };
+  // Suggestions while adding: the labels on this page, then your own from everywhere (including pending tags on unmatched tracks, read once)
+  const tagLabels = { mine: null, p: null };
+  const loadMineTagLabels = () => {
+    if (tagLabels.mine) return Promise.resolve(tagLabels.mine);
+    if (tagLabels.p) return tagLabels.p;
+    const p = api('GET', '/tags?include_pending=1').then((r) => {
+      const labels = [...new Set(((r && r.tags) || []).map((t) => cleanTag(t && t.label)).filter(Boolean))];
+      if (tagLabels.p === p) { tagLabels.mine = labels; tagLabels.p = null; }
+      return labels;
+    }, (er) => {
+      if (tagLabels.p === p) tagLabels.p = null;
+      throw er;
+    });
+    tagLabels.p = p;
+    return p;
+  };
   // Half-typed tags, per page and group: they outlive the page being drawn again (a tag added in the other group,
   // Pubky's answer). One being sent is kept apart until it lands, so it is never offered twice
   const heroDrafts = new Map(); const heroDraftFocus = new Set(); const heroSuggFocus = new Map(); const heroSending = new Set(); const heroTagJobs = new Map(); let heroNow = null;
@@ -1416,7 +1437,7 @@
     const here = ht.groups.flatMap((x) => [...(x.pub.tags || []).map(([l]) => l), ...ownNow(x).map((t) => t.label)]);
     const fill = () => { const dl = $(`#htagsugg-${g.scope}`, box); if (dl) dl.innerHTML = tagDatalistHtml(here, own()); };
     fill();
-    if (!tagLabels.mine) { try { tagLabels.mine = [...new Set(((await api('GET', '/tags')).tags || []).map((t) => t.label))]; if (suggEl.isConnected) fill(); } catch { /* this page's labels will do */ } }
+    if (!tagLabels.mine) { try { await loadMineTagLabels(); if (suggEl.isConnected) fill(); } catch { /* this page's labels will do */ } }
     if (suggEl.isConnected && canTag()) {
       let acted = false;
       const mark = (e) => { if (!e.repeat) acted = true; };

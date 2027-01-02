@@ -97,7 +97,7 @@ async function runCase(browser, cfg) {
   await context.route(/\/v1\/tags(\?.*)?$/, async (r) => {
     const m = r.request().method();
     const u = new URL(r.request().url());
-    if (m === 'GET' && u.search) return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: SONG, tags: ownTags }) });
+    if (m === 'GET' && u.search && u.search !== '?include_pending=1') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ uri: SONG, tags: ownTags }) });
     if (m === 'GET') return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ tags: [...ownTags, { label: 'late-night', uri: 'https://example.com/other' }] }) });
     if (m === 'PUT') {
       const b = JSON.parse(r.request().postData() || '{}');

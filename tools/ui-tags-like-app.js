@@ -142,6 +142,7 @@ const setupScenario = async (browser, width, opts = {}) => {
     own: opts.own || {},
     pub: opts.pub || {},
     sugg: opts.sugg || {},
+    pendingTags: opts.pendingTags || [],
     failPutUri: null,
     writes: [],
     discReqs: [],
@@ -260,8 +261,9 @@ const setupScenario = async (browser, width, opts = {}) => {
 
     if (v === '/tags') {
       if (m === 'GET') {
-        if (!u.search) {
-          const all = Object.values(state.own).flat().filter((x) => typeof x === 'object');
+        if (!u.search || u.search === '?include_pending=1') {
+          const base = Object.values(state.own).flat().filter((x) => typeof x === 'object' && !x.pending);
+          const all = u.search === '?include_pending=1' ? [...base, ...(state.pendingTags || [])] : base;
           return json({ uri: null, tags: all, homeserver: { connected: true, lost: false } });
         }
         const k = keyForParams(u);
@@ -1031,6 +1033,106 @@ const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blin
           });
           check(ell.sw > ell.cw && ell.overflow === 'hidden' && ell.ellipsis === 'ellipsis' && ell.ws === 'nowrap' && ell.sh <= ell.ch && ell.topClip <= 0.1 && ell.botClip <= 0.1,
             `${at}: long label keeps horizontal ellipsis without vertical clip (${JSON.stringify(ell)})`);
+        } finally {
+          await context.close();
+        }
+      }
+    }
+
+    // 7. Tag autocomplete (<datalist>) includes pending tags on unmatched tracks across hero +, Tag sheet, and Tag… dialog
+    for (const [width, phone] of [[1280, false], [360, true]]) {
+      const at = `${width}px autocomplete`;
+      const own = {
+        [fx.SONG]: [{ uri: fx.SONG, label: 'frenchcore', synced: true }],
+        'track:1': [{ uri: fx.SONG, label: 'frenchcore', synced: true }],
+      };
+      const pub = { [fx.SONG]: { tags: [['frenchcore', 2], ['Ambient', 1]], taggers: 2, faces: { frenchcore: [ME, P[0]], Ambient: [P[0]] } } };
+      const pendingTags = [
+        { uri: 'track:999', label: 'unmatched-only', synced: false, pending: true },
+        { uri: 'track:998', label: 'ambient', synced: false, pending: true },
+        { uri: 'track:997', label: 'unmatched-second', synced: false, pending: true },
+      ];
+      // 7a. Hero + input
+      {
+        const tagAllReqs = [];
+        const { context, page } = await setupScenario(browser, width, { own, pub, pendingTags });
+        page.on('request', (r) => {
+          const u = new URL(r.url());
+          if (u.pathname === '/v1/tags' && r.method() === 'GET' && (!u.search || u.search === '?include_pending=1')) {
+            tagAllReqs.push(u.search || '(none)');
+          }
+        });
+        try {
+          await fx.go(page, '/song/tidal-224104660');
+          await page.waitForSelector('#htags [data-htag-plus="song"]', { timeout: 6000 });
+          await page.click('#htags [data-htag-plus="song"]');
+          await page.waitForSelector('input[data-htag-add="song"]', { timeout: 4000 });
+          await until(() => page.evaluate(() => [...document.querySelectorAll('#htagsugg-song option')].some((o) => o.value === 'unmatched-only')), 3000);
+          const vals = await page.evaluate(() => [...document.querySelectorAll('#htagsugg-song option')].map((o) => o.value));
+          check(tagAllReqs.includes('?include_pending=1') && !tagAllReqs.includes('(none)'),
+            `${at}: hero + fetches /tags?include_pending=1 (${JSON.stringify(tagAllReqs)})`);
+          check(vals.includes('unmatched-only') && vals.filter((v) => v.toLowerCase() === 'ambient').length === 1 && !vals.includes('frenchcore'),
+            `${at}: hero + datalist includes pending tag, deduplicates case, and omits own tag (${JSON.stringify(vals)})`);
+        } finally {
+          await context.close();
+        }
+      }
+      // 7b. Tag sheet & Tag… dialog (fresh context so Tag sheet populates tagLabels.mine first)
+      {
+        const tagAllReqs = [];
+        const { context, page } = await setupScenario(browser, width, { own, pub, pendingTags });
+        page.on('request', (r) => {
+          const u = new URL(r.url());
+          if (u.pathname === '/v1/tags' && r.method() === 'GET' && (!u.search || u.search === '?include_pending=1')) {
+            tagAllReqs.push(u.search || '(none)');
+          }
+        });
+        try {
+          await fx.go(page, '/song/tidal-224104660');
+          await page.waitForSelector('#htags .tgroup', { timeout: 6000 });
+          await page.locator('#htags .tgroup').first().dispatchEvent('contextmenu');
+          await page.waitForSelector('dialog.tagsheet[open] input[data-tsheet-in="song"]', { timeout: 6000 });
+          await until(() => page.evaluate(() => [...document.querySelectorAll('#tsheetsugg-song option')].some((o) => o.value === 'unmatched-only')), 3000);
+          const sheetVals = await page.evaluate(() => [...document.querySelectorAll('#tsheetsugg-song option')].map((o) => o.value));
+          check(tagAllReqs.includes('?include_pending=1') && !tagAllReqs.includes('(none)'),
+            `${at}: Tag sheet fetches /tags?include_pending=1 (${JSON.stringify(tagAllReqs)})`);
+          check(sheetVals.includes('unmatched-only') && !sheetVals.includes('frenchcore'),
+            `${at}: Tag sheet datalist includes pending tag and omits own tag (${JSON.stringify(sheetVals)})`);
+          await page.keyboard.press('Escape');
+          await until(() => page.evaluate(() => !document.querySelector('dialog.tagsheet[open]')));
+
+          // Open ⋯ › Tag… dialog on library song and check #tdinput list="tdsugglist"
+          await fx.go(page, '/song/lib-1');
+          await page.waitForSelector('#imore', { timeout: 6000 });
+          await page.click('#imore');
+          await page.waitForSelector('.popover.menu:not([hidden])', { timeout: 4000 });
+          await page.click('.popover.menu:not([hidden]) button:has-text("Tag")');
+          await page.waitForSelector('dialog.tagdialog[open] #tdinput', { timeout: 6000 });
+          await until(() => page.evaluate(() => [...document.querySelectorAll('#tdsugglist option')].some((o) => o.value === 'unmatched-only')), 3000);
+          const dlgInfo = await page.evaluate(() => ({
+            listAttr: document.querySelector('#tdinput')?.getAttribute('list') || null,
+            opts: [...document.querySelectorAll('#tdsugglist option')].map((o) => o.value),
+          }));
+          check(dlgInfo.listAttr === 'tdsugglist' && dlgInfo.opts.includes('unmatched-only') && !dlgInfo.opts.includes('frenchcore'),
+            `${at}: Tag… dialog #tdinput has datalist with pending tag and omits applied tags (${JSON.stringify(dlgInfo)})`);
+
+          // Adding unmatched-only removes it from #tdsugglist and reloads other pending-only options (unmatched-second)
+          const reqsBeforeAdd = tagAllReqs.length;
+          await page.fill('#tdinput', 'unmatched-only');
+          await page.click('#tdadd');
+          const removedFromDatalist = dlgInfo.opts.includes('unmatched-only')
+            && !!(await until(() => page.evaluate(() => !document.querySelector('#tdsugglist option[value="unmatched-only"]')), 3000));
+          const reloadedAfterAdd = !!(await until(() => tagAllReqs.length > reqsBeforeAdd
+            && page.evaluate(() => !!document.querySelector('#tdsugglist option[value="unmatched-second"]')), 3000));
+          check(removedFromDatalist && reloadedAfterAdd, `${at}: adding tag in Tag… dialog removes it from #tdsugglist and reloads pending-only options`);
+
+          // Removing unmatched-only invalidates before redraw so pending-only options (including unmatched-second & unmatched-only) reload
+          const reqsBeforeDel = tagAllReqs.length;
+          await page.click('[data-tdrm="unmatched-only"]');
+          const reloadedAfterDel = !!(await until(() => tagAllReqs.length > reqsBeforeDel
+            && page.evaluate(() => !!document.querySelector('#tdsugglist option[value="unmatched-second"]')
+              && !!document.querySelector('#tdsugglist option[value="unmatched-only"]')), 3000));
+          check(reloadedAfterDel, `${at}: removing tag in Tag… dialog reloads #tdsugglist pending-only options`);
         } finally {
           await context.close();
         }
