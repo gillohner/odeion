@@ -251,7 +251,7 @@ pub fn check_rules(r: &Rules) -> Result<(), String> {
         return Err("A pinned song reference can\u{2019}t be empty".into());
     }
     if r.rules.is_empty() && r.seeds.is_empty() && r.tags.is_empty() && r.pinned.is_empty() {
-        return Err("A smart playlist needs at least one tag, rule, or seed".into());
+        return Err("A smart collection needs at least one tag, rule, or seed".into());
     }
     if r.rules.len() > 20 {
         return Err("Up to 20 rules".into());
@@ -758,5 +758,12 @@ mod tests {
                 "https://open.spotify.com/track/aBcDeF"
             ]
         );
+    }
+
+    #[test]
+    fn empty_rules_rejection_says_smart_collection() {
+        let empty: Rules = serde_json::from_value(serde_json::json!({ "reach": "me" })).unwrap();
+        let err = check_rules(&empty).unwrap_err();
+        assert_eq!(err, "A smart collection needs at least one tag, rule, or seed");
     }
 }

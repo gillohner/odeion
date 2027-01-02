@@ -206,6 +206,9 @@ const FIXTURES = { '/smart': { body: [BARE, TIMED, RULED, SEEDED] }, '/smart/s2'
       const heldRules = await page.locator('[data-smrule]').count();
       check(heldRules === 2, `${at}: a held Enter on Remove takes one rule out (3 -> ${heldRules})`);
       while (await page.locator('[data-smrm]').count()) await page.locator('[data-smrm]').first().click();
+      // Keep one filled rule so Save reaches the node when testing a server refusal and in-flight lock
+      await page.click('#smadd');
+      await page.fill('[data-smrule="0"] [data-k="value"]', 'techno');
       // A Save the node refuses: the focus is on Save again, not on the page (Space would play music)
       refuse = true; putCount = 0;
       await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
