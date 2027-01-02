@@ -180,8 +180,19 @@ impl AlsoOn {
     }
 }
 
-/// The one card every route returns. Absent values are `None`, never `""`.
+/// Whether Pinakes only calls a link probable (`kind: "maybe"`).
+fn is_maybe(link: &Value) -> bool {
+    link["kind"] == "maybe"
+}
+
+/// Where [`Card::probable`] is kept in [`Card::extra`].
+const PROBABLE: &str = "probable";
+
+/// The one card every route returns. Absent values are `None`, never `""`. `also_on` holds only
+/// sure links: the ones Pinakes calls probable are in [`Card::probable`], so that nothing that joins
+/// by `also_on` ever joins by one of those.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct Card {
     #[serde(default)]
     pub id: String,
@@ -249,6 +260,36 @@ pub struct Card {
     /// Any field this client does not know yet, preserved.
     #[serde(flatten, default)]
     pub extra: Map<String, Value>,
+}
+
+impl Serialize for Card {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        Card::serialize(self, s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Card {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut raw = Map::<String, Value>::deserialize(d)?;
+        if let Some(Value::Array(links)) = raw.get_mut("also_on") {
+            let (maybe, sure): (Vec<Value>, Vec<Value>) =
+                std::mem::take(links).into_iter().partition(is_maybe);
+            *links = sure;
+            if !maybe.is_empty() {
+                raw.insert(PROBABLE.into(), Value::Array(maybe));
+            }
+        }
+        Card::deserialize(Value::Object(raw)).map_err(serde::de::Error::custom)
+    }
+}
+
+impl Card {
+    /// Links that are probably the same thing, as Pinakes says: to show as that, never to join by.
+    pub fn probable(&self) -> Vec<AlsoOn> {
+        let kept = self.extra.get(PROBABLE).cloned();
+        kept.and_then(|v| serde_json::from_value(v).ok())
+            .unwrap_or_default()
+    }
 }
 
 /// Attribution for one field or set of fields on a Pinakes card.
@@ -411,7 +452,7 @@ pub struct Details {
     pub facts: Option<Facts>,
     /// Old nested shape only: every other link of the group, not only the
     /// one-per-service list on the card. A flat read's single list stays on the card.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "sure_links")]
     pub also_on: Vec<AlsoOn>,
     /// Old nested shape only: events' up to 10 possibly-same listings.
     #[serde(default)]
@@ -441,6 +482,16 @@ const FLAT_DETAIL_FIELDS: [&str; 16] = [
     "related",
     "related_total",
 ];
+
+/// The links of an older card's `details` without the probable ones, which its card lists too.
+fn sure_links<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<AlsoOn>, D::Error> {
+    let links = Option::<Vec<Value>>::deserialize(d)?.unwrap_or_default();
+    links
+        .into_iter()
+        .filter(|l| !is_maybe(l))
+        .map(|l| serde_json::from_value(l).map_err(serde::de::Error::custom))
+        .collect()
+}
 
 /// `facts` that don't read as [`Facts`] (a name that is not text) are dropped, not the read.
 fn lenient_facts<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Facts>, D::Error> {

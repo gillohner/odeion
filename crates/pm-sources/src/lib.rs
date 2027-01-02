@@ -15,18 +15,24 @@
 
 pub mod archive;
 pub mod audius;
-mod capped;
+pub mod capped;
 mod client_mask;
 pub mod dash;
 pub mod download;
 pub mod guarded;
 pub mod hls;
 pub mod jamendo;
+pub mod jellyfin;
 pub mod library;
 pub mod lrclib;
 pub mod lyrics;
+pub mod media_server;
+pub mod opensubsonic;
 pub mod pages;
+pub mod plex;
+pub mod podcasts;
 pub mod qobuz;
+pub mod radio;
 pub mod readahead;
 pub mod releases;
 pub mod search;
@@ -34,6 +40,7 @@ pub mod segmented;
 pub mod tidal;
 pub mod types;
 pub mod vault_form;
+pub mod youtube;
 
 pub use reqwest::StatusCode;
 

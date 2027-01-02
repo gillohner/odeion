@@ -990,3 +990,113 @@ async fn mb_album_keeps_target_and_builtin_tidal_app_uses_unofficial_facts() {
     assert_eq!(pg["albums"][0]["title"], "Cold Album", "{pg}");
     assert_eq!(pg["songs"][0]["title"], "Cold Song", "{pg}");
 }
+
+/// With fewer than two connected sources (and none in the library), opening `mb-<artist>` stays on
+/// the global page ("All sources") rather than redirecting into a one-service page whose `#iglobal`
+/// points straight back to `mb-<artist>`.
+#[tokio::test]
+async fn single_source_mb_artist_stays_global_without_looping() {
+    let _api_guard = crate::qobuz::API_TEST_LOCK.lock().await;
+    let (base, _) = services().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _, _) = node_with(dir.path(), &base, false).await;
+    s.library
+        .lock()
+        .unwrap()
+        .delete_setting(crate::qobuz::STATE_KEY)
+        .unwrap();
+    let app = router(s);
+    let pg = whole(&app, &format!("/v1/item/artist/mb-{QUEEN}")).await;
+    assert_eq!(pg["id"], format!("mb-{QUEEN}"), "{pg}");
+    assert_eq!(pg["source_id"], "global", "{pg}");
+    assert!(pg["opened_as"].is_null(), "{pg}");
+    assert!(all(&pg, "joined", "source").is_empty(), "{pg}");
+    assert!(
+        !pg["albums"].as_array().unwrap().is_empty(),
+        "keeps best instance releases: {pg}"
+    );
+}
+
+/// `?refresh=1` on a joined artist page crawls the opened/canonical service catalogue once, not
+/// twice.
+#[tokio::test]
+async fn refresh_artist_crawls_each_service_catalogue_once() {
+    let _api_guard = crate::qobuz::API_TEST_LOCK.lock().await;
+    let (base, asked) = services().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _, _) = node_with(dir.path(), &base, false).await;
+    let app = router(s);
+    let (st, pg) = call(&app, "GET", "/v1/item/artist/tidal-8992?refresh=1", None).await;
+    assert_eq!(st, StatusCode::OK, "{pg}");
+    assert_eq!(all(&pg, "joined", "source"), ["tidal", "qobuz"], "{pg}");
+    let log = asked.lock().unwrap();
+    let tidal_crawls = log
+        .iter()
+        .filter(|a| a.starts_with("/artists/8992/relationships/albums "))
+        .count();
+    let qobuz_crawls = log.iter().filter(|a| a.starts_with("/artist/get ")).count();
+    assert_eq!(tidal_crawls, 1, "tidal crawled {tidal_crawls} times: {log:?}");
+    assert_eq!(qobuz_crawls, 1, "qobuz crawled {qobuz_crawls} times: {log:?}");
+}
+
+/// While a service's artist discography fetch is still in flight (`pending: true`), `join_album`
+/// keeps `about_pending: true` so the page continues polling instead of dropping the unjoined
+/// source permanently.
+#[tokio::test]
+async fn cold_album_keeps_about_pending_while_artist_is_pending() {
+    let _api_guard = crate::qobuz::API_TEST_LOCK.lock().await;
+    let (base, _) = services().await;
+    let (open, gate) = tokio::sync::watch::channel(false);
+    let client = reqwest::Client::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_base = format!("http://{}", listener.local_addr().unwrap());
+    let up = base.clone();
+    let mock = Router::new().fallback(move |req: axum::extract::Request| {
+        let up = up.clone();
+        let client = client.clone();
+        let mut gate = gate.clone();
+        async move {
+            let path = req.uri().path().to_string();
+            let query = req.uri().query().unwrap_or_default().to_string();
+            if path == "/artist/get" {
+                let _ = gate.wait_for(|v| *v).await;
+            }
+            let target = if query.is_empty() {
+                format!("{up}{path}")
+            } else {
+                format!("{up}{path}?{query}")
+            };
+            let r = client.get(target).send().await.unwrap();
+            let st = r.status();
+            let body = r.bytes().await.unwrap();
+            (st, body).into_response()
+        }
+    });
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _, albums) = node(dir.path(), &proxy_base).await;
+    let lib = albums["A Night at the Opera"];
+    let app = router(s);
+    // Warm TIDAL/Pinakes once on a non-blocking path or open lib album directly while /artist/get hangs:
+    let (_, pg1) = call(&app, "GET", &format!("/v1/item/album/lib-{lib}"), None).await;
+    assert_eq!(
+        pg1["about_pending"], true,
+        "first call must mark about_pending: {pg1}"
+    );
+    // Sleep slightly longer than CONTENTS_BUDGET (2.5 s) so the background crawl is in flight and
+    // second request hits `in_flight` -> `ext.pending = true` -> `read` returns `None`:
+    tokio::time::sleep(std::time::Duration::from_millis(2600)).await;
+    let (_, pg2) = call(&app, "GET", &format!("/v1/item/album/lib-{lib}"), None).await;
+    assert_eq!(
+        pg2["about_pending"], true,
+        "must stay about_pending while Qobuz artist crawl is still in flight: {pg2}"
+    );
+    open.send(true).unwrap();
+    let settled = whole(&app, &format!("/v1/item/album/lib-{lib}")).await;
+    assert_eq!(
+        all(&settled, "joined", "source"),
+        ["library", "tidal", "qobuz"],
+        "{settled}"
+    );
+}

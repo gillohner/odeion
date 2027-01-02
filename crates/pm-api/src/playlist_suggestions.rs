@@ -1044,15 +1044,8 @@ async fn gather_and_rank(
     ))
 }
 
-fn caller_who(caller: &Caller) -> Who {
-    match caller.role {
-        Role::Owner | Role::App => Who::Owner,
-        Role::Listener => match caller.key.clone() {
-            Some(k) => Who::Listener(k),
-            None => Who::Nobody,
-        },
-        Role::Guest => Who::Nobody,
-    }
+fn caller_who(caller: &Caller, lib: &pm_library::Library) -> Who {
+    Who::of(caller).resolved(lib)
 }
 
 /// `GET /v1/playlists/{id}/suggestions?offset=0`.
@@ -1065,6 +1058,12 @@ pub(crate) async fn playlist_suggestions(
     let listener_key = (caller.role == Role::Listener)
         .then(|| caller.key.clone())
         .flatten();
+    if caller.role == Role::Listener && listener_key.is_none() {
+        return Err(ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "listener identity missing",
+        ));
+    }
     let listener_pl = if let Some(key) = listener_key.as_deref() {
         Some(
             crate::personal_collections::get_playlist(&s, key, &id)?
@@ -1074,7 +1073,7 @@ pub(crate) async fn playlist_suggestions(
         None
     };
 
-    let seeds = {
+    let (seeds, who) = {
         let lib = s.library.lock().expect("library poisoned");
         let (pl, local_tids) = match listener_pl {
             Some(p) => (p, Vec::new()),
@@ -1145,11 +1144,11 @@ pub(crate) async fn playlist_suggestions(
                 seeds.qobuz_artists.push(a);
             }
         }
-        seeds
+        (seeds, caller_who(&caller, &lib))
     };
 
     let dkey = dismiss_key(listener_key.as_deref(), "playlist", &id);
-    let page = gather_and_rank(&s, &caller, caller_who(&caller), seeds, Some(&id), dkey, q.offset).await?;
+    let page = gather_and_rank(&s, &caller, who, seeds, Some(&id), dkey, q.offset).await?;
     Ok(Json(page))
 }
 
@@ -1163,6 +1162,12 @@ pub(crate) async fn dismiss_playlist_suggestion(
     let listener_key = (caller.role == Role::Listener)
         .then(|| caller.key.clone())
         .flatten();
+    if caller.role == Role::Listener && listener_key.is_none() {
+        return Err(ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "listener identity missing",
+        ));
+    }
     if let Some(key) = listener_key.as_deref() {
         if crate::personal_collections::get_playlist(&s, key, &id)?.is_none() {
             return Err(ApiError::not_found(format!("no playlist {id}")));
@@ -1183,9 +1188,22 @@ pub(crate) async fn smart_suggestions(
     Path(id): Path<String>,
     Query(q): Query<SuggestQuery>,
 ) -> ApiResult<SongSuggestionsPage> {
-    let sp = crate::smart::load_playlist(&s, &id)?;
-    let res = crate::smart::evaluate_playlist_pool(&s, &sp.rules).await?;
-    let seeds = {
+    let listener_key = (caller.role == Role::Listener)
+        .then(|| caller.key.clone())
+        .flatten();
+    if caller.role == Role::Listener && listener_key.is_none() {
+        return Err(ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "listener identity missing",
+        ));
+    }
+    let sp = if let Some(key) = listener_key.as_deref() {
+        crate::personal_smart::load_for_suggestions(&s, key, &id).await?
+    } else {
+        crate::smart::load_playlist(&s, &id)?
+    };
+    let res = crate::smart::evaluate_playlist_pool_for(&s, &caller, &sp.rules).await?;
+    let (seeds, who) = {
         let lib = s.library.lock().expect("library poisoned");
         let mut seeds = CollectionSeeds::new(sp.name, sp.rules.tags.clone());
         let mut seen_artists = HashSet::new();
@@ -1200,6 +1218,14 @@ pub(crate) async fn smart_suggestions(
         }
         for it in &res.items {
             seeds.exclude_uris.insert(it.uri.clone());
+            for u in &it.entry_uris {
+                seeds.exclude_uris.insert(u.clone());
+            }
+            for sm in &it.sources {
+                if let Some(u) = &sm.url {
+                    seeds.exclude_uris.insert(u.clone());
+                }
+            }
             if let Some(link) = crate::discover::service_link(&it.uri, true) {
                 if link.kind == "track" {
                     seeds
@@ -1265,21 +1291,35 @@ pub(crate) async fn smart_suggestions(
                 seeds.qobuz_artists.push(a);
             }
         }
-        seeds
+        (seeds, caller_who(&caller, &lib))
     };
-    let dkey = dismiss_key(None, "smart", &id);
-    let page = gather_and_rank(&s, &caller, caller_who(&caller), seeds, None, dkey, q.offset).await?;
+    let dkey = dismiss_key(listener_key.as_deref(), "smart", &id);
+    let page = gather_and_rank(&s, &caller, who, seeds, None, dkey, q.offset).await?;
     Ok(Json(page))
 }
 
 /// `POST /v1/smart/{id}/suggestions/dismiss { uri }`.
 pub(crate) async fn dismiss_smart_suggestion(
     State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     Json(body): Json<DismissBody>,
 ) -> ApiResult<serde_json::Value> {
-    let _ = crate::smart::load_playlist(&s, &id)?;
-    let key = dismiss_key(None, "smart", &id);
+    let listener_key = (caller.role == Role::Listener)
+        .then(|| caller.key.clone())
+        .flatten();
+    if caller.role == Role::Listener && listener_key.is_none() {
+        return Err(ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "listener identity missing",
+        ));
+    }
+    if let Some(key) = listener_key.as_deref() {
+        let _ = crate::personal_smart::load_for_suggestions(&s, key, &id).await?;
+    } else {
+        let _ = crate::smart::load_playlist(&s, &id)?;
+    }
+    let key = dismiss_key(listener_key.as_deref(), "smart", &id);
     let lib = s.library.lock().expect("library poisoned");
     let _ = store_dismissed(&lib, &key, &body.uri)?;
     Ok(Json(serde_json::json!({ "dismissed": body.uri.trim() })))
@@ -1474,8 +1514,9 @@ mod tests {
         assert!(!page2.items.is_empty(), "Show others yields next songs");
 
         // 3) Smart collection: suggestions exclude matching song and + pins a song locally
-        let Json(sm) = crate::smart::create(
+        let resp_sm = crate::smart::create(
             State(s.clone()),
+            Extension(owner.clone()),
             Json(crate::smart::SaveSmart {
                 name: "Sub Club".into(),
                 rules: serde_json::from_value(serde_json::json!({
@@ -1487,9 +1528,16 @@ mod tests {
         )
         .await
         .unwrap();
+        let sm: crate::smart::SmartPlaylist = serde_json::from_slice(
+            &axum::body::to_bytes(resp_sm.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         // Exclude Scientist from auto rules? Instead create smart collection matching only Night Dub Step artist
-        let Json(sm2) = crate::smart::create(
+        let resp_sm2 = crate::smart::create(
             State(s.clone()),
+            Extension(owner.clone()),
             Json(crate::smart::SaveSmart {
                 name: "Tubby Core".into(),
                 rules: serde_json::from_value(serde_json::json!({
@@ -1499,6 +1547,12 @@ mod tests {
             }),
         )
         .await
+        .unwrap();
+        let sm2: crate::smart::SmartPlaylist = serde_json::from_slice(
+            &axum::body::to_bytes(resp_sm2.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
         .unwrap();
         let Json(sm_sugs) = smart_suggestions(
             State(s.clone()),
@@ -1514,8 +1568,9 @@ mod tests {
             .find(|x| x.title == "Echoes in Dub")
             .cloned()
             .expect("Echoes in Dub suggested for Tubby Core");
-        let Json(pinned_sm) = crate::smart::pin(
+        let resp_pin = crate::smart::pin(
             State(s.clone()),
+            Extension(owner.clone()),
             Path(sm2.id.clone()),
             Json(crate::smart::PinSong {
                 uri: pick.uri.clone(),
@@ -1523,10 +1578,22 @@ mod tests {
         )
         .await
         .unwrap();
+        let pinned_sm: crate::smart::SmartPlaylist = serde_json::from_slice(
+            &axum::body::to_bytes(resp_pin.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         assert!(pinned_sm.feed.is_none(), "pin never publishes by itself");
-        let Json(sm_tracks) = crate::smart::tracks(State(s.clone()), Path(sm2.id.clone()))
+        let resp_tr = crate::smart::tracks(State(s.clone()), Extension(owner.clone()), Path(sm2.id.clone()))
             .await
             .unwrap();
+        let sm_tracks: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(resp_tr.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
         let titles: Vec<&str> = sm_tracks["items"]
             .as_array()
             .unwrap()
@@ -1589,5 +1656,51 @@ mod tests {
         let link = crate::discover::service_link(&c.uri, true).unwrap();
         assert_eq!(link.service, "tidal");
         assert_eq!(link.id, "12345");
+    }
+
+    #[tokio::test]
+    async fn listener_playlist_suggestions_resolve_on_node_and_reject_missing_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let listener_k = "ygjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        {
+            let lib = s.library.lock().unwrap();
+            lib.set_setting(crate::accounts::SOURCE_POLICY_KEY, "node")
+                .unwrap();
+            let on_node = Caller {
+                role: Role::Listener,
+                key: Some(listener_k.to_string()),
+            };
+            assert!(matches!(
+                caller_who(&on_node, &lib),
+                Who::ListenerOnNode(ref k) if k == listener_k
+            ));
+        }
+
+        let no_key = Caller {
+            role: Role::Listener,
+            key: None,
+        };
+        let err = playlist_suggestions(
+            State(s.clone()),
+            Extension(no_key.clone()),
+            Path("missing".into()),
+            Query(SuggestQuery { offset: 0 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, axum::http::StatusCode::FORBIDDEN);
+
+        let err_dis = dismiss_playlist_suggestion(
+            State(s),
+            Extension(no_key),
+            Path("missing".into()),
+            Json(DismissBody {
+                uri: "https://example.com/1".into(),
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err_dis.status, axum::http::StatusCode::FORBIDDEN);
     }
 }

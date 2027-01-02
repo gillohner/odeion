@@ -1,7 +1,7 @@
 // One name for songs: the library's song list is "Songs" everywhere it is named (the sidebar, the
 // page heading, its filter box, empty state and no-match line, the Back button of a song page),
-// as the Library chips, search and collections already say. Favourites and a genre page count and
-// head their songs the same way (so do Genres and the empty Queue and Playlists pages), and none of
+// as the Library chips, search and collections already say. Favourites count their songs, and a genre
+// page counts and heads them, the same way (so do Genres and the empty Queue and Playlists pages), and none of
 // these pages says "track" anywhere a person reads. The words the app counts songs with elsewhere
 // (a scan done, a backup restored, songs added, Sources, Settings, bulk tags) say songs too.
 // Real candidate assets, isolated API fixtures; no node or external network required.
@@ -76,7 +76,7 @@ async function run(browser, width) {
       await page.locator('#favplay').waitFor();
       assert.equal(await page.locator('main .page-head h2 .count').first().textContent(), '1 song', `${T}: Bookmarks counts songs (and only what there is: no "0 albums")`);
       assert.equal((await page.locator('#favplay').textContent()).trim(), 'Play songs', `${T}: Bookmarks' Play button`);
-      assert.deepEqual(await page.locator('main .section-head h3').allTextContents(), ['Songs'], `${T}: Bookmarks' song section`);
+      assert.deepEqual(await page.locator('main .section-head h3').allTextContents(), [], `${T}: Bookmarks of songs only has no heading that says "Songs" again under "1 song"`);
       await noTrack(page, `${T} Bookmarks`);
       await page.screenshot({ path: path.join(shots, `favourites-${width}.png`) });
       // A genre: counted and headed as songs

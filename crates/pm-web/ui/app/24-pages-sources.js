@@ -8,7 +8,7 @@
           const { source, id } = state.viewArg;
           const a = await api('GET', `/sources/${encodeURIComponent(source)}/artists/${encodeURIComponent(id)}`);
           if (gen !== navGen || state.view !== 'source-artist' || !state.viewArg || state.viewArg.source !== source || state.viewArg.id !== id) return;
-          main.innerHTML = backBtn('search', 'Back') + `<div class="artist-hero"><div class="portrait" style="background:hsl(${hue(a.name)} 35% 28%)"><span aria-hidden="true">${esc(initials(a.name))}</span>${a.image ? `<img src="${esc(a.image)}" alt="" data-err="remove">` : ''}</div><div class="grow"><div class="page-head"><div><div class="eyebrow">Artist · ${esc(source.toUpperCase())}</div><h1>${esc(a.name)}</h1><div class="muted">${countOf(a.albums.length, 'albums')} · <a href="${esc(webUrl(a.url))}" target="_blank" rel="noopener">open</a>${a.library_artist_id ? ` · <button class="link" data-artist="${a.library_artist_id}">in your library</button>` : ''}</div></div></div></div></div>` + (a.albums.length ? `<div class="grid">${a.albums.map((h) => `<button class="tile" data-sitem="${esc(h.id)}" title="${esc(h.title)}"><div class="art">${h.image ? `<img loading="lazy" alt="" src="${esc(h.image)}">` : ''}${coverBadge(source, true)}${h.library_album_id ? '<span class="src-badge lib">in library</span>' : ''}</div><div class="t">${esc(h.title)}</div><div class="a">${esc([h.year].filter(Boolean).join(' · '))}</div>${coverFrom(source)}</button>`).join('')}</div>` : '<p class="muted">No albums listed.</p>');
+          main.innerHTML = backBtn('search', 'Back') + `<div class="artist-hero"><div class="portrait" style="background:hsl(${hue(a.name)} 35% 28%)"><span aria-hidden="true">${esc(initials(a.name))}</span>${a.image ? `<img src="${esc(imgSrc(a.image))}" alt="" data-err="remove">` : ''}</div><div class="grow"><div class="page-head"><div><div class="eyebrow">Artist · ${esc(source.toUpperCase())}</div><h1>${esc(a.name)}</h1><div class="muted">${countOf(a.albums.length, 'albums')}${webUrl(a.url) ? ` · <a href="${esc(webUrl(a.url))}" target="_blank" rel="noopener">open</a>` : ''}${a.library_artist_id ? ` · <button class="link" data-artist="${a.library_artist_id}">in your library</button>` : ''}</div></div></div></div></div>` + (a.albums.length ? `<div class="grid">${a.albums.map((h) => `<button class="tile" data-sitem="${esc(h.id)}" title="${esc(h.title)}"><div class="art">${h.image ? `<img loading="lazy" alt="" src="${esc(imgSrc(h.image))}">` : ''}${coverBadge(source, true)}${h.library_album_id ? '<span class="src-badge lib">in library</span>' : ''}</div><div class="t">${esc(h.title)}</div><div class="a">${esc([h.year].filter(Boolean).join(' · '))}</div>${coverFrom(source)}</button>`).join('')}</div>` : '<p class="muted">No albums listed.</p>');
           $$('[data-sitem]', main).forEach((b) => b.onclick = () => setView('source-item', { source, id: b.dataset.sitem }));
           $$('[data-artist]', main).forEach((b) => b.onclick = () => setView('artist', Number(b.dataset.artist)));
           break;
@@ -33,12 +33,12 @@
           const isAlbum = !isList && source !== 'audius';
           const listAlbumId = isAlbum && !['podcasts', 'audiobookshelf'].includes(source) && it.url ? idOf(it.url) : null;
           const canonTrackUri = (u) => { if (!u) return null; if (/^(https?:\/\/|pubky:\/\/)/.test(u)) return u; const p = npPageId(u); return (p && uriOf('song', p)) || null; };
-          const qitems = it.tracks.map((t) => ({ uri: t.url, title: t.title, artist: t.artist || it.creator || '', album: t.album || (isAlbum ? it.title : ''), album_id: (t.album_url ? idOf(t.album_url) : null) || listAlbumId, duration_ms: t.duration_ms, image: t.image || it.image || null }));
+          const qitems = it.tracks.map((t) => ({ uri: t.url, title: t.title, artist: t.artist || it.creator || '', album: t.album || (isAlbum ? it.title : ''), album_id: (t.album_url ? idOf(t.album_url) : null) || listAlbumId, duration_ms: t.duration_ms, image: t.image || it.image || null, ep_id: t.ep_id || null, resume_ms: t.played ? 0 : (t.position_ms || 0) }));
           // (a song the service gives no address for can't play: from a row, the songs from there that can;
           // that row itself has no ▶ or +, and a tap on it says why instead. Before, it went into the queue and
           // the player stayed on "Starting…")
           const playFrom = (i, replace = true) => playSourceItems(qitems.slice(i).filter((q) => q.uri), replace, 'end', replace ? { shuffle: false } : {}); // (Play: in order, shuffle off)
-          const canHeart = !!(await (async () => { try { await api('GET', '/favourites?uri=' + encodeURIComponent(it.url)); return true; } catch { return false; } })());
+          const canHeart = !!(it.url && await (async () => { try { await api('GET', '/favourites?uri=' + encodeURIComponent(it.url)); return true; } catch { return false; } })());
           if (gen !== navGen || state.view !== 'source-item' || !state.viewArg || state.viewArg.id !== id || state.viewArg.source !== source) return;
           // (a song the service gives no address for can't play: the album's own buttons leave it out;
           // Shuffle shows from two of those, as on a library album: one would play the same as Play; with
@@ -62,28 +62,61 @@
               unavailable: t.url ? null : `Can’t play: ${srcName} gives no address for this song`,
             };
           }) : null;
-          main.innerHTML = backBtn('sources', srcName) + `<div class="artist-hero"><div class="portrait" style="border-radius:12px;background:hsl(${hue(it.title)} 35% 28%)"><span aria-hidden="true">${esc(initials(it.title))}</span>${it.image ? `<img src="${esc(it.image)}" alt="" data-err="remove">` : ''}${coverBadge(source)}</div><div class="grow"><div class="page-head"><div><div class="eyebrow">${esc(srcName)}</div><h1>${esc(it.title)}</h1><div class="muted">${esc([it.creator, it.year, countOf(it.tracks.length, 'songs')].filter(Boolean).join(' · '))} · <a href="${esc(webUrl(it.url))}" target="_blank" rel="noopener">open</a>${it.licence ? (/^https?:/.test(it.licence) ? ` · <a href="${esc(webUrl(it.licence))}" target="_blank" rel="noopener">licence</a>` : ` · ${esc(it.licence)}`) : ''}${it.library_album_id ? ` · <button class="link" id="ainlib">in your library</button>` : ''}</div></div><div class="actions"><button class="btn primary" id="aplay"${none ? ' disabled' : ''}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="ashuffle">${icon('shuffle')} Shuffle</button>` : ''}${canHeart ? `<button class="btn icon-only ${state.favUris.has(it.url) ? 'on' : ''}" id="aheart" aria-pressed="${state.favUris.has(it.url)}" title="${state.favUris.has(it.url) ? 'Remove from Bookmarks' : 'Add to Bookmarks'}" aria-label="${esc(heartWords(state.favUris.has(it.url), it.title || (isList ? 'this list' : 'this album')))}">${icon(state.favUris.has(it.url) ? 'bookmark-fill' : 'bookmark')}</button>` : ''}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="amenu"${none ? ' disabled' : ''} title="More" aria-label="More">${icon('more')}</button></div></div>${it.description ? `<p class="bio">${esc(it.description.slice(0, 600))}${it.description.length > 600 ? '…' : ''}</p>` : ''}</div></div>`
+          const subBtn = source === 'podcasts' ? `<button class="btn ${it.subscribed ? '' : 'primary'}" id="podsub" data-sub="${it.subscribed ? '1' : '0'}">${it.subscribed ? 'Subscribed' : 'Subscribe'}</button>` : '';
+          const unit = source === 'podcasts' ? 'episodes' : 'songs';
+          const truncTotal = it.total_tracks && it.total_tracks > it.tracks.length ? it.total_tracks : null;
+          const truncCount = it.truncated ? `${countOf(it.tracks.length, unit)}${truncTotal ? ` of ${truncTotal}` : ''}` : countOf(it.tracks.length, unit);
+          const truncWarn = it.truncated
+            ? `<p class="notice warn" id="srctruncwarn" role="status">Showing the first ${countOf(it.tracks.length, unit)}${truncTotal ? ` of ${truncTotal}: ${countOf(truncTotal - it.tracks.length, unit)} omitted` : ': some were omitted to keep this page fast'}.</p>`
+            : '';
+          main.innerHTML = backBtn('sources', srcName) + `<div class="artist-hero"><div class="portrait" style="border-radius:12px;background:hsl(${hue(it.title)} 35% 28%)"><span aria-hidden="true">${esc(initials(it.title))}</span>${it.image ? `<img src="${esc(imgSrc(it.image))}" alt="" data-err="remove">` : ''}${coverBadge(source)}</div><div class="grow"><div class="page-head"><div><div class="eyebrow">${esc(srcName)}</div><h1>${esc(it.title)}</h1><div class="muted">${esc([it.creator, it.year, truncCount].filter(Boolean).join(' · '))}${webUrl(it.url) ? ` · <a href="${esc(webUrl(it.url))}" target="_blank" rel="noopener">open</a>` : ''}${it.licence ? (/^https?:/.test(it.licence) ? ` · <a href="${esc(webUrl(it.licence))}" target="_blank" rel="noopener">licence</a>` : ` · ${esc(it.licence)}`) : ''}${it.library_album_id ? ` · <button class="link" id="ainlib">in your library</button>` : ''}</div></div><div class="actions">${subBtn}<button class="btn ${source === 'podcasts' && !it.subscribed ? '' : 'primary'}" id="aplay"${none ? ' disabled' : ''}>${icon('play')} Play</button>${playable.length > 1 ? `<button class="btn" id="ashuffle">${icon('shuffle')} Shuffle</button>` : ''}${canHeart ? `<button class="btn icon-only ${state.favUris.has(it.url) ? 'on' : ''}" id="aheart" aria-pressed="${state.favUris.has(it.url)}" title="${state.favUris.has(it.url) ? 'Remove from Bookmarks' : 'Add to Bookmarks'}" aria-label="${esc(heartWords(state.favUris.has(it.url), it.title || (isList ? 'this list' : 'this album')))}">${icon(state.favUris.has(it.url) ? 'bookmark-fill' : 'bookmark')}</button>` : ''}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="amenu"${none ? ' disabled' : ''} title="More" aria-label="More">${icon('more')}</button></div></div>${it.description ? `<p class="bio">${esc(it.description.slice(0, 600))}${it.description.length > 600 ? '…' : ''}</p>` : ''}</div></div>`
+            + truncWarn
             + (isList
               ? `<section class="section" id="srcsongs">${songRows(songs, { numbers: 'index', showAlbum: true, covers: true, rowClass: (t) => (t.unavailable ? 'noaddr unavail' : '') })}</section>`
-              : `<div class="tracks src-tracks">${it.tracks.map((t, i) => { const on = !!t.url && t.url === npUri(); return `<div class="track compact${on ? ' cur' : ''}${t.url ? '' : ' noaddr'}"${t.url ? '' : ` title="${esc(`Can’t play: ${srcName} gives no address for this song`)}"`} data-i="${i}" data-np="${esc(t.url || '')}"${on ? ' aria-current="true"' : ''}><div class="no"><span class="num">${t.track_no ?? i + 1}</span>${t.url ? `<button class="rowplay" data-aplay="${i}" title="Play from here" aria-label="${esc(rowWords.play(t.title))}">${icon('play')}</button>` : ''}</div><div class="main-col"><div class="title">${esc(t.title)}${t.url ? '' : '<span class="sr-only"> (can’t play)</span>'}</div><div class="by">${esc(t.artist || it.creator || '')}</div></div><div class="fmt-col"><span class="fmt">${esc(t.format)}</span></div><div class="dur">${t.duration_ms ? fmt(t.duration_ms) : ''}</div><div class="row-actions${t.url ? ' has-more' : ''}">${t.url ? `<button class="icon-btn" data-aadd1="${i}" title="Add to queue" aria-label="${esc(rowWords.add(t.title))}">${icon('plus')}</button><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-act="more" data-amore1="${i}" title="More" aria-label="${esc(rowWords.more(t.title))}">${icon('more')}</button>` : ''}</div></div>`; }).join('')}</div>`);
+              : `<div class="tracks src-tracks">${it.tracks.map((t, i) => { const on = !!t.url && t.url === npUri(); const pub = typeof t.published === 'number' ? new Date(t.published * 1000).toLocaleDateString() : t.published; const epBadge = source === 'podcasts' ? (t.played ? ' <span class="pill ok">Played</span>' : t.position_ms > 5000 ? ` <span class="pill">Resume ${fmt(t.position_ms)}</span>` : '') : ''; return `<div class="track compact${on ? ' cur' : ''}${t.url ? '' : ' noaddr'}"${t.url ? '' : ` title="${esc(`Can’t play: ${srcName} gives no address for this song`)}"`} data-i="${i}" data-np="${esc(t.url || '')}"${on ? ' aria-current="true"' : ''}><div class="no"><span class="num">${t.track_no ?? i + 1}</span>${t.url ? `<button class="rowplay" data-aplay="${i}" title="Play from here" aria-label="${esc(rowWords.play(t.title))}">${icon('play')}</button>` : ''}</div><div class="main-col"><div class="title">${esc(t.title)}${epBadge}${t.url ? '' : '<span class="sr-only"> (can’t play)</span>'}</div><div class="by">${esc([t.artist || it.creator || '', pub].filter(Boolean).join(' · '))}</div></div><div class="fmt-col"><span class="fmt">${esc(t.format)}</span></div><div class="dur">${t.duration_ms ? fmt(t.duration_ms) : ''}</div><div class="row-actions${t.url ? ' has-more' : ''}">${t.url ? `<button class="icon-btn" data-aadd1="${i}" title="Add to queue" aria-label="${esc(rowWords.add(t.title))}">${icon('plus')}</button><button aria-haspopup="menu" aria-expanded="false" class="icon-btn" data-act="more" data-amore1="${i}" title="More" aria-label="${esc(rowWords.more(t.title))}">${icon('more')}</button>` : ''}</div></div>`; }).join('')}</div>`);
+          const podSubBtn = $('#podsub');
+          if (podSubBtn) podSubBtn.onclick = async () => {
+            podSubBtn.disabled = true;
+            try {
+              if (it.subscribed && it.feed_id) {
+                await api('DELETE', `/podcasts/subscriptions/${encodeURIComponent(it.feed_id)}`);
+                toast('Unsubscribed');
+                homeCache.clear();
+                if (it.feed_url && state.view === 'source-item' && state.viewArg && state.viewArg.source === 'podcasts') {
+                  setView('source-item', { source: 'podcasts', id: 'feed:' + b64u(it.feed_url) }, 'replace');
+                  return;
+                }
+              } else {
+                const feedUrl = it.feed_url || (id.startsWith('feed:') ? (() => { try { return unb64u(id.slice(5)); } catch { return ''; } })() : '') || it.url;
+                await api('POST', '/podcasts/subscriptions', { feed: feedUrl });
+                toast(`Subscribed to ${it.title}`);
+                homeCache.clear();
+              }
+              render();
+            } catch (e) { toast(e.message, 'error'); podSubBtn.disabled = false; }
+          };
           // The same buttons as a library album's: Play, Shuffle, the heart and ⋯ (Play next, Add to queue,
           // Add to collection…: the collection only where they are kept, not in phone mode). Before, Add to
           // queue and Collection were buttons of their own, and on a phone the four took two rows.
           const colUris = playable.map((q) => canonTrackUri(q.uri)).filter(Boolean);
           $('#aplay').onclick = () => playSourceItems(playable, true, 'end', { shuffle: false });
           const ash = $('#ashuffle'); if (ash) ash.onclick = () => playSourceItems(playable, true, 'end', { shuffle: true });
-          $('#amenu').onclick = (e) => { e.stopPropagation(); const b = e.currentTarget; showMenu(b, [{ title: it.title },
+          $('#amenu').onclick = (e) => { e.stopPropagation(); const b = e.currentTarget; const dlId = source === 'podcasts' ? (it.feed_id || id) : id; showMenu(b, [{ title: it.title },
             { label: 'Play next', icon: 'playnext', run: () => playSourceItems(playable, false, 'next') },
             { label: 'Add to queue', icon: 'plus', run: () => playSourceItems(playable, false, 'end') },
             ...(offers('collections') && colUris.length ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => uriMenu(b, colUris, it.title)) }] : []),
-            ...((source === 'tidal' || source === 'qobuz' || (source === 'archive' && phoneMode())) ? svcDlItems({ svc: source, id }, it.title) : [])]); };
-          const ah = $('#aheart'); if (ah) ah.onclick = async () => {
+            ...((source === 'tidal' || source === 'qobuz' || (['archive', 'podcasts', 'subsonic', 'jellyfin', 'plex'].includes(source) && phoneMode())) ? svcDlItems({ svc: source, id: dlId }, it.title) : [])]); };
+          const ah = $('#aheart');
+          sourceHeartPaint = () => {
+            const now = state.view === 'source-item' && state.viewArg && state.viewArg.id === id && state.viewArg.source === source ? $('#aheart', main) : null;
+            if (now) setHeart(now, state.favUris.has(it.url), it.title || (isList ? 'this list' : 'this album'));
+          };
+          if (ah) ah.onclick = async () => {
             const on = state.favUris.has(it.url);
             try {
               if (!await setFavourite({ uri: it.url }, !on, true, false, favMeta({ title: it.title, artist: it.creator, image: it.image, kind: isList ? 'playlist' : 'album', site: srcName || source }))) return;
               // (this page drawn again, or left and opened again, meanwhile: the heart on it now)
-              const now = state.view === 'source-item' && state.viewArg && state.viewArg.id === id && state.viewArg.source === source ? $('#aheart', main) : null;
-              if (now) setHeart(now, state.favUris.has(it.url), it.title || (isList ? 'this list' : 'this album'));
+              sourceHeartPaint();
             } catch (er) { toast(er.message, 'error'); }
           };
           const ainlib = $('#ainlib'); if (ainlib) ainlib.onclick = () => setView('album', it.library_album_id);
@@ -121,10 +154,12 @@
           // Add to playlist… only where playlists can be kept, as in the shared song menus: the Android app
           // without a node has no 'collections' (its /playlists answers 503), so there a left swipe picks
           // nothing instead of ending in "This needs an Odeion node".
-          $$('[data-amore1]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const i = Number(b.dataset.amore1); const t = it.tracks[i]; showMenu(b, [{ title: t.title },
+          $$('[data-amore1]', main).forEach((b) => b.onclick = (e) => { e.stopPropagation(); const i = Number(b.dataset.amore1); const t = it.tracks[i]; const dlRef = (['podcasts', 'subsonic', 'jellyfin', 'plex'].includes(source) && phoneMode()) ? svcRefOf(t.url) : null; const trackCol = canonTrackUri(t.url); showMenu(b, [{ title: t.title },
             { label: 'Play next', icon: 'playnext', run: () => playSourceItems([qitems[i]], false, 'next') },
             { label: 'Add to queue', icon: 'plus', run: () => add1(i) },
-            ...(offers('collections') ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => uriMenu(b, [canonTrackUri(t.url) || t.url], t.title)) }] : [])]); });
+            ...(source === 'podcasts' && t.ep_id ? [{ label: t.played ? 'Mark unplayed' : 'Mark played', icon: 'check', run: async () => { try { await api('PUT', `/podcasts/progress/${encodeURIComponent(t.ep_id)}`, { position_ms: t.played ? 0 : (t.duration_ms || t.position_ms || 0), played: !t.played }); homeCache.clear(); render(); } catch (er) { toast(er.message, 'error'); } } }] : []),
+            ...(offers('collections') && trackCol ? [{ label: 'Add to collection…', icon: 'playlist', run: () => keepMenuRowFocus(b, {}, () => uriMenu(b, [trackCol], t.title)) }] : []),
+            ...(dlRef ? svcDlItems(dlRef, t.title) : [])]); });
           break;
         }
         case 'radio': {
@@ -142,7 +177,12 @@
               state.radioResults = { q: wantedR, stations: [], nav: radioGen };
             }
           }
-          const saved = (await api('GET', '/radio/stations')).stations;
+          const [savedRes, curatedRes] = await Promise.all([
+            api('GET', '/radio/stations'),
+            api('GET', '/radio/curated').catch(() => ({ stations: [] })),
+          ]);
+          const saved = savedRes.stations || [];
+          const curated = (curatedRes && curatedRes.stations) || [];
           if (radioGen !== navGen || state.view !== 'radio') return;
           // (read once its answers are in: where they scrolled or tabbed to meanwhile is kept)
           const again = redrawing('radio');
@@ -150,18 +190,19 @@
           const place = again ? keepPlace() : null;
           const oldRq = again ? $('#rq', main) : null;
           const typedRq = oldRq ? { val: oldRq.value, focused: document.activeElement === oldRq, s: oldRq.selectionStart, e: oldRq.selectionEnd, dir: oldRq.selectionDirection } : null;
-          const row = (st, isSaved) => `<div class="list-row clickable" data-st-row="${esc(st.id)}"${isSaved ? ' data-st-saved' : ''}><button class="icon-btn" data-st-play="${esc(st.id)}" title="Play" aria-label="Play ${esc(st.name || 'this station')}">${icon('play')}</button><div class="avatar" style="background:hsl(${hue(st.name)} 35% 28%);overflow:hidden">${st.favicon ? `<img src="${esc(st.favicon)}" alt="" style="width:100%;height:100%;object-fit:cover" data-err="remove">` : esc(initials(st.name))}</div><div class="grow"><div class="name">${esc(st.name)}</div><div class="sub">${esc([st.country, st.codec ? st.codec + (st.bitrate ? ' ' + st.bitrate + ' kbps' : '') : '', (st.tags || []).slice(0, 4).join(', ')].filter(Boolean).join(' · '))}</div></div>${isSaved ? `<button class="btn sm ghost" data-st-del="${esc(st.id)}">Remove</button>` : saved.some((x) => x.url === st.url) ? '<span class="pill ok">saved</span>' : `<button class="btn sm" data-st-save="${esc(st.id)}">Save</button>`}${webUrl(st.homepage) ? `<a class="icon-btn" href="${esc(webUrl(st.homepage))}" target="_blank" rel="noopener" title="Homepage">${icon('external')}</a>` : ''}</div>`;
+          const row = (st, isSaved, isCurated = false) => `<div class="list-row clickable" data-st-row="${esc(st.id)}"${isSaved ? ' data-st-saved' : isCurated ? ' data-st-curated' : ''}><button class="icon-btn" data-st-play="${esc(st.id)}" title="Play" aria-label="Play ${esc(st.name || 'this station')}">${icon('play')}</button><div class="avatar" style="background:hsl(${hue(st.name)} 35% 28%);overflow:hidden">${st.favicon ? `<img src="${esc(st.favicon)}" alt="" style="width:100%;height:100%;object-fit:cover" data-err="remove">` : esc(initials(st.name))}</div><div class="grow"><div class="name">${esc(st.name)}</div><div class="sub">${esc([st.country, st.codec ? st.codec + (st.bitrate ? ' ' + st.bitrate + ' kbps' : '') : '', (st.tags || []).slice(0, 4).join(', ')].filter(Boolean).join(' · '))}</div></div>${isSaved ? `<button class="btn sm ghost" data-st-del="${esc(st.id)}">Remove</button>` : saved.some((x) => x.url === st.url) ? '<span class="pill ok">saved</span>' : `<button class="btn sm" data-st-save="${esc(st.id)}">Save</button>`}${webUrl(st.homepage) ? `<a class="icon-btn" href="${esc(webUrl(st.homepage))}" target="_blank" rel="noopener" title="Homepage">${icon('external')}</a>` : ''}</div>`;
           const results = state.radioResults || { q: '', stations: [] };
           const savedSec = saved.length ? `<section class="section" id="rsaved"><div class="section-head"><h3>Saved stations</h3></div><div class="list">${saved.map((st) => row(st, true)).join('')}</div></section>` : '';
+          const curatedSec = curated.length ? `<section class="section" id="rcurated"><div class="section-head"><h3>Featured channels</h3></div><div class="list">${curated.map((st) => row(st, false, true)).join('')}</div></section>` : '';
           const resultsSec = results.q ? `<section class="section" id="rresults"><div class="section-head"><h3>Results for “${esc(results.q)}”</h3></div>${results.stations.length ? `<div class="list">${results.stations.map((st) => row(st, false)).join('')}</div>` : '<p class="muted">No stations matched.</p>'}</section>` : '';
           const noStations = emptyState('radio', 'No stations yet', 'Search the directory above and save the ones you like.');
           main.innerHTML = pageHead('Radio', 'internet radio via radio-browser.info')
-            + `<div class="toolbar"><input class="input" id="rq" type="search" aria-label="Station search" placeholder="Search stations by name (jazz, FIP, BBC 6…)" value="${esc(results.q)}"><button class="btn primary" id="rsearch">${icon('search')} Search</button><span class="muted small">Streams play on any zone; lossy codecs show as Lossy in the signal path.</span></div>`
+            + `<div class="toolbar"><input class="input" id="rq" type="search" aria-label="Station search" placeholder="Search stations by name (jazz, FIP, BBC 6…)" value="${esc(results.q)}"><button class="btn primary" id="rsearch">${icon('search')} Search</button><span class="muted small">Streams play cleanly; lossy codecs show as Lossy in the signal path.</span></div>`
             // (a search's results come first, so a phone shows them without scrolling past the saved stations;
             // on a later visit the saved ones are first again, with that search's results below)
-            + (results.q ? (wantedR || results.nav === navGen ? resultsSec + savedSec : savedSec + resultsSec) : (savedSec || noStations));
+            + (results.q ? (wantedR || results.nav === navGen ? resultsSec + savedSec + curatedSec : savedSec + curatedSec + resultsSec) : (savedSec + curatedSec || noStations));
           // (each row's own station: a saved one the directory now lists with a new address is in both lists)
-          const stationOf = (el) => { const r = el.closest('[data-st-row]'); return (r.hasAttribute('data-st-saved') ? saved : results.stations).find((x) => x.id === r.dataset.stRow); };
+          const stationOf = (el) => { const r = el.closest('[data-st-row]'); return (r.hasAttribute('data-st-saved') ? saved : r.hasAttribute('data-st-curated') ? curated : results.stations).find((x) => x.id === r.dataset.stRow); };
           // (one search at a time: a newer one, or the box emptied, ends the one still running, so its
           // answer stays away and Search can be pressed again. The results go from the page as it
           // stands: the box being typed in stays the same one)
@@ -214,7 +255,7 @@
           $$('[data-st-row]', main).forEach((r) => r.onclick = (e) => { if (e.target.closest('button, a, input')) return; state.startAnchor = null; playStation(stationOf(r)); });
           // A held Enter or Space acts once: the focus handed on to the next station's Remove, or to the
           // saved one's Play, doesn't go on removing stations or start one (as a collection's rows)
-          $$('#rsaved, #rresults', main).forEach((box) => box.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-st-del], [data-st-save], [data-st-play]')) e.preventDefault(); });
+          $$('#rsaved, #rcurated, #rresults', main).forEach((box) => box.onkeydown = (e) => { if (e.repeat && (e.key === 'Enter' || e.key === ' ') && e.target.closest('[data-st-del], [data-st-save], [data-st-play]')) e.preventDefault(); });
           $$('[data-st-save]', main).forEach((b) => b.onclick = async () => {
             const had = document.activeElement === b; const id = b.dataset.stSave;
             try {
@@ -240,7 +281,7 @@
           if (place) place();
           if (rf && lostFocus()) {
             let to = null;
-            if (rf.save) to = $(`#rresults [data-st-row="${CSS.escape(rf.save)}"] [data-st-play]`, main);
+            if (rf.save) to = $(`#rresults [data-st-row="${CSS.escape(rf.save)}"] [data-st-play], #rcurated [data-st-row="${CSS.escape(rf.save)}"] [data-st-play]`, main);
             else if (rf.delIdx != null) {
               const dels = $$('#rsaved [data-st-del]', main);
               to = dels[Math.min(rf.delIdx, dels.length - 1)] || $('#rresults [data-st-play]', main) || rqEl;

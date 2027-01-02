@@ -72,9 +72,8 @@ async function scrollLeftByHand(page) {
   await page.waitForFunction(() => window.scopeWheeled && document.querySelector('#scopechips').scrollLeft === 0);
 }
 const noOwnerReads = run => {
-  // (/favourites and /playlists answer a listener with their own bookmarks and collections, from
-  // their homeserver: the page may read those)
-  if (run.state.role === 'listener') assert.deepEqual(run.state.hits.filter(r => ['/sources', '/play-order'].includes(r.v)), [], 'listeners never read owner metadata');
+  // (/favourites, /playlists, and filtered /sources answer a listener with their own data)
+  if (run.state.role === 'listener') assert.deepEqual(run.state.hits.filter(r => ['/play-order'].includes(r.v)), [], 'listeners never read owner play-order');
   assert.ok(run.requests.every(r => r.token === `Bearer ${run.state.token}`), 'searches keep the current caller token');
   assert.deepEqual(run.state.errors, []);
 };

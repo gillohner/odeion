@@ -68,6 +68,7 @@ impl Ref {
             url: self.url.clone(),
             uri: None,
             page: Some(self.page()),
+            ..Default::default()
         }
     }
 }
@@ -142,6 +143,7 @@ where
 /// Whether Pinakes is not sure that a link is the same thing.
 fn maybe(a: &pm_pubky::pinakes::AlsoOn) -> bool {
     a.extra.get("maybe").and_then(serde_json::Value::as_bool) == Some(true)
+        || a.extra.get("kind").and_then(serde_json::Value::as_str) == Some("maybe")
 }
 
 const FAIL_COOLDOWN: Duration = Duration::from_secs(60);
@@ -373,12 +375,18 @@ fn playing(s: &NodeState, refs: &[Ref]) -> Vec<Ref> {
 }
 
 /// What each service lists, in the order of `refs`; `None` for one still on its way.
-async fn read(s: &Arc<NodeState>, refs: &[Ref], refresh: bool, wait: Duration) -> Vec<Option<External>> {
+async fn read(
+    s: &Arc<NodeState>,
+    refs: &[Ref],
+    refresh: impl Fn(&Ref) -> bool,
+    wait: Duration,
+) -> Vec<Option<External>> {
     let asks = refs.iter().map(|r| {
-        let (st, url) = (s.clone(), r.url.clone());
-        let task = crate::accounts::spawn_asking(async move {
-            crate::discover::load_external_with(&st, &url, refresh).await
-        });
+        let (st, url, rf) = (s.clone(), r.url.clone(), refresh(r));
+        let task =
+            crate::accounts::spawn_asking(
+                async move { crate::discover::load_external_with(&st, &url, rf).await },
+            );
         async move {
             let ext = tokio::time::timeout(wait, task).await.ok()?.ok()?;
             (!ext.pending).then_some(ext)
@@ -735,6 +743,8 @@ struct Album {
     refs: Vec<(Ref, Option<String>)>,
     /// The artist's page, for a service's album that names only the name.
     artist: Option<PageLink>,
+    /// True while a service's artist discography fetch is still in flight.
+    pending: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -840,7 +850,8 @@ async fn find_album(s: Arc<NodeState>, a: AskedAlbum, refresh: bool) -> Album {
     if artist.mbid.is_some() || !artist.refs.is_empty() {
         let found = find_artist(s.clone(), artist, refresh).await;
         let refs = playing(&s, &found.refs);
-        let lists = read(&s, &refs, refresh, crate::discover::CONTENTS_BUDGET * 4).await;
+        let lists = read(&s, &refs, |_| refresh, crate::discover::CONTENTS_BUDGET * 4).await;
+        out.pending = lists.iter().any(Option::is_none);
         for ext in lists.into_iter().flatten() {
             for x in ext.contents.albums {
                 if plain_name(&x.title) == plain_name(&known.title) {
@@ -936,6 +947,10 @@ async fn join_artist(
         refs: own.iter().cloned().collect(),
         name: pg.title.clone().unwrap_or_default(),
     };
+    let mut refreshed = HashSet::new();
+    if refresh {
+        refreshed.insert(pg.id.clone());
+    }
     let key = format!("artist|{}|{}", crate::accounts::asking().tag(), pg.id);
     let wait = first_wait(pg);
     let Some(a) = soon(s, key, wait, find_artist(s.clone(), asked, refresh)).await else {
@@ -943,8 +958,8 @@ async fn join_artist(
         return Ok(false);
     };
     let play = playing(s, &a.refs);
-    // Nothing beside the page's own source
-    if a.refs.is_empty() || (a.lib.is_none() && a.refs.iter().all(|r| Some(r) == own.as_ref())) {
+    // Nothing to join without at least two playing sources (or a library artist alongside one)
+    if a.refs.is_empty() || (a.lib.is_none() && play.len() < 2) {
         return Ok(false);
     }
     let opened_mb = pg.id.starts_with("mb-");
@@ -961,6 +976,9 @@ async fn join_artist(
         let Ok(page) = crate::item::raw_page(s, "artist", &first, lang, refresh).await else {
             return Ok(false);
         };
+        if refresh {
+            refreshed.insert(first.clone());
+        }
         let old = std::mem::replace(pg, page);
         pg.image = pg.image.take().or(old.image);
         pg.title = pg.title.take().or(old.title);
@@ -978,7 +996,7 @@ async fn join_artist(
     } else {
         crate::discover::CONTENTS_BUDGET
     };
-    let lists = read(s, &play, refresh, wait).await;
+    let lists = read(s, &play, |r| refresh && !refreshed.contains(&r.page()), wait).await;
     let late = lists.iter().any(Option::is_none);
     let mut songs: Vec<Vec<ItemTrack>> = Vec::new();
     let mut albums: Vec<Vec<ItemAlbum>> = Vec::new();
@@ -1098,6 +1116,7 @@ fn library_version(n: i64, kind: &str, label: String) -> Version {
         url: String::new(),
         uri: None,
         page: Some(format!("lib-{n}")),
+        ..Default::default()
     }
 }
 
@@ -1184,6 +1203,9 @@ async fn join_album(
     } else if pg.artist.is_none() {
         pg.artist = a.artist.clone();
     }
+    if a.pending {
+        pg.about_pending = true;
+    }
     let play = playing(s, &a.refs.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>());
     if from.is_none() && ((a.lib.is_none() && a.refs.len() < 2) || a.refs.is_empty()) {
         return Ok(false);
@@ -1202,6 +1224,7 @@ async fn join_album(
         };
         let old = std::mem::replace(pg, page);
         pg.image = pg.image.take().or(old.image);
+        pg.title = pg.title.take().or(old.title);
         pg.versions.extend(old.versions);
         if a.lib.is_none() {
             pg.artist = old.artist.or(pg.artist.take());

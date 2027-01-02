@@ -4686,3 +4686,1548 @@ async fn phone_searches_by_tags_ask_only_for_what_people_tagged() {
     }
     srv.abort();
 }
+
+#[tokio::test]
+async fn phone_sync_does_not_overwrite_non_object_prefs_or_smart_collections() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+
+    // Create a local smart collection on phone before remote becomes unreadable/newer format.
+    let (st1, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/smart",
+        Some(json!({ "name": "Keep Local", "tags": ["dub"], "reach": "me" })),
+    )
+    .await;
+    assert_eq!(st1, 201);
+
+    // Case 1: remote prefs.json is valid JSON but not an object (`[]`).
+    let arr_bytes = serde_json::to_vec(&json!(["newer-format"])).unwrap();
+    hs.store
+        .files
+        .lock()
+        .unwrap()
+        .insert(pm_pubky::homeserver::PREFS_PATH.to_string(), arr_bytes.clone());
+    let rep1 = data::sync(&p, &acct).await;
+    assert!(
+        rep1.error.is_some(),
+        "expected sync error for array prefs.json: {rep1:?}"
+    );
+    assert_eq!(
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .get(pm_pubky::homeserver::PREFS_PATH)
+            .unwrap(),
+        &arr_bytes,
+        "array prefs.json must never be overwritten"
+    );
+
+    // Case 2: remote prefs.json is an object with non-object `smart_collections`.
+    let non_obj_sc = serde_json::to_vec(&json!({
+        "version": 2,
+        "updated_at": 100,
+        "smart_collections": ["v2-format"]
+    }))
+    .unwrap();
+    hs.store
+        .files
+        .lock()
+        .unwrap()
+        .insert(pm_pubky::homeserver::PREFS_PATH.to_string(), non_obj_sc.clone());
+    let rep2 = data::sync(&p, &acct).await;
+    assert!(
+        rep2.error.is_some(),
+        "expected sync error for non-object smart_collections: {rep2:?}"
+    );
+    assert_eq!(
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .get(pm_pubky::homeserver::PREFS_PATH)
+            .unwrap(),
+        &non_obj_sc,
+        "non-object smart_collections must never be overwritten"
+    );
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn phone_your_tags_protects_non_collection_posts_and_private_collections() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+    let other_key = "pxnu33x7jtpx9ar1ytsi4yxbp6a5o36gwhffs8zoxmbuptici1jy";
+    let now = pm_pubky::ids::now_micros();
+    let social_post = format!(
+        "pubky://{other_key}/pub/social/v1/posts/{}",
+        pm_pubky::ids::timestamp_id(now - 10_000)
+    );
+    let bookmarked_col = format!(
+        "pubky://{other_key}/pub/social/v1/posts/{}",
+        pm_pubky::ids::timestamp_id(now - 20_000)
+    );
+    let song = "https://tidal.com/track/1";
+
+    // Create two collections: one public (synced) and one private.
+    let (_, pub_made) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({ "name": "Public", "uris": [song] })),
+    )
+    .await;
+    let pub_id = pub_made["summary"]["id"].as_str().unwrap().to_string();
+    call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        &format!("/v1/playlists/{pub_id}/visibility"),
+        Some(json!({ "public": true })),
+    )
+    .await;
+    data::sync(&p, &acct).await;
+    let own_public_col = format!("pubky://{}/pub/social/v1/posts/{pub_id}", hs.owner_z32());
+
+    let (_, priv_made) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({ "name": "Private", "uris": [song] })),
+    )
+    .await;
+    let priv_id = priv_made["summary"]["id"].as_str().unwrap().to_string();
+    let own_private_col = format!("pubky://{}/pub/social/v1/posts/{priv_id}", hs.owner_z32());
+
+    // Also seed an ordinary non-collection public post on the homeserver, bookmark it, and tag it #dub.
+    let plain_post_id = pm_pubky::ids::timestamp_id(now - 5_000);
+    let edit_id = pm_pubky::ids::timestamp_id(now - 4_000);
+    let plain_post = format!("pubky://{}/pub/social/v1/posts/{plain_post_id}", hs.owner_z32());
+    hs.store.files.lock().unwrap().insert(
+        format!("/pub/social/v1/posts/{plain_post_id}/{edit_id}"),
+        br#"{"content":"ordinary social post"}"#.to_vec(),
+    );
+
+    // Bookmark the other person's collection, plain social post, and own private collection.
+    for bm_u in [&bookmarked_col, &plain_post, &own_private_col] {
+        let (st_bm, _) = call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            "/v1/bookmarks",
+            Some(json!({ "uri": bm_u })),
+        )
+        .await;
+        assert_eq!(st_bm, 200);
+    }
+
+    // POST /v1/tags/bulk must not tag a private own collection even when bookmarked, while tagging valid URIs.
+    let (st_bulk, bulk_res) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/tags/bulk",
+        Some(json!({ "uris": [own_private_col, song], "label": "dub" })),
+    )
+    .await;
+    assert_eq!(st_bulk, 200);
+    assert_eq!(bulk_res["tagged"], 1, "{bulk_res}");
+    let (_, priv_tags) = call(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/tags?uri={own_private_col}"),
+        None,
+    )
+    .await;
+    assert!(
+        priv_tags["tags"].as_array().unwrap().is_empty(),
+        "private collection must not be tagged via bulk: {priv_tags}"
+    );
+
+    // Tag own public collection, bookmarked collection, unbookmarked social post, and plain post with #dub.
+    for uri in [&own_public_col, &bookmarked_col, &social_post, &plain_post] {
+        let (st, _) = call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            "/v1/tags",
+            Some(json!({ "uri": uri, "label": "dub" })),
+        )
+        .await;
+        assert_eq!(st, 200, "tag {uri}");
+    }
+    // Reading following discovers that plain_post is not a collection.
+    let (st_fol, _) = call(&http, &base, &key, Method::GET, "/v1/shared/following", None).await;
+    assert_eq!(st_fol, 200);
+    let (st_deep, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": social_post, "label": "deep" })),
+    )
+    .await;
+    assert_eq!(st_deep, 200);
+
+    // GET /v1/tags marks non-collection social_post AND bookmarked own private collection as stays: true.
+    let (st_list, list_res) = call(&http, &base, &key, Method::GET, "/v1/tags", None).await;
+    assert_eq!(st_list, 200);
+    let rows = list_res["tags"].as_array().unwrap();
+    let stays_for = |u: &str, lbl: &str| {
+        rows.iter()
+            .find(|r| r["uri"] == u && r["label"] == lbl)
+            .and_then(|r| r["stays"].as_bool())
+    };
+    assert_eq!(stays_for(song, "dub"), Some(false), "{rows:?}");
+    assert_eq!(stays_for(&own_public_col, "dub"), Some(false), "{rows:?}");
+    assert_eq!(stays_for(&bookmarked_col, "dub"), Some(false), "{rows:?}");
+    assert_eq!(stays_for(&social_post, "dub"), Some(true), "{rows:?}");
+    assert_eq!(stays_for(&plain_post, "dub"), Some(true), "{rows:?}");
+
+    // Rename #dub -> #ambient renames the 3 bulk-editable items and keeps social_post and plain_post on #dub.
+    let (st_ren, ren_res) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/tags/rename",
+        Some(json!({ "from": "dub", "to": "ambient" })),
+    )
+    .await;
+    assert_eq!(st_ren, 200, "{ren_res}");
+    assert_eq!(ren_res["updated"], 3, "{ren_res}");
+
+    let (_, post_tags) = call(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/tags?uri={social_post}"),
+        None,
+    )
+    .await;
+    let post_labels: Vec<&str> = post_tags["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert!(
+        post_labels.contains(&"dub"),
+        "social_post keeps #dub: {post_tags}"
+    );
+    assert!(
+        !post_labels.contains(&"ambient"),
+        "social_post must not be renamed to #ambient: {post_tags}"
+    );
+
+    // Deleting #dub globally leaves social_post and plain_post untouched and reports removed: 0, kept: 2.
+    let (st_del_kept, del_kept_res) =
+        call(&http, &base, &key, Method::DELETE, "/v1/tags?label=dub", None).await;
+    assert_eq!(st_del_kept, 200, "{del_kept_res}");
+    assert_eq!(del_kept_res["removed"], 0, "{del_kept_res}");
+    assert_eq!(del_kept_res["deleted"], 0, "{del_kept_res}");
+    assert_eq!(del_kept_res["kept"], 2, "{del_kept_res}");
+
+    // Tag social_post with #ambient directly too, then bulk-delete #ambient: 3 removed, 1 kept.
+    let (st_pamb, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": social_post, "label": "ambient" })),
+    )
+    .await;
+    assert_eq!(st_pamb, 200);
+    let (st_del_amb, del_amb_res) =
+        call(&http, &base, &key, Method::DELETE, "/v1/tags?label=ambient", None).await;
+    assert_eq!(st_del_amb, 200, "{del_amb_res}");
+    assert_eq!(del_amb_res["removed"], 3, "{del_amb_res}");
+    assert_eq!(del_amb_res["deleted"], 3, "{del_amb_res}");
+    assert_eq!(del_amb_res["kept"], 1, "{del_amb_res}");
+
+    // Explicit target delete on social_post still removes its #dub tag.
+    let (st_del_one, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::DELETE,
+        &format!("/v1/tags?uri={social_post}&label=dub"),
+        None,
+    )
+    .await;
+    assert_eq!(st_del_one, 200);
+
+    // Explicit target delete on social_post for #deep also removes it.
+    let (st_del_deep, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::DELETE,
+        &format!("/v1/tags?uri={social_post}&label=deep"),
+        None,
+    )
+    .await;
+    assert_eq!(st_del_deep, 200);
+
+    // Merge #m1 and #m2 -> #m3 leaves non-collection social_post #m1/#m2 untouched while merging song.
+    let song2 = "https://tidal.com/track/2";
+    for (u, lbl) in [
+        (song, "m1"),
+        (song2, "m2"),
+        (social_post.as_str(), "m1"),
+        (social_post.as_str(), "m2"),
+    ] {
+        let (st, _) = call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            "/v1/tags",
+            Some(json!({ "uri": u, "label": lbl })),
+        )
+        .await;
+        assert_eq!(st, 200);
+    }
+    let (st_merge, merge_res) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/tags/merge",
+        Some(json!({ "sources": ["m1", "m2"], "to": "m3" })),
+    )
+    .await;
+    assert_eq!(st_merge, 200, "{merge_res}");
+    assert_eq!(merge_res["updated"], 2, "{merge_res}");
+    let (_, post_m_tags) = call(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/tags?uri={social_post}"),
+        None,
+    )
+    .await;
+    let post_m_labels: Vec<&str> = post_m_tags["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert!(
+        post_m_labels.contains(&"m1") && post_m_labels.contains(&"m2") && !post_m_labels.contains(&"m3"),
+        "merge must leave non-collection post tags untouched: {post_m_tags}"
+    );
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn phone_collections_and_following_include_cached_service_covers() {
+    let tidal_srv = axum::Router::new().route(
+        "/tracks/{id}",
+        axum::routing::get(
+            |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                let n = id.parse::<u64>().unwrap_or(1);
+                let cover = match n {
+                    9555 => "11111111-2222-3333-4444-555555555555",
+                    9556 => "22222222-2222-3333-4444-555555555555",
+                    9557 => "33333333-2222-3333-4444-555555555555",
+                    _ => "44444444-2222-3333-4444-555555555555",
+                };
+                axum::Json(json!({
+                    "id": n,
+                    "title": format!("Track {id}"),
+                    "duration": 185,
+                    "artists": [{ "id": 1, "name": "Cover Artist" }],
+                    "album": {
+                        "id": 100 + n,
+                        "title": format!("Album {id}"),
+                        "cover": cover,
+                        "releaseDate": "2024-01-01"
+                    }
+                }))
+            },
+        ),
+    );
+    let t_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tidal_base = format!("http://{}", t_listener.local_addr().unwrap());
+    let tidal_handle = tokio::spawn(async move { axum::serve(t_listener, tidal_srv).await.unwrap() });
+
+    let hs = MockHomeserver::start().await;
+    let acct = hs.full_account().await;
+    let dir = tempfile::tempdir().unwrap();
+    let music_dir = dir.path().join("music");
+    std::fs::create_dir_all(music_dir.join("covers")).unwrap();
+    std::fs::write(music_dir.join("covers/1.jpg"), b"fake-jpeg").unwrap();
+    let local_uri = "https://musicbrainz.org/recording/aaaaaaaa-1111-4222-8333-444444444444";
+    std::fs::write(
+        music_dir.join("songs.json"),
+        serde_json::to_vec(&json!([{
+            "id": 1,
+            "file": "local.flac",
+            "title": "Local Dub",
+            "artists": ["Local Artist"],
+            "album": "Local Album",
+            "container": "flac",
+            "format": { "kind": "pcm", "rate_hz": 44100, "bits": 16, "channels": 2 },
+            "bytes": 128,
+            "cover": "1.jpg",
+            "canonical": local_uri
+        }]))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let p = Phone::open(Config {
+        dir: dir.path().to_path_buf(),
+        cache: dir.path().join("streams"),
+        version: "test".into(),
+        pubky: Some(hs.owner_z32()),
+        tidal: pm_offline::phone::TidalConf {
+            v1_base: tidal_base,
+            ..Default::default()
+        },
+    })
+    .unwrap();
+    p.set_homeserver_for_test(acct.hs.clone());
+    pm_sources::tidal::full::update(p.store().as_ref(), |st| {
+        st.enabled = true;
+        st.quality = "high".into();
+        st.session = serde_json::from_value(json!({
+            "access_token": "tok",
+            "refresh_token": "rt",
+            "expires_at": pm_sources::now_unix() + 3600,
+            "country_code": "US"
+        }))
+        .unwrap();
+    });
+
+    let key = p.key().to_string();
+    let (addr, srv) = pm_offline::phone::serve(p.clone()).await.unwrap();
+    let base = format!("http://{addr}");
+    let http = reqwest::Client::new();
+
+    // Populate disk NameCache + IsrcCache for 9557 via /v1/discover/describe,
+    // and in-memory service track cache for 9555 and 9556 via /v1/playlists/{id}/play-from.
+    let (st_desc, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/discover/describe",
+        Some(json!({ "uris": ["https://tidal.com/track/9557"] })),
+    )
+    .await;
+    assert_eq!(st_desc, 200);
+
+    let (st_create, created) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({
+            "name": "Mixed Phone Mix",
+            "uris": [
+                local_uri,
+                "https://tidal.com/track/9555",
+                "https://tidal.com/track/9556",
+                "https://tidal.com/track/9557"
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st_create, 200, "{created}");
+    let pid = created["summary"]["id"].as_str().unwrap().to_string();
+    // 9557 was already cached via describe; local song has cover -> both appear on create!
+    let c0: Vec<String> = created["summary"]["covers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        c0.iter()
+            .any(|u| u.starts_with("/v1/library/albums/") && u.ends_with("/cover")),
+        "expected local album cover in create response: {c0:?}"
+    );
+    assert!(
+        c0.iter()
+            .any(|u| u.contains("33333333/2222/3333/4444/555555555555")),
+        "expected cached NameCache/IsrcCache cover for 9557 in create response: {c0:?}"
+    );
+
+    let (st_pf, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/playlists/{pid}/play-from"),
+        None,
+    )
+    .await;
+    assert_eq!(st_pf, 200);
+
+    let (st_get, detail) = call(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/playlists/{pid}"),
+        None,
+    )
+    .await;
+    assert_eq!(st_get, 200, "{detail}");
+    let detail_covers: Vec<String> = detail["summary"]["covers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        detail_covers.len(),
+        4,
+        "mixed collection should show 4 covers: {detail_covers:?}"
+    );
+    assert!(
+        detail_covers
+            .iter()
+            .any(|u| u.contains("11111111/2222/3333/4444/555555555555"))
+            && detail_covers
+                .iter()
+                .any(|u| u.contains("22222222/2222/3333/4444/555555555555")),
+        "detail summary.covers missing cached TIDAL covers: {detail_covers:?}"
+    );
+
+    let (st_list, list) = call(&http, &base, &key, Method::GET, "/v1/playlists", None).await;
+    assert_eq!(st_list, 200, "{list}");
+    let list_covers: Vec<String> = list.as_array().unwrap()[0]["covers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        list_covers, detail_covers,
+        "GET /v1/playlists summary covers must match detail mosaic: {list_covers:?}"
+    );
+
+    // Also test a pure-service collection (no local songs) and followed/shared collections.
+    let (st_svc, svc_col) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({
+            "name": "Service Only",
+            "uris": ["https://tidal.com/track/9555", "https://tidal.com/track/9556"]
+        })),
+    )
+    .await;
+    assert_eq!(st_svc, 200, "{svc_col}");
+    assert_eq!(
+        svc_col["summary"]["covers"].as_array().unwrap().len(),
+        2,
+        "write response for service-only collection should carry cached covers: {svc_col}"
+    );
+
+    let ts = 1_792_556_100_000_000i64;
+    let cid = pm_pubky::ids::timestamp_id(ts);
+    let mut pl = pm_pubky::schemas::Playlist::new(
+        "Shared Covers",
+        None,
+        None,
+        vec![
+            pm_pubky::schemas::PlaylistItem::new(
+                &pm_model::MusicUri::parse("https://tidal.com/track/9555").unwrap(),
+            ),
+            pm_pubky::schemas::PlaylistItem::new(
+                &pm_model::MusicUri::parse("https://tidal.com/track/9557").unwrap(),
+            ),
+        ],
+    );
+    pl.created_at = ts;
+    pl.updated_at = ts;
+    let obj = pm_pubky::v1::to_v1(&pm_pubky::MusicContent::Playlist(pl)).unwrap();
+    let shared_path = format!("/pub/social/v1/posts/{cid}/{cid}.json");
+    hs.store
+        .files
+        .lock()
+        .unwrap()
+        .insert(shared_path, serde_json::to_vec(&obj.to_json()).unwrap());
+    let shared_link = format!("pubky://{}/pub/social/v1/posts/{cid}", hs.owner_z32());
+    let (st_bm, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/bookmarks",
+        Some(json!({ "uri": shared_link })),
+    )
+    .await;
+    assert_eq!(st_bm, 200);
+
+    let (st_fol, fol) = call(&http, &base, &key, Method::GET, "/v1/shared/following", None).await;
+    assert_eq!(st_fol, 200, "{fol}");
+    let fol_covers: Vec<String> = fol.as_array().unwrap()[0]["covers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        fol_covers.len(),
+        2,
+        "followed collection covers missing: {fol_covers:?}"
+    );
+
+    let (st_sh, sh_list) = call(
+        &http,
+        &base,
+        &key,
+        Method::GET,
+        &format!("/v1/shared/{}/playlists", hs.owner_z32()),
+        None,
+    )
+    .await;
+    assert_eq!(st_sh, 200, "{sh_list}");
+    assert_eq!(
+        sh_list.as_array().unwrap()[0]["covers"].as_array().unwrap().len(),
+        2,
+        "shared list covers missing: {sh_list}"
+    );
+
+    srv.abort();
+    tidal_handle.abort();
+}
+
+#[tokio::test]
+async fn phone_smart_pin_queues_homeserver_sync_except_suggested() {
+    let (_dir, hs, acct, p1, base1, key1, srv1) = phone_env().await;
+    let http = reqwest::Client::new();
+
+    let (st1, sm_me) = call(
+        &http,
+        &base1,
+        &key1,
+        Method::POST,
+        "/v1/smart",
+        Some(json!({ "name": "Pinned Dub", "tags": ["dub"], "reach": "me" })),
+    )
+    .await;
+    assert_eq!(st1, 201, "{sm_me}");
+    let me_id = sm_me["id"].as_str().unwrap().to_string();
+
+    let (st2, sm_sug) = call(
+        &http,
+        &base1,
+        &key1,
+        Method::POST,
+        "/v1/smart",
+        Some(json!({ "name": "Suggested Dub", "tags": ["dub"], "reach": "suggested" })),
+    )
+    .await;
+    assert_eq!(st2, 201, "{sm_sug}");
+    let sug_id = sm_sug["id"].as_str().unwrap().to_string();
+
+    let rep0 = data::sync(&p1, &acct).await;
+    assert!(rep0.error.is_none(), "{rep0:?}");
+    let rep0b = data::sync(&p1, &acct).await;
+    assert!(rep0b.error.is_none(), "{rep0b:?}");
+    assert_eq!(rep0b.left, 0, "expected empty pending before pin: {rep0b:?}");
+
+    let pin_me = "https://tidal.com/track/901";
+    let (stp1, _) = call(
+        &http,
+        &base1,
+        &key1,
+        Method::POST,
+        &format!("/v1/smart/{me_id}/pin"),
+        Some(json!({ "uri": pin_me })),
+    )
+    .await;
+    assert_eq!(stp1, 200);
+
+    let pin_sug = "https://tidal.com/track/902";
+    let (stp2, _) = call(
+        &http,
+        &base1,
+        &key1,
+        Method::POST,
+        &format!("/v1/smart/{sug_id}/pin"),
+        Some(json!({ "uri": pin_sug })),
+    )
+    .await;
+    assert_eq!(stp2, 200);
+
+    let snap: data::Local =
+        serde_json::from_slice(&std::fs::read(p1.dir().join("data.json")).unwrap()).unwrap();
+    assert!(
+        snap.pending
+            .iter()
+            .any(|op| matches!(op, data::Pending::Smart { id: Some(x), .. } if x == &me_id)),
+        "expected Pending::Smart queued for reach=me pin: {:?}",
+        snap.pending
+    );
+    assert!(
+        !snap
+            .pending
+            .iter()
+            .any(|op| matches!(op, data::Pending::Smart { id: Some(x), .. } if x == &sug_id)),
+        "reach=suggested pin must stay local-only: {:?}",
+        snap.pending
+    );
+
+    let rep1 = data::sync(&p1, &acct).await;
+    assert!(rep1.error.is_none(), "{rep1:?}");
+
+    let dir2 = tempfile::tempdir().unwrap();
+    let p2 = open_phone(dir2.path(), &hs.owner_z32());
+    let key2 = p2.key().to_string();
+    let (addr2, srv2) = pm_offline::phone::serve(p2.clone()).await.unwrap();
+    let base2 = format!("http://{addr2}");
+    let rep2 = data::sync(&p2, &acct).await;
+    assert!(rep2.error.is_none(), "{rep2:?}");
+
+    let (st_g2, got2) = call(
+        &http,
+        &base2,
+        &key2,
+        Method::GET,
+        &format!("/v1/smart/{me_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(st_g2, 200, "{got2}");
+    assert_eq!(got2["pinned"], json!([pin_me]), "{got2}");
+
+    // Pinning after another device wrote with an ahead clock must advance updated_at monotonically.
+    let ahead_at = pm_pubky::ids::now_micros() + 120_000_000;
+    let prefs_bytes = hs
+        .store
+        .files
+        .lock()
+        .unwrap()
+        .get(pm_pubky::homeserver::PREFS_PATH)
+        .unwrap()
+        .clone();
+    let mut prefs_json: Value = serde_json::from_slice(&prefs_bytes).unwrap();
+    prefs_json["updated_at"] = json!((ahead_at / 1000) + 10);
+    prefs_json["smart_collections"][&me_id]["updated_at"] = json!(ahead_at);
+    hs.store.files.lock().unwrap().insert(
+        pm_pubky::homeserver::PREFS_PATH.into(),
+        serde_json::to_vec(&prefs_json).unwrap(),
+    );
+    let rep_ahead = data::sync(&p1, &acct).await;
+    assert!(rep_ahead.error.is_none(), "{rep_ahead:?}");
+    let pin_ahead = "https://tidal.com/track/903";
+    let (st_ahead, pinned_ahead) = call(
+        &http,
+        &base1,
+        &key1,
+        Method::POST,
+        &format!("/v1/smart/{me_id}/pin"),
+        Some(json!({ "uri": pin_ahead })),
+    )
+    .await;
+    assert_eq!(st_ahead, 200, "{pinned_ahead}");
+    assert!(
+        pinned_ahead["updated_at"].as_i64().unwrap() > ahead_at,
+        "pin updated_at must advance past ahead remote clock: {pinned_ahead}"
+    );
+    let rep_ahead2 = data::sync(&p1, &acct).await;
+    assert!(rep_ahead2.error.is_none(), "{rep_ahead2:?}");
+    let (st_after_sync, got_after_sync) = call(
+        &http,
+        &base1,
+        &key1,
+        Method::GET,
+        &format!("/v1/smart/{me_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(st_after_sync, 200, "{got_after_sync}");
+    assert_eq!(
+        got_after_sync["pinned"],
+        json!([pin_me, pin_ahead]),
+        "{got_after_sync}"
+    );
+
+    srv1.abort();
+    srv2.abort();
+}
+
+#[tokio::test]
+async fn phone_collection_restore_keeps_order_pins_and_queues_single_save() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    let http = reqwest::Client::new();
+
+    let u1 = "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111";
+    let u2 = "https://tidal.com/track/202";
+    let u3 = "https://musicbrainz.org/recording/33333333-3333-4333-8333-333333333333";
+
+    let (st, created) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/playlists",
+        Some(json!({ "name": "Phone Restore", "uris": [u1, u2, u3] })),
+    )
+    .await;
+    assert_eq!(st, 200, "{created}");
+    let id = created["summary"]["id"].as_str().unwrap().to_string();
+
+    let (st, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        &format!("/v1/playlists/{id}/visibility"),
+        Some(json!({ "public": true })),
+    )
+    .await;
+    assert_eq!(st, 200);
+
+    // Remove idx 2 then idx 0
+    assert_eq!(
+        call(
+            &http,
+            &base,
+            &key,
+            Method::DELETE,
+            &format!("/v1/playlists/{id}/items/2"),
+            None
+        )
+        .await
+        .0,
+        200
+    );
+    assert_eq!(
+        call(
+            &http,
+            &base,
+            &key,
+            Method::DELETE,
+            &format!("/v1/playlists/{id}/items/0"),
+            None
+        )
+        .await
+        .0,
+        200
+    );
+
+    let _ = data::write_pending(&p, &acct).await;
+    hs.store.put_paths.lock().unwrap().clear();
+
+    let pin_u3 = json!({ "service": "tidal", "uri": "https://tidal.com/track/303" });
+    let body = json!({
+        "op_id": "phone-op-1",
+        "items": [
+            { "index": 2, "uri": u3, "source": pin_u3, "after_copies": 0 },
+            { "index": 0, "uri": u1, "after_copies": 0 }
+        ]
+    });
+    let (st, res) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        &format!("/v1/playlists/{id}/items/restore"),
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(st, 200, "{res}");
+    assert_eq!(res["restored"], 2, "{res}");
+    let uris: Vec<&str> = res["playlist"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|it| it["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(uris, vec![u1, u2, u3]);
+    assert_eq!(res["playlist"]["items"][2]["source"], pin_u3);
+
+    // One CollectionOp::Save queued and synced (1 priv + 1 pub PUT at /posts/{id}/)
+    let rep = data::write_pending(&p, &acct).await;
+    assert_eq!(rep.left, 0, "restore pending write must flush");
+    let post_puts = hs
+        .store
+        .put_paths
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|path| path.contains(&format!("/posts/{id}/")) && !path.contains("visibility"))
+        .count();
+    assert!(
+        post_puts <= 2,
+        "restore must flush a single Save (at most 1 priv + 1 pub), saw {post_puts}"
+    );
+
+    // Repeat op_id returns cached result without duplicating
+    let (st2, res2) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        &format!("/v1/playlists/{id}/items/restore"),
+        Some(body),
+    )
+    .await;
+    assert_eq!(st2, 200, "{res2}");
+    assert_eq!(res2["playlist"]["items"].as_array().unwrap().len(), 3);
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn phone_following_skips_not_collection_posts_sorts_newest_and_sets_unchecked_header() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    p.set_homeserver_for_test(acct.hs.clone());
+    let http = reqwest::Client::new();
+    let owner_z32 = hs.owner_z32();
+
+    // Two ordinary social posts with smaller timestamp IDs so they come first in BTreeMap bookmark iteration.
+    let mut plain_ids = Vec::new();
+    for i in 0..2_i64 {
+        let pid = pm_pubky::ids::timestamp_id(1_790_000_000_000_000 + i * 1_000);
+        let path = format!("/pub/social/v1/posts/{pid}/{pid}.json");
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .insert(path, br#"{"content":"plain social post"}"#.to_vec());
+        plain_ids.push(pid);
+    }
+
+    // 51 valid public collection posts with non-monotonic edit timestamps (`Col 01` edited newest).
+    let mut col_ids = Vec::new();
+    let base_ts = 1_792_000_000_000_000_i64;
+    for i in 0..51_i64 {
+        let ts = base_ts + i * 1_000;
+        let cid = pm_pubky::ids::timestamp_id(ts);
+        let edit_ts = if i == 1 { base_ts + 999_999 } else { ts };
+        let edit_id = pm_pubky::ids::timestamp_id(edit_ts);
+        let mu = pm_model::MusicUri::parse(
+            "https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111",
+        )
+        .unwrap();
+        let mut pl = pm_pubky::Playlist::new(
+            format!("Col {i:02}"),
+            None,
+            None,
+            vec![pm_pubky::PlaylistItem::new(&mu)],
+        );
+        pl.created_at = ts;
+        pl.updated_at = edit_ts;
+        let obj = pm_pubky::v1::to_v1(&pm_pubky::MusicContent::Playlist(pl)).unwrap();
+        let shared_path = format!("/pub/social/v1/posts/{cid}/{edit_id}.json");
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .insert(shared_path, serde_json::to_vec(&obj.to_json()).unwrap());
+        col_ids.push(cid);
+    }
+
+    // Pass 1: bookmark the two plain posts and the first collection so plain_ids are discovered as not_collection_posts.
+    for pid in &plain_ids {
+        let uri = format!("pubky://{owner_z32}/pub/social/v1/posts/{pid}");
+        let (st_bm, _) = call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            "/v1/bookmarks",
+            Some(json!({ "uri": uri })),
+        )
+        .await;
+        assert_eq!(st_bm, 200);
+    }
+    let col0_uri = format!("pubky://{owner_z32}/pub/social/v1/posts/{}", col_ids[0]);
+    let (st_bm, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/bookmarks",
+        Some(json!({ "uri": col0_uri })),
+    )
+    .await;
+    assert_eq!(st_bm, 200);
+
+    let resp1 = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp1.status(), 200);
+    let rows1: Vec<Value> = resp1.json().await.unwrap();
+    assert_eq!(rows1.len(), 1, "{rows1:?}");
+
+    // Pass 2: known not_collection_posts must not be re-fetched on subsequent calls.
+    hs.store.get_paths.lock().unwrap().clear();
+    let resp1b = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp1b.status(), 200);
+    let fetched = hs.store.get_paths.lock().unwrap().clone();
+    for pid in &plain_ids {
+        assert!(
+            !fetched.iter().any(|path| path.contains(pid)),
+            "known not_collection_post {pid} must not be fetched again: {fetched:?}"
+        );
+    }
+
+    // Pass 3: bookmark the remaining 50 collections (51 collections + 2 known non-collections total).
+    // Skipping not_collection_posts frees all 50 target slots for real collections, sorts newest
+    // updated_at first, and reports x-unchecked-bookmarks: 1 for the 51st collection.
+    for cid in &col_ids[1..] {
+        let uri = format!("pubky://{owner_z32}/pub/social/v1/posts/{cid}");
+        let (st_bm, _) = call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            "/v1/bookmarks",
+            Some(json!({ "uri": uri })),
+        )
+        .await;
+        assert_eq!(st_bm, 200);
+    }
+
+    hs.store.get_paths.lock().unwrap().clear();
+    let resp2 = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), 200);
+    let unchecked_hdr = resp2
+        .headers()
+        .get("x-unchecked-bookmarks")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let rows2: Vec<Value> = resp2.json().await.unwrap();
+    let fetched2 = hs.store.get_paths.lock().unwrap().clone();
+    for pid in &plain_ids {
+        assert!(
+            !fetched2.iter().any(|path| path.contains(pid)),
+            "known not_collection_post {pid} must not be fetched again: {fetched2:?}"
+        );
+    }
+    assert_eq!(
+        unchecked_hdr.as_deref(),
+        Some("1"),
+        "51 valid collections after skipping 2 non-collection posts must leave 1 unchecked"
+    );
+    assert_eq!(
+        rows2.len(),
+        50,
+        "all 50 real collections fit once non-collections are skipped"
+    );
+    assert_eq!(
+        rows2[0]["id"].as_str(),
+        Some(col_ids[1].as_str()),
+        "newest updated_at collection must sort first: {:?}",
+        rows2.iter().take(3).collect::<Vec<_>>()
+    );
+
+    // Unbookmark the 51st collection: now 50 valid candidates remain (+ 2 known non-collections),
+    // so x-unchecked-bookmarks must be absent.
+    let col50_uri = format!("pubky://{owner_z32}/pub/social/v1/posts/{}", col_ids[50]);
+    let del_resp = http
+        .delete(format!("{base}/v1/bookmarks"))
+        .bearer_auth(&key)
+        .query(&[("uri", col50_uri.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), 200);
+    let resp3 = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp3.status(), 200);
+    assert!(
+        resp3.headers().get("x-unchecked-bookmarks").is_none(),
+        "no unchecked header when <= 50 valid candidates remain: {:?}",
+        resp3.headers()
+    );
+    let rows3: Vec<Value> = resp3.json().await.unwrap();
+    assert_eq!(rows3.len(), 50);
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn phone_following_rediscovers_post_edited_into_collection_on_rebookmark() {
+    let (_dir, hs, acct, p, base, key, srv) = phone_env().await;
+    p.set_homeserver_for_test(acct.hs.clone());
+    let http = reqwest::Client::new();
+    let owner_z32 = hs.owner_z32();
+
+    let pid = pm_pubky::ids::timestamp_id(1_790_100_000_000_000);
+    let plain_path = format!("/pub/social/v1/posts/{pid}/{pid}.json");
+    hs.store
+        .files
+        .lock()
+        .unwrap()
+        .insert(plain_path.clone(), br#"{"content":"ordinary post"}"#.to_vec());
+
+    let uri = format!("pubky://{owner_z32}/pub/social/v1/posts/{pid}");
+    let (st, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/bookmarks",
+        Some(json!({ "uri": uri })),
+    )
+    .await;
+    assert_eq!(st, 200);
+
+    // Initial Following read caches `pid` as not a collection.
+    let resp1: Vec<Value> = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(resp1.is_empty(), "{resp1:?}");
+
+    // Author edits the same post into a valid music collection.
+    let edit_id = pm_pubky::ids::timestamp_id(1_790_100_500_000_000);
+    let mu =
+        pm_model::MusicUri::parse("https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111")
+            .unwrap();
+    let pl = pm_pubky::Playlist::new(
+        "Edited Into Collection",
+        None,
+        None,
+        vec![pm_pubky::PlaylistItem::new(&mu)],
+    );
+    let obj = pm_pubky::v1::to_v1(&pm_pubky::MusicContent::Playlist(pl)).unwrap();
+    {
+        let mut files = hs.store.files.lock().unwrap();
+        files.remove(&plain_path);
+        files.insert(
+            format!("/pub/social/v1/posts/{pid}/{edit_id}.json"),
+            serde_json::to_vec(&obj.to_json()).unwrap(),
+        );
+    }
+
+    // Re-bookmarking clears the negative cache entry so Following rediscovers the collection.
+    let del_resp = http
+        .delete(format!("{base}/v1/bookmarks"))
+        .bearer_auth(&key)
+        .query(&[("uri", uri.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status(), 200);
+    let (st, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/bookmarks",
+        Some(json!({ "uri": uri })),
+    )
+    .await;
+    assert_eq!(st, 200);
+
+    let resp2: Vec<Value> = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp2.len(),
+        1,
+        "re-bookmarking must rediscover edited collection: {resp2:?}"
+    );
+    assert_eq!(resp2[0]["name"].as_str(), Some("Edited Into Collection"));
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn phone_following_revalidates_expired_and_legacy_not_collection_posts() {
+    let (dir, hs, acct, p, base, key, srv) = phone_env().await;
+    p.set_homeserver_for_test(acct.hs.clone());
+    let http = reqwest::Client::new();
+    let owner_z32 = hs.owner_z32();
+
+    let mut pids = Vec::new();
+    let mut uris = Vec::new();
+    let mut plain_paths = Vec::new();
+    for i in 0..3_i64 {
+        let pid = pm_pubky::ids::timestamp_id(1_790_200_000_000_000 + i * 1_000);
+        let path = format!("/pub/social/v1/posts/{pid}/{pid}.json");
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .insert(path.clone(), br#"{"content":"ordinary post"}"#.to_vec());
+        let uri = format!("pubky://{owner_z32}/pub/social/v1/posts/{pid}");
+        let (st, _) = call(
+            &http,
+            &base,
+            &key,
+            Method::PUT,
+            "/v1/bookmarks",
+            Some(json!({ "uri": uri })),
+        )
+        .await;
+        assert_eq!(st, 200);
+        pids.push(pid);
+        uris.push(uri);
+        plain_paths.push(path);
+    }
+
+    // Seed negative cache entries for all 3 posts.
+    let resp1: Vec<Value> = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(resp1.is_empty(), "{resp1:?}");
+
+    // Replace posts 0 and 1 with valid collections; post 2 stays an ordinary post.
+    let mu =
+        pm_model::MusicUri::parse("https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111")
+            .unwrap();
+    for (idx, title) in [
+        (0usize, "Expired TTL Collection"),
+        (1usize, "Legacy Upgrade Collection"),
+    ] {
+        let pid = &pids[idx];
+        let edit_id = pm_pubky::ids::timestamp_id(1_790_200_500_000_000 + idx as i64 * 1_000);
+        let pl = pm_pubky::Playlist::new(title, None, None, vec![pm_pubky::PlaylistItem::new(&mu)]);
+        let obj = pm_pubky::v1::to_v1(&pm_pubky::MusicContent::Playlist(pl)).unwrap();
+        let mut files = hs.store.files.lock().unwrap();
+        files.remove(&plain_paths[idx]);
+        files.insert(
+            format!("/pub/social/v1/posts/{pid}/{edit_id}.json"),
+            serde_json::to_vec(&obj.to_json()).unwrap(),
+        );
+    }
+
+    // Simulate: post 0 TTL expired (until=1), post 1 pre-upgrade entry (no TTL recorded),
+    // post 2 still has a fresh TTL.
+    let data_path = dir.path().join("data.json");
+    let mut local: Value = serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+    {
+        let map = local["not_collection_post_until"].as_object_mut().unwrap();
+        assert!(map.contains_key(&uris[2]), "{local}");
+        map.insert(uris[0].clone(), json!(1));
+        map.remove(&uris[1]);
+    }
+    std::fs::write(&data_path, serde_json::to_vec(&local).unwrap()).unwrap();
+
+    hs.store.get_paths.lock().unwrap().clear();
+    let resp2: Vec<Value> = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let fetched = hs.store.get_paths.lock().unwrap().clone();
+    assert!(
+        !fetched.iter().any(|path| path.contains(&pids[2])),
+        "unexpired post 2 must stay skipped: {fetched:?}"
+    );
+    let names: Vec<&str> = resp2.iter().filter_map(|r| r["name"].as_str()).collect();
+    assert_eq!(
+        resp2.len(),
+        2,
+        "expired + legacy posts must revalidate: {resp2:?}"
+    );
+    assert!(names.contains(&"Expired TTL Collection"), "{names:?}");
+    assert!(names.contains(&"Legacy Upgrade Collection"), "{names:?}");
+
+    let after: Value = serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+    let after_set = after["not_collection_posts"].as_array().unwrap();
+    assert!(!after_set.iter().any(|v| v.as_str() == Some(&uris[0])), "{after}");
+    assert!(!after_set.iter().any(|v| v.as_str() == Some(&uris[1])), "{after}");
+    assert!(after_set.iter().any(|v| v.as_str() == Some(&uris[2])), "{after}");
+    let after_until = after["not_collection_post_until"].as_object().unwrap();
+    assert!(!after_until.contains_key(&uris[0]), "{after}");
+    assert!(!after_until.contains_key(&uris[1]), "{after}");
+    assert!(after_until.contains_key(&uris[2]), "{after}");
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn phone_rename_merge_legacy_hash_on_non_collection_leaves_normalized_editable_untouched() {
+    let (dir, hs, acct, p, base, key, srv) = phone_env().await;
+    p.set_homeserver_for_test(acct.hs.clone());
+    let http = reqwest::Client::new();
+    let other_z32 = "o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy";
+    let editable_uri = "https://tidal.com/track/777111";
+    let pid = pm_pubky::ids::timestamp_id(1_790_000_000_000_000);
+    let stays_post = format!("pubky://{other_z32}/pub/social/v1/posts/{pid}");
+
+    // Put the normalized editable tag via the API, and insert the legacy `#chill` on a non-collection post on the homeserver.
+    let (st_put, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": editable_uri, "label": "chill" })),
+    )
+    .await;
+    assert_eq!(st_put, 200);
+    // Bookmark stays_post while pulling `#chill` from homeserver, then unbookmark so it becomes `stays: true`.
+    let (st_bm, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/bookmarks",
+        Some(json!({ "uri": stays_post })),
+    )
+    .await;
+    assert_eq!(st_bm, 200);
+    let (legacy_tag, _, legacy_path) = pm_pubky::v1::music_tag(&stays_post, "#chill", 1).unwrap();
+    hs.store
+        .files
+        .lock()
+        .unwrap()
+        .insert(legacy_path, serde_json::to_vec(&legacy_tag).unwrap());
+    let rep = data::sync(&p, &acct).await;
+    assert!(rep.error.is_none(), "{:?}", rep.error);
+    let del_bm = http
+        .delete(format!("{base}/v1/bookmarks"))
+        .bearer_auth(&key)
+        .query(&[("uri", stays_post.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_bm.status(), 200);
+    let _ = &dir;
+
+    let (st_ren, ren) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/tags/rename",
+        Some(json!({ "from": "#chill", "to": "ambient" })),
+    )
+    .await;
+    assert_eq!(st_ren, 200, "{ren}");
+    assert_eq!(ren["updated"], 0, "{ren}");
+    assert_eq!(ren["added"], 0, "{ren}");
+    assert_eq!(ren["removed"], 0, "{ren}");
+
+    let (st_merge, merge) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/tags/merge",
+        Some(json!({ "sources": ["#chill"], "to": "ambient" })),
+    )
+    .await;
+    assert_eq!(st_merge, 200, "{merge}");
+    assert_eq!(merge["updated"], 0, "{merge}");
+    assert_eq!(merge["added"], 0, "{merge}");
+    assert_eq!(merge["removed"], 0, "{merge}");
+
+    let (_, listed) = call(&http, &base, &key, Method::GET, "/v1/tags", None).await;
+    let labels: Vec<(&str, &str)> = listed["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| (t["uri"].as_str().unwrap(), t["label"].as_str().unwrap()))
+        .collect();
+    assert!(labels.contains(&(editable_uri, "chill")), "{listed}");
+    assert!(labels.contains(&(stays_post.as_str(), "#chill")), "{listed}");
+
+    // Read-only legacy `/pub/pubky.app/tags/...` `#rolegacy` beside editable `rolegacy` also leaves `rolegacy` untouched.
+    let editable_ro_uri = "https://tidal.com/track/777222";
+    let (st_put2, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/tags",
+        Some(json!({ "uri": editable_ro_uri, "label": "rolegacy" })),
+    )
+    .await;
+    assert_eq!(st_put2, 200);
+    hs.store.files.lock().unwrap().insert(
+        "/pub/pubky.app/tags/LEGACY0000002".into(),
+        serde_json::to_vec(&json!({
+            "uri": "https://tidal.com/track/777333",
+            "label": "#rolegacy",
+            "created_at": 2
+        }))
+        .unwrap(),
+    );
+    let rep_ro = data::sync(&p, &acct).await;
+    assert!(rep_ro.error.is_none(), "{:?}", rep_ro.error);
+
+    let (st_ro_ren, ro_ren) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/tags/rename",
+        Some(json!({ "from": "#rolegacy", "to": "ambient" })),
+    )
+    .await;
+    assert_eq!(st_ro_ren, 200, "{ro_ren}");
+    assert_eq!(ro_ren["updated"], 0, "{ro_ren}");
+    assert_eq!(ro_ren["added"], 0, "{ro_ren}");
+    assert_eq!(ro_ren["removed"], 0, "{ro_ren}");
+
+    let (st_ro_merge, ro_merge) = call(
+        &http,
+        &base,
+        &key,
+        Method::POST,
+        "/v1/tags/merge",
+        Some(json!({ "sources": ["#rolegacy"], "to": "ambient" })),
+    )
+    .await;
+    assert_eq!(st_ro_merge, 200, "{ro_merge}");
+    assert_eq!(ro_merge["updated"], 0, "{ro_merge}");
+    assert_eq!(ro_merge["added"], 0, "{ro_merge}");
+    assert_eq!(ro_merge["removed"], 0, "{ro_merge}");
+
+    srv.abort();
+}
+
+#[tokio::test]
+async fn phone_following_checks_newest_bookmarks_first_when_over_limit() {
+    let (dir, hs, acct, p, base, key, srv) = phone_env().await;
+    p.set_homeserver_for_test(acct.hs.clone());
+    let http = reqwest::Client::new();
+    let owner_z32 = hs.owner_z32();
+
+    let mu =
+        pm_model::MusicUri::parse("https://musicbrainz.org/recording/11111111-1111-4111-8111-111111111111")
+            .unwrap();
+    let mut uris = Vec::new();
+    let base_ts = 1_792_100_000_000_000_i64;
+    for i in 0..51_i64 {
+        let ts = base_ts + i * 1_000;
+        let cid = pm_pubky::ids::timestamp_id(ts);
+        let mut pl = pm_pubky::Playlist::new(
+            format!("Bookmarked {i:02}"),
+            None,
+            None,
+            vec![pm_pubky::PlaylistItem::new(&mu)],
+        );
+        pl.created_at = ts;
+        pl.updated_at = ts;
+        let obj = pm_pubky::v1::to_v1(&pm_pubky::MusicContent::Playlist(pl)).unwrap();
+        let shared_path = format!("/pub/social/v1/posts/{cid}/{cid}.json");
+        hs.store
+            .files
+            .lock()
+            .unwrap()
+            .insert(shared_path, serde_json::to_vec(&obj.to_json()).unwrap());
+        uris.push((
+            cid.clone(),
+            format!("pubky://{owner_z32}/pub/social/v1/posts/{cid}"),
+        ));
+    }
+
+    // Seed one bookmark to create data.json, then populate 50 older bookmarks (at = 1..50)
+    // and 1 newest bookmark whose URI sorts LAST lexicographically (at = 5000).
+    let (st_seed, _) = call(
+        &http,
+        &base,
+        &key,
+        Method::PUT,
+        "/v1/bookmarks",
+        Some(json!({ "uri": uris[0].1 })),
+    )
+    .await;
+    assert_eq!(st_seed, 200);
+    let data_path = dir.path().join("data.json");
+    let mut local: Value = serde_json::from_slice(&std::fs::read(&data_path).unwrap()).unwrap();
+    {
+        let bms = local["bookmarks"].as_object_mut().unwrap();
+        bms.clear();
+        for (i, (_, uri)) in uris.iter().enumerate() {
+            let at = if i == 50 { 5_000 } else { (i + 1) as i64 };
+            bms.insert(uri.clone(), json!(at));
+        }
+    }
+    std::fs::write(&data_path, serde_json::to_vec(&local).unwrap()).unwrap();
+
+    let resp = http
+        .get(format!("{base}/v1/shared/following"))
+        .bearer_auth(&key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let unchecked = resp
+        .headers()
+        .get("x-unchecked-bookmarks")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let rows: Vec<Value> = resp.json().await.unwrap();
+    assert_eq!(unchecked.as_deref(), Some("1"));
+    assert_eq!(rows.len(), 50);
+    let names: Vec<&str> = rows.iter().filter_map(|r| r["name"].as_str()).collect();
+    assert!(
+        names.contains(&"Bookmarked 50"),
+        "newest bookmarked collection (sorted last lexicographically) must be checked ahead of oldest bookmark: {names:?}"
+    );
+    assert!(
+        !names.contains(&"Bookmarked 00"),
+        "oldest bookmarked collection should be the 1 unchecked entry: {names:?}"
+    );
+
+    srv.abort();
+}

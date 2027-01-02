@@ -890,6 +890,16 @@ impl<'a> Vault<'a> {
         Ok(Some(out))
     }
 
+    /// A vault file read and parsed, `None` when there is none; see [`read_whole`].
+    async fn read_parsed<T>(
+        &self,
+        path: &str,
+        max: usize,
+        parse: fn(&[u8]) -> std::result::Result<T, VaultError>,
+    ) -> Result<Option<T>> {
+        read_whole(|| self.read_bytes(path, max), parse).await
+    }
+
     fn blob_path(service: &str) -> Result<String> {
         spec::blob_path(service).ok_or_else(|| VaultStoreError::BadService(service.to_string()))
     }
@@ -897,10 +907,8 @@ impl<'a> Vault<'a> {
     /// The envelope of a service's sign-in, as stored.
     pub async fn envelope(&self, service: &str) -> Result<Option<Envelope>> {
         let path = Self::blob_path(service)?;
-        match self.read_bytes(&path, spec::MAX_BLOB_BYTES).await? {
-            Some(b) => Ok(Some(Envelope::parse(&b)?)),
-            None => Ok(None),
-        }
+        self.read_parsed(&path, spec::MAX_BLOB_BYTES, Envelope::parse)
+            .await
     }
 
     /// A service's sign-in, decrypted; `None` when there is none.
@@ -1337,10 +1345,10 @@ impl Vault<'_> {
     /// node remembers that name a listed entry added to `revoked`, so writing it back puts a
     /// dropped record back.
     pub async fn index(&self) -> Result<Index> {
-        let mut ix = match self.read_bytes(spec::INDEX_PATH, spec::MAX_INDEX_BYTES).await? {
-            Some(b) => Index::parse(&b)?,
-            None => Index::default(),
-        };
+        let mut ix = self
+            .read_parsed(spec::INDEX_PATH, spec::MAX_INDEX_BYTES, Index::parse)
+            .await?
+            .unwrap_or_default();
         // The listed devices whose proof verifies (signed out or not): a record that signs one of
         // them out is remembered, and so is the device, for a sign-out that comes after it left
         let listed: Vec<Seen> = ix
@@ -1827,6 +1835,40 @@ async fn step<T>(path: &str, f: impl std::future::Future<Output = Result<T>>) ->
     tokio::time::timeout(STEP_FOR, f)
         .await
         .unwrap_or_else(|_| Err(VaultStoreError::Busy(path.to_string())))
+}
+
+/// How often a vault file is read before a body that isn't whole is the answer.
+const READ_TRIES: u32 = 3;
+/// The pause after the first such read; twice that after the second.
+const READ_AGAIN: Duration = Duration::from_millis(100);
+
+/// A vault file's body from `read`, parsed. One that doesn't parse is read again, [`READ_TRIES`]
+/// times in all: a homeserver that keeps its files on a disk (v0.16 to v0.18) takes a file's length
+/// before it opens the file, so a longer copy written in between arrives cut to the old length, as
+/// a complete answer. The next read gets the new copy. A body that stays unreadable is the error it
+/// was, never "no file". A read that fails is not tried again here: that error already tells the
+/// caller to wait, and one from a later cut body wouldn't.
+async fn read_whole<T, F, Fut>(
+    read: F,
+    parse: fn(&[u8]) -> std::result::Result<T, VaultError>,
+) -> Result<Option<T>>
+where
+    F: Fn() -> Fut,
+    Fut: std::future::Future<Output = Result<Option<Vec<u8>>>>,
+{
+    let mut tries = 1;
+    loop {
+        let Some(body) = read().await? else {
+            return Ok(None);
+        };
+        match parse(&body) {
+            Err(VaultError::Format(_)) if tries < READ_TRIES => {
+                tokio::time::sleep(READ_AGAIN * tries).await;
+                tries += 1;
+            }
+            parsed => return Ok(Some(parsed?)),
+        }
+    }
 }
 
 /// What [`Vault::refresh`] did.
@@ -2620,6 +2662,79 @@ fn jitter_ms(max: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sign-in's file as it is stored, sealed to one device.
+    fn stored() -> Vec<u8> {
+        let to = [ClientSecret::generate().public()];
+        let env = spec::seal("owner", "path", 7, &DataKey::generate(), b"{}", &to).unwrap();
+        serde_json::to_vec(&env).unwrap()
+    }
+
+    /// Reads `answers` one after the other, as [`Vault::envelope`] does: the result, and how many
+    /// were asked for.
+    async fn read_of(answers: Vec<Result<Option<Vec<u8>>>>) -> (Result<Option<Envelope>>, usize) {
+        let left = std::cell::RefCell::new(answers.into_iter());
+        let asked = std::cell::Cell::new(0);
+        let read = || {
+            asked.set(asked.get() + 1);
+            std::future::ready(left.borrow_mut().next().expect("one read too many"))
+        };
+        let r = read_whole(read, Envelope::parse).await;
+        (r, asked.get())
+    }
+
+    fn broke_off() -> VaultStoreError {
+        HomeserverError::Transport("end of file before message length reached".into()).into()
+    }
+
+    /// A copy written while it was being read arrives cut to the length of the one before: the next
+    /// read gets it whole.
+    #[tokio::test(start_paused = true)]
+    async fn a_file_that_arrives_cut_is_read_again() {
+        let whole = stored();
+        let cut = whole[..whole.len() - 40].to_vec();
+        for first in [cut, Vec::new()] {
+            let (r, asked) = read_of(vec![Ok(Some(first)), Ok(Some(whole.clone()))]).await;
+            assert_eq!(r.unwrap().expect("a file").epoch, 7);
+            assert_eq!(asked, 2);
+        }
+    }
+
+    /// A file that stays cut is an error, never "no sign-in", after a few reads; an answer that is
+    /// whole (none, another version) and a read that fails are taken at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_file_that_stays_cut_is_an_error() {
+        let whole = stored();
+        let cut = || Ok(Some(whole[..whole.len() - 40].to_vec()));
+        let (r, asked) = read_of(vec![cut(), cut(), cut()]).await;
+        assert!(
+            matches!(r, Err(VaultStoreError::Vault(VaultError::Format("envelope")))),
+            "{r:?}"
+        );
+        assert_eq!(asked, READ_TRIES as usize);
+
+        let (r, asked) = read_of(vec![Ok(None)]).await;
+        assert!(r.unwrap().is_none());
+        assert_eq!(asked, 1);
+        let mut other: serde_json::Value = serde_json::from_slice(&whole).unwrap();
+        other["version"] = 99.into();
+        let (r, asked) = read_of(vec![Ok(Some(serde_json::to_vec(&other).unwrap()))]).await;
+        assert!(
+            matches!(r, Err(VaultStoreError::Vault(VaultError::UnsupportedVersion(99)))),
+            "{r:?}"
+        );
+        assert_eq!(asked, 1);
+        // Phone mode waits after a failed read, and renews by itself after an unreadable one: a cut
+        // body before it or after it never hides the failure
+        for (answers, reads) in [(vec![Err(broke_off())], 1), (vec![cut(), Err(broke_off())], 2)] {
+            let (r, asked) = read_of(answers).await;
+            assert!(
+                matches!(r, Err(VaultStoreError::Homeserver(HomeserverError::Transport(_)))),
+                "{r:?}"
+            );
+            assert_eq!(asked, reads);
+        }
+    }
 
     /// A refreshed sign-in written over a copy another client rewrote meanwhile without new tokens:
     /// what the refresh made from the tokens (the `node` member, as a node and the phone write it)

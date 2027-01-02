@@ -1,158 +1,33 @@
-//! Internet radio: the first streaming source that needs no account. A
-//! station is a stream URL; the node plays it like any queue item (the
-//! source factory decodes HTTP streams). Discovery goes through the
-//! community directory radio-browser.info (HLS-only entries are left out:
-//! the node plays continuous Icecast/SHOUTcast streams); saved stations live in the
-//! library's settings (node-local for now; a `pubky.music/station` post is
-//! the obvious later home).
+//! Internet radio: delegates directory search and station parsing to `pm_sources::radio` and
+//! stores saved stations in this node's settings.
 
 use crate::state::NodeState;
 use crate::types::*;
 use crate::{ApiError, ApiResult};
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
 use axum::Json;
 use pm_zones::{Insert, QueueItem, ZoneId};
 use std::sync::Arc;
 
-const DIRECTORY: &str = "https://all.api.radio-browser.info/json/stations/search";
+pub use pm_sources::radio::{
+    parse_directory, RadioSearch, Station, Stations, DEFAULT_DIRECTORY, DIRECTORY_MAX,
+};
+
 const SETTING: &str = "radio.stations";
-/// The most one directory answer may be (radio-browser, SomaFM).
-pub(crate) const DIRECTORY_MAX: usize = 8 << 20;
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Default)]
-pub struct Station {
-    /// Directory id when it came from radio-browser, else a hash of the URL.
-    pub id: String,
-    pub name: String,
-    pub url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub homepage: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub favicon: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codec: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub bitrate: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub country: Option<String>,
-    #[serde(default)]
-    pub tags: Vec<String>,
-}
-
-impl Station {
-    /// The queue item that plays this station.
-    pub fn queue_item(&self) -> QueueItem {
-        let mut item = QueueItem::new(self.url.clone());
-        item.title = Some(self.name.clone());
-        let mut by = Vec::new();
-        if let Some(c) = &self.country {
-            by.push(c.clone());
-        }
-        if !self.tags.is_empty() {
-            by.push(self.tags.iter().take(3).cloned().collect::<Vec<_>>().join(", "));
-        }
-        item.artist = Some(by.join(" · ")).filter(|s| !s.is_empty());
-        item.album = Some("Internet radio".into());
-        item
-    }
-
-    pub(crate) fn with_id(mut self) -> Self {
-        if self.id.trim().is_empty() {
-            self.id = format!("url-{}", blake3_short(&self.url));
-        }
-        self
-    }
-}
-
-fn blake3_short(s: &str) -> String {
-    let h = blake3::hash(s.as_bytes());
-    h.to_hex()[..16].to_string()
-}
-
-/// One radio-browser result, only the fields we use.
-#[derive(Debug, serde::Deserialize)]
-struct DirectoryStation {
-    stationuuid: String,
-    name: String,
-    #[serde(default)]
-    url: String,
-    #[serde(default)]
-    url_resolved: String,
-    #[serde(default)]
-    homepage: String,
-    #[serde(default)]
-    favicon: String,
-    #[serde(default)]
-    codec: String,
-    #[serde(default)]
-    bitrate: u32,
-    #[serde(default)]
-    country: String,
-    #[serde(default)]
-    tags: String,
-    /// 1 when the stream is HLS (segmented); the node plays continuous streams only.
-    #[serde(default)]
-    hls: u8,
-}
-
-impl From<DirectoryStation> for Station {
-    fn from(d: DirectoryStation) -> Self {
-        let url = if d.url_resolved.is_empty() {
-            d.url
-        } else {
-            d.url_resolved
-        };
-        let non_empty = |s: String| if s.trim().is_empty() { None } else { Some(s) };
-        Station {
-            id: d.stationuuid,
-            name: d.name.trim().to_string(),
-            url,
-            homepage: non_empty(d.homepage),
-            favicon: non_empty(d.favicon),
-            codec: non_empty(d.codec),
-            bitrate: (d.bitrate > 0).then_some(d.bitrate),
-            country: non_empty(d.country),
-            tags: d
-                .tags
-                .split(',')
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .collect(),
-        }
-    }
-}
-
-/// Parse a radio-browser search response into stations with a playable URL.
-pub(crate) fn parse_directory(json: &str) -> Result<Vec<Station>, serde_json::Error> {
-    let rows: Vec<DirectoryStation> = serde_json::from_str(json)?;
-    Ok(rows
-        .into_iter()
-        .filter(|d| d.hls == 0 && !d.url_resolved.to_ascii_lowercase().contains(".m3u8"))
-        .map(Station::from)
-        .filter(|s| s.url.starts_with("http://") || s.url.starts_with("https://"))
-        .collect())
-}
-
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
-pub struct RadioSearch {
-    #[serde(default)]
-    pub q: Option<String>,
-    #[serde(default)]
-    pub tag: Option<String>,
-    #[serde(default)]
-    pub country: Option<String>,
-    #[serde(default)]
-    pub limit: Option<u32>,
+/// The queue item that plays `station` on a node zone.
+pub fn station_queue_item(st: &Station) -> QueueItem {
+    let mut item = QueueItem::new(st.url.clone());
+    item.title = Some(st.name.clone());
+    item.artist = st.byline();
+    item.album = Some("Internet radio".into());
+    item
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct Stations {
-    pub stations: Vec<Station>,
-}
-
-fn directory_client(s: &NodeState) -> reqwest::Client {
-    s.http_client()
+pub struct PlayStation {
+    pub zone: String,
+    pub station: Station,
 }
 
 /// `GET /v1/radio/search?q=&tag=&country=&limit=`: the directory, most voted first.
@@ -160,42 +35,15 @@ pub(crate) async fn search(
     State(s): State<Arc<NodeState>>,
     Query(q): Query<RadioSearch>,
 ) -> ApiResult<Stations> {
-    let limit = q.limit.unwrap_or(30).clamp(1, 200);
-    let mut params: Vec<(&str, String)> = vec![
-        ("limit", limit.to_string()),
-        ("hidebroken", "true".into()),
-        ("order", "votes".into()),
-        ("reverse", "true".into()),
-    ];
-    if let Some(v) = q.q.filter(|v| !v.trim().is_empty()) {
-        params.push(("name", v.trim().to_string()));
-    }
-    if let Some(v) = q.tag.filter(|v| !v.trim().is_empty()) {
-        params.push(("tag", v.trim().to_string()));
-    }
-    if let Some(v) = q.country.filter(|v| !v.trim().is_empty()) {
-        params.push(("country", v.trim().to_string()));
-    }
-    if params.len() == 4 {
-        return Err(ApiError::bad_request("give q, tag or country"));
-    }
-    let resp = directory_client(&s)
-        .get(DIRECTORY)
-        .query(&params)
-        .send()
-        .await
-        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("radio directory: {e}")))?;
-    if !resp.status().is_success() {
-        return Err(ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            format!("radio directory answered {}", resp.status()),
-        ));
-    }
-    let text = crate::capped::text(resp, DIRECTORY_MAX)
-        .await
-        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("radio directory: {e}")))?;
-    let stations = parse_directory(&text)
-        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("radio directory: {e}")))?;
+    let stations = pm_sources::radio::search_directory(
+        &s.http_client(),
+        DEFAULT_DIRECTORY,
+        q.q.as_deref(),
+        q.tag.as_deref(),
+        q.country.as_deref(),
+        q.limit.unwrap_or(30),
+    )
+    .await?;
     Ok(Json(Stations { stations }))
 }
 
@@ -246,14 +94,7 @@ pub(crate) async fn remove(State(s): State<Arc<NodeState>>, Path(id): Path<Strin
     Ok(Json(Stations { stations }))
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct PlayStation {
-    pub zone: String,
-    pub station: Station,
-}
-
-/// `POST /v1/radio/play {zone, station}`: replace the zone's queue with the
-/// station and start it.
+/// `POST /v1/radio/play {zone, station}`: replace the zone's queue with the station and start it.
 pub(crate) async fn play(
     State(s): State<Arc<NodeState>>,
     Json(req): Json<PlayStation>,
@@ -264,7 +105,7 @@ pub(crate) async fn play(
         .ok_or_else(|| ApiError::not_found(format!("no zone {}", req.zone)))?;
     zone.stop();
     zone.clear();
-    let ids = zone.enqueue(vec![req.station.queue_item()], Insert::End);
+    let ids = zone.enqueue(vec![station_queue_item(&req.station)], Insert::End);
     zone.play_index(0);
     Ok(Json(Enqueued { ids }))
 }
@@ -281,12 +122,7 @@ mod tests {
         let st = parse_directory(json).unwrap();
         assert_eq!(st.len(), 1, "non-http and HLS streams are dropped");
         let fip = &st[0];
-        assert_eq!(fip.name, "FIP");
-        assert_eq!(fip.url, "https://icecast.radiofrance.fr/fip-hifi.aac");
-        assert_eq!(fip.favicon, None);
-        assert_eq!(fip.bitrate, Some(192));
-        assert_eq!(fip.tags, vec!["eclectic", "jazz", "public radio"]);
-        let item = fip.queue_item();
+        let item = station_queue_item(fip);
         assert_eq!(item.uri, fip.url);
         assert_eq!(item.title.as_deref(), Some("FIP"));
         assert_eq!(

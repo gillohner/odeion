@@ -49,6 +49,8 @@ pub struct StoredCollection {
     pub base: Option<Playlist>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pub_retry: bool,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub local_sources: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,15 +127,7 @@ pub struct StoredSuggested {
     pub next_retry_at: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct StoredSmart {
-    pub id: String,
-    pub name: String,
-    #[serde(flatten)]
-    pub rules: pm_pubky::smart_rules::Rules,
-    #[serde(default)]
-    pub updated_at: i64,
-}
+pub use pm_pubky::smart_prefs::StoredSmart;
 
 /// A write the homeserver hasn't had yet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -270,6 +264,14 @@ pub struct Local {
     pub playlists: BTreeMap<String, StoredCollection>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub priv_not_collections: BTreeMap<String, String>,
+    /// Canonical `pubky://<owner>/pub/social/v1/posts/<id>` URIs confirmed by a public
+    /// fetch to be ordinary social posts rather than Odeion collections (even when bookmarked).
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub not_collection_posts: HashSet<String>,
+    /// Unix timestamp (seconds) until which `following()` skips re-fetching a cached
+    /// `not_collection_posts` entry; missing or expired entries revalidate once.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub not_collection_post_until: BTreeMap<String, i64>,
     #[serde(default)]
     pub smart: BTreeMap<String, StoredSmart>,
     #[serde(default)]
@@ -545,6 +547,15 @@ pub(crate) fn pubky_config() -> pm_pubky::PmPubkyConfig {
     }
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
+pub(crate) fn has_discovery_override() -> bool {
+    #[cfg(test)]
+    if TEST_DISCOVERY.try_with(|_| ()).is_ok() {
+        return true;
+    }
+    DISCOVERY_OVERRIDE.get().is_some()
+}
+
 pub(crate) fn discovery() -> Option<Arc<pm_pubky::Discovery>> {
     #[cfg(test)]
     if let Ok(d) = TEST_DISCOVERY.try_with(|d| d.clone()) {
@@ -709,6 +720,8 @@ pub(crate) struct Item {
     uri: Option<String>,
     track_id: Option<i64>,
     #[serde(default)]
+    verbatim: bool,
+    #[serde(default)]
     title: Option<String>,
     #[serde(default)]
     artist: Option<String>,
@@ -801,9 +814,40 @@ fn fold_bookmarks(entries: impl IntoIterator<Item = (String, i64)>) -> BTreeMap<
     normalized
 }
 
-/// `GET /v1/favourites`: the Bookmarks (the node's shape; on a phone they are links, no library,
-/// plus `track:<id>` aliases in `uris` for local songs matching any normalized bookmark).
-pub(crate) async fn bookmarks(State(p): State<Arc<Phone>>) -> Response {
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct BookmarksQuery {
+    #[serde(default)]
+    merge: Option<String>,
+}
+
+fn unique_local_song_match<'a>(
+    p: &Phone,
+    local: super::song_ids::LocalSnapshot<'_>,
+    song_entries: &'a [(super::songs::Song, pm_pubky::song_identity::SongKeys)],
+    uri: &str,
+    uri_keys: &pm_pubky::song_identity::SongKeys,
+) -> Option<&'a (super::songs::Song, pm_pubky::song_identity::SongKeys)> {
+    if song_entries.is_empty() || super::song_ids::is_ambiguous_isrc_uri(p, local, uri) {
+        return None;
+    }
+    let mut matched: Option<&(super::songs::Song, pm_pubky::song_identity::SongKeys)> = None;
+    for entry in song_entries {
+        if super::song_ids::song_keys_match_uri_keys(p, local, &entry.0, &entry.1, uri, uri_keys) {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(entry);
+        }
+    }
+    matched
+}
+
+/// `GET /v1/favourites` (and `/v1/bookmarks`): the Bookmarks (the node's shape; on a phone they
+/// are links, no library, plus `track:<id>` aliases in `uris` for local songs matching any
+/// normalized bookmark). With `?merge=1`, merges duplicates by exact identity and play order in
+/// `other` while returning every bookmarked URI in `uris`.
+pub(crate) async fn bookmarks(State(p): State<Arc<Phone>>, Query(q): Query<BookmarksQuery>) -> Response {
+    let merge = matches!(q.merge.as_deref(), Some("1" | "true"));
     let l = match load(&p) {
         Ok(l) => l,
         Err(e) => return super::err(axum::http::StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
@@ -812,28 +856,249 @@ pub(crate) async fn bookmarks(State(p): State<Arc<Phone>>) -> Response {
     let mut urls: Vec<(String, i64)> = normalized.into_iter().collect();
     urls.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let mut posts: Vec<String> = Vec::new();
-    let mut other: Vec<String> = Vec::new();
+    let mut raw_other: Vec<String> = Vec::new();
     let mut all: Vec<String> = Vec::with_capacity(urls.len());
     for (u, _) in urls {
+        all.push(u.clone());
         if pm_pubky::schemas::post_uri(&u).is_some() {
-            posts.push(u.clone());
+            posts.push(u);
         } else {
-            other.push(u.clone());
+            raw_other.push(u);
         }
-        all.push(u);
     }
-    for id in super::songs::favourite_ids(&p.songs.list(), &l.bookmarks) {
-        all.push(format!("track:{id}"));
+    let all_songs = p.songs.list();
+    let mut seen_all: HashSet<String> = all.iter().cloned().collect();
+    for id in super::songs::favourite_ids(&all_songs, &l.bookmarks) {
+        let tid = format!("track:{id}");
+        if seen_all.insert(tid.clone()) {
+            all.push(tid);
+        }
     }
-    Json(json!({ "tracks": [], "albums": [], "artists": [], "posts": posts, "other": other, "uris": all }))
-        .into_response()
+    let sched_uris: Vec<String> = raw_other
+        .iter()
+        .filter(|u| u.starts_with("http"))
+        .cloned()
+        .collect();
+    let identity_pending = super::song_ids::schedule_links(&p, sched_uris, false)
+        | super::song_ids::schedule_song_probes(&p, all_songs.clone());
+
+    let local_snap = super::song_ids::LocalSnapshot::Ready(&l);
+    let song_entries: Vec<(super::songs::Song, pm_pubky::song_identity::SongKeys)> = all_songs
+        .into_iter()
+        .map(|s| {
+            let sk = super::song_ids::keys_for_song(&p, &s);
+            (s, sk)
+        })
+        .collect();
+    let mut raw_keys: std::collections::HashMap<String, pm_pubky::song_identity::SongKeys> =
+        std::collections::HashMap::with_capacity(raw_other.len());
+    let mut track_aliases: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    let mut track_matched: HashSet<String> = HashSet::new();
+    for u in &raw_other {
+        let keys = super::song_ids::keys_for_uri(&p, local_snap, u, None);
+        if let Some((s, _)) = unique_local_song_match(&p, local_snap, &song_entries, u, &keys) {
+            track_matched.insert(u.clone());
+            track_aliases.entry(s.id).or_default().push(u.clone());
+            let tid = format!("track:{}", s.id);
+            if seen_all.insert(tid.clone()) {
+                all.push(tid);
+            }
+        }
+        raw_keys.insert(u.clone(), keys);
+    }
+
+    let mut other: Vec<String> = Vec::new();
+    let mut groups: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    if merge {
+        let active = p.active_sources();
+        let order = super::stored_play_order(p.store.as_ref());
+        let mut grouper: pm_pubky::song_identity::IdentityGrouper<Vec<String>> =
+            pm_pubky::song_identity::IdentityGrouper::new();
+        for u in raw_other {
+            let mut keys = raw_keys
+                .get(&u)
+                .cloned()
+                .unwrap_or_else(|| super::song_ids::keys_for_uri(&p, local_snap, &u, None));
+            if let Some((_s, sk)) = unique_local_song_match(&p, local_snap, &song_entries, &u, &keys) {
+                if keys.recording.is_none() {
+                    if let Some(rec) = sk.recording.as_deref() {
+                        keys.set_unambiguous_recordings(&[rec]);
+                    }
+                }
+                for isrc in &sk.isrcs {
+                    if !p.isrc_cache.is_ambiguous_isrc_in(local_snap, isrc) {
+                        keys.add_isrc(isrc);
+                    }
+                }
+            }
+            keys.isrcs
+                .retain(|i| !p.isrc_cache.is_ambiguous_isrc_in(local_snap, i));
+            grouper.insert_with(&keys, vec![u], |kept, inc| {
+                for x in inc {
+                    if !kept.contains(&x) {
+                        kept.push(x);
+                    }
+                }
+            });
+        }
+
+        let mb_subrank = |u: &str| match pm_model::MusicUri::parse(u.trim()) {
+            Ok(pm_model::MusicUri::Recording { .. }) => 0usize,
+            Ok(pm_model::MusicUri::Isrc { .. }) => 1usize,
+            _ => 2usize,
+        };
+        let rank_url = |u: &str| -> (usize, usize) {
+            if track_matched.contains(u) {
+                return (0, mb_subrank(u));
+            }
+            if let Some((svc, _, _)) = super::item::service_item_of_url(u) {
+                let pos = order.iter().position(|o| o == svc).unwrap_or(usize::MAX);
+                if active.has(svc) {
+                    return (0, pos.saturating_add(3));
+                }
+                return (2, pos);
+            }
+            match mb_subrank(u) {
+                0 => (1, 0),
+                1 if !super::song_ids::is_ambiguous_isrc_uri(&p, local_snap, u) => (1, 1),
+                1 => (3, 0),
+                _ => (3, usize::MAX),
+            }
+        };
+        for mut g in grouper.finish() {
+            let mut ranked = g.clone();
+            ranked.sort_by_key(|u| rank_url(u));
+            let winner = ranked.into_iter().next().unwrap_or_default();
+            if winner.is_empty() {
+                continue;
+            }
+            if g.len() > 1 {
+                g.sort();
+                g.dedup();
+                groups.insert(winner.clone(), g);
+            }
+            other.push(winner);
+        }
+        for (tid, mut aliases) in track_aliases {
+            aliases.sort();
+            aliases.dedup();
+            if !aliases.is_empty() {
+                groups.insert(format!("track:{tid}"), aliases);
+            }
+        }
+    } else {
+        other = raw_other;
+    }
+
+    let mut body = json!({
+        "tracks": [],
+        "albums": [],
+        "artists": [],
+        "posts": posts,
+        "other": other,
+        "uris": all,
+    });
+    if !groups.is_empty() {
+        body["groups"] = json!(groups);
+    }
+    if identity_pending {
+        body["identity_pending"] = json!(true);
+    }
+    Json(body).into_response()
 }
 
 async fn bookmark(p: &Arc<Phone>, it: &Item, on: bool) -> Response {
-    let url = match bookmark_url(p, it) {
+    if !on {
+        if let Some(tid) = it.track_id {
+            let Some(song) = p.songs.get(tid) else {
+                return super::source_err(SourceError::not_found(format!("song {tid}")));
+            };
+            let all_songs = p.songs.list();
+            let song_entries: Vec<(super::songs::Song, pm_pubky::song_identity::SongKeys)> = all_songs
+                .into_iter()
+                .map(|s| {
+                    let sk = super::song_ids::keys_for_song(p, &s);
+                    (s, sk)
+                })
+                .collect();
+            let at = pm_pubky::ids::now_micros();
+            let can_key = song.canonical.as_deref().map(|c| bookmark_key(c).into_owned());
+            let kept = change(p, |l| {
+                let snap = super::song_ids::LocalSnapshot::Ready(l);
+                let matches_song = |k: &str| {
+                    if can_key
+                        .as_deref()
+                        .is_some_and(|ck| bookmark_key(k).as_ref() == ck)
+                    {
+                        return true;
+                    }
+                    let uk = super::song_ids::keys_for_uri(p, snap, k, None);
+                    unique_local_song_match(p, snap, &song_entries, k, &uk).is_some_and(|(s, _)| s.id == tid)
+                };
+                let mut del_urls: BTreeSet<String> =
+                    l.bookmarks.keys().filter(|k| matches_song(k)).cloned().collect();
+                for (k, _) in l.known.values() {
+                    if matches_song(k) {
+                        del_urls.insert(k.clone());
+                    }
+                }
+                for op in &l.pending {
+                    if let Pending::Bookmark { url: k, .. } = op {
+                        if matches_song(k) {
+                            del_urls.insert(k.clone());
+                        }
+                    }
+                }
+                for k in &del_urls {
+                    l.bookmarks.remove(k);
+                }
+                let del_canons: HashSet<String> =
+                    del_urls.iter().map(|k| bookmark_key(k).into_owned()).collect();
+                l.pending.retain(|op| {
+                    !matches!(op, Pending::Bookmark { url: u, .. } if del_canons.contains(bookmark_key(u).as_ref()))
+                });
+                let mut seen_paths: HashSet<Option<String>> = HashSet::new();
+                if let Some(ref cu) = song.canonical {
+                    seen_paths.insert(v1::bookmark_path(cu).ok());
+                    l.pending.push(Pending::Bookmark {
+                        url: cu.clone(),
+                        on: false,
+                        at,
+                    });
+                }
+                for alias in del_urls {
+                    if song.canonical.as_deref() == Some(alias.as_str()) {
+                        continue;
+                    }
+                    if let Ok(path) = v1::bookmark_path(&alias) {
+                        if seen_paths.insert(Some(path)) {
+                            l.pending.push(Pending::Bookmark {
+                                url: alias,
+                                on: false,
+                                at,
+                            });
+                        }
+                    }
+                }
+            });
+            if let Err(e) = kept {
+                return not_kept(e);
+            }
+            p.data_soon();
+            let resp_uri = song.canonical.unwrap_or_else(|| format!("track:{tid}"));
+            return Json(json!({ "uri": resp_uri, "favourite": false, "pending": true })).into_response();
+        }
+    }
+    let raw_url = match bookmark_url(p, it) {
         Ok(u) => u,
         Err(e) => return super::source_err(e),
     };
+    let url =
+        if on && !it.verbatim && it.track_id.is_none() && pm_pubky::schemas::post_uri(&raw_url).is_none() {
+            super::song_ids::resolve_save_target(p, &raw_url).await.url
+        } else {
+            raw_url
+        };
     let at = pm_pubky::ids::now_micros();
     let mut need_suggested = false;
     let canon = bookmark_key(&url).into_owned();
@@ -849,6 +1114,9 @@ async fn bookmark(p: &Arc<Phone>, it: &Item, on: bool) -> Response {
                 l.bookmarks.remove(&alias);
             }
             l.bookmarks.insert(url.clone(), at);
+            if let Some(post) = pm_pubky::schemas::post_uri(&url) {
+                l.not_collection_post_until.remove(&post);
+            }
             l.pending.retain(
                 |op| !matches!(op, Pending::Bookmark { url: u, .. } if bookmark_key(u).as_ref() == canon),
             );
@@ -1382,9 +1650,9 @@ fn apply_private_written(
     expected_vis: &str,
     edit_id: &str,
     pub_outcome: Option<(Option<String>, bool)>,
-) {
+) -> bool {
     let Some(c) = l.playlists.get_mut(id) else {
-        return;
+        return false;
     };
     c.priv_head = Some(edit_id.to_string());
     c.base = Some(written_playlist.clone());
@@ -1394,6 +1662,7 @@ fn apply_private_written(
     } else {
         c.playlist = merge_playlists(Some(started_playlist), &c.playlist, written_playlist);
     }
+    let mut closed_tags = false;
     match pub_outcome {
         Some((pub_head, effective_public)) => {
             c.pub_head = pub_head;
@@ -1408,7 +1677,7 @@ fn apply_private_written(
                 l.pending
                     .retain(|op| !matches!(op, Pending::Collection { id: x, .. } if x == id));
                 if !effective_public {
-                    queue_close_collection_tags(l, own_uri, pm_pubky::ids::now_micros());
+                    closed_tags = queue_close_collection_tags(l, own_uri, pm_pubky::ids::now_micros());
                 }
             } else {
                 c.synced = false;
@@ -1434,6 +1703,7 @@ fn apply_private_written(
             }
         }
     }
+    closed_tags
 }
 
 async fn write_collection(
@@ -1485,13 +1755,17 @@ async fn write_collection(
         delete_collection_dir(acct, v1::Root::Priv, Visibility::Private, true, id).await?;
         let own_uri = own_collection_uri(p, id);
         let at = pm_pubky::ids::now_micros();
+        let mut closed_tags = false;
         change(p, |l| {
             l.playlists.remove(id);
             l.pending
                 .retain(|op| !matches!(op, Pending::Collection { id: x, .. } if x == id));
-            queue_close_collection_tags(l, own_uri.as_deref(), at);
+            closed_tags = queue_close_collection_tags(l, own_uri.as_deref(), at);
         })
         .map_err(|e| WriteFailure::permanent(e.to_string()))?;
+        if closed_tags {
+            super::home::clear_cache();
+        }
         return Ok(WriteOutcome::AlreadyHandled);
     }
 
@@ -1545,6 +1819,7 @@ async fn write_collection(
         delete_collection_dir(acct, v1::Root::Pub, Visibility::Public, false, id).await?;
         let own_uri = own_collection_uri(p, id);
         let at = pm_pubky::ids::now_micros();
+        let mut closed_tags = false;
         let _ = change(p, |l| {
             if let Some(c) = l.playlists.get_mut(id) {
                 c.pub_head = None;
@@ -1559,9 +1834,12 @@ async fn write_collection(
                 )
             });
             if !re_shared && (col.visibility == "public" || col.pub_head.is_some()) {
-                queue_close_collection_tags(l, own_uri.as_deref(), at);
+                closed_tags = queue_close_collection_tags(l, own_uri.as_deref(), at);
             }
         });
+        if closed_tags {
+            super::home::clear_cache();
+        }
     }
 
     let reuse_priv = effective_public
@@ -1622,8 +1900,9 @@ async fn write_collection(
     }
 
     let written_playlist = col.playlist;
+    let mut closed_tags = false;
     change(p, |l| {
-        apply_private_written(
+        closed_tags = apply_private_written(
             l,
             id,
             own_uri.as_deref(),
@@ -1636,85 +1915,25 @@ async fn write_collection(
         );
     })
     .map_err(|e| WriteFailure::permanent(e.to_string()))?;
+    if closed_tags {
+        super::home::clear_cache();
+    }
     Ok(WriteOutcome::AlreadyHandled)
 }
 
 /// Merge remote `prefs["smart_collections"]` with local `l.smart`, `l.smart_deleted`, and
 /// pending smart IDs. Missing or older remote entries stay and are queued again; tombstones
-/// (`{"deleted_at": <micros>}`) delete for good, and unreadable entries stay byte for byte.
-fn merge_smart_map(l: &mut Local, prefs: &Value) -> bool {
-    let remote_obj = prefs
-        .get("smart_collections")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-
-    let mut next_smart: BTreeMap<String, StoredSmart> = BTreeMap::new();
-    let mut next_extra: BTreeMap<String, Value> = BTreeMap::new();
-    let mut deleted_remote: BTreeMap<String, i64> = BTreeMap::new();
-    let mut to_queue: Vec<(String, i64)> = Vec::new();
-
-    for (id, val) in &remote_obj {
-        if let Some(rem_del) = val.get("deleted_at").and_then(Value::as_i64) {
-            // An id with deleted_at is deleted for good; keep the tombstone byte for byte.
-            deleted_remote.insert(id.clone(), rem_del);
-            next_extra.insert(id.clone(), val.clone());
-            continue;
-        }
-        match serde_json::from_value::<StoredSmart>(val.clone()) {
-            Ok(rem) => {
-                if rem.rules.reach == "suggested"
-                    || l.smart.get(id).is_some_and(|loc| loc.rules.reach == "suggested")
-                {
-                    continue;
-                }
-                if let Some(&del_at) = l.smart_deleted.get(id) {
-                    if del_at >= rem.updated_at {
-                        to_queue.push((id.clone(), del_at));
-                        continue;
-                    }
-                    l.smart_deleted.remove(id);
-                }
-                if let Some(loc) = l.smart.get(id) {
-                    if rem.updated_at > loc.updated_at {
-                        next_smart.insert(id.clone(), rem);
-                    } else {
-                        if loc.updated_at > rem.updated_at {
-                            to_queue.push((id.clone(), loc.updated_at));
-                        }
-                        next_smart.insert(id.clone(), loc.clone());
-                    }
-                } else {
-                    next_smart.insert(id.clone(), rem);
-                }
-            }
-            Err(_) => {
-                next_extra.insert(id.clone(), val.clone());
-            }
-        }
-    }
-
-    for (id, loc) in &l.smart {
-        if loc.rules.reach == "suggested" {
-            // Suggested collections stay local to this device (`F`) and are never queued to prefs.json.
-            next_smart.insert(id.clone(), loc.clone());
-            continue;
-        }
-        if next_smart.contains_key(id) || next_extra.contains_key(id) || deleted_remote.contains_key(id) {
-            continue;
-        }
-        // Missing remotely: ours stays and is queued again.
-        next_smart.insert(id.clone(), loc.clone());
-        to_queue.push((id.clone(), loc.updated_at));
-    }
-
-    // Retire local smart_deleted once remote holds a deleted_at >= our local deletion.
-    l.smart_deleted
-        .retain(|id, del_at| deleted_remote.get(id).is_none_or(|rem_del| *del_at > *rem_del));
-    for (id, &del_at) in &l.smart_deleted {
-        to_queue.push((id.clone(), del_at));
-    }
-
+/// (`{"deleted_at": <micros>}`) beat copies that do not post-date them, and unreadable entries stay
+/// byte for byte.
+fn merge_smart_map(l: &mut Local, prefs: &Value) -> Result<bool, String> {
+    let to_queue = pm_pubky::smart_prefs::merge_smart_map(
+        pm_pubky::smart_prefs::SmartStoreMut {
+            items: &mut l.smart,
+            deleted: &mut l.smart_deleted,
+            extra: &mut l.smart_extra,
+        },
+        prefs,
+    )?;
     let mut queued_any = false;
     for (id, at) in to_queue {
         let already = l
@@ -1726,28 +1945,28 @@ fn merge_smart_map(l: &mut Local, prefs: &Value) -> bool {
             queued_any = true;
         }
     }
+    Ok(queued_any)
+}
 
-    l.smart = next_smart;
-    l.smart_extra = next_extra;
-    queued_any
+fn remote_prefs_object(raw: Option<Value>) -> Result<Value, String> {
+    match raw {
+        None => Ok(json!({ "version": 1 })),
+        Some(v) if v.is_object() => Ok(v),
+        Some(_) => Err("prefs.json is not a JSON object".into()),
+    }
 }
 
 async fn write_smart_prefs(acct: &Account, p: &Phone) -> Result<WriteOutcome, WriteFailure> {
-    let mut prefs = acct
-        .hs
-        .read_prefs(&acct.session)
-        .await
-        .map_err(WriteFailure::from_hs)?
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({ "version": 1 }));
-    let (queued_obj, start_rev) = {
+    let prefs = remote_prefs_object(
+        acct.hs
+            .read_prefs(&acct.session)
+            .await
+            .map_err(WriteFailure::from_hs)?,
+    )
+    .map_err(WriteFailure::permanent)?;
+    let (prepared, at, start_rev) = {
         let mut l = load(p).map_err(|e| WriteFailure::permanent(e.to_string()))?;
-        let mut obj = prefs
-            .get("smart_collections")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
-        let queued_ids: HashSet<String> = l
+        let queued_ids: Vec<String> = l
             .pending
             .iter()
             .filter_map(|op| match op {
@@ -1759,56 +1978,36 @@ async fn write_smart_prefs(acct: &Account, p: &Phone) -> Result<WriteOutcome, Wr
             && l.pending
                 .iter()
                 .any(|op| matches!(op, Pending::Smart { id: None, .. }));
-        let keys: Vec<String> = if all_local {
-            l.smart
-                .iter()
-                .filter(|(_, sm)| sm.rules.reach != "suggested")
-                .map(|(id, _)| id.clone())
-                .chain(l.smart_deleted.keys().cloned())
-                .collect()
+        let scope = if all_local {
+            pm_pubky::smart_prefs::SmartWriteScope::All
         } else {
-            queued_ids.iter().cloned().collect()
+            pm_pubky::smart_prefs::SmartWriteScope::Ids(&queued_ids)
         };
-        for id in keys {
-            let rem_del = obj
-                .get(&id)
-                .and_then(|v| v.get("deleted_at"))
-                .and_then(Value::as_i64);
-            let rem_at = rem_del
-                .or_else(|| {
-                    obj.get(&id)
-                        .and_then(|v| v.get("updated_at"))
-                        .and_then(Value::as_i64)
-                })
-                .unwrap_or(0);
-            if let Some(sm) = l.smart.get(&id).filter(|sm| sm.rules.reach != "suggested") {
-                if rem_del.is_none() && sm.updated_at >= rem_at {
-                    if let Ok(v) = serde_json::to_value(sm) {
-                        obj.insert(id, v);
-                    }
-                }
-            } else if let Some(&del_at) = l.smart_deleted.get(&id) {
-                if del_at >= rem_at {
-                    obj.insert(id, json!({ "deleted_at": del_at }));
-                }
-            }
-        }
+        let mut next_prefs = prefs.clone();
+        let now_ms = (pm_pubky::ids::now_micros() / 1000) as u64;
+        let (at, _) = pm_pubky::smart_prefs::prepare_prefs_for_smart_write(
+            &l.smart,
+            &l.smart_deleted,
+            &l.smart_extra,
+            &mut next_prefs,
+            scope,
+            now_ms,
+        )
+        .map_err(WriteFailure::permanent)?;
         l.smart_synced = true;
-        (obj, l.smart_rev)
+        (next_prefs, at, l.smart_rev)
     };
     let _ = apply_if_newer(p, &prefs).map_err(WriteFailure::permanent)?;
-    let now = (pm_pubky::ids::now_micros() / 1000) as u64;
-    let at = (prefs["updated_at"].as_u64().unwrap_or(0) + 1).max(now);
-    prefs["smart_collections"] = Value::Object(queued_obj);
-    prefs["updated_at"] = json!(at);
     acct.hs
-        .write_prefs(&acct.session, &prefs)
+        .write_prefs(&acct.session, &prepared)
         .await
         .map_err(WriteFailure::from_hs)?;
     change(p, |l| {
         l.prefs_at = at;
         l.smart_synced = true;
-        let _ = merge_smart_map(l, &prefs);
+        if let Err(e) = merge_smart_map(l, &prepared) {
+            tracing::warn!("phone mode: merging written smart_collections failed: {e}");
+        }
         if l.smart_rev == start_rev {
             l.pending.retain(|op| !matches!(op, Pending::Smart { .. }));
         }
@@ -1868,13 +2067,12 @@ fn quality_of(p: &Phone, source: &str) -> Option<String> {
 /// prefs.json with the phone's quality for `source` in it (every other member as it is), newer
 /// than what is there. The quality it wrote.
 async fn write_prefs(acct: &Account, p: &Phone, source: &str) -> Result<Option<String>, String> {
-    let mut prefs = acct
-        .hs
-        .read_prefs(&acct.session)
-        .await
-        .map_err(|e| e.to_string())?
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({ "version": 1 }));
+    let mut prefs = remote_prefs_object(
+        acct.hs
+            .read_prefs(&acct.session)
+            .await
+            .map_err(|e| e.to_string())?,
+    )?;
     let now = (pm_pubky::ids::now_micros() / 1000) as u64;
     let at = (prefs["updated_at"].as_u64().unwrap_or(0) + 1).max(now);
     if !prefs["quality"].is_object() {
@@ -1929,6 +2127,9 @@ async fn take_prefs(acct: &Account, p: &Phone) -> Result<bool, String> {
 /// and only then noted as taken: a quality the phone couldn't save is an error, and taken again
 /// next time.
 fn took_prefs(p: &Phone, prefs: &Value) -> Result<bool, String> {
+    if !prefs.is_object() {
+        return Err("prefs.json is not a JSON object".into());
+    }
     let applied_at = apply_if_newer(p, prefs)?;
     let need_smart = load(p).map(|l| !l.smart_synced).unwrap_or(false);
     if applied_at.is_none() && !need_smart {
@@ -1936,18 +2137,30 @@ fn took_prefs(p: &Phone, prefs: &Value) -> Result<bool, String> {
     }
     let mut merged = false;
     let mut queued_any = false;
+    let mut merge_err: Option<String> = None;
     change(p, |l| {
+        if applied_at.is_some() || !l.smart_synced {
+            match merge_smart_map(l, prefs) {
+                Ok(q) => {
+                    queued_any = q;
+                    l.smart_synced = true;
+                    merged = true;
+                }
+                Err(e) => {
+                    merge_err = Some(e);
+                    return;
+                }
+            }
+        }
         if let Some(at) = applied_at {
             l.prefs_at = at;
             merge_layouts(l, prefs);
         }
-        if applied_at.is_some() || !l.smart_synced {
-            queued_any = merge_smart_map(l, prefs);
-            l.smart_synced = true;
-            merged = true;
-        }
     })
     .map_err(|e| e.to_string())?;
+    if let Some(e) = merge_err {
+        return Err(e);
+    }
     if queued_any {
         p.data_soon();
     }
@@ -1993,13 +2206,13 @@ fn merge_layouts(l: &mut Local, prefs: &Value) {
 }
 
 async fn write_layout_prefs(acct: &Account, p: &Phone) -> Result<WriteOutcome, WriteFailure> {
-    let mut prefs = acct
-        .hs
-        .read_prefs(&acct.session)
-        .await
-        .map_err(WriteFailure::from_hs)?
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({ "version": 1 }));
+    let mut prefs = remote_prefs_object(
+        acct.hs
+            .read_prefs(&acct.session)
+            .await
+            .map_err(WriteFailure::from_hs)?,
+    )
+    .map_err(WriteFailure::permanent)?;
     let (start_rev, dirty_home, dirty_disc, home_layout, discover_layout) = load(p)
         .map(|l| {
             let mut dh = false;
@@ -2416,8 +2629,10 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
     if let Some(col) = sync_collections_step(p, acct).await {
         if col.closed_tags {
             requeue = true;
+            super::home::clear_cache();
         }
         if col.complete {
+            let mut tags_changed = false;
             let _ = change(p, |l| {
                 for del_id in &col.deleted_ids {
                     l.playlists.remove(del_id);
@@ -2427,6 +2642,7 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                     let own_uri = own_collection_uri(p, del_id);
                     if queue_close_collection_tags(l, own_uri.as_deref(), at) {
                         requeue = true;
+                        tags_changed = true;
                     }
                 }
                 let missing_ids: Vec<String> = l
@@ -2459,7 +2675,9 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                         c.pub_retry = false;
                         if was_pub {
                             let own_uri = own_collection_uri(p, &mid);
-                            queue_close_collection_tags(l, own_uri.as_deref(), at);
+                            if queue_close_collection_tags(l, own_uri.as_deref(), at) {
+                                tags_changed = true;
+                            }
                         }
                         l.pending.retain(|op| {
                             !matches!(
@@ -2476,6 +2694,9 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                 }
                 l.priv_not_collections.retain(|id, _| col.live_ids.contains(id));
             });
+            if tags_changed {
+                super::home::clear_cache();
+            }
         }
     }
 
@@ -2534,6 +2755,7 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
     let mut tags_listing_complete = false;
     if let Some(tags) = sync_tags_step(p, acct).await {
         if tags.listing_complete {
+            let mut tags_changed = false;
             let applied = change(p, |l| {
                 let pending_tag_ids: HashSet<String> = l
                     .pending
@@ -2549,6 +2771,7 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                 match &home_check {
                     HomeCheck::Known { require_bm_for_tags } if !*require_bm_for_tags || bm_complete => {
                         l.tag_remote.retain(|id| tags.v1_ids.contains(id));
+                        let before = l.tags.len();
                         l.tags.retain(|id, t| {
                             if !t.synced || pending_tag_ids.contains(id) {
                                 return true;
@@ -2561,6 +2784,9 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                             }
                             true
                         });
+                        if l.tags.len() != before {
+                            tags_changed = true;
+                        }
                         l.tag_known
                             .retain(|id| tags.v1_ids.contains(id) || tags.all_ids.contains(id));
                         l.tag_known_posts.retain(|id, _| tags.v1_ids.contains(id));
@@ -2598,7 +2824,9 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                                             )
                                         });
                                     if !still_public {
-                                        l.tags.remove(&id);
+                                        if l.tags.remove(&id).is_some() {
+                                            tags_changed = true;
+                                        }
                                         continue;
                                     }
                                 }
@@ -2613,8 +2841,13 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
                     }
                     HomeCheck::Known { .. } | HomeCheck::CantTell => {}
                 }
-                apply_pending_tag_ops(l);
+                if apply_pending_tag_ops(l) {
+                    tags_changed = true;
+                }
             });
+            if tags_changed {
+                super::home::clear_cache();
+            }
             tags_listing_complete = applied.is_ok();
         }
     }
@@ -2644,7 +2877,8 @@ pub async fn sync(p: &Phone, acct: &Account) -> Report {
     r
 }
 
-fn apply_pending_tag_ops(l: &mut Local) {
+fn apply_pending_tag_ops(l: &mut Local) -> bool {
+    let mut changed = false;
     let ops = l.pending.clone();
     for op in &ops {
         if let Pending::Tag {
@@ -2657,21 +2891,23 @@ fn apply_pending_tag_ops(l: &mut Local) {
         } = op
         {
             if *on {
-                l.tags.insert(
-                    id.clone(),
-                    StoredTag {
-                        uri: uri.clone(),
-                        label: label.clone(),
-                        created_at: *at,
-                        synced: false,
-                        path: None,
-                    },
-                );
-            } else {
-                l.tags.remove(id);
+                let next = StoredTag {
+                    uri: uri.clone(),
+                    label: label.clone(),
+                    created_at: *at,
+                    synced: false,
+                    path: None,
+                };
+                if l.tags.get(id) != Some(&next) {
+                    l.tags.insert(id.clone(), next);
+                    changed = true;
+                }
+            } else if l.tags.remove(id).is_some() {
+                changed = true;
             }
         }
     }
+    changed
 }
 
 async fn gather_known_posts(acct: &Account, l: &Local) -> HashSet<String> {
@@ -2852,6 +3088,7 @@ async fn sync_tags_step(p: &Phone, acct: &Account) -> Option<TagSyncSnapshot> {
             }
         }
         let is_last = end == total;
+        let mut tags_changed = false;
         let _ = change(p, |l| {
             for id in not_music {
                 l.tag_known.insert(id.clone());
@@ -2868,6 +3105,7 @@ async fn sync_tags_step(p: &Phone, acct: &Account) -> Option<TagSyncSnapshot> {
                 if from_v1 {
                     l.tag_remote.insert(id.clone());
                 }
+                let before = l.tags.len();
                 let entry = l.tags.entry(id).or_insert(StoredTag {
                     uri,
                     label,
@@ -2878,18 +3116,32 @@ async fn sync_tags_step(p: &Phone, acct: &Account) -> Option<TagSyncSnapshot> {
                 if entry.path.is_none() {
                     entry.path = Some(path);
                 }
+                if l.tags.len() != before {
+                    tags_changed = true;
+                }
             }
             l.tag_sync_cursor = if is_last { None } else { last_path };
-            apply_pending_tag_ops(l);
+            if apply_pending_tag_ops(l) {
+                tags_changed = true;
+            }
         });
+        if tags_changed {
+            super::home::clear_cache();
+        }
         offset = end;
     }
 
     if !incomplete {
+        let mut tags_changed = false;
         let _ = change(p, |l| {
             l.tag_sync_cursor = None;
-            apply_pending_tag_ops(l);
+            if apply_pending_tag_ops(l) {
+                tags_changed = true;
+            }
         });
+        if tags_changed {
+            super::home::clear_cache();
+        }
     }
     Some(TagSyncSnapshot {
         listing_complete: v1_listing.complete,
@@ -3050,6 +3302,7 @@ async fn sync_collections_step(p: &Phone, acct: &Account) -> Option<ColSyncSnaps
                     priv_head: Some(head.edit_id),
                     pub_head: pub_h,
                     pub_retry: false,
+                    local_sources: Default::default(),
                 }),
                 None => non_cols.push((id, head.edit_id)),
             }
@@ -3068,7 +3321,7 @@ async fn sync_collections_step(p: &Phone, acct: &Account) -> Option<ColSyncSnaps
                 for (id, eid) in non_cols {
                     l.priv_not_collections.insert(id, eid);
                 }
-                for sc in fetched {
+                for mut sc in fetched {
                     l.priv_not_collections.remove(&sc.id);
                     if !pending_ids.contains(&sc.id) && !priv_deleted.contains(&sc.id) {
                         let was_pub = l
@@ -3076,6 +3329,9 @@ async fn sync_collections_step(p: &Phone, acct: &Account) -> Option<ColSyncSnaps
                             .get(&sc.id)
                             .is_some_and(|c| c.pub_head.is_some() || c.visibility == "public");
                         let turned_priv = was_pub && sc.pub_head.is_none();
+                        if let Some(prev) = l.playlists.get(&sc.id) {
+                            sc.local_sources = prev.local_sources.clone();
+                        }
                         let cid = sc.id.clone();
                         l.playlists.insert(sc.id.clone(), sc);
                         if turned_priv {
@@ -3090,6 +3346,9 @@ async fn sync_collections_step(p: &Phone, acct: &Account) -> Option<ColSyncSnaps
         }
     }
 
+    if closed_tags {
+        super::home::clear_cache();
+    }
     Some(ColSyncSnapshot {
         complete: priv_complete,
         closed_tags,
@@ -3435,7 +3694,10 @@ mod tests {
         assert!(load(&p).unwrap().pending.is_empty());
         let wait = std::time::Duration::from_millis(50);
         assert!(tokio::time::timeout(wait, p.data_now.notified()).await.is_err());
-        assert_eq!(body(bookmarks(State(p.clone())).await).await["uris"], json!([]));
+        assert_eq!(
+            body(bookmarks(State(p.clone()), Query(Default::default())).await).await["uris"],
+            json!([])
+        );
     }
 
     async fn body(r: Response) -> Value {
@@ -3479,7 +3741,7 @@ mod tests {
         .await;
         assert_eq!(r.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(std::fs::read(path(&p)).unwrap(), cut);
-        let r = bookmarks(State(p.clone())).await;
+        let r = bookmarks(State(p.clone()), Query(Default::default())).await;
         assert_eq!(r.status(), axum::http::StatusCode::INTERNAL_SERVER_ERROR);
         // The sync neither writes nor reads the person's data meanwhile (nothing replaces it)
         let s = super::super::stalled::homeserver().await;
@@ -3775,6 +4037,106 @@ mod tests {
         p.close();
     }
 
+    #[test]
+    fn took_prefs_refuses_non_object_smart_collections_without_marking_synced() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::open(super::super::Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "test".into(),
+            pubky: None,
+            tidal: Default::default(),
+        })
+        .unwrap();
+        let bad = json!({
+            "version": 1,
+            "updated_at": 50,
+            "smart_collections": ["future-v2"]
+        });
+        assert!(
+            took_prefs(&p, &bad).is_err(),
+            "non-object smart_collections must error instead of treating it as empty"
+        );
+        let l = load(&p).unwrap();
+        assert!(!l.smart_synced);
+        assert_eq!(l.prefs_at, 0);
+        p.close();
+    }
+
+    #[test]
+    fn phone_reshare_after_tombstone_beats_stale_remote_live_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Phone::open(super::super::Config {
+            dir: dir.path().to_path_buf(),
+            cache: dir.path().join("streams"),
+            version: "test".into(),
+            pubky: None,
+            tidal: Default::default(),
+        })
+        .unwrap();
+        let rules: pm_pubky::smart_rules::Rules = serde_json::from_value(json!({
+            "reach": "me",
+            "tags": ["dub"],
+        }))
+        .unwrap();
+        change(&p, |l| {
+            l.smart_extra.insert("x".into(), json!({ "deleted_at": 500 }));
+            l.smart.insert(
+                "x".into(),
+                pm_pubky::smart_prefs::StoredSmart {
+                    id: "x".into(),
+                    name: "Phone Reshared".into(),
+                    rules,
+                    updated_at: 600,
+                },
+            );
+            queue_smart_op(l, "x".into(), 600);
+        })
+        .unwrap();
+
+        let mut stale_prefs = json!({
+            "version": 1,
+            "updated_at": 1000,
+            "smart_collections": {
+                "x": {
+                    "id": "x",
+                    "name": "Stale Remote",
+                    "reach": "all",
+                    "tags": ["dub"],
+                    "match": "any",
+                    "updated_at": 200
+                }
+            }
+        });
+        assert_eq!(took_prefs(&p, &stale_prefs), Ok(true));
+        let l_after_merge = load(&p).unwrap();
+        assert_eq!(
+            l_after_merge
+                .smart
+                .get("x")
+                .map(|s| (s.name.as_str(), s.updated_at)),
+            Some(("Phone Reshared", 600)),
+            "phone re-share 600 must beat retained tombstone 500 and stale remote 200"
+        );
+        assert!(!l_after_merge.smart_extra.contains_key("x"));
+
+        let now_ms = (pm_pubky::ids::now_micros() / 1000) as u64;
+        pm_pubky::smart_prefs::prepare_prefs_for_smart_write(
+            &l_after_merge.smart,
+            &l_after_merge.smart_deleted,
+            &l_after_merge.smart_extra,
+            &mut stale_prefs,
+            pm_pubky::smart_prefs::SmartWriteScope::Ids(&["x".into()]),
+            now_ms,
+        )
+        .unwrap();
+        assert_eq!(stale_prefs["smart_collections"]["x"]["name"], "Phone Reshared");
+        assert_eq!(took_prefs(&p, &stale_prefs), Ok(true));
+        let l_final = load(&p).unwrap();
+        assert_eq!(l_final.smart.get("x").map(|s| s.updated_at), Some(600));
+        p.close();
+    }
+
     #[tokio::test]
     async fn normalized_phone_bookmarks_align_offline_favourites_and_toggle_cleanup() {
         let dir = tempfile::tempdir().unwrap();
@@ -3825,7 +4187,7 @@ mod tests {
         let off = body(super::super::songs::listing(State(p.clone())).await).await;
         assert_eq!(off["favourites"]["track_ids"], json!([1, 2]));
 
-        let favs = body(bookmarks(State(p.clone())).await).await;
+        let favs = body(bookmarks(State(p.clone()), Query(Default::default())).await).await;
         let uris: Vec<&str> = favs["uris"]
             .as_array()
             .unwrap()
@@ -3878,7 +4240,7 @@ mod tests {
 
         let after_off = body(super::super::songs::listing(State(p.clone())).await).await;
         assert_eq!(after_off["favourites"]["track_ids"], json!([]));
-        let after_favs = body(bookmarks(State(p.clone())).await).await;
+        let after_favs = body(bookmarks(State(p.clone()), Query(Default::default())).await).await;
         assert_eq!(after_favs["uris"], json!([]));
         let after_local = load(&p).unwrap();
         assert!(after_local.bookmarks.is_empty());
@@ -3941,7 +4303,7 @@ mod tests {
         .unwrap();
 
         // GET /v1/favourites normalizes legacy post aliases as well as MB/ISRC links.
-        let favs = body(bookmarks(State(p.clone())).await).await;
+        let favs = body(bookmarks(State(p.clone()), Query(Default::default())).await).await;
         assert_eq!(favs["posts"], json!([post_norm]));
         let uris: Vec<&str> = favs["uris"]
             .as_array()

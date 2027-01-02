@@ -10,8 +10,9 @@
 //! can be hostile, so what it asks for is limited, and changes nothing about the app's own check and
 //! question:
 //! - an install needs a press the app's own window saw (`AppUpdate.takePress`), never runs while the
-//!   app's dialog is open, waits longer after each try ([`WAITS`]) and ends after [`TRIES`] for a
-//!   version, until the app starts again or the person answers the app's own dialog;
+//!   app's dialog is open, waits longer from the second try on ([`WAITS`]) and ends after [`TRIES`]
+//!   for a version (or [`DAILY_TRIES`] across versions within [`TRIES_FOR`]) per connected address,
+//!   until [`TRIES_FOR`] passes, the app starts again, or the person answers the app's own dialog;
 //! - a check is made [`CHECKS`] times a minute at most.
 //!
 //! Times are seconds of the wall clock: Android's monotonic clock stands still while the phone sleeps.
@@ -28,6 +29,12 @@ pub const LATER: u64 = 24 * 60 * 60;
 pub const NEWEST_FOR: u64 = 10 * 60;
 /// Installs of one version a page may start.
 pub const TRIES: usize = 5;
+/// How long page install tries and the daily cap stay counted before starting fresh.
+pub const TRIES_FOR: u64 = 24 * 60 * 60;
+/// Total installs across all versions a page on one node may start within [`TRIES_FOR`].
+pub const DAILY_TRIES: usize = 8;
+/// How many node origins we remember try counts for at once.
+const MAX_ORIGINS: usize = 16;
 /// The wait after a page's first, second, … install has ended. None after the first: *Try again*
 /// after one failure works at once.
 pub const WAITS: [u64; TRIES - 1] = [0, 30, 2 * 60, 10 * 60];
@@ -85,6 +92,32 @@ pub enum Status {
     WaitInstall {
         version: String,
     },
+}
+
+impl Status {
+    fn version(&self) -> Option<&str> {
+        match self {
+            Self::Available { version }
+            | Self::Allowing { version }
+            | Self::Downloading { version }
+            | Self::Installing { version }
+            | Self::Handed { version }
+            | Self::NoDownload { version }
+            | Self::NoInstall { version, .. }
+            | Self::WaitInstall { version } => Some(version),
+            Self::Idle | Self::Off | Self::Checking | Self::Newest | Self::NoCheck | Self::WaitCheck => None,
+        }
+    }
+}
+
+pub(crate) const RING_HOLD_WHY: &str = "finish signing in with Pubky Ring first";
+
+/// Which update phase to enter when no Pubky Ring sign-in is active (or once it finishes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterRing {
+    Allowing,
+    Downloading,
+    Installing,
 }
 
 /// The version the person said *Later* to, and when. Kept in a file: a start is a check too.
@@ -148,6 +181,24 @@ impl Tries {
     }
 }
 
+/// The installs a page started on one connected address.
+#[derive(Debug, Clone)]
+struct NodeTries {
+    origin: String,
+    tries: Tries,
+    daily: Vec<u64>,
+}
+
+impl NodeTries {
+    fn new(origin: String) -> Self {
+        NodeTries {
+            origin,
+            tries: NO_TRIES,
+            daily: Vec::new(),
+        }
+    }
+}
+
 /// Whether less than `limit` went by since `at`. A clock set back in between counts as time gone by.
 fn within(now: u64, at: u64, limit: u64) -> bool {
     now.checked_sub(at).is_some_and(|gone| gone < limit)
@@ -155,7 +206,7 @@ fn within(now: u64, at: u64, limit: u64) -> bool {
 
 /// One check or download at a time: every `begin_*` refuses while one runs, and whoever began one
 /// ends it with the matching result.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Flow {
     status: Status,
     /// What showed before a check the app started by itself: back to it when that check fails.
@@ -166,6 +217,10 @@ pub struct Flow {
     watched: bool,
     /// The dialog is open.
     asking: bool,
+    /// The app's own prompt is waiting for a Pubky Ring sign-in to finish.
+    ask_paused: bool,
+    /// An install is waiting for a Pubky Ring sign-in to finish before Android's prompt.
+    ring_hold: bool,
     answered_at: Option<u64>,
     own_at: Option<u64>,
     later: Option<Later>,
@@ -174,7 +229,10 @@ pub struct Flow {
     page_checks: Vec<u64>,
     /// The running install is a page's.
     by_page: bool,
-    tries: Tries,
+    /// The connected address that started the running page install.
+    active_origin: Option<String>,
+    /// Per-address page install tries.
+    node_tries: Vec<NodeTries>,
 }
 
 impl Flow {
@@ -185,14 +243,30 @@ impl Flow {
             own: false,
             watched: false,
             asking: false,
+            ask_paused: false,
+            ring_hold: false,
             answered_at: None,
             own_at: None,
             later: None,
             code: 0,
             page_checks: Vec::new(),
             by_page: false,
-            tries: NO_TRIES,
+            active_origin: None,
+            node_tries: Vec::new(),
         }
+    }
+
+    fn slot_mut(&mut self, origin: &str) -> &mut NodeTries {
+        if let Some(pos) = self.node_tries.iter().position(|n| n.origin == origin) {
+            let entry = self.node_tries.remove(pos);
+            self.node_tries.push(entry);
+        } else {
+            if self.node_tries.len() >= MAX_ORIGINS {
+                self.node_tries.remove(0);
+            }
+            self.node_tries.push(NodeTries::new(origin.to_string()));
+        }
+        self.node_tries.last_mut().expect("pushed entry")
     }
 
     pub fn status(&self, now: u64) -> Status {
@@ -208,20 +282,25 @@ impl Flow {
     }
 
     fn free(&self) -> bool {
-        !matches!(
-            self.status,
-            Status::Off
-                | Status::Checking
-                | Status::Allowing { .. }
-                | Status::Downloading { .. }
-                | Status::Installing { .. }
-        )
+        !self.ring_hold
+            && !matches!(
+                self.status,
+                Status::Off
+                    | Status::Checking
+                    | Status::Allowing { .. }
+                    | Status::Downloading { .. }
+                    | Status::Installing { .. }
+            )
     }
 
     /// The app started, or is on the screen again: whether to check now. A page's check that runs
     /// just then becomes the app's own too, so a page can't keep the question away by checking first.
     pub fn begin_by_itself(&mut self, now: u64) -> bool {
-        if self.asking || self.own_at.is_some_and(|at| within(now, at, CHECK_AGAIN)) {
+        if self.asking
+            || self.ask_paused
+            || self.ring_hold
+            || self.own_at.is_some_and(|at| within(now, at, CHECK_AGAIN))
+        {
             return false;
         }
         if self.status == Status::Checking {
@@ -260,6 +339,7 @@ impl Flow {
     /// about it in the dialog now; then [`Flow::answered`] ends that.
     pub fn checked(&mut self, now: u64, newer: Option<(u64, &str)>) -> bool {
         let own = std::mem::take(&mut self.own);
+        self.ask_paused = false;
         self.watched = false;
         self.answered_at = Some(now);
         if own {
@@ -300,7 +380,8 @@ impl Flow {
                 Next::Nothing
             }
             Answer::Later => {
-                self.tries = NO_TRIES;
+                self.node_tries.clear();
+                self.active_origin = None;
                 let later = Later {
                     version_code,
                     at: now,
@@ -309,7 +390,8 @@ impl Flow {
                 Next::Keep(later)
             }
             Answer::Install => {
-                self.tries = NO_TRIES;
+                self.node_tries.clear();
+                self.active_origin = None;
                 let Status::Available { version } = &self.status else {
                     return Next::Nothing;
                 };
@@ -329,6 +411,26 @@ impl Flow {
     /// (`pressed`: the app's own window saw it), and within the tries. The version that begins, or
     /// what to tell the page instead.
     pub fn page_install(&mut self, now: u64, pressed: bool) -> Result<String, Status> {
+        self.page_install_for(now, pressed, None)
+    }
+
+    /// Same as [`Flow::page_install`], scoped to the connected page `origin` so tries exhausted on
+    /// one node do not block another.
+    pub fn page_install_for(
+        &mut self,
+        now: u64,
+        pressed: bool,
+        origin: Option<&str>,
+    ) -> Result<String, Status> {
+        if self.ring_hold {
+            if let Some(version) = self.status.version() {
+                return Err(Status::NoInstall {
+                    version: version.to_string(),
+                    why: RING_HOLD_WHY.into(),
+                });
+            }
+            return Err(self.status(now));
+        }
         let version = match &self.status {
             Status::Available { version }
             | Status::Handed { version }
@@ -343,21 +445,25 @@ impl Flow {
         if !pressed {
             return Err(Status::NoInstall {
                 version,
-                why: "the app saw no press on the button".into(),
+                why: "the app saw no press on the button; wait for the app\u{2019}s own update dialog".into(),
             });
         }
-        if self.code > self.tries.code {
-            self.tries = Tries {
-                code: self.code,
-                ..NO_TRIES
-            };
+        let key = origin.unwrap_or("").to_string();
+        let code = self.code;
+        let slot = self.slot_mut(&key);
+        if code > slot.tries.code || slot.tries.ended_at.is_some_and(|at| !within(now, at, TRIES_FOR)) {
+            slot.tries = Tries { code, ..NO_TRIES };
         }
-        if !self.tries.may(now) {
+        slot.daily.retain(|at| within(now, *at, TRIES_FOR));
+        if !slot.tries.may(now) || slot.daily.len() >= DAILY_TRIES {
             return Err(Status::WaitInstall { version });
         }
-        self.tries.count += 1;
+        slot.tries.count += 1;
+        slot.daily.push(now);
+        self.ask_paused = false;
+        self.active_origin = Some(key);
         self.by_page = true;
-        self.downloading(self.code, &version);
+        self.downloading(code, &version);
         Ok(version)
     }
 
@@ -376,7 +482,10 @@ impl Flow {
     pub fn downloading(&mut self, code: u64, version: &str) {
         self.code = code;
         if self.by_page {
-            self.tries.code = self.tries.code.max(code);
+            if let Some(orig) = self.active_origin.clone() {
+                let slot = self.slot_mut(&orig);
+                slot.tries.code = slot.tries.code.max(code);
+            }
         }
         self.status = Status::Downloading {
             version: version.into(),
@@ -389,9 +498,95 @@ impl Flow {
         };
     }
 
+    /// Pause the app's own update prompt while a Pubky Ring sign-in is active so Settings stays
+    /// usable, while keeping `own_at` so `back()` does not start a duplicate check during sign-in.
+    pub fn pause_ask(&mut self) {
+        self.asking = false;
+        self.ask_paused = true;
+    }
+
+    /// Clear a paused prompt that could not be shown (timed out while Ring remained active) so the
+    /// next return to the screen checks again.
+    pub fn cancel_paused_ask(&mut self) {
+        if self.ask_paused {
+            self.ask_paused = false;
+            self.own_at = None;
+        }
+    }
+
+    /// Re-arm the app's own update prompt after a Pubky Ring sign-in finishes, if still idle on the
+    /// same available version and not superseded meanwhile.
+    pub fn resume_ask(&mut self, now: u64, version_code: u64) -> bool {
+        let paused = std::mem::take(&mut self.ask_paused);
+        if !paused
+            || self.asking
+            || self.ring_hold
+            || self.code != version_code
+            || !matches!(self.status, Status::Available { .. })
+        {
+            return false;
+        }
+        let later = self
+            .later
+            .is_some_and(|l| l.version_code == version_code && within(now, l.at, LATER));
+        if later {
+            return false;
+        }
+        self.own_at = Some(now);
+        self.asking = true;
+        true
+    }
+
+    /// Hold an install in `Available` while a Pubky Ring sign-in is active without dropping
+    /// `by_page` or allowing concurrent installs/checks.
+    pub fn begin_ring_hold(&mut self, version: &str) {
+        self.ask_paused = false;
+        self.ring_hold = true;
+        self.status = Status::Available {
+            version: version.into(),
+        };
+    }
+
+    fn apply_after_ring(&mut self, after: AfterRing, version: &str) {
+        match after {
+            AfterRing::Allowing => self.allowing(version),
+            AfterRing::Downloading => self.allowed(version),
+            AfterRing::Installing => self.installing(version),
+        }
+    }
+
+    /// Enter `Allowing`, `Downloading`, or `Installing` immediately when no Pubky Ring sign-in is active.
+    pub fn enter_install_prompt(&mut self, after: AfterRing, version: &str) -> bool {
+        if self.asking || self.ring_hold {
+            return false;
+        }
+        self.apply_after_ring(after, version);
+        true
+    }
+
+    /// Resume into `Allowing`, `Downloading`, or `Installing` once a Pubky Ring sign-in finishes.
+    pub fn finish_ring_hold(&mut self, after: AfterRing, version: &str) -> bool {
+        if !std::mem::take(&mut self.ring_hold)
+            || self.asking
+            || !matches!(self.status, Status::Available { .. })
+        {
+            return false;
+        }
+        self.apply_after_ring(after, version);
+        true
+    }
+
+    /// End a held install when the Ring wait timed out while sign-in remained active.
+    pub fn timeout_ring_hold(&mut self, now: u64, version: &str) {
+        self.ring_hold = false;
+        self.handed(now, version, Some(RING_HOLD_WHY.into()));
+    }
+
     fn install_ended(&mut self, now: u64) {
         if std::mem::take(&mut self.by_page) {
-            self.tries.ended_at = Some(now);
+            if let Some(orig) = self.active_origin.take() {
+                self.slot_mut(&orig).tries.ended_at = Some(now);
+            }
         }
     }
 
@@ -685,7 +880,11 @@ mod tests {
         }
         assert_eq!(f.page_install(at, true).as_deref(), Ok(V), "the last try");
         f.handed(at, V, None);
-        assert_eq!(f.page_install(at + 1000 * HOUR, true), wait(), "no more");
+        assert_eq!(
+            f.page_install(at + 24 * HOUR - 1, true),
+            wait(),
+            "still locked within 24h"
+        );
         assert_eq!(
             f.status(at),
             Status::Handed { version: V.into() },
@@ -695,10 +894,100 @@ mod tests {
         f.page_check(at).unwrap();
         f.checked(at, Some((11, V)));
         assert_eq!(f.page_install(at, true), wait());
+        assert_eq!(
+            f.page_install(at + 24 * HOUR - 1, true),
+            wait(),
+            "still locked within 24h"
+        );
+        // After 24 hours, the tries come back
+        assert_eq!(
+            f.page_install(at + 24 * HOUR, true).as_deref(),
+            Ok(V),
+            "tries return after 24h"
+        );
         // The person's answer in the app's own dialog does, and so does a newer version
-        let mut newer = Flow { ..f };
+        let mut newer = f.clone();
         newer.checked(at, Some((12, "0.3.0-12")));
         assert_eq!(newer.page_install(at, true).as_deref(), Ok("0.3.0-12"));
+    }
+
+    #[test]
+    fn daily_cap_limits_tries_across_versions_and_per_node_resets_when_address_changes() {
+        let mut f = found();
+        let mut at = T;
+        let node_a = Some("http://192.168.1.10:7788");
+        let node_b = Some("http://192.168.1.20:7788");
+        for v_code in [11u64, 12] {
+            let ver = format!("0.3.0-{v_code}");
+            f.checked(at, Some((v_code, &ver)));
+            while f.page_install_for(at, true, node_a).is_ok() {
+                at += 1;
+                f.handed(at, &ver, None);
+                at += 600;
+            }
+        }
+        f.checked(at, Some((13, "0.3.0-13")));
+        assert_eq!(
+            f.page_install_for(at, true, node_a),
+            Err(Status::WaitInstall {
+                version: "0.3.0-13".into()
+            }),
+            "daily cap across versions blocks v13 on node A"
+        );
+        assert_eq!(
+            f.page_install_for(at, true, node_b).as_deref(),
+            Ok("0.3.0-13"),
+            "changing node starts tries again"
+        );
+        f.handed(at, "0.3.0-13", None);
+        assert_eq!(
+            f.page_install_for(at + 1, true, node_a),
+            Err(Status::WaitInstall {
+                version: "0.3.0-13".into()
+            })
+        );
+        assert_eq!(
+            f.page_install_for(T + 24 * HOUR + 1, true, node_a).as_deref(),
+            Ok("0.3.0-13"),
+            "daily cap resets after 24h"
+        );
+    }
+
+    #[test]
+    fn partial_tries_reset_after_24_hours() {
+        let mut f = found();
+        let mut at = T;
+        // Use 4 (< TRIES = 5) failed tries on day 1.
+        for _ in 0..4 {
+            f.page_install(at, true).unwrap();
+            at += 1;
+            f.handed(at, V, None);
+            at += 600;
+        }
+        // More than 24h later, all 5 tries should be available again (not locked on 1 more failure).
+        let next_day = at + 24 * HOUR;
+        for n in 0..TRIES {
+            let t = next_day + (n as u64) * 700;
+            assert_eq!(f.page_install(t, true).as_deref(), Ok(V), "day-2 try {}", n + 1);
+            f.handed(t + 1, V, None);
+        }
+        assert_eq!(
+            f.page_install(next_day + 10_000, true),
+            Err(Status::WaitInstall { version: V.into() })
+        );
+    }
+
+    #[test]
+    fn no_press_message_names_the_apps_own_dialog() {
+        let mut f = found();
+        let err = f.page_install(T, false).unwrap_err();
+        let Status::NoInstall { why, .. } = err else {
+            panic!("expected NoInstall, got {err:?}");
+        };
+        assert!(
+            why.contains("update dialog") || why.contains("app\u{2019}s own"),
+            "expected dialog hint in {why:?}"
+        );
     }
 
     #[test]
@@ -713,12 +1002,71 @@ mod tests {
         assert!(f.begin_by_itself(day));
         assert!(f.checked(day, Some((11, V))));
         f.answered(day, 11, Answer::NotShown);
-        f.tries.ended_at = Some(day);
+        f.node_tries[0].tries.ended_at = Some(day);
         assert!(f.page_install(day, true).is_err(), "not shown is no answer");
         assert!(f.begin_by_itself(day));
         assert!(f.checked(day, Some((11, V))));
         f.answered(day, 11, Answer::Later);
         assert_eq!(f.page_install(day, true).as_deref(), Ok(V));
+    }
+
+    #[test]
+    fn hitting_try_or_daily_cap_while_ring_is_active_keeps_paused_prompt() {
+        let mut f = found();
+        let mut at = T;
+        for _ in 0..4 {
+            assert_eq!(f.page_install(at, true).as_deref(), Ok(V));
+            f.handed(at + 1, V, None);
+            at += 700;
+        }
+        assert_eq!(f.page_check(at), Ok(true));
+        assert!(!f.checked(at, Some((12, "0.3.0-12"))));
+        for _ in 0..4 {
+            assert_eq!(f.page_install(at, true).as_deref(), Ok("0.3.0-12"));
+            f.handed(at + 1, "0.3.0-12", None);
+            at += 700;
+        }
+        let check_at = T + 13 * HOUR;
+        assert!(f.begin_by_itself(check_at));
+        assert!(f.checked(check_at, Some((13, "0.3.0-13"))));
+        f.pause_ask();
+        assert_eq!(
+            f.page_install(check_at + 1, true),
+            Err(Status::WaitInstall {
+                version: "0.3.0-13".into()
+            })
+        );
+        assert!(
+            f.resume_ask(check_at + 2, 13),
+            "paused app update prompt stays armed after WaitInstall"
+        );
+    }
+
+    #[test]
+    fn page_install_for_during_ring_hold_returns_no_install_with_ring_message() {
+        let mut f = found();
+        assert_eq!(
+            f.page_install_for(T + 1, true, Some("https://a.example"))
+                .as_deref(),
+            Ok(V)
+        );
+        f.begin_ring_hold(V);
+        assert_eq!(
+            f.page_install_for(T + 2, true, Some("https://a.example")),
+            Err(Status::NoInstall {
+                version: V.into(),
+                why: "finish signing in with Pubky Ring first".into(),
+            })
+        );
+        assert_eq!(f.status(T + 2), Status::Available { version: V.into() });
+        assert!(f.finish_ring_hold(AfterRing::Downloading, V));
+        f.handed(T + 3, V, None);
+        // Repeat taps while held must not consume extra tries or block the retry right after.
+        assert_eq!(
+            f.page_install_for(T + 4, true, Some("https://a.example"))
+                .as_deref(),
+            Ok(V)
+        );
     }
 
     /// The review's hostile page: it asks for a check and an install every second for a day, whatever

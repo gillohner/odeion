@@ -82,12 +82,34 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
       let sharedCalls = 0;
       let copyCalls = 0;
       let copyGate = null;
+      let copySeen = null;
+      let copyNextId = 'c1';
       let shPfGate = null;
       let shPfPlayable = false;
       let shPhoneMode = false;
       let plPublic = false;
       let plFail = false;
       let addedToCol = [];
+      let shTagList = [];
+      let shTagPutDone = false;
+      let shTagPutGate = null;
+      let shTagPutSeen = null;
+      let shTagsRefreshGate = null;
+      let shTagsRefreshSeen = null;
+      let shTagsRefreshGate2 = null;
+      let shTagsRefreshStatus = 200;
+      let shTagsRefreshCount = 0;
+      let shTagsStaleReq = null;
+      let bmStatus = 200;
+      let bmGate = null;
+      let bmSeen = null;
+      let bmWriteGate = null;
+      let bmWriteSeen = null;
+      let followingCols = [];
+      let followingDone = null;
+      let goneShared = false;
+      let bmPosts = [];
+      let zoneQueues = [];
 
       const { page, context, state } = await fx.create(browser, w, {
         mobile,
@@ -141,15 +163,89 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
       await page.route(/\/v1\/shared\/[^/]+\/playlists\/[^/]+$/, async (r) => {
         const parts = new URL(r.request().url()).pathname.split('/');
         const id = parts[parts.length - 1];
+        if (goneShared) return json(r, { error: 'collection gone' }, 404);
         if (id === SH_NOLINK) return json(r, makeShared(id, 'No Link Shared', 2, { noLink: true }));
         if (id === SH_PLAYWAIT) return json(r, makeShared(id, 'Pending Shared', 1, { noLink: true }));
         return json(r, makeShared(id, id === SH1 ? 'Late Night Dub' : 'Older Shared'));
       });
       await page.route(/\/v1\/shared\/[^/]+\/collections\/[^/]+\/duplicate$/, async (r) => {
         copyCalls++;
+        if (copySeen) copySeen();
         if (copyGate) await copyGate;
-        return json(r, { summary: { ...fx.summary, id: 'c1', name: 'Late Night Dub' } });
+        const sum = { ...fx.summary, id: copyNextId, name: 'Late Night Dub' };
+        if (copyNextId !== 'c1' && !state.collections.some((x) => x.id === copyNextId)) {
+          state.collections = [sum, ...state.collections];
+        }
+        return json(r, { summary: sum });
       });
+      await page.route('**/v1/shared/following*', async (r) => {
+        const res = json(r, followingCols);
+        if (followingDone) followingDone();
+        return res;
+      });
+      await page.route('**/v1/zones', (r) => json(r, [
+        { id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen', queue: [], queue_index: 0, queue_version: 1, transport: 'stopped', shuffle: false, repeat: 'off', volume: 50, outputs: [] },
+        { id: 'bedroom', name: 'Bedroom', output: 'upnp:bedroom', queue: [], queue_index: 0, queue_version: 1, transport: 'stopped', shuffle: false, repeat: 'off', volume: 50, outputs: [] },
+      ]));
+      await page.route(/\/v1\/zones\/[^/]+\/queue$/, async (r) => {
+        const zid = new URL(r.request().url()).pathname.split('/')[3];
+        zoneQueues.push(zid);
+        return json(r, { ok: true, queue_version: 2 });
+      });
+      await page.route('**/v1/tags**', async (r) => {
+        if (r.request().method() === 'PUT') {
+          if (shTagPutSeen) shTagPutSeen();
+          if (shTagPutGate) await shTagPutGate;
+          const b = JSON.parse(r.request().postData() || '{}');
+          if (b.label && !shTagList.some((t) => t.label === b.label)) shTagList.push({ label: b.label, mine: true, count: 1 });
+          shTagPutDone = true;
+          return json(r, { uri: `pubky://${PK1}/pub/social/v1/posts/${SH1}`, label: b.label });
+        }
+        if (r.request().method() === 'DELETE') {
+          const lbl = new URL(r.request().url()).searchParams.get('label');
+          shTagList = shTagList.filter((t) => t.label !== lbl);
+          return json(r, { ok: true });
+        }
+        if (shTagPutDone && shTagsRefreshGate2) {
+          const idx = ++shTagsRefreshCount;
+          if (idx === 1) {
+            shTagsStaleReq = r.request();
+            const snap = [...shTagList];
+            await shTagsRefreshGate2;
+            return json(r, { uri: `pubky://${PK1}/pub/social/v1/posts/${SH1}`, tags: snap });
+          }
+          return json(r, { uri: `pubky://${PK1}/pub/social/v1/posts/${SH1}`, tags: [...shTagList] });
+        }
+        if (shTagPutDone && shTagsRefreshSeen) shTagsRefreshSeen();
+        if (shTagPutDone && shTagsRefreshGate) await shTagsRefreshGate;
+        if (shTagPutDone && shTagsRefreshStatus !== 200) return json(r, { error: 'tags unavailable' }, shTagsRefreshStatus);
+        return json(r, { uri: `pubky://${PK1}/pub/social/v1/posts/${SH1}`, tags: [...shTagList] });
+      });
+      await page.route('**/v1/bookmarks**', async (r) => {
+        const m = r.request().method();
+        if (m === 'PUT' || m === 'DELETE') {
+          if (bmWriteSeen) bmWriteSeen();
+          if (bmWriteGate) await bmWriteGate;
+          if (m === 'PUT') {
+            const b = JSON.parse(r.request().postData() || '{}');
+            if (b.uri && !bmPosts.includes(b.uri)) bmPosts.push(b.uri);
+            if (b.uri === `pubky://${PK1}/pub/social/v1/posts/${SH1}` && !followingCols.some((x) => x.id === SH1)) {
+              followingCols.push({ id: SH1, name: 'Late Night Dub', link: b.uri, items: 20, user: PK1 });
+            }
+            return json(r, { uri: b.uri || '' });
+          }
+          const u = new URL(r.request().url()).searchParams.get('uri');
+          bmPosts = bmPosts.filter((x) => x !== u);
+          followingCols = followingCols.filter((x) => x.link !== u);
+          return json(r, { ok: true });
+        }
+        if (r.request().method() !== 'GET') return r.fallback();
+        if (bmSeen) bmSeen();
+        if (bmGate) await bmGate;
+        if (bmStatus !== 200) return json(r, { error: 'bookmarks unavailable' }, bmStatus);
+        return json(r, { uris: [], tracks: [], albums: [], artists: [], posts: bmPosts });
+      });
+      await page.route('**/v1/tags/suggestions**', (r) => json(r, { mine: [], following: [], network: [], suggested: [], genres: [] }));
       await page.route('**/v1/playlists/c1/visibility', async (r) => {
         const b = JSON.parse(r.request().postData() || '{}');
         plPublic = !!b.public;
@@ -341,13 +437,13 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         const shHead = await page.evaluate(() => {
           const head = document.querySelector('#shsongs .section-head');
           const h3 = head?.querySelector('h3')?.getBoundingClientRect();
-          const sub = head?.querySelector('.muted')?.getBoundingClientRect();
+          const sub = head?.querySelector('.muted')?.getBoundingClientRect() || null;
           const sel = head?.querySelector('[data-selstart]')?.getBoundingClientRect();
           return { h3, sub, sel, over: document.documentElement.scrollWidth - innerWidth };
         });
-        check(!!shHead.sel && shHead.over <= 0, `${tag}: shared collection has Select without overflow (${JSON.stringify(shHead)})`);
+        check(!!shHead.sel && !shHead.sub && shHead.over <= 0, `${tag}: shared collection has Select without explanation note or overflow (${JSON.stringify(shHead)})`);
         if (mobile) {
-          check(shHead.h3.top >= shHead.sel.top && shHead.h3.bottom <= shHead.sel.bottom && shHead.sub.top >= shHead.sel.bottom, `${tag}: phone #shsongs wraps subtitle clear below Songs + Select (${JSON.stringify(shHead)})`);
+          check(shHead.h3.top >= shHead.sel.top && shHead.h3.bottom <= shHead.sel.bottom, `${tag}: phone #shsongs aligns Songs + Select on one row (${JSON.stringify(shHead)})`);
         }
         // Select 2 songs -> Add to collection…
         addedToCol = [];
@@ -396,10 +492,328 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
         await sleep(250);
         check(await page.evaluate(() => location.pathname === '/'), `${tag}: leaving shared page in-SPA during Save a copy does not hijack navigation`);
 
+        // Navigating to /playlists while #shfollow or #shcopy is in flight updates Following / Your collections once it settles
+        await fx.go(page, `/shared/${PK1}/${SH1}`);
+        await page.waitForSelector('#shfollow[aria-pressed="false"]');
+        let relFollowWrite; bmWriteGate = new Promise((res) => { bmWriteSeen = null; relFollowWrite = res; });
+        const seenFollowWrite = new Promise((res) => { bmWriteSeen = res; });
+        await page.click('#shfollow');
+        await Promise.race([seenFollowWrite, sleep(5000).then(() => { throw new Error('PUT /bookmarks not sent'); })]);
+        const colNav = mobile ? '#bottomnav [data-bnav="playlists"]' : '.nav [data-view="playlists"]';
+        const waitFollowingEmpty = new Promise((res) => { followingDone = res; });
+        await page.click(colNav);
+        await until(() => page.evaluate(() => location.pathname === '/playlists'));
+        await page.locator('#pllist [data-pl="c1"]').waitFor();
+        await Promise.race([waitFollowingEmpty, sleep(5000).then(() => { throw new Error('GET /shared/following not sent'); })]);
+        await page.waitForFunction(() => !document.querySelector('#flloading'), null, { timeout: 5000 });
+        followingDone = null;
+        bmWriteGate = null; bmWriteSeen = null;
+        relFollowWrite();
+        const folUpdated = await until(() => page.evaluate(() => !!document.querySelector('#plfollowed [data-followed="0"]')), 4000);
+        check(!!folUpdated, `${tag}: leaving /shared to /playlists while Follow is in flight refreshes Following once saved`);
+        // Clean up follow state for later tests
+        bmPosts = []; followingCols = [];
+
+        await fx.go(page, `/shared/${PK1}/${SH1}`);
+        await page.waitForSelector('#shcopy');
+        copyNextId = 'c2';
+        let relCopy2; copyGate = new Promise((res) => { copySeen = null; relCopy2 = res; });
+        const seenCopy2 = new Promise((res) => { copySeen = res; });
+        await page.click('#shcopy');
+        await Promise.race([seenCopy2, sleep(5000).then(() => { throw new Error('POST duplicate not sent'); })]);
+        await page.click(colNav);
+        await until(() => page.evaluate(() => location.pathname === '/playlists'));
+        await page.locator('#pllist [data-pl="c1"]').waitFor();
+        copyGate = null; copySeen = null;
+        relCopy2();
+        const dupUpdated = await until(() => page.evaluate(() => !!document.querySelector('#pllist [data-pl="c2"]')), 4000);
+        check(!!dupUpdated, `${tag}: leaving /shared to /playlists while Duplicate is in flight refreshes Your collections once saved`);
+        copyNextId = 'c1';
+        state.collections = [fx.summary];
+
         // Shared collection without link omits #shtag
         await fx.go(page, `/shared/${PK1}/${SH_NOLINK}`);
         await page.waitForSelector('#shfollow[aria-pressed]');
         check(await page.locator('#shtags #shtag').count() === 0, `${tag}: shared collection without link omits #shtag`);
+
+        // Shared collection #shtag: clicking elsewhere while post-dialog GET /tags is in flight does not steal focus back,
+        // while closing via keyboard without acting elsewhere restores focus to #shtag
+        shTagList = [];
+        shTagPutDone = false;
+        let relRefreshTags; shTagsRefreshGate = new Promise((res) => { relRefreshTags = res; });
+        await fx.go(page, `/shared/${PK1}/${SH1}`);
+        await page.waitForSelector('#shtag');
+        await page.focus('#shtag');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog.tagdialog #tdinput');
+        await page.fill('dialog.tagdialog #tdinput', 'dub');
+        await page.click('dialog.tagdialog #tdadd');
+        await page.waitForSelector('dialog.tagdialog [data-tdrm="dub"]');
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        // Click outside while onDone's GET /tags is still in flight
+        await page.mouse.click(2, 2);
+        relRefreshTags(); shTagsRefreshGate = null;
+        await page.waitForSelector('#shtags [data-shtag-open="dub"]', { timeout: 5000 });
+        const afterOutsideFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+        check(afterOutsideFocus !== 'shtag', `${tag}: #shtag post-dialog refresh does not steal focus back after outside click (${afterOutsideFocus})`);
+        // Now reopen #shtag via keyboard, remove #dub, and press Escape without clicking elsewhere -> focus returns to #shtag
+        await page.focus('#shtag');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog.tagdialog [data-tdrm="dub"]');
+        await page.click('dialog.tagdialog [data-tdrm="dub"]');
+        await page.waitForFunction(() => !document.querySelector('dialog.tagdialog [data-tdrm="dub"]'));
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.waitForFunction(() => !document.querySelector('#shtags [data-shtag-open="dub"]'), null, { timeout: 5000 });
+        const kbRestoreFocus = await until(() => page.evaluate(() => document.activeElement?.id === 'shtag'));
+        check(!!kbRestoreFocus, `${tag}: #shtag keyboard Escape without outside activity restores focus to #shtag`);
+
+        // Late onDone after early dialog close (watchAct already stopped): must not steal focus back after outside click
+        shTagList = [];
+        shTagPutDone = false;
+        shTagsRefreshCount = 0;
+        let relPutA; shTagPutGate = new Promise((res) => { relPutA = res; });
+        const seenPutA = new Promise((res) => { shTagPutSeen = res; });
+        await page.focus('#shtag');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog.tagdialog #tdinput');
+        await page.fill('dialog.tagdialog #tdinput', 'dub');
+        await page.click('dialog.tagdialog #tdadd');
+        await Promise.race([seenPutA, sleep(5000).then(() => { throw new Error('PUT /tags A not sent'); })]);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.mouse.click(2, 2);
+        shTagPutGate = null; shTagPutSeen = null;
+        relPutA();
+        await page.waitForSelector('#shtags [data-shtag-open="dub"]', { timeout: 5000 });
+        const lateDoneFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+        check(lateDoneFocus !== 'shtag', `${tag}: late #shtag onDone after watchAct stopped does not steal focus back (${lateDoneFocus})`);
+
+        // Late onDone after early dialog close WITHOUT outside click: focus returned to #shtag when the dialog closed,
+        // so the delayed refresh must restore focus to the replacement #shtag instead of leaving it on body.
+        shTagPutDone = false;
+        shTagsRefreshCount = 0;
+        let relPutB; shTagPutGate = new Promise((res) => { relPutB = res; });
+        const seenPutB = new Promise((res) => { shTagPutSeen = res; });
+        await page.focus('#shtag');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog.tagdialog #tdinput');
+        await page.fill('dialog.tagdialog #tdinput', 'calm');
+        await page.click('dialog.tagdialog #tdadd');
+        await Promise.race([seenPutB, sleep(5000).then(() => { throw new Error('PUT /tags B not sent'); })]);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.waitForFunction(() => document.activeElement?.id === 'shtag', null, { timeout: 3000 });
+        shTagPutGate = null; shTagPutSeen = null;
+        relPutB();
+        await page.waitForSelector('#shtags [data-shtag-open="calm"]', { timeout: 5000 });
+        const lateKeepFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+        check(lateKeepFocus === 'shtag', `${tag}: late #shtag onDone without outside click keeps focus on #shtag (${lateKeepFocus})`);
+
+        // Out-of-order post-dialog GET /tags reads: slow GET #1 must not overwrite newer GET #2 tags
+        shTagPutDone = false;
+        shTagsRefreshCount = 0;
+        shTagsStaleReq = null;
+        let relPut1; shTagPutGate = new Promise((res) => { relPut1 = res; });
+        const seenPut1 = new Promise((res) => { shTagPutSeen = res; });
+        let relRefresh1; shTagsRefreshGate2 = new Promise((res) => { relRefresh1 = res; });
+        await page.focus('#shtag');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog.tagdialog #tdinput');
+        await page.fill('dialog.tagdialog #tdinput', 'late');
+        await page.click('dialog.tagdialog #tdadd');
+        await Promise.race([seenPut1, sleep(5000).then(() => { throw new Error('PUT /tags #1 not sent'); })]);
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.evaluate(() => {
+          window.__staleTagsApplied = false;
+          const orig = window.fetch.bind(window);
+          let hooked = false;
+          window.__restoreStaleTagsFetch = () => { if (window.fetch !== orig) window.fetch = orig; };
+          window.fetch = function (input, init) {
+            const url = typeof input === 'string' ? input : (input && input.url) || '';
+            const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+            const prom = orig(input, init);
+            if (!hooked && method === 'GET' && /\/v1\/tags(\?|$)/.test(url)) {
+              hooked = true;
+              window.fetch = orig;
+              return prom.then((res) => {
+                const origText = res.text.bind(res);
+                res.text = () => origText().then((t) => {
+                  queueMicrotask(() => setTimeout(() => { window.__staleTagsApplied = true; }, 0));
+                  return t;
+                });
+                return res;
+              });
+            }
+            return prom;
+          };
+        });
+        shTagPutGate = null; shTagPutSeen = null;
+        relPut1();
+        await until(async () => shTagsRefreshCount >= 1 && !!shTagsStaleReq);
+        const staleRes = shTagsStaleReq.response().then((res) => (res ? res.finished() : null));
+        await page.click('#shtag');
+        await page.waitForSelector('dialog.tagdialog #tdinput');
+        await page.fill('dialog.tagdialog #tdinput', 'ambient');
+        await page.click('dialog.tagdialog #tdadd');
+        await page.waitForSelector('dialog.tagdialog [data-tdrm="ambient"]');
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await page.waitForSelector('#shtags [data-shtag-open="ambient"]', { timeout: 5000 });
+        relRefresh1(); shTagsRefreshGate2 = null;
+        try {
+          await Promise.race([staleRes, sleep(5000).then(() => { throw new Error('Stale GET /tags response timed out'); })]);
+          await page.waitForFunction(() => window.__staleTagsApplied === true, null, { timeout: 5000 });
+        } finally {
+          await page.evaluate(() => { if (window.__restoreStaleTagsFetch) window.__restoreStaleTagsFetch(); }).catch(() => {});
+        }
+        const keptNewer = await page.evaluate(() => ({
+          hasDub: !!document.querySelector('#shtags [data-shtag-open="dub"]'),
+          hasLate: !!document.querySelector('#shtags [data-shtag-open="late"]'),
+          hasAmbient: !!document.querySelector('#shtags [data-shtag-open="ambient"]'),
+        }));
+        check(keptNewer.hasDub && keptNewer.hasLate && keptNewer.hasAmbient, `${tag}: stale #shtag GET /tags never overwrites newer tags (${JSON.stringify(keptNewer)})`);
+
+        // #shtag no-change close (ch === false) keeps focus on #shtag
+        shTagPutDone = false;
+        await fx.go(page, `/shared/${PK1}/${SH1}`);
+        await page.waitForSelector('#shtag');
+        await page.focus('#shtag');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog.tagdialog #tdclose');
+        await page.click('dialog.tagdialog #tdclose');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        const noChangeFocus = await until(() => page.evaluate(() => document.activeElement?.id === 'shtag'));
+        check(!!noChangeFocus, `${tag}: #shtag no-change close keeps focus on #shtag (${await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)})`);
+
+        // #shtag failed post-dialog GET /tags refresh keeps focus on #shtag when user did not act elsewhere,
+        // and does not steal focus when user clicked outside while the failing refresh was in flight.
+        shTagList = [];
+        shTagPutDone = false;
+        shTagsRefreshStatus = 500;
+        let relFailTags; shTagsRefreshGate = new Promise((res) => { relFailTags = res; });
+        const seenFailTags = new Promise((res) => { shTagsRefreshSeen = res; });
+        await page.focus('#shtag');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog.tagdialog #tdinput');
+        await page.fill('dialog.tagdialog #tdinput', 'dub');
+        await page.click('dialog.tagdialog #tdadd');
+        await page.waitForSelector('dialog.tagdialog [data-tdrm="dub"]');
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await Promise.race([seenFailTags, sleep(5000).then(() => { throw new Error('Failed GET /tags refresh 1 not sent'); })]);
+        shTagsRefreshSeen = null; shTagsRefreshGate = null;
+        relFailTags();
+        await sleep(100);
+        const failRestoreFocus = await until(() => page.evaluate(() => document.activeElement?.id === 'shtag'));
+        check(!!failRestoreFocus, `${tag}: #shtag failed post-dialog GET /tags keeps focus on #shtag (${await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)})`);
+
+        // Clicking outside while failing post-dialog GET /tags is in flight must not steal focus back
+        shTagPutDone = false;
+        let relFailTags2; shTagsRefreshGate = new Promise((res) => { relFailTags2 = res; });
+        const seenFailTags2 = new Promise((res) => { shTagsRefreshSeen = res; });
+        await page.focus('#shtag');
+        await page.keyboard.press('Enter');
+        await page.waitForSelector('dialog.tagdialog #tdinput');
+        await page.fill('dialog.tagdialog #tdinput', 'calm');
+        await page.click('dialog.tagdialog #tdadd');
+        await page.waitForSelector('dialog.tagdialog [data-tdrm="calm"]');
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+        await Promise.race([seenFailTags2, sleep(5000).then(() => { throw new Error('Failed GET /tags refresh 2 not sent'); })]);
+        const clickTopbarGap = async () => {
+          const pt = await page.evaluate(() => {
+            const tb = document.querySelector('.topbar');
+            const r = tb.getBoundingClientRect();
+            for (let x = r.left + 2; x < r.right - 2; x += 4) {
+              if (document.elementFromPoint(x, r.top + 2) === tb) return { x, y: r.top + 2 };
+            }
+            return null;
+          });
+          if (!pt) throw new Error('no non-focusable .topbar pixel found');
+          await page.mouse.click(pt.x, pt.y);
+          return page.evaluate(() => document.activeElement === document.body);
+        };
+        const outsideBody = await clickTopbarGap();
+        check(outsideBody, `${tag}: outside click before failing GET /tags lands on document.body`);
+        shTagsRefreshSeen = null; shTagsRefreshGate = null;
+        relFailTags2();
+        await sleep(150);
+        const failOutsideFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+        check(failOutsideFocus !== 'shtag', `${tag}: #shtag failed post-dialog GET /tags does not steal focus after outside click (${failOutsideFocus})`);
+        shTagsRefreshStatus = 200;
+
+        // #shfollowRetry: outside click to non-focusable topbar gap (document.body) while GET /bookmarks
+        // is in flight does not steal focus back to #shfollowRetry / #shfollow
+        bmStatus = 502;
+        await fx.go(page, `/shared/${PK1}/${SH1}`);
+        await page.waitForSelector('#shfollowRetry');
+        let relBmRetry; bmGate = new Promise((res) => { bmSeen = null; relBmRetry = res; });
+        const seenBmRetry = new Promise((res) => { bmSeen = res; });
+        await page.focus('#shfollowRetry');
+        await page.keyboard.press('Enter');
+        await Promise.race([seenBmRetry, sleep(5000).then(() => { throw new Error('GET /bookmarks retry not sent'); })]);
+        const bmOutsideBody = await clickTopbarGap();
+        check(bmOutsideBody, `${tag}: outside click during #shfollowRetry lands on document.body`);
+        bmGate = null; bmSeen = null;
+        relBmRetry();
+        await sleep(150);
+        const bmOutsideFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+        check(bmOutsideFocus !== 'shfollowRetry' && bmOutsideFocus !== 'shfollow', `${tag}: #shfollowRetry does not steal focus after outside click (${bmOutsideFocus})`);
+        bmStatus = 200;
+
+        // #shunfollowRetry (gone shared collection): outside click to document.body while GET /bookmarks is
+        // in flight does not steal focus back, and keyboard retry succeeding moves focus to #shunfollow.
+        goneShared = true; bmStatus = 502; bmPosts = [`pubky://${PK1}/pub/social/v1/posts/${SH1}`];
+        await fx.go(page, `/shared/${PK1}/${SH1}`);
+        await page.waitForSelector('#shunfollowRetry');
+        let relGoneBm; bmGate = new Promise((res) => { bmSeen = null; relGoneBm = res; });
+        const seenGoneBm = new Promise((res) => { bmSeen = res; });
+        await page.focus('#shunfollowRetry');
+        await page.keyboard.press('Enter');
+        await Promise.race([seenGoneBm, sleep(5000).then(() => { throw new Error('GET /bookmarks gone retry not sent'); })]);
+        const goneOutsideBody = await clickTopbarGap();
+        check(goneOutsideBody, `${tag}: outside click during #shunfollowRetry lands on document.body`);
+        bmGate = null; bmSeen = null;
+        relGoneBm();
+        await sleep(150);
+        const goneOutsideFocus = await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName);
+        check(goneOutsideFocus !== 'shunfollowRetry' && goneOutsideFocus !== 'shunfollow', `${tag}: #shunfollowRetry does not steal focus after outside click (${goneOutsideFocus})`);
+
+        bmStatus = 200;
+        await page.focus('#shunfollowRetry');
+        await page.keyboard.press('Enter');
+        const toShunfollow = await until(() => page.evaluate(() => document.activeElement?.id === 'shunfollow'));
+        check(!!toShunfollow, `${tag}: succeeded #shunfollowRetry moves focus to #shunfollow (${await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)})`);
+        goneShared = false; bmPosts = [];
+
+        // #shunfollow (gone shared collection): leaving for /playlists while DELETE /bookmarks is in flight
+        // drops the collection from Following once it is done, without leaving and coming back.
+        {
+          const goneLink = `pubky://${PK1}/pub/social/v1/posts/${SH1}`;
+          goneShared = true; bmPosts = [goneLink];
+          followingCols = [{ id: SH1, name: 'Late Night Dub', link: goneLink, items: 20, user: PK1 }];
+          await fx.go(page, `/shared/${PK1}/${SH1}`);
+          await page.waitForSelector('#shunfollow');
+          let relGoneDel; bmWriteGate = new Promise((res) => { relGoneDel = res; });
+          const seenGoneDel = new Promise((res) => { bmWriteSeen = res; });
+          await page.click('#shunfollow');
+          await Promise.race([seenGoneDel, sleep(5000).then(() => { throw new Error('DELETE /bookmarks (gone Unfollow) not sent'); })]);
+          const waitFollowingGone = new Promise((res) => { followingDone = res; });
+          await page.click(mobile ? '#bottomnav [data-bnav="playlists"]' : '.nav [data-view="playlists"]');
+          await until(() => page.evaluate(() => location.pathname === '/playlists'));
+          await Promise.race([waitFollowingGone, sleep(5000).then(() => { throw new Error('GET /shared/following not sent'); })]);
+          const staleShown = await until(() => page.evaluate(() => !!document.querySelector('#plfollowed [data-followed="0"]')), 4000);
+          followingDone = null; bmWriteGate = null; bmWriteSeen = null;
+          relGoneDel();
+          const goneDropped = await until(() => page.evaluate(() => !document.querySelector('#plfollowed [data-followed]')), 4000);
+          const goneStayed = await page.evaluate(() => location.pathname === '/playlists');
+          check(!!staleShown && !!goneDropped && goneStayed, `${tag}: leaving a gone shared collection for /playlists while Unfollow is in flight drops it from Following once done (${!!staleShown}, ${!!goneDropped}, ${goneStayed})`);
+          await page.screenshot({ path: path.join(SHOTS, `gone-unfollow-playlists-${tag}.png`) });
+          goneShared = false; bmPosts = []; followingCols = [];
+        }
 
         if (mobile) {
           // Phone mode: playSharedAt non-add overtaken by This browser add stays silent
@@ -481,8 +895,8 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
           shPhoneMode = false;
 
           // Phone without node (standard phone capabilities including 'songs'): Recently tagged links that
-          // have no page here (non-library MusicBrainz album/artist/recording, Spotify) open their site instead
-          // of 404 item pages, while TIDAL/Qobuz and library songs keep internal navigation.
+          // have no page here (non-library MusicBrainz album/artist, Spotify, external sites) open their site
+          // instead of 404 item pages, while MusicBrainz recordings, TIDAL/Qobuz, and library songs stay in-app.
           shPhoneMode = true;
           const mbAlb = 'https://musicbrainz.org/release-group/11111111-1111-4111-8111-111111111111';
           const mbArt = 'https://musicbrainz.org/artist/22222222-2222-4222-8222-222222222222';
@@ -500,28 +914,44 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
               { id: 'lib-1', track_id: 1, kind: 'song', title: 'Library Cut' },
             ],
           }));
-          await page.route('**/v1/item/**', (r) => json(r, {
-            kind: 'song',
-            id: 'tidal-track:987654321',
-            title: 'TIDAL Cut',
-            artist: 'Sefa',
-            canonical_uri: tdTrk,
-            plays_from: { service: 'tidal', label: 'TIDAL' },
-          }));
+          await page.route('**/v1/item/**', (r) => {
+            const url = new URL(r.request().url());
+            if (url.pathname.includes('/song/mb-')) {
+              return json(r, {
+                kind: 'song',
+                id: 'mb-33333333-3333-4333-8333-333333333333',
+                title: 'MB Recording',
+                artist: { name: 'Artist' },
+                uri: mbRec,
+                songs: [{ no: 1, title: 'MB Recording', artist: 'Artist', uri: 'tidal:track:333', page: mbRec, id: 'mb-33333333-3333-4333-8333-333333333333' }],
+                plays_from: { service: 'tidal', label: 'TIDAL' },
+              });
+            }
+            return json(r, {
+              kind: 'song',
+              id: 'tidal-track:987654321',
+              title: 'TIDAL Cut',
+              artist: 'Sefa',
+              canonical_uri: tdTrk,
+              plays_from: { service: 'tidal', label: 'TIDAL' },
+            });
+          });
           await fx.go(page, `/person/${PK2}`);
-          await page.waitForSelector('[data-ptagged="5"]');
+          await page.waitForSelector('[data-ptagged="3"]');
           await page.evaluate(() => { window.__opened = []; window.open = (u) => { window.__opened.push(u); return null; }; });
           const roles = await page.$$eval('#ptaggedSec [data-ptagged]', (els) => els.map((el) => ({ role: el.getAttribute('role'), ext: el.lastElementChild?.tagName?.toLowerCase() === 'svg' })));
           check(
             roles[0].role === 'link' && roles[0].ext
               && roles[1].role === 'link' && roles[1].ext
               && roles[2].role === 'link' && roles[2].ext
-              && roles[3].role === 'link' && roles[3].ext
-              && roles[4].role === 'button' && !roles[4].ext
-              && roles[5].role === 'button' && !roles[5].ext,
-            `${tag}: phone without node/songs marks external vs internal Recently tagged rows (${JSON.stringify(roles)})`,
+              && roles.length === 3,
+            `${tag}: phone without node/discover marks external vs internal Recently tagged rows (${JSON.stringify(roles)})`,
           );
-          for (const k of [0, 1, 2, 3]) {
+          // (the songs that have a page here, MusicBrainz recording, TIDAL's and the library's, are song rows)
+          const inSongs = await page.$$eval('#ptaggedSec [data-srow]', (els) => els.map((r) => [r.querySelector('.name')?.textContent.trim(), r.querySelector('[data-ssong]')?.getAttribute('href') || '']));
+          check(inSongs.length === 3 && inSongs[0][0] === 'MB Recording' && /^\/song\/mb-/.test(inSongs[0][1]) && inSongs[1][0] === 'TIDAL Cut' && /^\/song\/tidal/.test(inSongs[1][1]) && inSongs[2][0] === 'Library Cut' && inSongs[2][1] === '/song/lib-1',
+            `${tag}: phone Recently tagged draws the MB recording, TIDAL, and library songs as song rows (${JSON.stringify(inSongs)})`);
+          for (const k of [0, 1, 3]) {
             await page.locator(`[data-ptagged="${k}"]`).click({ timeout: 2000 }).catch(() => {});
           }
           await sleep(60);
@@ -530,11 +960,17 @@ const SIZES = [[1280, false], [1024, false], [768, false], [360, true]];
             extCheck.path === `/person/${PK2}`
               && extCheck.opened[0] === mbAlb
               && extCheck.opened[1] === mbArt
-              && extCheck.opened[2] === mbRec
-              && extCheck.opened[3] === spTrk,
-            `${tag}: phone Recently tagged opens MB album/artist/song and Spotify externally without 404 navigation (${JSON.stringify(extCheck)})`,
+              && extCheck.opened[2] === spTrk,
+            `${tag}: phone Recently tagged opens MB album/artist and Spotify externally without 404 navigation (${JSON.stringify(extCheck)})`,
           );
-          await page.click('[data-ptagged="4"]');
+          await page.locator('#ptaggedSec [data-srow="0"] [data-smore]').click();
+          await page.getByRole('menuitem', { name: 'Go to song page' }).click({ timeout: 5000 });
+          const keptMbInternal = await until(() => page.evaluate(() => /^\/song\/mb-/.test(location.pathname)));
+          check(!!keptMbInternal, `${tag}: phone Recently tagged keeps MB recording song internal`);
+          await fx.go(page, `/person/${PK2}`);
+          await page.waitForSelector('#ptaggedSec [data-srow="1"] [data-smore]');
+          await page.locator('#ptaggedSec [data-srow="1"] [data-smore]').click();
+          await page.getByRole('menuitem', { name: 'Go to song page' }).click({ timeout: 5000 });
           const keptTidalInternal = await until(() => page.evaluate(() => /^\/song\/tidal/.test(location.pathname)));
           check(!!keptTidalInternal, `${tag}: phone Recently tagged keeps TIDAL song internal`);
           await page.unroute('**/v1/item/**');

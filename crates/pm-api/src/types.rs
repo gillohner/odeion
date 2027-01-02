@@ -32,6 +32,12 @@ pub struct Info {
     /// What the last scan did, and the files it could not read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_scan: Option<LastScan>,
+    /// Whether this node supports `POST /v1/collections/{id}/items/restore` for collection Undo.
+    #[serde(default)]
+    pub collection_undo: bool,
+    /// Whether this node keeps a cleared zone queue briefly so Undo can restore it atomically.
+    #[serde(default)]
+    pub queue_undo: bool,
 }
 
 /// The last library scan, for "your library is up to date" and the files it skipped.
@@ -254,10 +260,23 @@ pub struct Limit {
     pub limit: Option<u32>,
 }
 
-/// A play reported by a client that plays by itself (the native app's local zone).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A play reported by a client that plays by itself (a browser or the native app's local zone).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RecordPlay {
-    pub track_id: i64,
+    #[serde(default)]
+    pub track_id: Option<i64>,
+    #[serde(default)]
+    pub uri: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
     #[serde(default)]
     pub zone: Option<String>,
     /// When it was played (Unix seconds), for plays made offline and sent later; now when absent.
@@ -287,6 +306,10 @@ pub struct ItemRef {
     /// later (`PUT`/`DELETE /v1/favourites`): a clear older than the node's heart is skipped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<i64>,
+    /// Keep a supplied service `uri` verbatim instead of resolving it to MusicBrainz or ISRC
+    /// (used by Undo when restoring a removed bookmark as it was stored).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verbatim: bool,
 }
 
 impl ItemRef {
@@ -331,6 +354,13 @@ pub struct Bookmarks {
     /// Every bookmarked canonical URL, for quick "is this bookmarked" checks.
     #[serde(default)]
     pub uris: Vec<String>,
+    /// Merged groups in `other`: maps each representative URL to all underlying bookmarked URIs
+    /// sharing its exact song identity.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub groups: std::collections::HashMap<String, Vec<String>>,
+    /// `true` while link ISRCs or MusicBrainz recordings are still being fetched in the background.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub identity_pending: bool,
     /// A listener's: where their own homeserver stands (personal.rs). The owner's have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub homeserver: Option<PersonalState>,
@@ -350,6 +380,9 @@ pub struct PersonalState {
     /// It didn't answer just now: this is the node's copy.
     #[serde(default)]
     pub stale: bool,
+    /// Connected grant is from an earlier build and lacks newer optional capabilities.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub older_grant: bool,
 }
 
 /// A tag on a canonical URL or a library object (one target field), with its label.
@@ -599,6 +632,35 @@ impl BookmarkChanged {
     }
 }
 
+/// Mixed Home `Recently played` entry (library album, library track, or URI-only streaming track).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RecentlyPlayedItem {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub track_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playable: Option<String>,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub album: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub year: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
 /// What the Home screen shows: the Roon-style landing page.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HomePage {
@@ -609,6 +671,8 @@ pub struct HomePage {
     pub favourite_albums: Vec<Album>,
     pub recently_added: Vec<Album>,
     pub recently_played: Vec<Album>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recently_played_items: Option<Vec<RecentlyPlayedItem>>,
     pub most_played_albums: Vec<Album>,
     pub most_played: Vec<pm_library::PlayedTrack>,
     pub history: Vec<pm_library::PlayEntry>,
@@ -792,6 +856,9 @@ pub struct PlaylistSummary {
     /// Made private here, while a public copy on the homeserver could not be removed yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub public_kept: bool,
+    /// `true` when the queried song (`has_track_id` / `has_uri`) is already present in this collection.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub already_has: bool,
     /// Up to four distinct album covers of its songs in the library: the playlist's mosaic.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub covers: Vec<String>,
@@ -853,6 +920,9 @@ pub struct PlaylistDetail {
     /// only (after the items; never synced). They join the playlist once identified.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local_tracks: Vec<Track>,
+    /// Count of newly submitted entries that already matched an item in this collection.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub already_in: usize,
 }
 
 /// What a network scan found, to explain why a device is (not) an output.
@@ -1040,9 +1110,32 @@ pub struct AddPlaylistItems {
     pub uris: Vec<String>,
     #[serde(default)]
     pub track_ids: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Option<pm_pubky::ItemSource>>,
     /// Insert position; end when omitted.
     #[serde(default)]
     pub at: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RestorePlaylistItems {
+    #[serde(default)]
+    pub items: Vec<pm_pubky::collections_util::RestoreItemSpec>,
+    #[serde(default)]
+    pub local: Vec<pm_pubky::collections_util::RestoreLocalSpec>,
+    #[serde(default)]
+    pub op_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestorePlaylistResult {
+    #[serde(flatten)]
+    pub detail: PlaylistDetail,
+    pub restored: usize,
+    #[serde(default)]
+    pub already_present: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<pm_pubky::collections_util::RestoreFailureSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2127,52 +2220,11 @@ pub struct JamendoStatus {
     pub can_sign_in: bool,
 }
 
-// ---- your own Subsonic server as a source (opensubsonic.rs) ----
+// ---- your own Subsonic server as a source (pm_sources::opensubsonic) ----
+pub use pm_sources::opensubsonic::{SubsonicPlaylist, SubsonicServerForm, SubsonicServerView};
 
-/// The connected server as the UI sees it: never the password.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SubsonicServerView {
-    pub connected: bool,
-    pub url: Option<String>,
-    pub user: Option<String>,
-    /// "Navidrome", "Gonic", … from the server's own answer.
-    pub name: Option<String>,
-    pub version: Option<String>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct SubsonicServerForm {
-    pub url: String,
-    pub user: String,
-    pub password: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SubsonicPlaylist {
-    pub id: String,
-    pub name: String,
-    pub songs: usize,
-}
-
-// ---- Jellyfin (jellyfin.rs) ----
-
-/// The signed-in Jellyfin as the UI sees it: never the token.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct JellyfinView {
-    pub connected: bool,
-    pub url: Option<String>,
-    pub user: Option<String>,
-    pub server_name: Option<String>,
-    pub version: Option<String>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct JellyfinSignIn {
-    pub url: String,
-    pub user: String,
-    #[serde(default)]
-    pub password: String,
-}
+// ---- Jellyfin (pm_sources::jellyfin) ----
+pub use pm_sources::jellyfin::{JellyfinSignIn, JellyfinView};
 
 // ---- ListenBrainz (listenbrainz.rs) ----
 

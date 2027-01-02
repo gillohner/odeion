@@ -117,7 +117,7 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         await page.screenshot({ path: path.join(SHOTS, `${at}-playlists-toolbar.png`) });
       } finally { await context.close(); }
     }
-    // Every control in New menu & Playlists works on phones for owner (with Import/tags/queue) and listener (without)
+    // Every control in New menu & Playlists works on phones for owner (with Import/tags/queue) and listener (tags/queue, no Import)
     for (const role of ['owner', 'listener']) for (const android of [false, true]) {
       const at = `${role}-${android ? 'android' : 'browser'}-360`;
       const { page, context, state } = await fx.create(browser, 360, { mobile: true, role });
@@ -133,7 +133,7 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         await page.locator('#plnew').tap();
         await page.locator('.popover.menu:not([hidden])').waitFor();
         const menuText = await page.locator('.popover.menu:not([hidden])').innerText();
-        check(role === 'owner' ? /Import/.test(menuText) : !/Import|From tags|queue/.test(menuText), `${at} /playlists: Import/From tags/queue ${role === 'owner' ? 'shown' : 'hidden'}`);
+        check(role === 'owner' ? /Import/.test(menuText) : (!/Import/.test(menuText) && /From tags/.test(menuText) && /From the queue/.test(menuText)), `${at} /playlists: Import ${role === 'owner' ? 'shown' : 'hidden'}, From tags/queue shown`);
         await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Open shared link' }).click();
         const KEY = 'pubky://8pinxxgqs41n4aididenw5apqp1urfmzdztr8jt4abrkdn435ewo/pub/pubky.app/collections/c1';
         let was = sent('/shared/resolve', 'GET');
@@ -191,7 +191,7 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
         }, KEY);
         check(keptOnErr.open && keptOnErr.val === `https://pubky.app/profile/${KEY}` && keptOnErr.ro === false && keptOnErr.focused, `${at} /playlists: Open shared link keeps dialog, text, and focus on resolve failure (${JSON.stringify(keptOnErr)})`);
 
-        // Retry with same preserved link succeeds -> opens /shared/<key>
+        // Retry with same preserved link succeeds -> opens the person's page, as Search does
         resolveMode = 'ok';
         if (keptOnErr.open) {
           await openBtn.click();
@@ -201,20 +201,20 @@ const list = (bs) => bs.map((b) => `${b.name} ${b.width.toFixed(0)}×${b.height.
           await inp.fill(`https://pubky.app/profile/${KEY}`);
           await openBtn.click();
         }
-        await page.waitForFunction((k) => location.pathname === `/shared/${k}`, KEY, { timeout: 5000 });
-        await page.locator('[data-shpl]').first().waitFor({ timeout: 5000 });
-        check(await page.locator('[data-shpl]').first().isVisible(), `${at}: https://pubky.app/profile/<key> opens /shared/<key>`);
+        await page.waitForFunction((k) => location.pathname === `/person/${k}`, KEY, { timeout: 5000 });
+        await page.locator('[data-pshared]').first().waitFor({ timeout: 5000 });
+        check(await page.locator('[data-pshared]').first().isVisible(), `${at}: https://pubky.app/profile/<key> opens /person/<key>`);
 
-        // pk:<key> -> opens /shared/<key>
+        // pk:<key> -> opens /person/<key>
         await fx.go(page, '/playlists');
         await page.waitForSelector('#plnew');
         await page.locator('#plnew').tap();
         await page.locator('.popover.menu:not([hidden]) button', { hasText: 'Open shared link' }).click();
         await inp.fill(`pk:${KEY}`);
         await openBtn.click();
-        await page.waitForFunction((k) => location.pathname === `/shared/${k}`, KEY, { timeout: 5000 });
-        await page.locator('[data-shpl]').first().waitFor({ timeout: 5000 });
-        check(await page.locator('[data-shpl]').first().isVisible(), `${at}: pk:<key> opens /shared/<key>`);
+        await page.waitForFunction((k) => location.pathname === `/person/${k}`, KEY, { timeout: 5000 });
+        await page.locator('[data-pshared]').first().waitFor({ timeout: 5000 });
+        check(await page.locator('[data-pshared]').first().isVisible(), `${at}: pk:<key> opens /person/<key>`);
 
         // PUBKY://<key>/pub/social/v1/posts/<id> -> opens /shared/<key>/<id>
         await fx.go(page, '/playlists');

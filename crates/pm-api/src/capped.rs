@@ -53,6 +53,16 @@ pub(crate) async fn bytes(mut resp: reqwest::Response, max: usize) -> Result<Vec
 /// Audiobookshelf), at most: a whole library's listing fits many times over.
 pub(crate) const MEDIA_SERVER_MAX: usize = 64 << 20;
 
+/// Answers of external music and metadata services (16 MiB): a search page, catalogue listing,
+/// playlist or Wikidata entity fits many times over.
+pub(crate) const SERVICE_JSON_MAX: usize = 16 << 20;
+
+/// Playback manifests wrapped in JSON (4 MiB).
+pub(crate) const PLAYBACK_JSON_MAX: usize = 4 << 20;
+
+/// Small answers (1 MiB): OAuth tokens, account profiles, client checks and error bodies.
+pub(crate) const SMALL_JSON_MAX: usize = 1 << 20;
+
 /// [`bytes`] parsed as JSON.
 pub(crate) async fn json<T: serde::de::DeserializeOwned>(
     resp: reqwest::Response,
@@ -70,46 +80,136 @@ pub(crate) async fn text(resp: reqwest::Response, max: usize) -> Result<String, 
         .map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
-/// [`bytes`] for the blocking client, within one overall wait.
-///
-/// The blocking client's timeout bounds each body read on its own (see `sources.rs`), so a
-/// server that sends a byte now and then would hold a reader of many small reads for as long as
-/// it likes. reqwest's own `bytes()`/`text()`/`json()` read under one wait; this keeps one too:
-/// [`BLOCKING_WAIT`] for the whole body, checked after every read, so it ends at most one read
-/// wait past it.
-fn bytes_blocking(resp: reqwest::blocking::Response, max: usize) -> Result<Vec<u8>, Error> {
+/// [`bytes`] parsed as JSON, falling back to `Value::Null` on non-JSON bodies (and on read
+/// errors when `status_ok` is false), while still refusing answers over `max`.
+pub(crate) async fn lossy_json(
+    resp: reqwest::Response,
+    max: usize,
+    status_ok: bool,
+) -> Result<serde_json::Value, Error> {
+    match bytes(resp, max).await {
+        Ok(raw) => Ok(serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null)),
+        Err(e @ Error::TooLong(_)) => Err(e),
+        Err(Error::Read(_)) if !status_ok => Ok(serde_json::Value::Null),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`text`] falling back to empty text on read errors when `status_ok` is false, while still
+/// refusing answers over `max`.
+pub(crate) async fn lossy_text(
+    resp: reqwest::Response,
+    max: usize,
+    status_ok: bool,
+) -> Result<String, Error> {
+    match text(resp, max).await {
+        Ok(s) => Ok(s),
+        Err(e @ Error::TooLong(_)) => Err(e),
+        Err(Error::Read(_)) if !status_ok => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// [`bytes`] for the blocking client, within [`BLOCKING_WAIT`] (test helper; production callers pass
+/// an explicit wait to [`bytes_blocking_within`] or [`json_blocking`]).
+#[cfg(test)]
+pub(crate) fn bytes_blocking(resp: reqwest::blocking::Response, max: usize) -> Result<Vec<u8>, Error> {
     bytes_blocking_within(resp, max, BLOCKING_WAIT)
 }
 
-/// [`bytes_blocking`] with its overall wait given.
-fn bytes_blocking_within(
+fn stream_blocking_within(
     resp: reqwest::blocking::Response,
-    max: usize,
+    max: u64,
     wait: std::time::Duration,
-) -> Result<Vec<u8>, Error> {
+    too_long: impl Fn(u64) -> Error,
+    mut sink: impl FnMut(&[u8]) -> Result<(), Error>,
+) -> Result<u64, Error> {
     use std::io::Read;
-    if resp.content_length().is_some_and(|n| n > max as u64) {
-        return Err(Error::TooLong(max));
+    if resp.content_length().is_some_and(|n| n > max) {
+        return Err(too_long(max));
     }
     let deadline = std::time::Instant::now() + wait;
-    let mut body = resp.take(max as u64 + 1);
-    let mut out = Vec::new();
+    let mut body = resp.take(max.saturating_add(1));
+    let mut total = 0u64;
     let mut chunk = [0u8; 16 << 10];
     loop {
         match body.read(&mut chunk) {
             Ok(0) => break,
-            Ok(n) => out.extend_from_slice(&chunk[..n]),
+            Ok(n) => {
+                total = total
+                    .checked_add(n as u64)
+                    .filter(|&sum| sum <= max)
+                    .ok_or_else(|| too_long(max))?;
+                sink(&chunk[..n])?;
+            }
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(Error::Read(e.to_string())),
-        }
-        if out.len() > max {
-            return Err(Error::TooLong(max));
         }
         if std::time::Instant::now() > deadline {
             return Err(Error::Read("the answer took too long".into()));
         }
     }
+    Ok(total)
+}
+
+/// [`bytes`] for the blocking client, within one overall `wait`.
+///
+/// The blocking client's timeout bounds each body read on its own (see `sources.rs`), so a
+/// server that sends a byte now and then would hold a reader of many small reads for as long as
+/// it likes. `reqwest`'s own `bytes()`/`text()`/`json()` read under one wait; this keeps `wait`
+/// for the whole body, checked after every read, so it ends at most one read wait past it.
+pub(crate) fn bytes_blocking_within(
+    resp: reqwest::blocking::Response,
+    max: usize,
+    wait: std::time::Duration,
+) -> Result<Vec<u8>, Error> {
+    let mut out = Vec::new();
+    stream_blocking_within(
+        resp,
+        max as u64,
+        wait,
+        |m| Error::TooLong(m as usize),
+        |slice| {
+            out.extend_from_slice(slice);
+            Ok(())
+        },
+    )?;
     Ok(out)
+}
+
+/// Streams a blocking response straight to an unlinked temp file up to `max` bytes and `wait`,
+/// avoiding large heap buffers when a range-ignoring server returns a full file.
+pub(crate) fn spool_blocking_within(
+    resp: reqwest::blocking::Response,
+    max: u64,
+    wait: std::time::Duration,
+) -> Result<(std::fs::File, u64), String> {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut file: Option<std::fs::File> = None;
+    let total = stream_blocking_within(
+        resp,
+        max,
+        wait,
+        |m| Error::Read(format!("the answer is longer than {m} bytes")),
+        |slice| {
+            let f = match file.as_mut() {
+                Some(f) => f,
+                None => {
+                    file.insert(tempfile::tempfile().map_err(|e| Error::Read(format!("temp file: {e}")))?)
+                }
+            };
+            f.write_all(slice)
+                .map_err(|e| Error::Read(format!("temp file: {e}")))
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    let mut file = match file {
+        Some(f) => f,
+        None => tempfile::tempfile().map_err(|e| format!("temp file: {e}"))?,
+    };
+    file.seek(SeekFrom::Start(0))
+        .map_err(|e| format!("temp file: {e}"))?;
+    Ok((file, total))
 }
 
 /// The whole-body wait of [`json_blocking`] (HLS playlists, read as text, have the same reader in
@@ -122,7 +222,16 @@ pub(crate) fn json_blocking<T: serde::de::DeserializeOwned>(
     resp: reqwest::blocking::Response,
     max: usize,
 ) -> Result<T, Error> {
-    let body = bytes_blocking(resp, max)?;
+    json_blocking_within(resp, max, BLOCKING_WAIT)
+}
+
+/// [`json_blocking`] with its overall wait given.
+pub(crate) fn json_blocking_within<T: serde::de::DeserializeOwned>(
+    resp: reqwest::blocking::Response,
+    max: usize,
+    wait: std::time::Duration,
+) -> Result<T, Error> {
+    let body = bytes_blocking_within(resp, max, wait)?;
     serde_json::from_slice(&body).map_err(|e| Error::Read(format!("not JSON: {e}")))
 }
 
@@ -321,5 +430,207 @@ mod tests {
         let e = super::json::<serde_json::Value>(r, 1000).await.unwrap_err();
         assert!(matches!(e, super::Error::Read(_)), "{e:?}");
         assert!(!e.to_string().contains("s3cret"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn lossy_readers_preserve_errors_on_failure_and_refuse_oversized() {
+        let url = serve(OPEN_ENDED, br#"{"ok":true}"#.to_vec());
+        let r = reqwest::get(&url).await.unwrap();
+        assert_eq!(super::lossy_json(r, 100, true).await.unwrap()["ok"], true);
+        let url = serve(
+            "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n",
+            b"down".to_vec(),
+        );
+        let r = reqwest::get(&url).await.unwrap();
+        assert_eq!(
+            super::lossy_json(r, 100, false).await.unwrap(),
+            serde_json::Value::Null
+        );
+        let r = reqwest::get(&url).await.unwrap();
+        assert_eq!(super::lossy_text(r, 100, false).await.unwrap(), "down");
+        let url = serve(
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 200\r\nConnection: close\r\n\r\n",
+            Vec::new(),
+        );
+        let r = reqwest::get(&url).await.unwrap();
+        assert_eq!(
+            super::lossy_json(r, 100, false).await,
+            Err(super::Error::TooLong(100))
+        );
+        let r = reqwest::get(&url).await.unwrap();
+        assert_eq!(
+            super::lossy_text(r, 100, false).await,
+            Err(super::Error::TooLong(100))
+        );
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_http {
+    use std::io::{Read, Write};
+
+    pub(crate) enum MockReply {
+        Small(&'static str, &'static str, Vec<u8>),
+        Raw(String, Vec<u8>),
+        Oversized {
+            status: &'static str,
+            content_type: &'static str,
+            stated_len: bool,
+            prefix: &'static [u8],
+            suffix: &'static [u8],
+            total_len: usize,
+        },
+    }
+
+    pub(crate) fn write_oversized<W: Write>(
+        sock: &mut W,
+        status: &str,
+        content_type: &str,
+        stated_len: bool,
+        prefix: &[u8],
+        suffix: &[u8],
+        total_len: usize,
+    ) {
+        let pad_len = total_len.saturating_sub(prefix.len() + suffix.len());
+        let head = if stated_len {
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n"
+            )
+        } else {
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            )
+        };
+        if sock.write_all(head.as_bytes()).is_err() {
+            return;
+        }
+        let write_part = |sock: &mut W, part: &[u8]| -> bool {
+            if part.is_empty() {
+                return true;
+            }
+            if !stated_len
+                && sock
+                    .write_all(format!("{:x}\r\n", part.len()).as_bytes())
+                    .is_err()
+            {
+                return false;
+            }
+            if sock.write_all(part).is_err() {
+                return false;
+            }
+            if !stated_len && sock.write_all(b"\r\n").is_err() {
+                return false;
+            }
+            true
+        };
+        if !write_part(sock, prefix) {
+            return;
+        }
+        let pad = [b' '; 64 << 10];
+        let mut left = pad_len;
+        while left > 0 {
+            let n = left.min(pad.len());
+            if !write_part(sock, &pad[..n]) {
+                return;
+            }
+            left -= n;
+        }
+        if !write_part(sock, suffix) {
+            return;
+        }
+        if !stated_len {
+            let _ = sock.write_all(b"0\r\n\r\n");
+        }
+        let _ = sock.flush();
+    }
+
+    pub(crate) fn serve(handler: impl Fn(&str) -> MockReply + Send + Sync + 'static) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let handler = std::sync::Arc::new(handler);
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                let Ok(mut c) = c else { return };
+                let handler = handler.clone();
+                std::thread::spawn(move || {
+                    let mut buf = Vec::with_capacity(4096);
+                    let mut tmp = [0u8; 4096];
+                    let mut hdr_end = None;
+                    loop {
+                        let Ok(n) = c.read(&mut tmp) else { return };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            hdr_end = Some(p);
+                            break;
+                        }
+                        if buf.len() >= 16384 {
+                            break;
+                        }
+                    }
+                    if let Some(p) = hdr_end {
+                        let hdrs = String::from_utf8_lossy(&buf[..p]);
+                        let content_len = hdrs
+                            .lines()
+                            .find_map(|l| {
+                                let (k, v) = l.split_once(':')?;
+                                k.trim()
+                                    .eq_ignore_ascii_case("content-length")
+                                    .then(|| v.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0)
+                            .min(1 << 20);
+                        let want = p + 4 + content_len;
+                        while buf.len() < want {
+                            let Ok(n) = c.read(&mut tmp) else { break };
+                            if n == 0 {
+                                break;
+                            }
+                            buf.extend_from_slice(&tmp[..n]);
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&buf);
+                    let line = req.lines().next().unwrap_or("");
+                    match handler(line) {
+                        MockReply::Small(status, ct, body) => {
+                            let head = format!(
+                                "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            );
+                            if c.write_all(head.as_bytes()).is_ok() {
+                                let _ = c.write_all(&body);
+                                let _ = c.flush();
+                            }
+                        }
+                        MockReply::Raw(head, body) => {
+                            if c.write_all(head.as_bytes()).is_ok() {
+                                let _ = c.write_all(&body);
+                                let _ = c.flush();
+                            }
+                        }
+                        MockReply::Oversized {
+                            status,
+                            content_type,
+                            stated_len,
+                            prefix,
+                            suffix,
+                            total_len,
+                        } => write_oversized(
+                            &mut c,
+                            status,
+                            content_type,
+                            stated_len,
+                            prefix,
+                            suffix,
+                            total_len,
+                        ),
+                    }
+                });
+            }
+        });
+        base
     }
 }

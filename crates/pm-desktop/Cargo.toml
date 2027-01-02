@@ -76,11 +76,26 @@ pm-stream = { path = "../pm-stream" }
 pm-endpoint = { path = "../pm-endpoint", features = ["cpal"] }
 # USB DACs: the report UsbAudio.kt hands over, parsed and kept for the phone's output (src/android.rs).
 pm-out-local = { path = "../pm-out-local", features = ["cpal"] }
+# Phone-mode YouTube Option B (APK only): in-process Python/PEP 741 FFI + MIT QuickJS-NG EJS solver.
+base64 = "0.22"
+libc = "0.2"
+
+[target.'cfg(all(target_os = "android", any(target_arch = "aarch64", target_arch = "x86_64")))'.dependencies]
+rquickjs = { version = "0.15", default-features = false, features = ["bindgen"], optional = true }
 
 [dev-dependencies]
+# A clock the tests move themselves (which way to the node counts when)
+tokio = { version = "1", features = ["test-util"] }
+# src/media_feed.rs, Android's, tested on every host
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 sha2 = "0.10"
 
 [features]
+# Option B YouTube phone mode (APK builds only; passed explicitly via `--features phone-youtube` so
+# desktop and Google Play `.aab` builds omit the Python/QuickJS runtime automatically).
+default = []
+phone-youtube = ["dep:rquickjs"]
 # Android emulator CI only (.github/workflows/android.yml, ring transport): the app routes a
 # fixture Pubky Ring grant exchange once at start and logs where it went. Never in releases.
 ring-transport-probe = ["dep:pubky"]

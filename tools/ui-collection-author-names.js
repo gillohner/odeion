@@ -2,7 +2,8 @@
 //   1. a followed collection's tile on Collections ("2 songs · by Alice", and its accessible name too),
 //   2. a shared collection's page (the author link above its title) and the list of someone's collections
 //      ("Shared by Alice"),
-//   3. a song page's "In collections" rows.
+//   3. a song page's "In collections" rows,
+//   4. Discover ("New collections"), Home ("See all"), and Tag pages' collection tiles without a reason.
 // The names come in one GET /v1/profiles?ids= for the whole page; a person Nexus and their homeserver don't
 // know (known: false), or a profile read that fails, keeps the short key, and the page works the same.
 // Real candidate assets, isolated responses: node tools/ui-collection-author-names.js [repo] [shots]
@@ -45,6 +46,14 @@ const base = {
     { id: SH2, author: PK2, name: 'Night Bus', mine: false },
     { id: SH3, author: PK1, mine: false }, // its author's homeserver didn't answer: no name of its own
   ] } } },
+  '/discover/explore/new-collections': { body: { items: [], tags: [], collections: [
+    { user: PK1, id: SH1, name: 'Dawn Drone', items: 2, covers: [] },
+    { user: PK2, id: SH2, name: 'Night Bus', items: 3, covers: [] },
+  ] } },
+  '/home/tag': { body: { items: [], tags: [['ambient', 4]], collections: [
+    { user: PK1, id: SH1, name: 'Dawn Drone', items: 4, covers: [] },
+    { user: PK2, id: SH2, name: 'Night Bus', items: 1, covers: [] },
+  ] } },
 };
 // Alice is known; PK2 is a key nobody knows (the node answers its short key as the name, known: false)
 const named = { '/profiles': { body: [card(PK1, 'Alice', true), card(PK2, short(PK2), false)] } };
@@ -77,6 +86,11 @@ const profileReads = (state) => state.hits.filter((h) => h.v === '/profiles' && 
         const heroOk = await waitText(page, '#shauthor', 'Alice');
         check(heroOk, `${at}: the shared collection's page names its author ("${await page.locator('#shauthor').textContent().catch(() => '')}")`);
         check(await page.locator('#shauthor').getAttribute('href') === `/person/${PK1}`, `${at}: the name still opens their page`);
+        // A person's name reads as a name: plain type, as written, whole; not a key's monospace code box
+        const look = await page.evaluate(() => { const a = document.querySelector('#shauthor'); const n = a.querySelector('[data-pkey]') || a; const cs = getComputedStyle(n); return { code: !!a.querySelector('code'), mono: /mono/i.test(cs.fontFamily), bg: cs.backgroundColor, tt: cs.textTransform, cut: n.scrollWidth > n.clientWidth + 1, line: cs.textDecorationLine }; });
+        check(!look.code && !look.mono && /rgba\(0, 0, 0, 0\)|transparent/.test(look.bg), `${at}: the author's name is in plain type, not a code box (${JSON.stringify(look)})`);
+        check(look.tt === 'none' && !look.cut, `${at}: the author's name is shown as written and whole, not in capitals (${JSON.stringify(look)})`);
+        if (mobile) check(/underline/.test(look.line), `${at}: on a phone the name is underlined as a link (${look.line})`);
         await page.screenshot({ path: path.join(SHOTS, `shared-${width}.png`) });
         await page.click('#shauthor');
         check(await page.waitForURL(`**/person/${PK1}`, { timeout: 10000 }).then(() => true, () => false), `${at}: clicking the name opens their page`);
@@ -99,6 +113,26 @@ const profileReads = (state) => state.hits.filter((h) => h.v === '/profiles' && 
         check(sub2.includes(short(PK2)), `${at}: "In collections" keeps the key of a person nobody knows (${sub2})`);
         const name3 = (await page.locator('[data-icoll="2"] .name').textContent()).trim();
         check(name3 === 'Collection by Alice', `${at}: a collection with no name of its own is named by its author's name ("${name3}")`);
+
+        // 4. Discover and Tag page collection tiles without a reason
+        await fx.go(page, '/discover');
+        const discOk = await waitText(page, '#ex-new-collections [data-hcol="0"] .a', '2 songs · Alice');
+        check(discOk, `${at}: Discover new-collections tile names its author ("${await page.locator('#ex-new-collections [data-hcol="0"] .a').textContent().catch(() => '')}")`);
+        const discLabel0 = await page.locator('#ex-new-collections [data-hcol="0"]').getAttribute('aria-label');
+        check(/2 songs · Alice/.test(discLabel0 || '') && !(discLabel0 || '').includes(short(PK1)), `${at}: Discover tile accessible name says the name, not the key (${discLabel0})`);
+        const disc2 = await page.locator('#ex-new-collections [data-hcol="1"] .a').textContent();
+        check(disc2.includes(short(PK2)), `${at}: Discover keeps the key of a person nobody knows (${disc2})`);
+        await page.screenshot({ path: path.join(SHOTS, `discover-${width}.png`) });
+
+        await fx.go(page, '/tag/ambient');
+        const tagOk = await waitText(page, '#tagbody [data-hcol="0"] .a', '4 songs · Alice');
+        check(tagOk, `${at}: Tag page collection tile names its author ("${await page.locator('#tagbody [data-hcol="0"] .a').textContent().catch(() => '')}")`);
+        const tagLabel0 = await page.locator('#tagbody [data-hcol="0"]').getAttribute('aria-label');
+        check(/4 songs · Alice/.test(tagLabel0 || '') && !(tagLabel0 || '').includes(short(PK1)), `${at}: Tag page tile accessible name says the name, not the key (${tagLabel0})`);
+        const tag2 = await page.locator('#tagbody [data-hcol="1"] .a').textContent();
+        check(tag2.includes(short(PK2)), `${at}: Tag page keeps the key of a person nobody knows (${tag2})`);
+        await page.screenshot({ path: path.join(SHOTS, `tag-${width}.png`) });
+
         check(!state.errors.length, `${at}: no page errors (${state.errors.join(' | ')})`);
         await fx.cleanCopy(page);
         await context.close();
@@ -116,6 +150,17 @@ const profileReads = (state) => state.hits.filter((h) => h.v === '/profiles' && 
         await page.waitForTimeout(500);
         const h = await page.locator('#shauthor').textContent();
         check(h.includes(short(PK1)), `${at}: without profiles the author link keeps the key (${h})`);
+        check(await page.locator('#shauthor code').count() === 0, `${at}: the key in its place is in the same plain type`);
+        await fx.go(page, '/discover');
+        await page.waitForSelector('#ex-new-collections [data-hcol="0"]', { timeout: 15000 });
+        await page.waitForTimeout(400);
+        const dt = await page.locator('#ex-new-collections [data-hcol="0"] .a').textContent();
+        check(dt.includes(short(PK1)), `${at}: without profiles Discover keeps the key (${dt})`);
+        await fx.go(page, '/tag/ambient');
+        await page.waitForSelector('#tagbody [data-hcol="0"]', { timeout: 15000 });
+        await page.waitForTimeout(400);
+        const tt = await page.locator('#tagbody [data-hcol="0"] .a').textContent();
+        check(tt.includes(short(PK1)), `${at}: without profiles Tag page keeps the key (${tt})`);
         check(!state.errors.length, `${at}: no page errors when profiles fail (${state.errors.join(' | ')})`);
         await context.close();
       }

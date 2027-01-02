@@ -13,7 +13,7 @@
 // Android 16 on (12L to 15 only where the phone enables it), to a local one always.
 //
 // Everything the session's buttons, the page and Android say goes to the Rust side through one queue
-// (next()): the page's two calls (window.OdeionAndroid, over androidx.webkit's message listener: the
+// (next()): the page's calls (window.OdeionAndroid, over androidx.webkit's message listener: the
 // main frame only, its origin handed over and checked again in Rust), audio focus, "becoming noisy",
 // media volume and route changes. After a USB DAC is unplugged, Android's media volume on the new
 // route (the speaker) is lowered to a quarter if it is higher: never louder.
@@ -45,6 +45,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.HapticFeedbackConstants
 import android.webkit.WebView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -72,6 +73,7 @@ class MediaControl private constructor() {
 
         @Volatile private var context: Context? = null
         @Volatile private var activity: WeakReference<Activity>? = null
+        @Volatile private var webview: WeakReference<WebView>? = null
 
         // Main thread only from here
         private var session: MediaSession? = null
@@ -106,6 +108,7 @@ class MediaControl private constructor() {
         @JvmStatic
         fun attach(a: Activity, webview: WebView) {
             activity = WeakReference(a)
+            MediaControl.webview = WeakReference(webview)
             if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
                 // Every origin may hold the port; only the main frame's messages are passed on, with
                 // its origin, and the Rust side takes only the node's (or the offline page's)
@@ -230,6 +233,19 @@ class MediaControl private constructor() {
                 am.adjustStreamVolume(AudioManager.STREAM_MUSIC, if (mute) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE, 0)
                 true
             }.getOrDefault(false)
+        }
+
+        /// Short haptic feedback when a row swipe crosses its threshold, a long press opens a
+        /// menu, or a dragged row is picked up. No ignore flags: Android's own setting decides.
+        @JvmStatic
+        fun haptic(kind: String) {
+            val code = when (kind) {
+                "long_press" -> HapticFeedbackConstants.LONG_PRESS
+                "threshold" -> if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE else HapticFeedbackConstants.CLOCK_TICK
+                "drag_start" -> if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.DRAG_START else HapticFeedbackConstants.LONG_PRESS
+                else -> return
+            }
+            main.post { webview?.get()?.performHapticFeedback(code) }
         }
 
         /// The session as the Rust side sees it now (src/media.rs `Session`, JSON).
@@ -466,6 +482,10 @@ class MediaControl private constructor() {
         }
 
         fun active(): Boolean = session != null
+
+        /// The player service ended with the app out of sight: Android may stop the app now, so a
+        /// node zone's controls go (the phone's own player stands still, and keeps its own).
+        fun asleep() = emit(JSONObject().put("k", "asleep"))
 
         /// The session's zone plays or buffers now.
         fun playing(): Boolean = session != null && shown?.optString("state").let { it == "playing" || it == "buffering" }

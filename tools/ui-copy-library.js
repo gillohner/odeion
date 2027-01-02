@@ -268,10 +268,38 @@ const homeFiles = Array.from({ length: 20000 }, (_, i) => ({ path: `/priv/pubky.
       await p.click('#jobchip');
       const sum = await p.textContent('#jobpop');
       check(/23 files copied/.test(sum) && /6 already there/.test(sum) && /1 not audio/.test(sum) && /2 failed/.test(sum), `${W} the summary (${sum.replace(/\s+/g, ' ').slice(0, 120)})`);
+      const retryRead = p.waitForResponse((r) => /\/v1\/pubky\/files\/jobs$/.test(r.url()) && r.request().method() === 'GET', { timeout: 8000 }).then((r) => r.finished().then(() => true), () => false);
       await p.click('#jobpop [data-jact="retry"]');
-      check(await until(async () => log.some((l) => l.act === 'retry')), `${W} Retry failed`);
+      check(await until(async () => log.some((l) => l.act === 'retry')) && await retryRead, `${W} Retry failed`);
+      await p.evaluate(() => {
+        window.__dismissRefreshApplied = false;
+        const orig = window.fetch.bind(window);
+        window.__restoreDismissFetch = () => { if (window.fetch !== orig) window.fetch = orig; };
+        window.fetch = function (input, init) {
+          const url = typeof input === 'string' ? input : (input && input.url) || '';
+          const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+          const prom = orig(input, init);
+          if (method === 'GET' && /\/v1\/pubky\/files\/jobs$/.test(url)) {
+            window.fetch = orig;
+            return prom.then((res) => {
+              const origText = res.text.bind(res);
+              res.text = () => origText().then((t) => {
+                queueMicrotask(() => setTimeout(() => { window.__dismissRefreshApplied = true; }, 0));
+                return t;
+              });
+              return res;
+            });
+          }
+          return prom;
+        };
+      });
+      const dismissRead = p.waitForResponse((r) => /\/v1\/pubky\/files\/jobs$/.test(r.url()) && r.request().method() === 'GET', { timeout: 8000 }).then((r) => r.finished().then(() => true), () => false);
       await p.click('#jobpop [data-jact="dismiss"]').catch(() => {});
-      check(await until(async () => log.some((l) => l.dismiss) && await p.isHidden('#jobpop') && await p.isHidden('#scrim')), `${W} Dismiss, and the card closes`);
+      const dismissed = await until(async () => log.some((l) => l.dismiss) && await p.isHidden('#jobpop') && await p.isHidden('#scrim') && await p.isHidden('#jobchip'), 8000);
+      const refreshed = await dismissRead;
+      const applied = refreshed ? await p.waitForFunction(() => window.__dismissRefreshApplied === true, null, { timeout: 8000 }).then(() => true, () => false) : false;
+      await p.evaluate(() => { if (window.__restoreDismissFetch) window.__restoreDismissFetch(); }).catch(() => {});
+      check(dismissed && refreshed && applied && await p.isHidden('#jobchip'), `${W} Dismiss, and the card closes`);
       // Stopped before its last file (#224's stopped_reason): never "Done", with the reason in the chip, card and summary
       const stops = [
         [{ stopped_reason: 'Not enough space on this machine: 2.0 GB stay free for the homeserver.' }, 'Stopped: full', /space on this machine/],

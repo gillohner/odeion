@@ -447,7 +447,7 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
         await fx.go(page, `/shared/${BEN}/${SHARED_ID}`);
         await page.locator('#shfollow').waitFor();
         check((await page.locator('a#shauthor').count()) === 1, `${at}: Shared author links to Person page (c7)`);
-        check((await page.locator('#shsongs').innerText()).includes('this phone'), `${at}: Shared collection says this phone instead of your node`);
+        check(!/where each plays from/i.test(await page.locator('#shsongs').innerText()), `${at}: Shared collection omits redundant explanation note in #shsongs`);
         await fx.cleanCopy(page);
         await page.locator('#shfollow').click();
         await page.locator('#shfollow[aria-pressed="true"]').waitFor();
@@ -628,14 +628,10 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
         pubKeptOnDel = true; pub = false; synced = false;
         await fx.go(page, `/playlist/${COL.id}`);
         await page.locator('#plshare').waitFor();
-        if (await page.locator('#pldel').isVisible()) {
-          await page.locator('#pldel').click();
-          await page.locator('#pldel').click();
-        } else {
-          await page.locator('#plmore').click();
-          await page.getByRole('menuitem', { name: /Delete collection/i }).click();
-          await page.getByRole('button', { name: 'Delete', exact: true }).click();
-        }
+        check(!(await page.locator('#pldel').count()), `${at}: no Delete button beside Play`);
+        await page.locator('#plmore').click();
+        await page.getByRole('menuitem', { name: /Delete collection/i }).click();
+        await page.getByRole('button', { name: 'Delete', exact: true }).click();
         await page.waitForFunction(() => /public copy goes/i.test(document.querySelector('#toast')?.textContent || ''));
         check(
           /public copy goes/i.test(await page.locator('#toast').innerText()),
@@ -756,10 +752,11 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
       } finally { await context.close(); }
     }
 
-    // 9. Person & Tag pages opened directly fall back to Discover when Home is unavailable (phone without Home, or listener on a node with Home)
-    for (const [label, width, mobile, infoBody, role] of [
-      ['360 phone without Home', 360, true, { name: 'This phone', mode: 'phone', capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'listens', 'songs'] }, 'owner'],
-      ['360 listener with Home', 360, true, { name: 'Node', offline: false, library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } }, 'listener'],
+    // 9. Person & Tag pages opened directly fall back to Home when available (listener with Home) and to Discover when Home is unavailable
+    for (const [label, width, mobile, infoBody, role, wantBack] of [
+      ['360 phone without Home', 360, true, { name: 'This phone', mode: 'phone', capabilities: ['search', 'items', 'sources', 'bookmarks', 'collections', 'tags', 'listens', 'songs'] }, 'owner', { label: 'Discover', target: 'search', path: '/search' }],
+      ['360 listener without Home', 360, true, { name: 'Node', offline: false, capabilities: ['search', 'items', 'sources', 'library', 'bookmarks', 'collections', 'tags', 'listens'], library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } }, 'listener', { label: 'Discover', target: 'search', path: '/search' }],
+      ['360 listener with Home', 360, true, { name: 'Node', offline: false, library: { tracks: 1, albums: 1, artists: 2, files: 1, missing_files: 0 } }, 'listener', { label: 'Home', target: 'home', path: '/' }],
     ]) {
       const { context, page, state } = await fx.create(b, width, {
         mobile,
@@ -779,19 +776,19 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
           target: document.querySelector('[data-back]')?.dataset?.back,
           tab: document.querySelector('.bnav.on')?.dataset?.bnav || null,
         }));
-        check(personBack.label === 'Discover' && personBack.target === 'search' && personBack.tab === 'search',
-          `${label}: Person page opened directly backs to Discover (${JSON.stringify(personBack)})`);
+        check(personBack.label === wantBack.label && personBack.target === wantBack.target && personBack.tab === wantBack.target,
+          `${label}: Person page opened directly backs to ${wantBack.label} (${JSON.stringify(personBack)})`);
         await page.locator('[data-back]').click();
-        check(await page.waitForFunction(() => location.pathname === '/search', null, { timeout: 5000 }).then(() => true, () => false),
-          `${label}: Person page Discover back button opens /search`);
+        check(await page.waitForFunction((p) => location.pathname === p, wantBack.path, { timeout: 5000 }).then(() => true, () => false),
+          `${label}: Person page ${wantBack.label} back button opens ${wantBack.path}`);
 
         // (a person who can't be read: the page with Try again goes back there too)
         await fx.go(page, `/person/${BEN.slice(0, -1)}${BEN.endsWith('y') ? 'b' : 'y'}`);
         await page.locator('#main [data-failed]').waitFor();
         const failBack = await page.evaluate(() => { const x = document.querySelector('#main [data-back]'); return x ? `${x.textContent.trim()} ${x.dataset.back}` : 'none'; });
         await page.locator('#main [data-back]').click();
-        check(failBack === 'Discover search' && await page.waitForFunction(() => location.pathname === '/search', null, { timeout: 5000 }).then(() => true, () => false),
-          `${label}: a person page that failed to load backs to Discover (${failBack})`);
+        check(failBack === `${wantBack.label} ${wantBack.target}` && await page.waitForFunction((p) => location.pathname === p, wantBack.path, { timeout: 5000 }).then(() => true, () => false),
+          `${label}: a person page that failed to load backs to ${wantBack.label} (${failBack})`);
 
         await fx.go(page, '/tag/dub');
         await page.locator('#main .page-head').waitFor();
@@ -800,11 +797,11 @@ const SHARED_LINK = `pubky://${BEN}/pub/social/v1/posts/${SHARED_ID}`;
           target: document.querySelector('[data-back]')?.dataset?.back,
           tab: document.querySelector('.bnav.on')?.dataset?.bnav || null,
         }));
-        check(tagBack.label === 'Discover' && tagBack.target === 'search' && tagBack.tab === 'search',
-          `${label}: Tag page opened directly backs to Discover (${JSON.stringify(tagBack)})`);
+        check(tagBack.label === wantBack.label && tagBack.target === wantBack.target && tagBack.tab === wantBack.target,
+          `${label}: Tag page opened directly backs to ${wantBack.label} (${JSON.stringify(tagBack)})`);
         await page.locator('[data-back]').click();
-        check(await page.waitForFunction(() => location.pathname === '/search', null, { timeout: 5000 }).then(() => true, () => false),
-          `${label}: Tag page Discover back button opens /search`);
+        check(await page.waitForFunction((p) => location.pathname === p, wantBack.path, { timeout: 5000 }).then(() => true, () => false),
+          `${label}: Tag page ${wantBack.label} back button opens ${wantBack.path}`);
         check(state.errors.length === 0, `${label}: no page errors (${state.errors.join('; ')})`);
       } finally { await context.close(); }
     }

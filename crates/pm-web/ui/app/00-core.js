@@ -94,9 +94,16 @@
   // it inside the attribute, but a javascript: one would still run (security review 2026-10-27, #7).
   const webUrl = (u) => { if (!u) return ''; try { const x = new URL(String(u), location.href); return x.protocol === 'http:' || x.protocol === 'https:' ? x.href : ''; } catch { return ''; } };
   const PUBKY_KEY_RE = /^[ybndrfg8ejkmcpqxot1uwisza345h769]{52}$/;
-  // A public Pubky collection link (`pubky://<key>/pub/social/v1/posts/<id>`): { user, id }, or null.
+  // A public Pubky collection link (`pubky://<key>/pub/social/v1/posts/<id>` or
+  // `https://pubky.app/post/<key>/<id>`): { user, id }, or null.
   const sharedCollectionRef = (u) => {
-    const s = String(u || '').trim().replace(/^(?:pk:|pubky:\/\/|pubky(?=[a-z0-9]{52}\/))/i, '');
+    const t = String(u || '').trim();
+    const post = /^https?:\/\/(?:www\.)?pubky\.app\/post\/([^/?#]+)\/([^/?#]+)(?:\/(?:[?#]|$)|[?#]|$)/i.exec(t);
+    if (post) {
+      const user = post[1].toLowerCase();
+      return PUBKY_KEY_RE.test(user) && /^[0-9A-HJKMNP-TV-Z]{13}$/.test(post[2]) ? { user, id: post[2] } : null;
+    }
+    const s = t.replace(/^(?:pk:|pubky:\/\/|pubky(?=[a-z0-9]{52}\/))/i, '');
     const m = /^([a-zA-Z0-9]{52})\/pub\/social\/v1\/posts\/([0-9A-HJKMNP-TV-Z]{13})(?:[/?#]|$)/.exec(s);
     return m && PUBKY_KEY_RE.test(m[1].toLowerCase()) ? { user: m[1].toLowerCase(), id: m[2] } : null;
   };
@@ -266,6 +273,34 @@
     tag: { label: 'Your Pubky tag', ops: [['is', 'is']], input: 'text', hint: 'chill' },
   };
   const SMART_SORTS = [['random', 'Random (new each time)'], ['most_played', 'Most played'], ['least_recent', 'Longest unplayed'], ['newest', 'Newest'], ['title', 'Title']];
+  const smartFieldOff = (field) => {
+    if (phoneMode()) {
+      if (field === 'genre') return 'Not used on this phone (no local library) — kept with your collection.';
+      if (field === 'plays' || field === 'last_played') return 'Not used on this phone (play history stays on your node) — kept with your collection.';
+    } else if (isListener() && (field === 'plays' || field === 'last_played')) {
+      return 'Not used for listener accounts — kept with your collection.';
+    }
+    return '';
+  };
+  const smartSortOff = (sort) => ((phoneMode() || isListener()) && (sort === 'most_played' || sort === 'least_recent')
+    ? `Play-order sorting isn’t used ${phoneMode() ? 'on this phone' : 'for listener accounts'} — kept with your collection.`
+    : '');
+  const smartUnusableNote = (p) => {
+    if (!p) return '';
+    const what = [];
+    const add = (w) => { if (!what.includes(w)) what.push(w); };
+    for (const r of (p.rules || [])) {
+      if (smartFieldOff(r.field)) {
+        const lbl = (SMART_FIELDS[r.field] && SMART_FIELDS[r.field].label.toLowerCase()) || r.field;
+        add(`${lbl} rule`);
+      }
+    }
+    if (smartSortOff(p.sort)) add('play-order sort');
+    if (phoneMode() && p.seeds && p.seeds.length) add('seeds');
+    if (phoneMode() && p.exclude && p.exclude.genres && p.exclude.genres.length) add('excluded genres');
+    if ((phoneMode() || isListener()) && p.exclude && p.exclude.played_within_days) add('recently-played exclusion');
+    return what.length ? `Kept with your collection (not used ${phoneMode() ? 'on this phone' : 'for listener accounts'}): ${what.join(', ')}.` : '';
+  };
   const smartRuleRow = (r, i) => {
     const f = SMART_FIELDS[r.field] || SMART_FIELDS.genre;
     const val = r.value == null ? '' : r.value;
@@ -274,8 +309,9 @@
       : f.input === 'number' ? `<input class="input sm" data-k="value" type="number" min="0" value="${esc(val || 0)}" aria-label="Times"> times`
       : f.input === 'days' ? `<input class="input sm" data-k="value" type="number" min="1" value="${esc(val || 30)}" aria-label="Days"> days`
       : `<input class="input sm" data-k="value" value="${esc(val)}" placeholder="${esc(f.hint || '')}" aria-label="${esc(f.label)}">`;
-    const fields = Object.entries(SMART_FIELDS).filter(([k]) => !phoneMode() || r.field === k || !['genre', 'plays', 'last_played'].includes(k));
-    return `<div class="smrule" data-smrule="${i}"><select class="input sm" data-k="field" aria-label="What">${fields.map(([k, x]) => `<option value="${k}" ${r.field === k ? 'selected' : ''}>${x.label}</option>`).join('')}</select><select class="input sm" data-k="op" aria-label="How">${f.ops.map(([k, l]) => `<option value="${k}" ${r.op === k ? 'selected' : ''}>${l}</option>`).join('')}</select>${input}<button class="icon-btn" data-smrm="${i}" aria-label="Remove this rule" title="Remove this rule">${icon('close')}</button></div>`;
+    const off = smartFieldOff(r.field);
+    const fields = Object.entries(SMART_FIELDS).filter(([k]) => r.field === k || !smartFieldOff(k));
+    return `<div class="smrule" data-smrule="${i}"><select class="input sm" data-k="field" aria-label="What">${fields.map(([k, x]) => `<option value="${k}" ${r.field === k ? 'selected' : ''}>${x.label}</option>`).join('')}</select><select class="input sm" data-k="op" aria-label="How">${f.ops.map(([k, l]) => `<option value="${k}" ${r.op === k ? 'selected' : ''}>${l}</option>`).join('')}</select>${input}<button class="icon-btn" data-smrm="${i}" aria-label="Remove this rule" title="Remove this rule">${icon('close')}</button>${off ? `<p class="muted small smrule-note">${esc(off)}</p>` : ''}</div>`;
   };
   const smartSummary = (x) => { const seeds = (x.seeds || []).map((sd) => sd.label || sd.kind); const rs = [...(seeds.length ? [`like ${seeds.join(', ')}`] : []), ...(x.rules || []).map((r) => { const f = SMART_FIELDS[r.field]; if (!f) return r.field; const op = (f.ops.find(([k]) => k === r.op) || f.ops[0])[1]; if (r.field === 'favourite') return r.value === false ? 'not bookmarked' : 'bookmarked'; if (r.field === 'year') return `year ${r.value || '…'}–${r.to || '…'}`; return `${f.label.toLowerCase()} ${op} ${r.value}${r.field === 'last_played' ? ' days' : ''}`; })]; return [rs.join(x.matches === 'any' ? ' or ' : ' and '), x.minutes ? `${x.minutes} min` : ''].filter(Boolean).join(' · '); };
   // Art for a queue item: a streaming source's image, else the library album cover; a badge for

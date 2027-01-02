@@ -27,6 +27,13 @@ several networks.
 | The Odeion app | your computer or Android phone | the app adds the device while it is connected at home, for its own node only ([guide](desktop-app.md)) |
 | A browser | the web page itself | **This browser**, always there |
 
+**DSD files** (DSF, DFF) play on all of them. A DAC that takes DSD gets it as it is, and so does a
+UPnP player that lists DSD files, such as a Linn Klimax DS (Linn up to DSD128). For the others the node
+turns it into PCM, and the sound panel says so (for example *DSD128 → 24/176.4 PCM*). To choose
+yourself, open **Settings › Playback › Zones**, press *DSP* on the zone and pick under *DSD*. A UPnP
+player gets each DSD song as a file of its own, with a short pause between two: for an album that runs
+through, pick *Convert to PCM*.
+
 To play the same music in several rooms in sync, pick speakers of one kind in **Settings › Playback
 › Group outputs** and press **Create group**:
 

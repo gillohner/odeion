@@ -45,11 +45,16 @@
   // and its last queue save must not write the old account's queue back
   let accountForgotten = false;
   const forgetAccount = () => {
-    const mine = state.token; state.token = ''; accountForgotten = true; stopJobs();
+    const who = recentWho(); const mine = state.token; state.token = ''; accountForgotten = true; stopJobs();
+    state.aiStatusSeq = (state.aiStatusSeq || 0) + 1;
     state.aiStatus = null;
     if (state.aiUndoByZone) state.aiUndoByZone.clear();
     if (state.aiSessionsByZone) state.aiSessionsByZone.clear();
     state.aiTagUndo = null;
+    state.aiReviewOfferSeq = (state.aiReviewOfferSeq || 0) + 1;
+    if (state.aiReviewOfferCtrl) { try { state.aiReviewOfferCtrl.abort(); } catch {} state.aiReviewOfferCtrl = null; }
+    state.aiReviewOfferReq = null;
+    state.aiReviewOfferCache = null;
     state.aiReviewCache = null;
     state.aiLibraryResult = null;
     state.aiLibraryAutoRun = false;
@@ -57,10 +62,11 @@
     if (window.PM_FEEDBACK) PM_FEEDBACK.reset(); // a draft or open report goes with the sign-in
     if (window.PM_USAGE) PM_USAGE.end(); // and anything usage insights still had (never sent after)
     try {
+      if (who) localStorage.removeItem(RECENT_KEY + who); // (their searches, also when another tab is somebody else's)
       // Another tab may have logged in again meanwhile: its token stays
       if (localStorage.getItem('pm.token') !== mine) return;
       ACCOUNT_KEYS.forEach((k) => localStorage.removeItem(k));
-      Object.keys(localStorage).filter((k) => k.startsWith('pm.up.') || k.startsWith('pm.srcmine.') || k.startsWith('pm.svclib.') || k.startsWith('pm.svchome.')).forEach((k) => localStorage.removeItem(k));
+      Object.keys(localStorage).filter((k) => k.startsWith('pm.up.') || k.startsWith('pm.srcmine.') || k.startsWith('pm.svclib.') || k.startsWith('pm.svchome.') || k.startsWith('pm.searches.')).forEach((k) => localStorage.removeItem(k));
     } catch { /* no storage */ }
   };
   const ringFirst = () => matchMedia('(pointer: coarse)').matches || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);

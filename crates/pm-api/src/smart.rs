@@ -7,18 +7,27 @@
 //! The rules are kept on the node (`smart.<id>`) and travel to the homeserver with the owner's
 //! other settings; no new public object type.
 
+use crate::accounts::{Caller, Who};
 use crate::state::NodeState;
 use crate::types::{DiscoverItem, PlayPlaylist, PlaySource, PlayedPlaylist, PlaysFrom};
 use crate::{ApiError, ApiResult};
 use axum::extract::{Path, State};
-use axum::Json;
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
 use pm_model::{MusicUri, Track};
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 pub const KEY_PREFIX: &str = "smart.";
+
+/// Owner smart-collection replication state alongside legacy `smart.<id>` rows. Kept outside
+/// `smart.` so `settings.json` never carries sync tombstones or pending sets.
+/// Partitioned per owner key (`smart_collections.owner.<z32>`) once an owner identity is known;
+/// the bare key holds only unowned pre-sign-in state.
+pub(crate) const OWNER_SMART_KEY: &str = "smart_collections.owner";
+const OWNER_SMART_ROWS_OWNER_KEY: &str = "smart_collections.rows_owner";
 
 /// The music feeds whose delete didn't reach the homeserver (it didn't answer, or the node wasn't
 /// signed in): tried again in the background at the next smart playlist list or write, so none
@@ -87,6 +96,8 @@ pub struct SmartItem {
     pub site: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entry_uris: Vec<String>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -104,6 +115,9 @@ pub struct SmartResult {
     /// Songs left out because one or more rules cannot be checked on them.
     #[serde(skip_serializing_if = "is_zero")]
     pub unchecked: usize,
+    /// `true` while missing link ISRCs or MusicBrainz ISRC recording lists are resolving asynchronously.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub identity_pending: bool,
     /// Music people in the reach tagged (`reach` other than `me`): playable here first, then
     /// cards.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -117,6 +131,7 @@ pub struct SmartResult {
 struct Facts {
     bookmarks: HashSet<i64>,
     plays: HashMap<i64, (u64, i64)>,
+    has_play_stats: bool,
     now: i64,
 }
 
@@ -138,7 +153,7 @@ fn url_is_non_song(u: &str) -> bool {
     crate::discover::service_link(u, true).is_some_and(|l| l.kind != "track")
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct PoolEntry {
     track: Option<Track>,
     uri: String,
@@ -162,6 +177,9 @@ struct PoolEntry {
     page: Option<String>,
     playable: Option<String>,
     also_on: Vec<pm_sources::types::Version>,
+    recording: Option<String>,
+    entry_uris: Vec<String>,
+    source_metas: Vec<pm_model::SourceMeta>,
 }
 
 impl PoolEntry {
@@ -170,6 +188,45 @@ impl PoolEntry {
         if !s.is_empty() && !self.sites.iter().any(|x| x.eq_ignore_ascii_case(s)) {
             self.sites.push(s.to_string());
         }
+    }
+
+    fn push_entry_uri(&mut self, u: &str) {
+        let t = u.trim();
+        if !t.is_empty() && !self.entry_uris.iter().any(|x| x == t) {
+            self.entry_uris.push(t.to_string());
+        }
+    }
+
+    fn push_source_meta(&mut self, m: pm_model::SourceMeta) {
+        if let Some(cur) = self
+            .source_metas
+            .iter_mut()
+            .find(|x| x.service == m.service && x.url == m.url && x.track_id == m.track_id)
+        {
+            if cur.title.is_none() {
+                cur.title = m.title;
+            }
+            if cur.artist.is_none() {
+                cur.artist = m.artist;
+            }
+            if cur.album.is_none() {
+                cur.album = m.album;
+            }
+            if cur.album_id.is_none() {
+                cur.album_id = m.album_id;
+            }
+            if cur.image.is_none() {
+                cur.image = m.image;
+            }
+            if cur.duration_ms.is_none() {
+                cur.duration_ms = m.duration_ms;
+            }
+            if cur.year.is_none() {
+                cur.year = m.year;
+            }
+            return;
+        }
+        self.source_metas.push(m);
     }
 
     /// Copy annotations and metadata from a non-library source onto this entry without replacing
@@ -261,6 +318,15 @@ impl PoolEntry {
                 self.also_on.push(v.clone());
             }
         }
+        for u in &other.entry_uris {
+            self.push_entry_uri(u);
+        }
+        for m in &other.source_metas {
+            self.push_source_meta(m.clone());
+        }
+        if self.recording.is_none() {
+            self.recording = other.recording.clone();
+        }
     }
 
     fn merge(&mut self, mut other: PoolEntry) {
@@ -316,8 +382,8 @@ impl PoolBuilder {
         }
     }
 
-    fn insert(&mut self, mut entry: PoolEntry, keys: Vec<String>) -> usize {
-        if let Some(t) = entry.track.as_ref() {
+    fn insert(&mut self, mut entry: PoolEntry, mut keys: Vec<String>) -> usize {
+        if let Some(t) = entry.track.clone() {
             let title = t.title.clone();
             let artist_str = (!t.artists.is_empty()).then(|| {
                 t.artists
@@ -327,9 +393,32 @@ impl PoolBuilder {
                     .join(", ")
             });
             let album = t.album.as_ref().map(|a| a.title.clone());
+            let album_id = t.album.as_ref().and_then(|a| a.id).map(|id| id.to_string());
+            let image = t
+                .album
+                .as_ref()
+                .and_then(|a| a.id)
+                .map(|id| format!("/v1/art/album/{id}"));
             let year = t.album.as_ref().and_then(|a| a.year);
             let dur = t.duration_ms;
             entry.push_site("Library");
+            entry.push_source_meta(pm_model::SourceMeta {
+                service: "library".into(),
+                name: "Your library".into(),
+                url: None,
+                label: format!("Your library · {}", t.file.format),
+                mode: "full".into(),
+                available: true,
+                stream_uri: t.id.map(|i| format!("track:{}", i.0)),
+                track_id: t.id.map(|i| i.0),
+                title: Some(title.clone()),
+                artist: artist_str.clone(),
+                album: album.clone(),
+                album_id,
+                image,
+                duration_ms: dur,
+                year,
+            });
             if entry.title.is_none() {
                 entry.title = Some(title);
             }
@@ -346,6 +435,20 @@ impl PoolBuilder {
                 entry.duration_ms = dur;
             }
         }
+        // Non-chaining recording guard: if `keys` names more than one distinct MB recording, drop
+        // all `mb:` keys so [R1, R2], [R2, R3], [R3, R4] never chain.
+        let rec_strs: Vec<&str> = keys.iter().filter_map(|k| k.strip_prefix("mb:")).collect();
+        let unique_rec = pm_pubky::song_identity::unambiguous_recording(&rec_strs);
+        if rec_strs.len() > 1 && unique_rec.is_none() {
+            keys.retain(|k| !k.starts_with("mb:"));
+        }
+        if entry.recording.is_none() {
+            entry.recording = unique_rec;
+        }
+        let compat = |a: &Option<String>, b: &Option<String>| match (a, b) {
+            (Some(x), Some(y)) => x == y,
+            _ => true,
+        };
         let raw_hits: Vec<usize> = keys
             .iter()
             .filter_map(|k| self.keys.get(k))
@@ -355,6 +458,7 @@ impl PoolBuilder {
         let mut hits: Vec<usize> = raw_hits.into_iter().map(|i| self.resolve(i)).collect();
         hits.sort_unstable();
         hits.dedup();
+        hits.retain(|&h| compat(&self.slots[h].entry.recording, &entry.recording));
 
         // Distinct library files (different track IDs) never merge; non-library annotations apply
         // to every matching library file instead.
@@ -401,6 +505,12 @@ impl PoolBuilder {
                 self.slots[first_nl].matched_library = true;
             }
             for &dup in &nl_hits[1..] {
+                if !compat(
+                    &self.slots[first_nl].entry.recording,
+                    &self.slots[dup].entry.recording,
+                ) {
+                    continue;
+                }
                 let dep = self.slots[dup].entry.clone();
                 let dep_matched = self.slots[dup].matched_library;
                 self.slots[first_nl].entry.merge(dep);
@@ -484,6 +594,7 @@ struct PoolTarget<'a> {
     bookmarked: bool,
     plays: u64,
     last_played: Option<i64>,
+    has_play_stats: bool,
 }
 
 impl<'a> PoolTarget<'a> {
@@ -517,6 +628,7 @@ impl<'a> PoolTarget<'a> {
             bookmarked,
             plays,
             last_played,
+            has_play_stats: facts.has_play_stats,
         }
     }
 }
@@ -526,7 +638,7 @@ impl RuleTarget for PoolTarget<'_> {
         self.entry.track.is_some()
     }
     fn has_play_stats(&self) -> bool {
-        self.entry.track.is_some()
+        self.entry.track.is_some() && self.has_play_stats
     }
     fn has_artists(&self) -> bool {
         self.entry.track.is_some()
@@ -566,10 +678,22 @@ impl RuleTarget for PoolTarget<'_> {
     }
 }
 
-fn check(r: &Rules) -> Result<(), ApiError> {
+pub(crate) fn check(r: &Rules) -> Result<(), ApiError> {
     check_rules(r).map_err(ApiError::bad_request)?;
     crate::smart_network::check(r)?;
     Ok(())
+}
+
+fn listener_key(c: &Caller) -> Result<Option<&str>, ApiError> {
+    if c.role == crate::accounts::Role::Listener {
+        let k = c
+            .key
+            .as_deref()
+            .ok_or_else(|| ApiError::new(axum::http::StatusCode::FORBIDDEN, "listener identity missing"))?;
+        Ok(Some(k))
+    } else {
+        Ok(None)
+    }
 }
 
 /// The songs these rules pick right now.
@@ -578,6 +702,7 @@ fn facts(lib: &pm_library::Library) -> Result<Facts, ApiError> {
     Ok(Facts {
         bookmarks: marked.tracks.iter().filter_map(|t| t.id.map(|i| i.0)).collect(),
         plays: lib.play_stats()?,
+        has_play_stats: true,
         now: pm_library::db::now_unix(),
     })
 }
@@ -621,41 +746,780 @@ fn seed_tracks(lib: &pm_library::Library, seeds: &[Seed]) -> Result<Vec<Track>, 
     Ok(out)
 }
 
-fn load_all(s: &NodeState) -> Vec<SmartPlaylist> {
-    let mut v: Vec<SmartPlaylist> = s
-        .library
-        .lock()
-        .expect("library poisoned")
-        .settings_with_prefix(KEY_PREFIX)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(_, j)| serde_json::from_str(&j).ok())
-        .collect();
+#[derive(Clone)]
+struct OwnerContext {
+    owner: Option<String>,
+    sync: Option<Arc<crate::sync::PubkySync>>,
+}
+
+impl OwnerContext {
+    fn capture(s: &NodeState) -> Self {
+        let lib = s.library.lock().expect("library poisoned");
+        let sync = s.sync.lock().expect("sync lock").clone();
+        let owner = Self::current_owner_locked(s, &lib, sync.as_ref());
+        Self { owner, sync }
+    }
+
+    fn current_owner_locked(
+        s: &NodeState,
+        lib: &pm_library::Library,
+        sync: Option<&Arc<crate::sync::PubkySync>>,
+    ) -> Option<String> {
+        if let Some(h) = sync {
+            return Some(crate::sync::raw_key(h.z32()).to_string());
+        }
+        if let Some(k) = s.test_owner_z32() {
+            return Some(crate::sync::raw_key(&k).to_string());
+        }
+        lib.get_setting(crate::sync::OWNER_Z32_KEY)
+            .ok()
+            .flatten()
+            .map(|k| crate::sync::raw_key(&k).to_string())
+    }
+
+    fn verify_locked(&self, s: &NodeState, lib: &pm_library::Library) -> Result<(), ApiError> {
+        let identity = s.sync.lock().expect("sync lock");
+        match (&self.sync, identity.as_ref()) {
+            (Some(orig), Some(cur)) if !orig.is_retired() && Arc::ptr_eq(orig, cur) => Ok(()),
+            (None, None) if Self::current_owner_locked(s, lib, None) == self.owner => Ok(()),
+            _ => Err(ApiError::new(
+                axum::http::StatusCode::CONFLICT,
+                "Pubky owner account changed meanwhile",
+            )),
+        }
+    }
+}
+
+fn load_all_for(s: &NodeState, bound: &OwnerContext) -> Result<Vec<SmartPlaylist>, ApiError> {
+    let mut v: Vec<SmartPlaylist> = {
+        let lib = s.library.lock().expect("library poisoned");
+        bound.verify_locked(s, &lib)?;
+        reconcile_adopted_smart_for_locked(&lib, bound.owner.as_deref())?;
+        let mut out = Vec::new();
+        for (_, j) in lib.settings_with_prefix(KEY_PREFIX)? {
+            if let Ok(sp) = serde_json::from_str::<SmartPlaylist>(&j) {
+                out.push(sp);
+            }
+        }
+        out
+    };
     v.sort_by_key(|a| a.name.to_lowercase());
-    v
+    Ok(v)
 }
 
-fn load(s: &NodeState, id: &str) -> Result<SmartPlaylist, ApiError> {
-    s.library
-        .lock()
-        .expect("library poisoned")
-        .get_setting(&format!("{KEY_PREFIX}{id}"))?
-        .and_then(|j| serde_json::from_str(&j).ok())
-        .ok_or_else(|| ApiError::not_found("no such smart playlist"))
+fn load_for(s: &NodeState, bound: &OwnerContext, id: &str) -> Result<SmartPlaylist, ApiError> {
+    let lib = s.library.lock().expect("library poisoned");
+    bound.verify_locked(s, &lib)?;
+    reconcile_adopted_smart_for_locked(&lib, bound.owner.as_deref())?;
+    load_row_lib(&lib, id)?.ok_or_else(|| ApiError::not_found("no such smart playlist"))
 }
 
-fn store(s: &NodeState, p: &SmartPlaylist) -> Result<(), ApiError> {
-    s.library.lock().expect("library poisoned").set_setting(
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+struct OwnerSmartState {
+    #[serde(default)]
+    owner: Option<String>,
+    #[serde(default)]
+    items: BTreeMap<String, pm_pubky::smart_prefs::StoredSmart>,
+    #[serde(default)]
+    deleted: BTreeMap<String, i64>,
+    #[serde(default)]
+    extra: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pending: BTreeSet<String>,
+    #[serde(default)]
+    needs_full: bool,
+    #[serde(default)]
+    adopted: BTreeSet<String>,
+    #[serde(default)]
+    feeds: BTreeMap<String, crate::smart_network::FeedRef>,
+}
+
+fn owner_smart_key(owner: Option<&str>) -> String {
+    match owner {
+        Some(z) => format!("{OWNER_SMART_KEY}.{}", crate::sync::raw_key(z)),
+        None => OWNER_SMART_KEY.to_string(),
+    }
+}
+
+fn gone_feeds_key(owner: Option<&str>) -> String {
+    match owner {
+        Some(z) => format!("{GONE_FEEDS_KEY}.{}", crate::sync::raw_key(z)),
+        None => GONE_FEEDS_KEY.to_string(),
+    }
+}
+
+fn to_stored_smart(p: &SmartPlaylist, updated_at: i64) -> pm_pubky::smart_prefs::StoredSmart {
+    pm_pubky::smart_prefs::StoredSmart {
+        id: p.id.clone(),
+        name: p.name.clone(),
+        rules: p.rules.clone(),
+        updated_at,
+    }
+}
+
+fn from_stored_smart(
+    s: pm_pubky::smart_prefs::StoredSmart,
+    feed: Option<crate::smart_network::FeedRef>,
+) -> SmartPlaylist {
+    SmartPlaylist {
+        id: s.id,
+        name: s.name,
+        rules: s.rules,
+        feed,
+    }
+}
+
+fn load_row_lib(lib: &pm_library::Library, id: &str) -> Result<Option<SmartPlaylist>, ApiError> {
+    let Some(raw) = lib.get_setting(&format!("{KEY_PREFIX}{id}"))? else {
+        return Ok(None);
+    };
+    serde_json::from_str(&raw).map(Some).map_err(|e| {
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot read smart collection {id}: {e}"),
+        )
+    })
+}
+
+fn store_smart_row_lib(lib: &pm_library::Library, p: &SmartPlaylist) -> Result<(), ApiError> {
+    lib.set_setting(
         &format!("{KEY_PREFIX}{}", p.id),
         &serde_json::to_string(p).expect("serializes"),
     )?;
     Ok(())
 }
 
+fn delete_smart_row_lib(lib: &pm_library::Library, id: &str) -> Result<(), ApiError> {
+    lib.delete_setting(&format!("{KEY_PREFIX}{id}"))?;
+    Ok(())
+}
+
+fn gone_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+) -> Result<Vec<crate::smart_network::FeedRef>, ApiError> {
+    let Some(raw) = lib.get_setting(&gone_feeds_key(owner))? else {
+        return Ok(Vec::new());
+    };
+    serde_json::from_str(&raw).map_err(|e| {
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot read pending smart feed deletes: {e}"),
+        )
+    })
+}
+
+fn edit_gone_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+    f: impl FnOnce(&mut Vec<crate::smart_network::FeedRef>),
+) -> Result<(), ApiError> {
+    let mut v = gone_lib(lib, owner)?;
+    f(&mut v);
+    let key = gone_feeds_key(owner);
+    if v.is_empty() {
+        lib.delete_setting(&key)?;
+    } else {
+        lib.set_setting(&key, &serde_json::to_string(&v).expect("serializes"))?;
+    }
+    Ok(())
+}
+
+fn queue_gone_feed_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+    f: crate::smart_network::FeedRef,
+) -> Result<(), ApiError> {
+    edit_gone_lib(lib, owner, |v| {
+        if !v.iter().any(|g| g.id == f.id) {
+            v.push(f);
+        }
+    })
+}
+
+fn load_owner_raw_lib(lib: &pm_library::Library, owner: Option<&str>) -> Result<OwnerSmartState, ApiError> {
+    let Some(raw) = lib.get_setting(&owner_smart_key(owner))? else {
+        return Ok(OwnerSmartState::default());
+    };
+    serde_json::from_str(&raw).map_err(|e| {
+        ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            format!("cannot read saved smart collections: {e}"),
+        )
+    })
+}
+
+fn save_owner_state_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+    st: &OwnerSmartState,
+) -> Result<(), ApiError> {
+    lib.set_setting(
+        &owner_smart_key(owner),
+        &serde_json::to_string(st).expect("serializes"),
+    )?;
+    Ok(())
+}
+
+fn smart_playlist_rows_lib(lib: &pm_library::Library) -> Result<Vec<(String, SmartPlaylist)>, ApiError> {
+    let mut out = Vec::new();
+    for (key, raw) in lib.settings_with_prefix(KEY_PREFIX)? {
+        let Some(id) = key.strip_prefix(KEY_PREFIX) else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let Ok(sp) = serde_json::from_str::<SmartPlaylist>(&raw) else {
+            continue;
+        };
+        if sp.id != id || sp.name.trim().is_empty() {
+            continue;
+        }
+        out.push((id.to_string(), sp));
+    }
+    Ok(out)
+}
+
+fn clear_smart_playlist_rows_lib(lib: &pm_library::Library) -> Result<(), ApiError> {
+    for (id, _) in smart_playlist_rows_lib(lib)? {
+        delete_smart_row_lib(lib, &id)?;
+    }
+    Ok(())
+}
+
+fn move_unowned_gone_feeds(lib: &pm_library::Library, target_owner: &str) -> Result<(), ApiError> {
+    let target_key = gone_feeds_key(Some(target_owner));
+    if lib.get_setting(&target_key)?.is_none() {
+        if let Some(raw) = lib.get_setting(GONE_FEEDS_KEY)? {
+            lib.set_setting(&target_key, &raw)?;
+            lib.delete_setting(GONE_FEEDS_KEY)?;
+        }
+    }
+    Ok(())
+}
+
+/// Ensure the SQLite `smart.<id>` compatibility table and `smart_collections.owner.<z32>` state
+/// match `cur` without ever carrying another account's smart collections or tombstones across
+/// an owner switch.
+pub(crate) fn switch_active_owner_storage_lib(lib: &pm_library::Library, cur: &str) -> Result<(), ApiError> {
+    let cur = crate::sync::raw_key(cur);
+    let rows_owner = lib.get_setting(OWNER_SMART_ROWS_OWNER_KEY)?;
+    if let Some(ref prev) = rows_owner {
+        if crate::sync::same_key(prev, cur) {
+            return Ok(());
+        }
+        let prev = crate::sync::raw_key(prev).to_string();
+        // Keep any direct `smart.<id>` writes made while `prev` was active inside `prev`'s state
+        // before clearing `smart.*` for `cur`.
+        let mut prev_st = load_owner_raw_lib(lib, Some(&prev))?;
+        let mut prev_changed = adopt_legacy_rows_into(lib, Some(&prev), &mut prev_st)?;
+        if prev_st.owner.as_deref() != Some(prev.as_str()) {
+            prev_st.owner = Some(prev.clone());
+            prev_changed = true;
+        }
+        if prev_changed {
+            save_owner_state_lib(lib, Some(&prev), &prev_st)?;
+        }
+        // Validate `cur`'s state before modifying `smart.*` so damaged state stays untouched.
+        let mut cur_st = load_owner_raw_lib(lib, Some(cur))?;
+        clear_smart_playlist_rows_lib(lib)?;
+        for (id, item) in &cur_st.items {
+            let feed = cur_st.feeds.get(id).cloned();
+            store_smart_row_lib(lib, &from_stored_smart(item.clone(), feed))?;
+        }
+        if cur_st.owner.as_deref() != Some(cur) {
+            cur_st.owner = Some(cur.to_string());
+            save_owner_state_lib(lib, Some(cur), &cur_st)?;
+        }
+        lib.set_setting(OWNER_SMART_ROWS_OWNER_KEY, cur)?;
+        return Ok(());
+    }
+
+    // First time `OWNER_SMART_ROWS_OWNER_KEY` is recorded (fresh node, pre-sign-in offline rows,
+    // or upgrade from an older build).
+    if lib.get_setting(OWNER_SMART_KEY)?.is_some() {
+        let mut unowned = load_owner_raw_lib(lib, None)?;
+        match unowned.owner.clone() {
+            Some(prev) if !crate::sync::same_key(&prev, cur) => {
+                let prev_norm = crate::sync::raw_key(&prev).to_string();
+                let mut cur_st = load_owner_raw_lib(lib, Some(cur))?;
+                if lib.get_setting(&owner_smart_key(Some(&prev_norm)))?.is_none() {
+                    unowned.owner = Some(prev_norm.clone());
+                    let _ = adopt_legacy_rows_into(lib, Some(&prev_norm), &mut unowned)?;
+                    save_owner_state_lib(lib, Some(&prev_norm), &unowned)?;
+                }
+                move_unowned_gone_feeds(lib, &prev_norm)?;
+                lib.delete_setting(OWNER_SMART_KEY)?;
+                clear_smart_playlist_rows_lib(lib)?;
+                for (id, item) in &cur_st.items {
+                    let feed = cur_st.feeds.get(id).cloned();
+                    store_smart_row_lib(lib, &from_stored_smart(item.clone(), feed))?;
+                }
+                cur_st.owner = Some(cur.to_string());
+                save_owner_state_lib(lib, Some(cur), &cur_st)?;
+                lib.set_setting(OWNER_SMART_ROWS_OWNER_KEY, cur)?;
+                return Ok(());
+            }
+            _ => {
+                if lib.get_setting(&owner_smart_key(Some(cur)))?.is_none() {
+                    unowned.owner = Some(cur.to_string());
+                    save_owner_state_lib(lib, Some(cur), &unowned)?;
+                }
+                move_unowned_gone_feeds(lib, cur)?;
+                lib.delete_setting(OWNER_SMART_KEY)?;
+            }
+        }
+    } else if let Some(prev_z32) = lib.get_setting(crate::sync::OWNER_Z32_KEY)? {
+        if !crate::sync::same_key(&prev_z32, cur) {
+            let prev_norm = crate::sync::raw_key(&prev_z32).to_string();
+            let mut prev_st = load_owner_raw_lib(lib, Some(&prev_norm))?;
+            if adopt_legacy_rows_into(lib, Some(&prev_norm), &mut prev_st)? {
+                prev_st.owner = Some(prev_norm.clone());
+                save_owner_state_lib(lib, Some(&prev_norm), &prev_st)?;
+            }
+            move_unowned_gone_feeds(lib, &prev_norm)?;
+            let mut cur_st = load_owner_raw_lib(lib, Some(cur))?;
+            clear_smart_playlist_rows_lib(lib)?;
+            for (id, item) in &cur_st.items {
+                let feed = cur_st.feeds.get(id).cloned();
+                store_smart_row_lib(lib, &from_stored_smart(item.clone(), feed))?;
+            }
+            cur_st.owner = Some(cur.to_string());
+            save_owner_state_lib(lib, Some(cur), &cur_st)?;
+            lib.set_setting(OWNER_SMART_ROWS_OWNER_KEY, cur)?;
+            return Ok(());
+        }
+        move_unowned_gone_feeds(lib, cur)?;
+    }
+
+    let _ = load_owner_raw_lib(lib, Some(cur))?;
+    lib.set_setting(OWNER_SMART_ROWS_OWNER_KEY, cur)?;
+    Ok(())
+}
+
+fn adopt_legacy_rows_into(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+    st: &mut OwnerSmartState,
+) -> Result<bool, ApiError> {
+    let mut changed = false;
+    for (id, sp) in smart_playlist_rows_lib(lib)? {
+        let deleted_at = st
+            .deleted
+            .get(&id)
+            .copied()
+            .or_else(|| st.extra.get(&id).and_then(pm_pubky::smart_prefs::deleted_at_of));
+        if let Some(cur) = st.items.get(&id).cloned() {
+            if cur.rules.reach != "suggested" && deleted_at.is_some_and(|d| d >= cur.updated_at) {
+                if let Some(f) = sp.feed {
+                    queue_gone_feed_lib(lib, owner, f)?;
+                }
+                st.feeds.remove(&id);
+                delete_smart_row_lib(lib, &id)?;
+                st.adopted.insert(id);
+                changed = true;
+                continue;
+            }
+            if let Some(f) = sp.feed.as_ref() {
+                if st.feeds.get(&id) != Some(f) {
+                    st.feeds.insert(id.clone(), f.clone());
+                    changed = true;
+                }
+            }
+            if cur.rules.reach == "suggested" || cur.updated_at > 1 {
+                let expected = from_stored_smart(cur, sp.feed.clone().or_else(|| st.feeds.get(&id).cloned()));
+                if expected != sp {
+                    store_smart_row_lib(lib, &expected)?;
+                }
+            }
+            if st.adopted.insert(id) {
+                changed = true;
+            }
+            continue;
+        }
+        if deleted_at.is_some_and(|d| d >= 1) {
+            // Tombstoned on a newer device (`deleted_at >= 1`): never resurrect from `smart.<id>`
+            // or an older node's `settings.json`.
+            if let Some(f) = sp.feed {
+                queue_gone_feed_lib(lib, owner, f)?;
+            }
+            st.feeds.remove(&id);
+            delete_smart_row_lib(lib, &id)?;
+            st.adopted.insert(id);
+            changed = true;
+            continue;
+        }
+        if st.adopted.contains(&id) {
+            continue;
+        }
+        // First time adopting this genuinely unowned legacy `smart.<id>` row: use timestamp 1 so
+        // newer remote edits and tombstones always win.
+        let stored = to_stored_smart(&sp, 1);
+        let synced_kind = stored.rules.reach != "suggested";
+        if let Some(f) = sp.feed {
+            st.feeds.insert(id.clone(), f);
+        }
+        st.items.insert(id.clone(), stored);
+        st.adopted.insert(id.clone());
+        if synced_kind {
+            st.pending.insert(id);
+            st.needs_full = true;
+        }
+        changed = true;
+    }
+    Ok(changed)
+}
+
+fn current_owner_key_lib(lib: &pm_library::Library) -> Option<String> {
+    lib.get_setting(OWNER_SMART_ROWS_OWNER_KEY)
+        .ok()
+        .flatten()
+        .or_else(|| lib.get_setting(crate::sync::OWNER_Z32_KEY).ok().flatten())
+        .map(|k| crate::sync::raw_key(&k).to_string())
+}
+
+fn load_and_reconcile_owner_lib(
+    lib: &pm_library::Library,
+    explicit_owner: Option<&str>,
+) -> Result<(OwnerSmartState, bool), ApiError> {
+    let owner = explicit_owner
+        .map(|k| crate::sync::raw_key(k).to_string())
+        .or_else(|| current_owner_key_lib(lib));
+    if let Some(ref cur) = owner {
+        switch_active_owner_storage_lib(lib, cur)?;
+    }
+    let mut st = load_owner_raw_lib(lib, owner.as_deref())?;
+    let mut changed = false;
+    if let Some(ref cur) = owner {
+        if st.owner.as_deref() != Some(cur.as_str()) {
+            st.owner = Some(cur.clone());
+            changed = true;
+        }
+    }
+    changed |= adopt_legacy_rows_into(lib, owner.as_deref(), &mut st)?;
+    if changed {
+        save_owner_state_lib(lib, owner.as_deref(), &st)?;
+    }
+    Ok((st, changed))
+}
+
+/// Reconcile legacy `smart.<id>` rows (for instance right after `restore_settings` or
+/// `take_in_settings` reads an older node's `settings.json`) without resurrecting deletions or
+/// overwriting newer `prefs.json` edits.
+pub(crate) fn reconcile_adopted_smart_for_locked(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+) -> Result<(), ApiError> {
+    let _ = load_and_reconcile_owner_lib(lib, owner)?;
+    Ok(())
+}
+
+/// Record an owner smart collection save/update/pin into `OwnerSmartState` alongside `smart.<id>`,
+/// verifying under the library lock that `bound` is still the active owner session.
+fn record_owner_upsert(
+    s: &NodeState,
+    bound: &OwnerContext,
+    prev_reach: Option<&str>,
+    p: &SmartPlaylist,
+    dropped_feed: Option<&crate::smart_network::FeedRef>,
+) -> Result<(), ApiError> {
+    let lib = s.library.lock().expect("library poisoned");
+    bound.verify_locked(s, &lib)?;
+    let (mut st, _) = load_and_reconcile_owner_lib(&lib, bound.owner.as_deref())?;
+    let prev_item_at = st.items.get(&p.id).map_or(0, |x| x.updated_at);
+    let prev_del_at = st.deleted.get(&p.id).copied().unwrap_or(0);
+    let extra_del_at = st
+        .extra
+        .get(&p.id)
+        .and_then(pm_pubky::smart_prefs::deleted_at_of)
+        .unwrap_or(0);
+    let new_at = pm_pubky::smart_prefs::next_timestamp(prev_item_at.max(prev_del_at).max(extra_del_at));
+    store_smart_row_lib(&lib, p)?;
+    st.adopted.insert(p.id.clone());
+    if let Some(f) = p.feed.clone() {
+        st.feeds.insert(p.id.clone(), f);
+    } else {
+        st.feeds.remove(&p.id);
+    }
+    st.items.insert(p.id.clone(), to_stored_smart(p, new_at));
+    if p.rules.reach == "suggested" {
+        if prev_reach.is_some_and(|r| r != "suggested") {
+            st.deleted.insert(p.id.clone(), new_at);
+            st.pending.insert(p.id.clone());
+        }
+    } else {
+        st.deleted.remove(&p.id);
+        st.pending.insert(p.id.clone());
+    }
+    if let Some(f) = dropped_feed {
+        queue_gone_feed_lib(&lib, bound.owner.as_deref(), f.clone())?;
+    }
+    save_owner_state_lib(&lib, bound.owner.as_deref(), &st)
+}
+
+fn record_owner_delete(
+    s: &NodeState,
+    bound: &OwnerContext,
+    prev: &SmartPlaylist,
+) -> Result<(bool, Option<crate::smart_network::FeedRef>), ApiError> {
+    let lib = s.library.lock().expect("library poisoned");
+    bound.verify_locked(s, &lib)?;
+    let (mut st, _) = load_and_reconcile_owner_lib(&lib, bound.owner.as_deref())?;
+    let prev_item = st.items.remove(&prev.id);
+    let removed_feed = st.feeds.remove(&prev.id).or_else(|| prev.feed.clone());
+    delete_smart_row_lib(&lib, &prev.id)?;
+    let was_suggested =
+        prev.rules.reach == "suggested" && prev_item.as_ref().is_none_or(|it| it.rules.reach == "suggested");
+    let queue_tombstone = if !was_suggested {
+        let prev_at = prev_item.map_or(0, |it| it.updated_at);
+        let del_at = pm_pubky::smart_prefs::next_timestamp(prev_at);
+        st.deleted.insert(prev.id.clone(), del_at);
+        st.pending.insert(prev.id.clone());
+        true
+    } else {
+        !st.pending.is_empty() || st.needs_full
+    };
+    if let Some(ref f) = removed_feed {
+        queue_gone_feed_lib(&lib, bound.owner.as_deref(), f.clone())?;
+    }
+    save_owner_state_lib(&lib, bound.owner.as_deref(), &st)?;
+    Ok((queue_tombstone, removed_feed))
+}
+
+pub(crate) fn merge_owner_from_remote_prefs_for_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+    prefs_val: &serde_json::Value,
+) -> Result<bool, ApiError> {
+    let owner_norm = owner
+        .map(|k| crate::sync::raw_key(k).to_string())
+        .or_else(|| current_owner_key_lib(lib));
+    let (mut st, _) = load_and_reconcile_owner_lib(lib, owner_norm.as_deref())?;
+    let old_items = st.items.clone();
+    let old_deleted = st.deleted.clone();
+    let old_extra = st.extra.clone();
+    let to_queue = pm_pubky::smart_prefs::merge_smart_map(
+        pm_pubky::smart_prefs::SmartStoreMut {
+            items: &mut st.items,
+            deleted: &mut st.deleted,
+            extra: &mut st.extra,
+        },
+        prefs_val,
+    )
+    .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e))?;
+    for (qid, _) in &to_queue {
+        st.pending.insert(qid.clone());
+    }
+    for (id, old) in &old_items {
+        if !st.items.contains_key(id) {
+            if let Some(f) = load_row_lib(lib, id)?
+                .and_then(|r| r.feed)
+                .or_else(|| st.feeds.remove(id))
+            {
+                queue_gone_feed_lib(lib, owner_norm.as_deref(), f)?;
+            }
+            st.feeds.remove(id);
+            delete_smart_row_lib(lib, id)?;
+            let _ = old;
+        }
+    }
+    for (id, item) in &st.items {
+        let existing = load_row_lib(lib, id)?;
+        let prev_changed = old_items.get(id) != Some(item) || existing.is_none();
+        if prev_changed {
+            let mut feed = existing
+                .and_then(|r| r.feed)
+                .or_else(|| st.feeds.get(id).cloned());
+            if matches!(item.rules.reach.as_str(), "me" | "suggested") {
+                if let Some(f) = feed.take() {
+                    queue_gone_feed_lib(lib, owner_norm.as_deref(), f)?;
+                }
+            }
+            if let Some(ref f) = feed {
+                st.feeds.insert(id.clone(), f.clone());
+            } else {
+                st.feeds.remove(id);
+            }
+            store_smart_row_lib(lib, &from_stored_smart(item.clone(), feed))?;
+        }
+        st.adopted.insert(id.clone());
+    }
+    if st.items != old_items || st.deleted != old_deleted || st.extra != old_extra || !to_queue.is_empty() {
+        save_owner_state_lib(lib, owner_norm.as_deref(), &st)?;
+    }
+    let has_remote_obj = prefs_val
+        .get("smart_collections")
+        .is_some_and(serde_json::Value::is_object);
+    let local_unsaved = !to_queue.is_empty()
+        || !st.pending.is_empty()
+        || st.needs_full
+        || (!has_remote_obj && owner_state_has_remote_entries(&st));
+    Ok(local_unsaved)
+}
+
+fn owner_state_has_remote_entries(st: &OwnerSmartState) -> bool {
+    st.items.values().any(|it| it.rules.reach != "suggested")
+        || !st.deleted.is_empty()
+        || !st.extra.is_empty()
+}
+
+pub(crate) fn owner_has_pending_prefs_for_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+) -> Result<bool, ApiError> {
+    let (st, _) = load_and_reconcile_owner_lib(lib, owner)?;
+    Ok(!st.pending.is_empty() || st.needs_full)
+}
+
+pub(crate) fn owner_has_synced_data_for_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+) -> Result<bool, ApiError> {
+    let (st, _) = load_and_reconcile_owner_lib(lib, owner)?;
+    Ok(!st.pending.is_empty() || st.needs_full || owner_state_has_remote_entries(&st))
+}
+
+/// Overlay merged `smart_collections` onto `prefs`, starting from `remote_base`'s
+/// `smart_collections` (when present) so newer local layout edits never wipe remote smart
+/// collections, nor drop tombstones/unknown future entries.
+pub(crate) fn apply_owner_smart_to_prefs_for_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+    prefs: &mut crate::prefs::Prefs,
+    remote_base: Option<&crate::prefs::Prefs>,
+) -> Result<bool, ApiError> {
+    let (st, _) = load_and_reconcile_owner_lib(lib, owner)?;
+    let remote_smart = remote_base.and_then(|r| r.extra.get("smart_collections"));
+    let local_smart = prefs.extra.get("smart_collections");
+    if !owner_state_has_remote_entries(&st) && remote_smart.is_none() && local_smart.is_none() {
+        return Ok(false);
+    }
+    let mut val = serde_json::to_value(&*prefs)
+        .map_err(|e| ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Some(rs) = remote_smart {
+        val["smart_collections"] = rs.clone();
+    } else if remote_base.is_some() || local_smart.is_some_and(serde_json::Value::is_object) {
+        if let Some(obj) = val.as_object_mut() {
+            obj.remove("smart_collections");
+        }
+    }
+    let now_ms = (pm_pubky::ids::now_micros() / 1000) as u64;
+    let (_at, changed) = pm_pubky::smart_prefs::prepare_prefs_for_smart_write(
+        &st.items,
+        &st.deleted,
+        &st.extra,
+        &mut val,
+        pm_pubky::smart_prefs::SmartWriteScope::All,
+        now_ms,
+    )
+    .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e))?;
+    if let Some(sc) = val.get("smart_collections").cloned() {
+        prefs.extra.insert("smart_collections".into(), sc);
+    }
+    Ok(changed)
+}
+
+pub(crate) fn mark_owner_smart_synced_for_lib(
+    lib: &pm_library::Library,
+    owner: Option<&str>,
+    settled: &crate::prefs::Prefs,
+) -> Result<(), ApiError> {
+    let owner_norm = owner
+        .map(|k| crate::sync::raw_key(k).to_string())
+        .or_else(|| current_owner_key_lib(lib));
+    let (mut st, _) = load_and_reconcile_owner_lib(lib, owner_norm.as_deref())?;
+    let val = serde_json::to_value(settled)
+        .map_err(|e| ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let still_needed = pm_pubky::smart_prefs::merge_smart_map(
+        pm_pubky::smart_prefs::SmartStoreMut {
+            items: &mut st.items,
+            deleted: &mut st.deleted,
+            extra: &mut st.extra,
+        },
+        &val,
+    )
+    .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e))?;
+    st.pending = still_needed.into_iter().map(|(id, _)| id).collect();
+    st.needs_full = false;
+    for (id, item) in &st.items {
+        let existing = load_row_lib(lib, id)?;
+        if existing.is_none() {
+            let feed = st.feeds.get(id).cloned();
+            store_smart_row_lib(lib, &from_stored_smart(item.clone(), feed))?;
+        }
+        st.adopted.insert(id.clone());
+    }
+    save_owner_state_lib(lib, owner_norm.as_deref(), &st)
+}
+
+/// Retry any deleted smart collection feeds still queued in `GONE_FEEDS_KEY` for `sync`.
+pub(crate) async fn retry_gone_feeds_for(s: &NodeState, sync: Option<&Arc<crate::sync::PubkySync>>) {
+    let Some(sync) = sync else {
+        return;
+    };
+    if sync.is_retired() {
+        return;
+    }
+    let owner = crate::sync::raw_key(sync.z32()).to_string();
+    let pending = {
+        let lib = s.library.lock().expect("library poisoned");
+        match gone_lib(&lib, Some(&owner)) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e.message, "skipping smart feed cleanup on unreadable queue");
+                return;
+            }
+        }
+    };
+    if pending.is_empty() {
+        return;
+    }
+    for f in pending {
+        if sync.is_retired() {
+            return;
+        }
+        if crate::smart_network::delete_feed_with(Some(sync), &f)
+            .await
+            .is_ok()
+        {
+            let lib = s.library.lock().expect("library poisoned");
+            if let Err(e) = edit_gone_lib(&lib, Some(&owner), |v| v.retain(|g| g.id != f.id)) {
+                tracing::warn!(error = %e.message, "keeping the music feeds left to delete");
+            }
+        }
+    }
+}
+
+/// Retry any deleted smart collection feeds still queued in `GONE_FEEDS_KEY`.
+pub(crate) async fn retry_gone_feeds(s: &NodeState) {
+    let sync = s.sync_handle();
+    retry_gone_feeds_for(s, sync.as_ref()).await;
+}
+
 /// `GET /v1/smart`.
-pub(crate) async fn list(State(s): State<Arc<NodeState>>) -> ApiResult<Vec<SmartPlaylist>> {
-    sweep_gone(&s);
-    Ok(Json(load_all(&s)))
+pub(crate) async fn list(
+    State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response, ApiError> {
+    if let Some(key) = listener_key(&caller)? {
+        let (items, smart_needs_connect) = crate::personal_smart::list(&s, key).await?;
+        let mut resp = Json(items).into_response();
+        if smart_needs_connect {
+            resp.headers_mut().insert(
+                axum::http::HeaderName::from_static("x-smart-needs-connect"),
+                axum::http::HeaderValue::from_static("1"),
+            );
+        }
+        return Ok(resp);
+    }
+    let bound = OwnerContext::capture(&s);
+    if let Some(ref sync) = bound.sync {
+        crate::prefs::settle_owner_if_signed_in_for(&s, sync).await;
+    } else {
+        sweep_gone(&s, &bound);
+    }
+    Ok(Json(load_all_for(&s, &bound)?).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -668,158 +1532,229 @@ pub struct SaveSmart {
 /// `POST /v1/smart {name, rules, matches, sort, limit}`.
 pub(crate) async fn create(
     State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
     Json(b): Json<SaveSmart>,
-) -> ApiResult<SmartPlaylist> {
+) -> Result<Response, ApiError> {
+    if let Some(key) = listener_key(&caller)? {
+        return crate::personal_smart::create(&s, key, b).await;
+    }
     check(&b.rules)?;
     let name = b.name.trim().chars().take(100).collect::<String>();
     if name.is_empty() {
         return Err(ApiError::bad_request("Give it a name"));
     }
-    sweep_gone(&s);
+    let bound = OwnerContext::capture(&s);
+    sweep_gone(&s, &bound);
     let mut p = SmartPlaylist {
         id: crate::tidal::random_urlsafe(9),
         name,
         rules: b.rules,
         feed: None,
     };
-    sync_feed(&s, &mut p).await?;
-    if let Err(e) = store(&s, &p) {
+    sync_feed(&s, &bound, &mut p).await?;
+    if let Err(e) = record_owner_upsert(&s, &bound, None, &p, None) {
         // Not kept here: its new feed would point at nothing
         if let Some(f) = p.feed {
-            forget_feed(&s, f).await;
+            forget_feed(&s, &bound, f).await;
         }
         return Err(e);
     }
-    Ok(Json(p))
+    if p.rules.reach != "suggested" {
+        if let Some(ref sync) = bound.sync {
+            crate::prefs::settle_owner_if_signed_in_for(&s, sync).await;
+        }
+    }
+    Ok(Json(p).into_response())
 }
 
 /// With tags from the network the smart playlist is also a music feed on the homeserver; back to
-/// `me` or `suggested` its feed goes.
-async fn sync_feed(s: &Arc<NodeState>, p: &mut SmartPlaylist) -> Result<(), ApiError> {
+/// `me` or `suggested` its feed is detached and deleted after the local change is saved.
+async fn sync_feed(
+    s: &Arc<NodeState>,
+    bound: &OwnerContext,
+    p: &mut SmartPlaylist,
+) -> Result<Option<crate::smart_network::FeedRef>, ApiError> {
     if !matches!(p.rules.reach.as_str(), "me" | "suggested") {
-        let f = crate::smart_network::save_feed(s, p)
+        let f = crate::smart_network::save_feed_for(s, bound.sync.as_ref(), p)
             .await
             .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, e))?;
         p.feed = Some(f);
+        crate::test_hooks::pause(|| format!("smart.sync_feed:{}", bound.owner.as_deref().unwrap_or("")))
+            .await;
+        Ok(None)
     } else if let Some(f) = p.feed.take() {
-        forget_feed(s, f).await;
-    }
-    Ok(())
-}
-
-/// Deletes a feed nothing points to any more; one the homeserver doesn't delete now is kept in
-/// [`GONE_FEEDS_KEY`] to try again.
-async fn forget_feed(s: &NodeState, f: crate::smart_network::FeedRef) {
-    if let Err(e) = crate::smart_network::delete_feed(s, &f).await {
-        tracing::warn!(error = %e, "removing a smart playlist's music feed; tried again later");
-        edit_gone(s, |v| {
-            if !v.iter().any(|g| g.id == f.id) {
-                v.push(f);
-            }
-        });
-    }
-}
-
-fn gone(s: &NodeState) -> Vec<crate::smart_network::FeedRef> {
-    s.library
-        .lock()
-        .expect("library poisoned")
-        .get_setting(GONE_FEEDS_KEY)
-        .ok()
-        .flatten()
-        .and_then(|j| serde_json::from_str(&j).ok())
-        .unwrap_or_default()
-}
-
-/// Changes the feeds left to delete, read and written under one lock.
-fn edit_gone(s: &NodeState, f: impl FnOnce(&mut Vec<crate::smart_network::FeedRef>)) {
-    let lib = s.library.lock().expect("library poisoned");
-    let mut v: Vec<crate::smart_network::FeedRef> = lib
-        .get_setting(GONE_FEEDS_KEY)
-        .ok()
-        .flatten()
-        .and_then(|j| serde_json::from_str(&j).ok())
-        .unwrap_or_default();
-    f(&mut v);
-    let r = if v.is_empty() {
-        lib.delete_setting(GONE_FEEDS_KEY).map(|_| ())
+        crate::test_hooks::pause(|| format!("smart.sync_feed:{}", bound.owner.as_deref().unwrap_or("")))
+            .await;
+        Ok(Some(f))
     } else {
-        lib.set_setting(GONE_FEEDS_KEY, &serde_json::to_string(&v).expect("serializes"))
-    };
-    if let Err(e) = r {
-        tracing::warn!(error = %e, "keeping the music feeds left to delete");
+        Ok(None)
+    }
+}
+
+/// Deletes a feed already queued in [`GONE_FEEDS_KEY`] under `bound.owner` after the local
+/// mutation succeeded, removing it from the queue once the homeserver delete succeeds.
+async fn delete_queued_feed(s: &NodeState, bound: &OwnerContext, f: &crate::smart_network::FeedRef) {
+    if let Err(e) = crate::smart_network::delete_feed_with(bound.sync.as_ref(), f).await {
+        tracing::warn!(error = %e, "removing a smart playlist's music feed; tried again later");
+        return;
+    }
+    let lib = s.library.lock().expect("library poisoned");
+    if let Err(e) = edit_gone_lib(&lib, bound.owner.as_deref(), |v| v.retain(|g| g.id != f.id)) {
+        tracing::warn!(error = %e.message, "keeping the music feeds left to delete");
+    }
+}
+
+/// Deletes a newly created feed whose local save failed; if the homeserver delete fails, queues it
+/// in [`GONE_FEEDS_KEY`] under `bound.owner` to try again.
+async fn forget_feed(s: &NodeState, bound: &OwnerContext, f: crate::smart_network::FeedRef) {
+    if let Err(e) = crate::smart_network::delete_feed_with(bound.sync.as_ref(), &f).await {
+        tracing::warn!(error = %e, "removing a smart playlist's music feed; tried again later");
+        let lib = s.library.lock().expect("library poisoned");
+        if let Err(e) = queue_gone_feed_lib(&lib, bound.owner.as_deref(), f) {
+            tracing::warn!(error = %e.message, "keeping the music feeds left to delete");
+        }
     }
 }
 
 /// Tries the feeds left to delete again, in the background (a delete that still fails stays).
-fn sweep_gone(s: &Arc<NodeState>) {
-    let pending = gone(s);
-    if pending.is_empty() || s.sync_handle().is_none() {
+fn sweep_gone(s: &Arc<NodeState>, bound: &OwnerContext) {
+    let Some(sync) = bound.sync.clone() else {
+        return;
+    };
+    if sync.is_retired() {
+        return;
+    }
+    let pending = {
+        let lib = s.library.lock().expect("library poisoned");
+        match gone_lib(&lib, bound.owner.as_deref()) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!(error = %e.message, "skipping smart feed cleanup on unreadable queue");
+                return;
+            }
+        }
+    };
+    if pending.is_empty() {
         return;
     }
     let s = s.clone();
+    let owner = bound.owner.clone();
     tokio::spawn(async move {
         for f in pending {
-            if crate::smart_network::delete_feed(&s, &f).await.is_ok() {
-                edit_gone(&s, |v| v.retain(|g| g.id != f.id));
+            if sync.is_retired() {
+                return;
+            }
+            if crate::smart_network::delete_feed_with(Some(&sync), &f)
+                .await
+                .is_ok()
+            {
+                let lib = s.library.lock().expect("library poisoned");
+                if let Err(e) = edit_gone_lib(&lib, owner.as_deref(), |v| v.retain(|g| g.id != f.id)) {
+                    tracing::warn!(error = %e.message, "keeping the music feeds left to delete");
+                }
             }
         }
     });
 }
 
 /// `GET /v1/smart/{id}`: the saved collection and its rules (no evaluation).
-pub(crate) async fn get(State(s): State<Arc<NodeState>>, Path(id): Path<String>) -> ApiResult<SmartPlaylist> {
-    sweep_gone(&s);
-    Ok(Json(load(&s, &id)?))
+pub(crate) async fn get(
+    State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<String>,
+) -> Result<Response, ApiError> {
+    if let Some(key) = listener_key(&caller)? {
+        return crate::personal_smart::get(&s, key, &id).await;
+    }
+    let bound = OwnerContext::capture(&s);
+    if let Some(ref sync) = bound.sync {
+        crate::prefs::settle_owner_if_signed_in_for(&s, sync).await;
+    } else {
+        sweep_gone(&s, &bound);
+    }
+    Ok(Json(load_for(&s, &bound, &id)?).into_response())
 }
 
 /// `PUT /v1/smart/{id}`.
 pub(crate) async fn update(
     State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     Json(b): Json<SaveSmart>,
-) -> ApiResult<SmartPlaylist> {
+) -> Result<Response, ApiError> {
+    if let Some(key) = listener_key(&caller)? {
+        return crate::personal_smart::update(&s, key, &id, b).await;
+    }
     check(&b.rules)?;
-    sweep_gone(&s);
-    let mut p = load(&s, &id)?;
+    let name = b.name.trim().chars().take(100).collect::<String>();
+    if name.is_empty() {
+        return Err(ApiError::bad_request("Give it a name"));
+    }
+    let bound = OwnerContext::capture(&s);
+    sweep_gone(&s, &bound);
+    let mut p = load_for(&s, &bound, &id)?;
     let prev_reach = p.rules.reach.clone();
     let had_feed = p.feed.is_some();
-    p.name = b.name.trim().chars().take(100).collect();
+    p.name = name;
     p.rules = b.rules;
-    sync_feed(&s, &mut p).await?;
-    if let Err(e) = store(&s, &p) {
+    let dropped_feed = sync_feed(&s, &bound, &mut p).await?;
+    if let Err(e) = record_owner_upsert(&s, &bound, Some(&prev_reach), &p, dropped_feed.as_ref()) {
         // A feed written just now (the old one keeps its id, so the stored playlist names it)
         if let Some(f) = p.feed.filter(|_| !had_feed) {
-            forget_feed(&s, f).await;
+            forget_feed(&s, &bound, f).await;
         }
         return Err(e);
     }
-    if prev_reach != "suggested" && p.rules.reach == "suggested" {
-        if let Some(sync) = s.sync_handle() {
-            let st = s.clone();
-            tokio::spawn(async move {
-                let _ = sync.backup_settings(&st).await;
-            });
+    if let Some(ref f) = dropped_feed {
+        delete_queued_feed(&s, &bound, f).await;
+    }
+    if prev_reach != "suggested" || p.rules.reach != "suggested" {
+        if let Some(ref sync) = bound.sync {
+            crate::prefs::settle_owner_if_signed_in_for(&s, sync).await;
         }
     }
-    Ok(Json(p))
+    if prev_reach != "suggested" && p.rules.reach == "suggested" {
+        if let Some(sync) = bound.sync.clone() {
+            if !sync.is_retired() {
+                let st = s.clone();
+                tokio::spawn(async move {
+                    let _ = sync.backup_settings(&st).await;
+                });
+            }
+        }
+    }
+    Ok(Json(p).into_response())
 }
 
 /// `DELETE /v1/smart/{id}`.
 pub(crate) async fn delete(
     State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
-) -> ApiResult<serde_json::Value> {
-    sweep_gone(&s);
-    let p = load(&s, &id)?;
-    if let Some(f) = p.feed {
-        forget_feed(&s, f).await;
+) -> Result<Response, ApiError> {
+    if let Some(key) = listener_key(&caller)? {
+        return crate::personal_smart::delete(&s, key, &id).await;
     }
-    s.library
-        .lock()
-        .expect("library poisoned")
-        .delete_setting(&format!("{KEY_PREFIX}{id}"))?;
-    Ok(Json(serde_json::json!({ "deleted": id })))
+    let bound = OwnerContext::capture(&s);
+    sweep_gone(&s, &bound);
+    let p = load_for(&s, &bound, &id)?;
+    crate::test_hooks::pause(|| {
+        format!(
+            "smart.delete_before_save:{}",
+            bound.owner.as_deref().unwrap_or("")
+        )
+    })
+    .await;
+    let (needs_push, removed_feed) = record_owner_delete(&s, &bound, &p)?;
+    if let Some(ref f) = removed_feed {
+        delete_queued_feed(&s, &bound, f).await;
+    }
+    if needs_push {
+        if let Some(ref sync) = bound.sync {
+            crate::prefs::settle_owner_if_signed_in_for(&s, sync).await;
+        }
+    }
+    Ok(Json(serde_json::json!({ "deleted": id })).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -828,40 +1763,68 @@ pub struct PinSong {
 }
 
 pub(crate) fn load_playlist(s: &NodeState, id: &str) -> Result<SmartPlaylist, ApiError> {
-    load(s, id)
+    let bound = OwnerContext::capture(s);
+    load_for(s, &bound, id)
 }
 
-pub(crate) async fn evaluate_playlist_pool(s: &Arc<NodeState>, r: &Rules) -> Result<SmartResult, ApiError> {
-    Ok(evaluate_pool(s, r).await?.0)
+pub(crate) async fn evaluate_playlist_pool_for(
+    s: &Arc<NodeState>,
+    caller: &Caller,
+    r: &Rules,
+) -> Result<SmartResult, ApiError> {
+    Ok(evaluate_pool_for(s, caller, r).await?.0)
 }
 
 /// `POST /v1/smart/{id}/pin { uri }`: pin one song into a smart collection locally (never
 /// adds to or publishes any homeserver feed on its own).
 pub(crate) async fn pin(
     State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     Json(body): Json<PinSong>,
-) -> ApiResult<SmartPlaylist> {
+) -> Result<Response, ApiError> {
+    if let Some(key) = listener_key(&caller)? {
+        return crate::personal_smart::pin(&s, key, &id, &body.uri).await;
+    }
     let uri = body.uri.trim();
     if uri.is_empty() {
         return Err(ApiError::bad_request("uri is required"));
     }
-    let mut p = load(&s, &id)?;
+    let bound = OwnerContext::capture(&s);
+    let mut p = load_for(&s, &bound, &id)?;
     let key = norm_url(uri);
     if !p.rules.pinned.iter().any(|u| norm_url(u) == key) {
         p.rules.pinned.push(uri.to_string());
     }
     p.rules = normalize_rules(p.rules).map_err(ApiError::bad_request)?;
-    store(&s, &p)?;
-    Ok(Json(p))
+    let prev_reach = p.rules.reach.clone();
+    record_owner_upsert(&s, &bound, Some(&prev_reach), &p, None)?;
+    if p.rules.reach != "suggested" {
+        if let Some(ref sync) = bound.sync {
+            crate::prefs::settle_owner_if_signed_in_for(&s, sync).await;
+        }
+    }
+    Ok(Json(p).into_response())
 }
 
 /// `GET /v1/smart/{id}/tracks`: its songs right now.
 pub(crate) async fn tracks(
     State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
-) -> ApiResult<serde_json::Value> {
-    let p = load(&s, &id)?;
+) -> Result<Response, ApiError> {
+    let p = if let Some(key) = listener_key(&caller)? {
+        match crate::personal_smart::load_for_eval(&s, key, &id).await? {
+            Ok(p) => p,
+            Err(resp) => return Ok(resp),
+        }
+    } else {
+        let bound = OwnerContext::capture(&s);
+        if let Some(ref sync) = bound.sync {
+            crate::prefs::settle_owner_if_signed_in_for(&s, sync).await;
+        }
+        load_for(&s, &bound, &id)?
+    };
     if !pm_pubky::smart_rules::is_known_reach(&p.rules.reach) {
         return Ok(Json(serde_json::json!({
             "playlist": p,
@@ -871,11 +1834,12 @@ pub(crate) async fn tracks(
             "unchecked": 0,
             "network": [],
             "network_note": "This version of Odeion can\u{2019}t fill collections with that choice yet.",
-        })));
+        }))
+        .into_response());
     }
     check(&p.rules)?;
-    let (r, _) = evaluate_pool(&s, &p.rules).await?;
-    Ok(Json(serde_json::json!({
+    let (r, _) = evaluate_pool_for(&s, &caller, &p.rules).await?;
+    let mut body = serde_json::json!({
         "playlist": p,
         "matched": r.matched,
         "tracks": r.tracks,
@@ -883,13 +1847,22 @@ pub(crate) async fn tracks(
         "unchecked": r.unchecked,
         "network": r.network,
         "network_note": r.network_note,
-    })))
+    });
+    if r.identity_pending {
+        body["identity_pending"] = serde_json::json!(true);
+    }
+    Ok(Json(body).into_response())
 }
 
 /// `POST /v1/smart/preview {rules, matches, sort, limit}`: what the rules pick, while editing.
-pub(crate) async fn preview(State(s): State<Arc<NodeState>>, Json(r): Json<Rules>) -> ApiResult<SmartResult> {
+pub(crate) async fn preview(
+    State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
+    Json(r): Json<Rules>,
+) -> ApiResult<SmartResult> {
+    let _ = listener_key(&caller)?;
     check(&r)?;
-    let (out, _) = evaluate_pool(&s, &r).await?;
+    let (out, _) = evaluate_pool_for(&s, &caller, &r).await?;
     Ok(Json(out))
 }
 
@@ -897,26 +1870,47 @@ pub(crate) async fn preview(State(s): State<Arc<NodeState>>, Json(r): Json<Rules
 /// queue it into the zone.
 pub(crate) async fn play(
     State(s): State<Arc<NodeState>>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     Json(body): Json<PlayPlaylist>,
-) -> ApiResult<PlayedPlaylist> {
+) -> Result<Response, ApiError> {
+    let listener = listener_key(&caller)?.map(str::to_string);
+    if listener.is_some() && !crate::accounts::may_use_zone(&s, &caller, &body.zone) {
+        return Err(ApiError::new(
+            axum::http::StatusCode::FORBIDDEN,
+            "the owner has not opened that zone to listeners",
+        ));
+    }
     let zone = s
         .zones
         .get(&pm_zones::ZoneId::new(&body.zone))
         .ok_or_else(|| ApiError::not_found(format!("no zone {}", body.zone)))?;
-    let p = load(&s, &id)?;
+    let p = if let Some(ref key) = listener {
+        match crate::personal_smart::load_for_eval(&s, key, &id).await? {
+            Ok(p) => p,
+            Err(resp) => return Ok(resp),
+        }
+    } else {
+        let bound = OwnerContext::capture(&s);
+        load_for(&s, &bound, &id)?
+    };
     if !pm_pubky::smart_rules::is_known_reach(&p.rules.reach) {
         return Err(ApiError::bad_request(
             "This version of Odeion can\u{2019}t fill collections with that choice yet.",
         ));
     }
     check(&p.rules)?;
-    let (res, queues) = evaluate_pool(&s, &p.rules).await?;
+    let (res, queues) = evaluate_pool_for(&s, &caller, &p.rules).await?;
     let mut items = Vec::new();
     let mut missing = Vec::new();
     for (it, q) in res.items.iter().zip(queues) {
         match q {
-            Some(qi) => items.push(qi),
+            Some(mut qi) => {
+                if let Some(ref k) = listener {
+                    qi.by = Some(k.clone());
+                }
+                items.push(qi);
+            }
             None => missing.push(it.uri.clone()),
         }
     }
@@ -929,9 +1923,9 @@ pub(crate) async fn play(
     let replace = body.replace.unwrap_or(true);
     crate::queue_room(&zone, items.len(), replace)?;
     let queued = items.len();
-    crate::listens::zone_changed_by(&s, &body.zone, true);
+    crate::listens::zone_changed_by(&s, &body.zone, listener.is_none());
     crate::playlists::queue_into(&zone, items, body.replace).await;
-    Ok(Json(PlayedPlaylist { queued, missing }))
+    Ok(Json(PlayedPlaylist { queued, missing }).into_response())
 }
 
 fn saved_hit_url(src: &str, hit: &pm_sources::types::SourceHit) -> String {
@@ -955,6 +1949,7 @@ fn service_version(u: &str) -> Option<pm_sources::types::Version> {
         url: u.to_string(),
         uri: crate::discover::playable_uri(u),
         page: None,
+        ..Default::default()
     })
 }
 
@@ -962,6 +1957,81 @@ fn library_track_id_of(u: &str) -> Option<i64> {
     u.trim()
         .strip_prefix("library:track:")
         .and_then(|s| s.parse::<i64>().ok())
+}
+
+#[derive(Default)]
+struct IdentityEnv {
+    identities: HashMap<String, crate::song_identity::CachedLinkIdentity>,
+    multi_isrcs: HashSet<String>,
+}
+
+fn source_meta_for_uri(
+    u: &str,
+    ident: Option<&crate::song_identity::CachedLinkIdentity>,
+    d: Option<&DiscoverItem>,
+) -> Option<pm_model::SourceMeta> {
+    let l = crate::discover::service_link(u, true)?;
+    let meta = ident.and_then(|i| i.meta.as_ref());
+    Some(pm_model::SourceMeta {
+        service: l.service.to_string(),
+        name: service_label(l.service),
+        url: Some(l.url.clone()),
+        label: service_label(l.service),
+        mode: "full".into(),
+        available: true,
+        stream_uri: crate::discover::playable_uri(&l.url),
+        track_id: None,
+        title: d
+            .and_then(|x| x.title.clone())
+            .or_else(|| meta.and_then(|m| m.title.clone())),
+        artist: d
+            .and_then(|x| x.artist.clone())
+            .or_else(|| meta.and_then(|m| m.artist.clone())),
+        album: d
+            .and_then(|x| x.album.clone())
+            .or_else(|| meta.and_then(|m| m.album.clone())),
+        album_id: d
+            .and_then(|x| x.album_id.clone())
+            .or_else(|| meta.and_then(|m| m.album_id.clone())),
+        image: d
+            .and_then(|x| x.image.clone())
+            .or_else(|| meta.and_then(|m| m.image.clone())),
+        duration_ms: meta.and_then(|m| m.duration_ms),
+        year: None,
+    })
+}
+
+fn apply_identity_keys(env: &IdentityEnv, u: &str, keys: &mut Vec<String>) -> bool {
+    let Some(ident) = env.identities.get(&norm_url(u)) else {
+        return false;
+    };
+    let mut multi = false;
+    if let Some(isrc) = &ident.isrc {
+        let norm = norm_isrc(isrc);
+        if !norm.is_empty() {
+            let k = format!("isrc:{norm}");
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+            if env.multi_isrcs.contains(&norm) {
+                multi = true;
+            }
+        }
+    }
+    if ident.ambiguous {
+        multi = true;
+    }
+    if !multi {
+        if let Some(mbid) = &ident.mbid {
+            let k = format!("mb:{}", mbid.to_lowercase());
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+    } else {
+        keys.retain(|k| !k.starts_with("mb:"));
+    }
+    multi
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -974,6 +2044,7 @@ fn add_non_library_annotations(
     saved: &[(String, pm_sources::types::SourceHit)],
     network: &[crate::smart_network::NetworkItem],
     described: &HashMap<String, DiscoverItem>,
+    env: &IdentityEnv,
     live_ids: &HashSet<i64>,
 ) {
     let mut user_labels_by_url: HashMap<String, HashSet<String>> = HashMap::new();
@@ -985,7 +2056,31 @@ fn add_non_library_annotations(
     }
     let user_can_direct = !want_tags.is_empty() && matches!(r.reach.as_str(), "me" | "all");
     let enrich = |u: &str, e: &mut PoolEntry, keys: &mut Vec<String>| {
-        if let Some(d) = described.get(&norm_url(u)) {
+        e.push_entry_uri(u);
+        let ident = env.identities.get(&norm_url(u));
+        let mut multi = apply_identity_keys(env, u, keys);
+        let d_opt = described.get(&norm_url(u));
+        if let Some(meta) = ident.and_then(|i| i.meta.as_ref()) {
+            if e.title.is_none() {
+                e.title = meta.title.clone();
+            }
+            if e.artist.is_none() {
+                e.artist = meta.artist.clone();
+            }
+            if e.album.is_none() {
+                e.album = meta.album.clone();
+            }
+            if e.image.is_none() {
+                e.image = meta.image.clone();
+            }
+            if e.duration_ms.is_none() {
+                e.duration_ms = meta.duration_ms;
+            }
+        }
+        if let Some(sm) = source_meta_for_uri(u, ident, d_opt) {
+            e.push_source_meta(sm);
+        }
+        if let Some(d) = d_opt {
             if !is_song_kind(&d.kind) {
                 return false;
             }
@@ -998,14 +2093,30 @@ fn add_non_library_annotations(
             {
                 keys.push(format!("lib:{id}"));
             }
-            if let Some(gid) = &d.group_id {
-                keys.push(format!("pg:{gid}"));
+            for eu in &d.entry_uris {
+                if apply_identity_keys(env, eu, keys) {
+                    multi = true;
+                }
+            }
+            if !multi {
+                if let Some(gid) = &d.group_id {
+                    keys.push(format!("pg:{gid}"));
+                }
+                for v in &d.also_on {
+                    keys_for_uri(&v.url, keys);
+                    if !e.also_on.iter().any(|x| norm_url(&x.url) == norm_url(&v.url)) {
+                        e.also_on.push(v.clone());
+                    }
+                }
             }
             if e.title.is_none() {
                 e.title = d.title.clone();
             }
             if e.artist.is_none() {
                 e.artist = d.artist.clone();
+            }
+            if e.album.is_none() {
+                e.album = d.album.clone();
             }
             if e.image.is_none() {
                 e.image = d.image.clone();
@@ -1021,12 +2132,6 @@ fn add_non_library_annotations(
             }
             if e.playable.is_none() {
                 e.playable = d.playable.clone();
-            }
-            for v in &d.also_on {
-                keys_for_uri(&v.url, keys);
-                if !e.also_on.iter().any(|x| norm_url(&x.url) == norm_url(&v.url)) {
-                    e.also_on.push(v.clone());
-                }
             }
         }
         true
@@ -1066,6 +2171,7 @@ fn add_non_library_annotations(
             page: tr.uri.starts_with("http").then(|| tr.uri.clone()),
             playable: crate::discover::playable_uri(&tr.uri),
             also_on: service_version(&tr.uri).into_iter().collect(),
+            ..Default::default()
         };
         if !enrich(&tr.uri, &mut entry, &mut keys) {
             continue;
@@ -1106,6 +2212,7 @@ fn add_non_library_annotations(
             page: br.uri.starts_with("http").then(|| br.uri.clone()),
             playable: crate::discover::playable_uri(&br.uri),
             also_on: service_version(&br.uri).into_iter().collect(),
+            ..Default::default()
         };
         if !enrich(&br.uri, &mut entry, &mut keys) {
             continue;
@@ -1145,6 +2252,7 @@ fn add_non_library_annotations(
             url: url.clone(),
             uri: hit.uri.clone(),
             page: None,
+            ..Default::default()
         });
         let mut entry = PoolEntry {
             track: None,
@@ -1169,13 +2277,39 @@ fn add_non_library_annotations(
             why: None,
             direct_tag_match: false,
             plays: (0, 0),
-            site: Some(svc_name),
+            site: Some(svc_name.clone()),
             page: (!url.is_empty()).then(|| url.clone()),
             playable: hit.uri.clone(),
             also_on: ver.into_iter().collect(),
+            ..Default::default()
         };
-        if !url.is_empty() && !enrich(&url, &mut entry, &mut keys) {
-            continue;
+        if !url.is_empty() {
+            entry.push_source_meta(pm_model::SourceMeta {
+                service: src.clone(),
+                name: svc_name,
+                url: Some(url.clone()),
+                label: entry.site.clone().unwrap_or_else(|| src.clone()),
+                mode: "full".into(),
+                available: true,
+                stream_uri: hit.uri.clone(),
+                track_id: hit.library_track_id,
+                title: entry.title.clone(),
+                artist: entry.artist.clone(),
+                album: None,
+                album_id: None,
+                image: entry.image.clone(),
+                duration_ms: entry.duration_ms,
+                year: entry.year,
+            });
+            if !enrich(&url, &mut entry, &mut keys) {
+                continue;
+            }
+        }
+        if let Some(isrc) = &hit.isrc {
+            let norm = norm_isrc(isrc);
+            if env.multi_isrcs.contains(&norm) {
+                keys.retain(|k| !k.starts_with("mb:"));
+            }
         }
         pool.insert(entry, keys);
     }
@@ -1233,9 +2367,15 @@ fn add_non_library_annotations(
                         .and_then(service_version),
                 )
                 .collect(),
+            ..Default::default()
         };
         if !enrich(&net.uri, &mut entry, &mut keys) {
             continue;
+        }
+        if let Some(p) = &net.page {
+            if norm_url(p) != norm_url(&net.uri) {
+                let _ = enrich(p, &mut entry, &mut keys);
+            }
         }
         pool.insert(entry, keys);
     }
@@ -1251,6 +2391,7 @@ fn entry_to_item(
         uri: e.uri.clone(),
         title: e.title.clone(),
         artist: e.artist.clone(),
+        album: e.album.clone(),
         description: None,
         image: e.image.clone(),
         taggers: (!e.tagged_by.is_empty()).then_some(e.tagged_by.len() as u32),
@@ -1265,6 +2406,8 @@ fn entry_to_item(
         page: e.page.clone(),
         plays_from: None,
         connect: Vec::new(),
+        entry_uris: e.entry_uris.clone(),
+        sources: e.source_metas.clone(),
         versions: 0,
         suggested: (!e.suggested_tags.is_empty() && e.user_tags.is_empty() && e.network_tags.is_empty())
             .then(|| {
@@ -1285,20 +2428,53 @@ fn entry_to_item(
     let queue = resolved
         .queue
         .or_else(|| e.track.as_ref().and_then(crate::sources::NodeSources::item_for));
+    let win_meta = resolved.view.plays_from.as_ref().and_then(|pf| {
+        e.source_metas
+            .iter()
+            .find(|m| m.service == pf.service && (pf.url.is_none() || m.url == pf.url))
+            .or_else(|| e.source_metas.iter().find(|m| m.service == pf.service))
+    });
     let mut tags: Vec<String> = e.user_tags.iter().chain(e.network_tags.iter()).cloned().collect();
     tags.sort();
     tags.dedup();
     let mut suggested: Vec<String> = e.suggested_tags.iter().cloned().collect();
     suggested.sort();
     suggested.dedup();
+    let mut entry_uris = e.entry_uris.clone();
+    if let Some(u) = e
+        .track
+        .as_ref()
+        .and_then(|t| t.publishable_uri())
+        .map(|u| u.to_url())
+    {
+        if !entry_uris.contains(&u) {
+            entry_uris.push(u);
+        }
+    }
+    entry_uris.sort();
+    entry_uris.dedup();
     let item = SmartItem {
-        uri: e.uri.clone(),
-        title: e.title.clone().or(resolved.view.title),
-        artist: e.artist.clone().or(resolved.view.artist),
-        album: e.album.clone(),
-        year: e.year,
-        image: e.image.clone().or(resolved.view.image),
-        duration_ms: e.duration_ms.or(resolved.view.duration_ms),
+        uri: win_meta
+            .and_then(|m| m.url.clone())
+            .unwrap_or_else(|| e.uri.clone()),
+        title: win_meta
+            .and_then(|m| m.title.clone())
+            .or_else(|| e.title.clone())
+            .or(resolved.view.title),
+        artist: win_meta
+            .and_then(|m| m.artist.clone())
+            .or_else(|| e.artist.clone())
+            .or(resolved.view.artist),
+        album: win_meta.and_then(|m| m.album.clone()).or_else(|| e.album.clone()),
+        year: win_meta.and_then(|m| m.year).or(e.year),
+        image: win_meta
+            .and_then(|m| m.image.clone())
+            .or_else(|| e.image.clone())
+            .or(resolved.view.image),
+        duration_ms: win_meta
+            .and_then(|m| m.duration_ms)
+            .or(e.duration_ms)
+            .or(resolved.view.duration_ms),
         track: e.track.clone(),
         track_id: resolved
             .view
@@ -1314,8 +2490,12 @@ fn entry_to_item(
         suggested,
         tagged_by: e.tagged_by.clone(),
         why: e.why.clone(),
-        site: e.site.clone(),
-        page: e.page.clone().or(resolved.view.page),
+        site: win_meta.map(|m| m.name.clone()).or_else(|| e.site.clone()),
+        page: win_meta
+            .and_then(|m| m.url.clone())
+            .or_else(|| e.page.clone())
+            .or(resolved.view.page),
+        entry_uris,
     };
     (item, queue)
 }
@@ -1454,6 +2634,7 @@ fn tracks_from_source_item(svc: &str, it: pm_sources::types::SourceItem) -> Vec<
                 url: uri.clone(),
                 uri: Some(t.url.clone()),
                 page: page.clone(),
+                ..Default::default()
             });
             Some(GroupServiceTrack {
                 uri,
@@ -1494,6 +2675,7 @@ fn tracks_from_source_hits(svc: &str, hits: Vec<pm_sources::types::SourceHit>) -
                 url: uri.clone(),
                 uri: h.uri.clone(),
                 page: page.clone(),
+                ..Default::default()
             });
             Some(GroupServiceTrack {
                 uri,
@@ -2016,6 +3198,7 @@ async fn expand_tagged_groups(
                                 page: tr.page,
                                 playable: tr.playable,
                                 also_on: tr.version.into_iter().collect(),
+                                ..Default::default()
                             };
                             svc_entries.push((entry, keys));
                         }
@@ -2029,8 +3212,41 @@ async fn expand_tagged_groups(
     (lib_anns, svc_entries)
 }
 
+#[cfg(test)]
 async fn evaluate_pool(
     s: &Arc<NodeState>,
+    r: &Rules,
+) -> Result<(SmartResult, Vec<Option<pm_zones::QueueItem>>), ApiError> {
+    let caller = match crate::accounts::asking() {
+        Who::Listener(key) | Who::ListenerOnNode(key) => Caller {
+            role: crate::accounts::Role::Listener,
+            key: Some(key),
+        },
+        Who::Owner | Who::Nobody => Caller {
+            role: crate::accounts::Role::Owner,
+            key: None,
+        },
+    };
+    evaluate_pool_inner(s, &caller, r).await
+}
+
+async fn evaluate_pool_for(
+    s: &Arc<NodeState>,
+    caller: &Caller,
+    r: &Rules,
+) -> Result<(SmartResult, Vec<Option<pm_zones::QueueItem>>), ApiError> {
+    let who = match Who::of(caller) {
+        w @ Who::Listener(_) => w.resolved(&s.library.lock().expect("library poisoned")),
+        w => w,
+    };
+    crate::accounts::ASKING
+        .scope(who, evaluate_pool_inner(s, caller, r))
+        .await
+}
+
+async fn evaluate_pool_inner(
+    s: &Arc<NodeState>,
+    caller: &Caller,
     r: &Rules,
 ) -> Result<(SmartResult, Vec<Option<pm_zones::QueueItem>>), ApiError> {
     let net_res = crate::smart_network::network(s, r).await;
@@ -2046,6 +3262,7 @@ async fn evaluate_pool(
                 tracks: Vec::new(),
                 items: Vec::new(),
                 unchecked: 0,
+                identity_pending: false,
                 network: Vec::new(),
                 network_note: None,
             },
@@ -2053,12 +3270,58 @@ async fn evaluate_pool(
         ));
     }
 
+    let listener = listener_key(caller)?.map(str::to_string);
+    let is_owner = listener.is_none();
+    let (listener_tags, listener_bookmarks) = if let Some(ref key) = listener {
+        let tags = crate::personal_tags::all_tags(s, key).await?;
+        let (bms, _) = crate::personal::bookmark_uris(s, key).await?;
+        (Some(tags), Some(bms))
+    } else {
+        (None, None)
+    };
+
     let (tag_rows, pending_tags, bookmark_rows, seed_lib_tracks, pool_facts) = {
         let lib = s.library.lock().expect("library poisoned");
-        let f = facts(&lib)?;
-        let tag_rows = lib.list_tags(None)?;
-        let pending = crate::tags::pending_labels(&lib);
-        let bookmark_rows = lib.list_bookmarks()?;
+        let (f, tag_rows, pending, bookmark_rows) = if listener.is_some() {
+            let bms = listener_bookmarks.unwrap_or_default();
+            let track_bms = crate::bookmarks::join_track_ids(&lib, &bms)?;
+            let f = Facts {
+                bookmarks: track_bms,
+                plays: HashMap::new(),
+                has_play_stats: false,
+                now: pm_library::db::now_unix(),
+            };
+            let t_rows: Vec<pm_library::db::TagRow> = listener_tags
+                .unwrap_or_default()
+                .into_iter()
+                .map(|t| pm_library::db::TagRow {
+                    id: String::new(),
+                    uri: t.uri,
+                    label: t.label,
+                    created_at: t.created_at,
+                    synced_at: None,
+                    deleted: false,
+                })
+                .collect();
+            let b_rows: Vec<pm_library::db::BookmarkRow> = bms
+                .into_iter()
+                .map(|uri| pm_library::db::BookmarkRow {
+                    id: String::new(),
+                    uri,
+                    created_at: 0,
+                    synced_at: None,
+                    deleted: false,
+                })
+                .collect();
+            (f, t_rows, HashMap::new(), b_rows)
+        } else {
+            (
+                facts(&lib)?,
+                lib.list_tags(None)?,
+                crate::tags::pending_labels(&lib),
+                lib.list_bookmarks()?,
+            )
+        };
         let seed_pool = if r.seeds.is_empty() {
             None
         } else {
@@ -2120,7 +3383,7 @@ async fn evaluate_pool(
                     .map(|(tid, lbls)| (tid, lbls.into_iter().collect()))
                     .collect();
                 let wanted: Vec<_> = lib
-                    .search_wanted_uris_by_suggested_tags(&want_tags_c, match_all, true, true)?
+                    .search_wanted_uris_by_suggested_tags(&want_tags_c, match_all, is_owner, is_owner)?
                     .into_iter()
                     .map(|wm| {
                         let name = crate::discover::kept_name(&lib, &wm);
@@ -2178,34 +3441,15 @@ async fn evaluate_pool(
         }
     };
 
-    // Reach "me" stays completely local (zero Pinakes / provider / MusicBrainz calls); network
-    // reaches only ask Pinakes cleanly (4s total budget, 5m cached misses, never 500 library songs).
-    // What a person bookmarked, or saved on TIDAL or Qobuz, is private and never sent: it joins by
-    // the ids the node has (ISRC, service id).
-    let described: HashMap<String, DiscoverItem> = if uses_network {
+    // Only URIs that came from public network search results may ask Pinakes; what a person
+    // tagged, bookmarked, pinned, or saved stays local and only reads previously cached facts.
+    let public_net_norms: HashSet<String> = network.iter().map(|n| norm_url(&n.uri)).collect();
+    let mut described: HashMap<String, DiscoverItem> = if uses_network && !network.is_empty() {
         let mut describe_candidates: Vec<String> = Vec::new();
         let mut seen_cand: HashSet<String> = HashSet::new();
-        let mut push_cand = |u: String| {
-            if !u.is_empty() && seen_cand.insert(norm_url(&u)) {
-                describe_candidates.push(u);
-            }
-        };
         for n in &network {
-            push_cand(n.uri.clone());
-        }
-        if needs_external {
-            for tr in &tag_rows {
-                if want_tag_row(tr)
-                    && !tr.uri.starts_with("library:")
-                    && (!url_is_non_song(&tr.uri)
-                        || (r.reach == "all"
-                            && group_kind_of_uri(&tr.uri).is_some_and(|k| match k {
-                                GroupKind::Album => r.tag_albums,
-                                GroupKind::Artist => r.tag_artists,
-                            })))
-                {
-                    push_cand(tr.uri.clone());
-                }
+            if !n.uri.is_empty() && seen_cand.insert(norm_url(&n.uri)) {
+                describe_candidates.push(n.uri.clone());
             }
         }
         if describe_candidates.is_empty() {
@@ -2224,7 +3468,10 @@ async fn evaluate_pool(
             }
             map
         }
-    } else if needs_external {
+    } else {
+        HashMap::new()
+    };
+    if needs_external {
         // Names the node wrote down before (a bookmark or a tag holds only the address)
         let mut uris: Vec<&str> = tag_rows
             .iter()
@@ -2243,14 +3490,95 @@ async fn evaluate_pool(
         uris.sort_unstable();
         uris.dedup();
         uris.truncate(5000);
+        if !uris.is_empty() {
+            let lib = s.library.lock().expect("library poisoned");
+            for (u, d) in crate::discover::described_before(&lib, &uris) {
+                described.entry(norm_url(&u)).or_insert(d);
+            }
+        }
+    }
+
+    let mut ident_env = IdentityEnv::default();
+    let mut public_uris: Vec<String> = Vec::new();
+    let mut private_uris: Vec<String> = Vec::new();
+    {
         let lib = s.library.lock().expect("library poisoned");
-        crate::discover::described_before(&lib, &uris)
-            .into_iter()
-            .map(|(u, d)| (norm_url(&u), d))
-            .collect()
-    } else {
-        HashMap::new()
-    };
+        let mut net_raw: Vec<String> = Vec::new();
+        for net in &network {
+            if is_song_kind(&net.kind) {
+                net_raw.push(net.uri.clone());
+                if let Some(p) = &net.page {
+                    net_raw.push(p.clone());
+                }
+            }
+        }
+        let mut priv_raw: Vec<String> = Vec::new();
+        for tr in &tag_rows {
+            if !url_is_non_song(&tr.uri) && tr.uri.starts_with("http") {
+                priv_raw.push(tr.uri.clone());
+            }
+        }
+        for br in &bookmark_rows {
+            if !url_is_non_song(&br.uri) && br.uri.starts_with("http") {
+                priv_raw.push(br.uri.clone());
+            }
+        }
+        for u in &r.pinned {
+            if u.starts_with("http") {
+                priv_raw.push(u.clone());
+            }
+        }
+        for (src, hit) in &saved {
+            let url = saved_hit_url(src, hit);
+            if !url.is_empty() {
+                priv_raw.push(url);
+            }
+            if let Some(isrc) = &hit.isrc {
+                let norm = norm_isrc(isrc);
+                if crate::song_identity::is_multi_recording_isrc(&lib, &norm) {
+                    ident_env.multi_isrcs.insert(norm);
+                }
+            }
+        }
+        for (wm, _) in &suggested_wanted {
+            if wm.uri.starts_with("http") {
+                priv_raw.push(wm.uri.clone());
+            }
+        }
+        let mut record_ident = |u: &str| {
+            let nu = norm_url(u);
+            if !ident_env.identities.contains_key(&nu) {
+                let ident = crate::song_identity::cached_link_identity(&lib, u);
+                if let Some(i) = &ident.isrc {
+                    if crate::song_identity::is_multi_recording_isrc(&lib, i) {
+                        ident_env.multi_isrcs.insert(i.clone());
+                    }
+                }
+                ident_env.identities.insert(nu.clone(), ident);
+            }
+            nu
+        };
+        let mut public_seen: HashSet<String> = HashSet::new();
+        for u in net_raw {
+            let nu = record_ident(&u);
+            if public_seen.insert(nu) && !public_uris.contains(&u) {
+                public_uris.push(u);
+            }
+        }
+        let mut private_seen: HashSet<String> = HashSet::new();
+        for u in priv_raw {
+            let nu = record_ident(&u);
+            // Keep Pinakes disabled for personal URIs that were not already returned as public cards.
+            if !public_seen.contains(&nu) && private_seen.insert(nu) && !private_uris.contains(&u) {
+                private_uris.push(u);
+            }
+        }
+    }
+    let public_pending =
+        !public_uris.is_empty() && crate::song_identity::schedule_missing(s, public_uris, true);
+    let private_pending =
+        !private_uris.is_empty() && crate::song_identity::schedule_missing(s, private_uris, false);
+    let identity_pending = public_pending || private_pending;
 
     let (lib_group_anns, svc_group_entries) =
         if (r.tag_albums || r.tag_artists) && !want_tags.is_empty() && r.reach != "suggested" {
@@ -2273,12 +3601,21 @@ async fn evaluate_pool(
     let make_lib_entry = |t: Track, described: &HashMap<String, DiscoverItem>| {
         let id = t.id.map(|i| i.0).unwrap_or_default();
         let mut keys = track_keys(&t);
+        if let Some(isrc) = &t.isrc {
+            let norm = norm_isrc(&isrc.to_string());
+            if ident_env.multi_isrcs.contains(&norm) {
+                // Keep explicit local recording tag only if NOT just via ISRC.
+            }
+        }
         let uri = t
             .publishable_uri()
             .map(|u| u.to_url())
             .unwrap_or_else(|| format!("library:track:{id}"));
-        if let Some(gid) = described.get(&norm_url(&uri)).and_then(|d| d.group_id.as_ref()) {
-            keys.push(format!("pg:{gid}"));
+        let multi = apply_identity_keys(&ident_env, &uri, &mut keys);
+        if !multi {
+            if let Some(gid) = described.get(&norm_url(&uri)).and_then(|d| d.group_id.as_ref()) {
+                keys.push(format!("pg:{gid}"));
+            }
         }
         let plays = pool_facts.plays.get(&id).copied().unwrap_or((0, 0));
         let mut utags = lib_tags_by_id.get(&id).cloned().unwrap_or_default();
@@ -2326,6 +3663,7 @@ async fn evaluate_pool(
             page: None,
             playable: None,
             also_on: Vec::new(),
+            ..Default::default()
         };
         (entry, keys)
     };
@@ -2341,6 +3679,7 @@ async fn evaluate_pool(
         for tr in &tag_rows {
             let mut tr_keys = Vec::new();
             keys_for_uri(&tr.uri, &mut tr_keys);
+            let _ = apply_identity_keys(&ident_env, &tr.uri, &mut tr_keys);
             let id_hit = library_track_id_of(&tr.uri).is_some_and(|id| seed_ids.contains(&id));
             if id_hit || tr_keys.iter().any(|k| pool.keys.contains_key(k)) {
                 add_non_library_annotations(
@@ -2352,6 +3691,7 @@ async fn evaluate_pool(
                     &[],
                     &[],
                     &described,
+                    &ident_env,
                     &seed_ids,
                 );
             }
@@ -2359,6 +3699,7 @@ async fn evaluate_pool(
         for br in &bookmark_rows {
             let mut br_keys = Vec::new();
             keys_for_uri(&br.uri, &mut br_keys);
+            let _ = apply_identity_keys(&ident_env, &br.uri, &mut br_keys);
             let id_hit = library_track_id_of(&br.uri).is_some_and(|id| seed_ids.contains(&id));
             if id_hit || br_keys.iter().any(|k| pool.keys.contains_key(k)) {
                 add_non_library_annotations(
@@ -2370,6 +3711,7 @@ async fn evaluate_pool(
                     &[],
                     &[],
                     &described,
+                    &ident_env,
                     &seed_ids,
                 );
             }
@@ -2377,12 +3719,17 @@ async fn evaluate_pool(
         for net in &network {
             let mut n_keys = Vec::new();
             keys_for_uri(&net.uri, &mut n_keys);
+            let _ = apply_identity_keys(&ident_env, &net.uri, &mut n_keys);
             if let Some(p) = &net.page {
                 keys_for_uri(p, &mut n_keys);
+                let _ = apply_identity_keys(&ident_env, p, &mut n_keys);
             }
             if let Some(d) = described.get(&norm_url(&net.uri)) {
                 for v in &d.also_on {
                     keys_for_uri(&v.url, &mut n_keys);
+                }
+                for eu in &d.entry_uris {
+                    let _ = apply_identity_keys(&ident_env, eu, &mut n_keys);
                 }
             }
             if n_keys.iter().any(|k| pool.keys.contains_key(k)) {
@@ -2395,6 +3742,7 @@ async fn evaluate_pool(
                     &[],
                     std::slice::from_ref(net),
                     &described,
+                    &ident_env,
                     &seed_ids,
                 );
             }
@@ -2426,6 +3774,7 @@ async fn evaluate_pool(
                 &saved,
                 &network,
                 &described,
+                &ident_env,
                 &live_ids,
             );
         }
@@ -2442,10 +3791,18 @@ async fn evaluate_pool(
             }
             let mut keys = Vec::new();
             keys_for_uri(&wm.uri, &mut keys);
-            if let Some(m) = &wm.recording_mbid {
-                let k = format!("mb:{}", m.to_lowercase());
-                if !keys.contains(&k) {
-                    keys.push(k);
+            let multi = apply_identity_keys(&ident_env, &wm.uri, &mut keys);
+            let wm_multi_isrc = wm
+                .isrc
+                .as_deref()
+                .map(norm_isrc)
+                .is_some_and(|n| ident_env.multi_isrcs.contains(&n));
+            if !multi && !wm_multi_isrc {
+                if let Some(m) = &wm.recording_mbid {
+                    let k = format!("mb:{}", m.to_lowercase());
+                    if !keys.contains(&k) {
+                        keys.push(k);
+                    }
                 }
             }
             if let Some(i) = &wm.isrc {
@@ -2462,17 +3819,32 @@ async fn evaluate_pool(
                 .find_map(|k| pool.keys.get(k).and_then(|v| v.first().copied()));
             if let Some(idx) = matched_idx {
                 let root = pool.resolve(idx);
-                pool.slots[root].entry.suggested_tags.extend(wm.labels);
-            } else if let Some(known) = name.filter(|_| !url_is_non_song(&wm.uri)) {
+                let slot_rec = pool.slots[root].entry.recording.as_deref();
+                let compat = match (slot_rec, keys.iter().find_map(|k| k.strip_prefix("mb:"))) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                };
+                if compat {
+                    pool.slots[root].entry.suggested_tags.extend(wm.labels);
+                    pool.slots[root].entry.push_entry_uri(&wm.uri);
+                    continue;
+                }
+            }
+            if let Some(known) = name.filter(|_| !url_is_non_song(&wm.uri)) {
                 let svc_label =
                     crate::discover::service_link(&wm.uri, true).map(|l| service_label(l.service));
+                let ident = ident_env.identities.get(&norm_url(&wm.uri));
+                let mut sm_vec = Vec::new();
+                if let Some(sm) = source_meta_for_uri(&wm.uri, ident, Some(&known)) {
+                    sm_vec.push(sm);
+                }
                 let entry = PoolEntry {
                     track: None,
                     uri: wm.uri.clone(),
                     sites: svc_label.clone().into_iter().collect(),
                     title: known.title,
                     artist: known.artist,
-                    album: None,
+                    album: known.album,
                     year: None,
                     image: known.image,
                     duration_ms: None,
@@ -2489,6 +3861,9 @@ async fn evaluate_pool(
                     page: wm.uri.starts_with("http").then(|| wm.uri.clone()),
                     playable: crate::discover::playable_uri(&wm.uri),
                     also_on: service_version(&wm.uri).into_iter().collect(),
+                    entry_uris: vec![wm.uri.clone()],
+                    source_metas: sm_vec,
+                    ..Default::default()
                 };
                 pool.insert(entry, keys);
             }
@@ -2520,17 +3895,19 @@ async fn evaluate_pool(
                         continue;
                     }
                 }
-                if let Ok(mu) = MusicUri::parse(u) {
-                    if let Ok(ts) = lib.tracks_by_canonical(&mu) {
-                        if !ts.is_empty() {
-                            for t in ts {
-                                if let Some(id) = t.id.map(|i| i.0) {
-                                    pinned_track_ids.insert(id);
-                                }
-                                found.push(t);
+                if matches!(
+                    MusicUri::parse(u),
+                    Ok(MusicUri::Recording { .. } | MusicUri::Isrc { .. } | MusicUri::Service(_))
+                ) {
+                    let ts = crate::song_identity::matching_library_tracks(&lib, u, None);
+                    if !ts.is_empty() {
+                        for t in ts {
+                            if let Some(id) = t.id.map(|i| i.0) {
+                                pinned_track_ids.insert(id);
                             }
-                            continue;
+                            found.push(t);
                         }
+                        continue;
                     }
                 }
                 if u.starts_with("http") {
@@ -2544,10 +3921,20 @@ async fn evaluate_pool(
             pool.insert(entry, keys);
         }
         if !pin_unmatched_urls.is_empty() {
-            let pin_desc = crate::discover::describe_uris(s, &pin_unmatched_urls).await;
+            let (pin_public, pin_private): (Vec<String>, Vec<String>) = pin_unmatched_urls
+                .iter()
+                .cloned()
+                .partition(|u| public_net_norms.contains(&norm_url(u)));
             let mut by_u: HashMap<String, DiscoverItem> = HashMap::new();
-            for d in pin_desc {
-                by_u.insert(norm_url(&d.uri), d);
+            if !pin_public.is_empty() {
+                for d in crate::discover::describe_uris(s, &pin_public).await {
+                    by_u.insert(norm_url(&d.uri), d);
+                }
+            }
+            if !pin_private.is_empty() {
+                for d in crate::discover::describe_uris_no_pinakes(s, &pin_private).await {
+                    by_u.insert(norm_url(&d.uri), d);
+                }
             }
             for u in pin_unmatched_urls {
                 let d = by_u.get(&norm_url(&u));
@@ -2555,10 +3942,13 @@ async fn evaluate_pool(
                 let svc_label = d
                     .and_then(|x| x.site.clone())
                     .or_else(|| link.as_ref().map(|l| service_label(l.service)));
+                let ident = ident_env.identities.get(&norm_url(&u));
                 let mut keys = Vec::new();
                 keys_for_uri(&u, &mut keys);
-                if keys.iter().any(|k| pool.keys.contains_key(k)) {
-                    continue;
+                let _ = apply_identity_keys(&ident_env, &u, &mut keys);
+                let mut sm_vec = Vec::new();
+                if let Some(sm) = source_meta_for_uri(&u, ident, d) {
+                    sm_vec.push(sm);
                 }
                 let entry = PoolEntry {
                     track: None,
@@ -2568,10 +3958,12 @@ async fn evaluate_pool(
                         .and_then(|x| x.title.clone())
                         .or_else(|| link.as_ref().map(|l| format!("{} · {}", l.service, l.id))),
                     artist: d.and_then(|x| x.artist.clone()),
-                    album: None,
+                    album: d
+                        .and_then(|x| x.album.clone())
+                        .or_else(|| ident.and_then(|i| i.meta.as_ref().and_then(|m| m.album.clone()))),
                     year: None,
                     image: d.and_then(|x| x.image.clone()),
-                    duration_ms: None,
+                    duration_ms: ident.and_then(|i| i.meta.as_ref().and_then(|m| m.duration_ms)),
                     user_tags: HashSet::new(),
                     network_tags: HashSet::new(),
                     suggested_tags: HashSet::new(),
@@ -2579,7 +3971,7 @@ async fn evaluate_pool(
                     bookmarked: false,
                     tagged_by: Vec::new(),
                     why: Some("Pinned to this collection".into()),
-                    direct_tag_match: true,
+                    direct_tag_match: false,
                     plays: (0, 0),
                     site: svc_label,
                     page: Some(u.clone()),
@@ -2587,6 +3979,9 @@ async fn evaluate_pool(
                     also_on: d
                         .map(|x| x.also_on.clone())
                         .unwrap_or_else(|| service_version(&u).into_iter().collect()),
+                    entry_uris: vec![u.clone()],
+                    source_metas: sm_vec,
+                    ..Default::default()
                 };
                 pool.insert(entry, keys);
             }
@@ -2605,7 +4000,16 @@ async fn evaluate_pool(
             || entry
                 .page
                 .as_deref()
-                .is_some_and(|p| pinned_norms.contains(&norm_url(p)));
+                .is_some_and(|p| pinned_norms.contains(&norm_url(p)))
+            || entry
+                .entry_uris
+                .iter()
+                .any(|u| pinned_norms.contains(&norm_url(u)))
+            || entry
+                .source_metas
+                .iter()
+                .filter_map(|m| m.url.as_deref())
+                .any(|u| pinned_norms.contains(&norm_url(u)));
         if is_pinned {
             if entry.why.is_none() {
                 entry.why = Some("Pinned to this collection".into());
@@ -2660,24 +4064,29 @@ async fn evaluate_pool(
                 .or_default()
                 .insert(norm_tag(&tr.label));
         }
+        let user_bookmark_norms: HashSet<String> = bookmark_rows.iter().map(|br| norm_url(&br.uri)).collect();
         let lib = s.library.lock().expect("library poisoned");
-        let f = facts(&lib)?;
         network.retain(|it| {
-            let in_library = MusicUri::parse(&it.uri)
-                .ok()
-                .and_then(|u| lib.tracks_by_canonical(&u).ok())
-                .and_then(|ts| ts.into_iter().next());
-            let mut utags = user_tags_by_url
+            let matching_libs = crate::song_identity::matching_library_tracks(&lib, &it.uri, None);
+            let utags = user_tags_by_url
                 .get(&norm_url(&it.uri))
                 .cloned()
                 .unwrap_or_default();
-            if let Some(id) = in_library.as_ref().and_then(|t| t.id).map(|i| i.0) {
-                if let Some(extra) = lib_tags_by_id.get(&id) {
-                    utags.extend(extra.iter().cloned());
-                }
-            }
-            match in_library {
-                Some(t) => {
+            let it_bookmarked = user_bookmark_norms.contains(&norm_url(&it.uri))
+                || it
+                    .page
+                    .as_deref()
+                    .is_some_and(|p| user_bookmark_norms.contains(&norm_url(p)));
+            if matching_libs.is_empty() {
+                network_keeps(r, it, &utags)
+            } else {
+                matching_libs.into_iter().any(|t| {
+                    let mut track_tags = utags.clone();
+                    if let Some(id) = t.id.map(|i| i.0) {
+                        if let Some(extra) = lib_tags_by_id.get(&id) {
+                            track_tags.extend(extra.iter().cloned());
+                        }
+                    }
                     let e = PoolEntry {
                         track: Some(t),
                         uri: it.uri.clone(),
@@ -2688,11 +4097,11 @@ async fn evaluate_pool(
                         year: None,
                         image: it.image.clone(),
                         duration_ms: None,
-                        user_tags: utags,
+                        user_tags: track_tags,
                         network_tags: HashSet::new(),
                         suggested_tags: HashSet::new(),
                         from_network: true,
-                        bookmarked: false,
+                        bookmarked: it_bookmarked,
                         tagged_by: it.tagged_by.clone(),
                         why: None,
                         direct_tag_match: true,
@@ -2701,10 +4110,10 @@ async fn evaluate_pool(
                         page: it.page.clone(),
                         playable: None,
                         also_on: Vec::new(),
+                        ..Default::default()
                     };
-                    entry_keeps(r, &excl_artists, &e, &f) == Check::Yes
-                }
-                None => network_keeps(r, it, &utags),
+                    entry_keeps(r, &excl_artists, &e, &pool_facts) == Check::Yes
+                })
             }
         });
     }
@@ -2729,6 +4138,7 @@ async fn evaluate_pool(
             tracks,
             items,
             unchecked,
+            identity_pending,
             network,
             network_note,
         },
@@ -3285,6 +4695,7 @@ mod tests {
                     album_url: None,
                 }],
                 library_album_id: None,
+                ..Default::default()
             },
         );
         assert_eq!(qobuz_tracks.len(), 1);
@@ -3320,6 +4731,7 @@ mod tests {
                 page: Some("https://tidal.com/track/70001".into()),
                 playable: Some("tidal:track:70001".into()),
                 also_on: Vec::new(),
+                ..Default::default()
             },
             vec!["svc:tidal:track:70001".into()],
         );
@@ -3351,6 +4763,7 @@ mod tests {
                 page: Some("https://tidal.com/track/70001".into()),
                 playable: Some("tidal:track:70001".into()),
                 also_on: Vec::new(),
+                ..Default::default()
             },
             vec!["svc:tidal:track:70001".into()],
         );
@@ -3361,5 +4774,48 @@ mod tests {
             "direct song must not inherit album tagger Ana: {:?}",
             merged_direct.tagged_by
         );
+    }
+
+    #[tokio::test]
+    async fn update_rejects_empty_name_and_keeps_existing_title() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        let caller = Caller {
+            role: crate::accounts::Role::Owner,
+            key: None,
+        };
+        let rules: Rules = serde_json::from_value(serde_json::json!({
+            "rules": [{"field": "genre", "op": "contains", "value": "ambient"}]
+        }))
+        .unwrap();
+        let resp = create(
+            State(s.clone()),
+            Extension(caller.clone()),
+            Json(SaveSmart {
+                name: "Night Mix".into(),
+                rules: rules.clone(),
+            }),
+        )
+        .await
+        .unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
+        let created: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let id = created["id"].as_str().unwrap().to_string();
+
+        let err = update(
+            State(s.clone()),
+            Extension(caller),
+            Path(id.clone()),
+            Json(SaveSmart {
+                name: "   ".into(),
+                rules,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(err.message, "Give it a name");
+        let saved = load_playlist(&s, &id).unwrap();
+        assert_eq!(saved.name, "Night Mix");
     }
 }

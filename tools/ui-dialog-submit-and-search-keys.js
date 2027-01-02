@@ -1,4 +1,4 @@
-// Dialog submit preservation (Post about this, Edit tags, Rename album, Add a folder) and
+// Dialog submit preservation (Post about this, Edit song info, Rename album, Add a folder) and
 // Search keyboard navigation (ArrowUp from box, blur/Escape reset, IME composition safety).
 // Real candidate assets, isolated API fixtures; no node or external network required.
 //   node tools/ui-dialog-submit-and-search-keys.js [repo] [shots]
@@ -166,9 +166,9 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       await until(() => page.evaluate(() => !document.querySelector('dialog[open]') && /Posted/.test((document.querySelector('#toast') || {}).textContent || '')));
       check(await page.evaluate(() => !document.querySelector('dialog[open]')), `${at} Post about this: closes once POST succeeds`);
 
-      // 2. Edit tags…: PUT failure preserves all 4 fields; in-flight blocks duplicate Save; success closes
+      // 2. Edit song info…: PUT failure preserves all 4 fields; in-flight blocks duplicate Save; success closes
       await page.click('#imore');
-      await page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit tags' }).click();
+      await page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit song info' }).click();
       await page.waitForSelector('dialog[open] [data-k="title"]');
       await page.fill('dialog[open] [data-k="title"]', 'New Title');
       await page.fill('dialog[open] [data-k="artist"]', 'New Artist');
@@ -181,30 +181,30 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
         vals: [...document.querySelectorAll('dialog[open] [data-k]')].map((i) => [i.dataset.k, i.value]),
       }));
       check(failTags.open && failTags.vals.every(([, v]) => v.startsWith('New ')) && trackEditCalls === 1,
-        `${at} Edit tags: PUT error keeps dialog open with all 4 edits (${JSON.stringify(failTags)})`);
+        `${at} Edit song info: PUT error keeps dialog open with all 4 edits (${JSON.stringify(failTags)})`);
 
       // (Enter held on Save: one request, not one after each error)
       { const n0 = trackEditCalls; await page.focus('dialog[open] [data-save]'); await page.evaluate(() => { document.querySelector('#toast').textContent = ''; });
         await page.keyboard.down('Enter'); await until(() => page.evaluate(() => /Disk busy/.test(document.querySelector('#toast').textContent)));
         for (let k = 0; k < 6; k++) { await page.keyboard.down('Enter'); await sleep(40); }
-        await page.keyboard.up('Enter'); check(trackEditCalls === n0 + 1, `${at} Edit tags: Enter held on Save sends once (${trackEditCalls - n0})`); trackEditCalls = 1; }
+        await page.keyboard.up('Enter'); check(trackEditCalls === n0 + 1, `${at} Edit song info: Enter held on Save sends once (${trackEditCalls - n0})`); trackEditCalls = 1; }
 
       let releaseTrack; trackGate = new Promise((res) => { releaseTrack = res; });
       trackEditStatus = 200;
       await page.click('dialog[open] [data-save]');
       await page.click('dialog[open] [data-save]', { force: true });
       await until(async () => trackEditCalls >= 2); await sleep(100);
-      check(trackEditCalls === 2, `${at} Edit tags: duplicate Save while in flight is dropped (${trackEditCalls})`);
+      check(trackEditCalls === 2, `${at} Edit song info: duplicate Save while in flight is dropped (${trackEditCalls})`);
       releaseTrack(); trackGate = null;
       await until(() => page.evaluate(() => !document.querySelector('dialog[open]') && /Saved on this node/.test((document.querySelector('#toast') || {}).textContent || '')));
-      check(!!(await until(() => page.evaluate(() => !document.querySelector('dialog[open]') && document.querySelector('#main h1')?.textContent.trim() === 'New Title'))), `${at} Edit tags: closes once PUT succeeds and the song's page shows the new title`);
+      check(!!(await until(() => page.evaluate(() => !document.querySelector('dialog[open]') && document.querySelector('#main h1')?.textContent.trim() === 'New Title'))), `${at} Edit song info: closes once PUT succeeds and the song's page shows the new title`);
 
-      // 2b. Edit tags on My music: cancelled while saving keeps keyboard focus on row More after My music reloads
+      // 2b. Edit song info on My music: cancelled while saving keeps keyboard focus on row More after My music reloads
       await fx.go(page, '/library');
       await page.waitForSelector('#mmfiles [data-mmore="0"]');
       await page.focus('#mmfiles [data-mmore="0"]');
       await page.keyboard.press('Enter');
-      await page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit tags' }).focus();
+      await page.locator('.popover.menu .pop-item').filter({ hasText: 'Edit song info' }).focus();
       await page.keyboard.press('Enter');
       await page.waitForSelector('dialog[open] [data-k="title"]');
       await page.fill('dialog[open] [data-k="title"]', 'Late My Music Title');
@@ -220,7 +220,7 @@ const PK = 'o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy';
       relMineEdit(); trackGate = null;
       const mineRestored = await until(() => page.evaluate(() => document.querySelector('#mmfiles .mrow .name')?.textContent.includes('Late My Music Title') && document.activeElement?.matches('#mmfiles [data-mmore="0"]')), 12000);
       mineDelay = 0;
-      check(!!mineRestored, `${at} Edit tags on My music: cancelled while saving restores focus to row ⋯ after slow reload`);
+      check(!!mineRestored, `${at} Edit song info on My music: cancelled while saving restores focus to row ⋯ after slow reload`);
 
       // 3. Rename album…: blank keeps open + focuses field; PUT failure preserves typed title; keyboard success restores focus to #imore
       await fx.go(page, '/album/lib-7');

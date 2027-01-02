@@ -1056,7 +1056,41 @@ mod tests {
             parse_link(&format!("PUBKY://{KEY}/pub/social/v1/posts/0035WKVKQDHSM")),
             Some((KEY.into(), Some("0035WKVKQDHSM".into())))
         );
+        assert_eq!(
+            parse_link(&format!("pk:{KEY}/pub/social/v1/posts/0035WKVKQDHSM")),
+            Some((KEY.into(), Some("0035WKVKQDHSM".into())))
+        );
+        assert_eq!(
+            parse_link(&format!(
+                "PK:{KEY}/pub/social/v1/posts/0035WKVKQDHSM?from=share#top"
+            )),
+            Some((KEY.into(), Some("0035WKVKQDHSM".into())))
+        );
+        assert_eq!(
+            parse_link(&format!("https://pubky.app/post/{KEY}/0035WKVKQDHSM")),
+            Some((KEY.into(), Some("0035WKVKQDHSM".into())))
+        );
+        assert_eq!(
+            parse_link(&format!("https://www.pubky.app/post/{KEY}/0035WKVKQDHSM/")),
+            Some((KEY.into(), Some("0035WKVKQDHSM".into())))
+        );
+        assert_eq!(
+            parse_link(&format!(
+                "https://PUBKY.APP/post/{KEY}/0035WKVKQDHSM?from=share#top"
+            )),
+            Some((KEY.into(), Some("0035WKVKQDHSM".into())))
+        );
         assert_eq!(parse_link(&format!("https://evilpubky.app/profile/{KEY}")), None);
+        assert_eq!(
+            parse_link(&format!("https://evilpubky.app/post/{KEY}/0035WKVKQDHSM")),
+            None
+        );
+        assert_eq!(
+            parse_link(&format!("https://pubky.app/post/{KEY}/0035WKVKQDHSM/extra")),
+            None
+        );
+        assert_eq!(parse_link(&format!("https://pubky.app/post/{KEY}/nope")), None);
+        assert_eq!(parse_link(&format!("https://pubky.app/post/{KEY}")), None);
         assert_eq!(parse_link(&format!("https://pubky.app/profile/{KEY}extra")), None);
         assert_eq!(parse_link(&format!("pk:{KEY}/extra")), None);
         assert_eq!(

@@ -30,15 +30,15 @@ proxy that marks what it forwards (a forwarding header).
 | `artwork` | album covers | yes | yes | yes | yes |
 | `party_guest` | the party they joined: its search and its queue | yes | | | yes |
 | `session` | who am I, log out, the node's name and health, live updates | yes | yes | yes | |
-| `library` | browse, search and play the shared library and the public catalogues | yes | yes | yes | |
+| `library` | browse, search and play the shared library, the public catalogues, and Home | yes | yes | yes | |
 | `zone_list` | the list of zones (each caller sees the ones they may use) | yes | yes | yes | |
 | `zone_use` | a zone's queue, transport, volume, sleep timer | yes | on the zones the owner opened | every zone | |
-| `collections` | their bookmarks and collections, and the order they play in | yes | yes | yes | |
-| `own` | their own tags, preferences, devices, presence, problem reports, sign-ins on this node, making a collection public, AI assistant queries, tag proposals and library review | yes | yes | | |
-| `own_play` | play with their own streaming sign-ins | yes | yes | yes | |
+| `collections` | their bookmarks, hand-made collections, smart collections, and the order they play in | yes | yes | yes | |
+| `own` | their own tags, preferences, history, listens, devices, presence, problem reports, sign-ins on this node, making a collection public, AI assistant queries, tag proposals and library review | yes | yes | | |
+| `own_play` | play with their own streaming sign-ins, and browse their own library and Discover on TIDAL and Qobuz | yes | yes | yes | |
 | `own_sign_in_state` | see their own streaming sign-ins, sign out of them | yes | yes | | |
 | `own_sign_in` | sign in to their own TIDAL, Qobuz or Spotify | yes | unless the node plays everyone through its own sign-ins | | |
-| `owner_music` | the owner's own tags, reviews, history, smart collections, Home, radio stations, podcasts, follows, imports | yes | | | |
+| `owner_music` | the owner's own reviews, activity, ListenBrainz picks, radio stations, podcasts, follows, imports | yes | | | |
 | `zone_manage` | add, remove and tune zones and speakers | yes | | | |
 | `zone_group` | see the speakers, group them into a zone and ungroup it | yes | | yes | |
 | `library_manage` | folders, scans, uploads, edits, hiding and deleting songs, identification, homeserver files | yes | | | |
@@ -56,9 +56,9 @@ proxy that marks what it forwards (a forwarding header).
 `GET /v1/me` answers the caller's capabilities as `can`. The owner's list there leaves out
 `party_guest`: the guest routes answer a guest's own sign-in only.
 
-`own` also covers a person's usage choice, their own homeserver link and whose sign-ins they play
-with. `owner_music` also covers browsing a streaming service with the node's
-sign-ins.
+`own` also covers a person's usage choice, their own homeserver link, their Home location,
+and whose sign-ins they play with. `owner_music` also covers browsing a streaming service with
+the node's sign-ins.
 
 The owner opens zones to the people they added in Settings › This node: every zone (so it is
 until a choice is made), only some, or none (they then play in their own browser or app only). The

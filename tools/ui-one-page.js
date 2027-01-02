@@ -116,7 +116,7 @@ const words = (page, sel) => page.locator(sel).allTextContents().then((l) => l.m
       await page.locator('#iavail [data-avail]', { hasText: 'Qobuz' }).click().catch(() => {});
       await page.waitForFunction(() => /Qobuz/.test((document.querySelector('#iavail [aria-pressed="true"]') || {}).textContent || ''), null, { timeout: 8000 }).catch(() => {});
       check((await chips()).filter((c) => c.endsWith('*')).join() === 'Qobuz · FLAC 24/96 *', `${w} album: Qobuz marked after a press (${await chips()})`);
-      check(state.hits.some((h) => h.v === '/item/album/lib-7' && h.q === 'qobuz'), `${w} album: Qobuz's songs were asked for`);
+      check(state.hits.filter((h) => h.v === '/item/album/lib-7' && h.q === 'qobuz').length === 1, `${w} album: Qobuz's songs were asked once (${state.hits.filter((h) => h.v === '/item/album/lib-7' && h.q === 'qobuz').length})`);
       const queued = () => page.evaluate(() => JSON.parse(localStorage.getItem('pm.browserQueue') || '[]').map((q) => q.uri));
       for (let i = 0; i < 50 && (await queued()).length !== 4; i++) await page.waitForTimeout(100);
       check((await queued()).length === 4 && (await queued()).every((u) => String(u).startsWith('qobuz:track:')), `${w} album: and they play (${await queued()})`);

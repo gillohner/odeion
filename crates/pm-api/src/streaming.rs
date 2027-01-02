@@ -22,6 +22,11 @@ pub trait StreamingService: Send + Sync {
     }
     async fn search(&self, s: &NodeState, term: &str, limit: u32) -> Result<Vec<SourceHit>, ApiError>;
     async fn item(&self, s: &NodeState, id: &str) -> Result<SourceItem, ApiError>;
+    /// JSON representation of an item, used directly by `GET /v1/sources/{source}/items/{id}`.
+    async fn item_json(&self, s: &NodeState, id: &str) -> Result<serde_json::Value, ApiError> {
+        serde_json::to_value(self.item(s, id).await?)
+            .map_err(|e| ApiError::new(axum::http::StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    }
     /// An artist page (services that have artists).
     async fn artist(&self, _s: &NodeState, id: &str) -> Result<SourceArtist, ApiError> {
         Err(ApiError::not_found(format!("no artist {id} on this source")))
@@ -168,14 +173,25 @@ impl SourceRow {
     }
 }
 
+/// Catalogue-only streaming sources listeners can browse without owner server credentials.
+pub(crate) const LISTENER_PUBLIC_SOURCES: &[&str] = &["archive", "audius", "jamendo", "deezer"];
+
+/// Sources whose browse/search/item/artist routes listeners may use (per-person or public catalogue).
+pub(crate) fn listener_may_browse(source: &str) -> bool {
+    crate::access::PER_PERSON.contains(&source) || LISTENER_PUBLIC_SOURCES.contains(&source)
+}
+
 /// `GET /v1/sources`.
 pub(crate) async fn list(State(s): State<Arc<NodeState>>) -> ApiResult<Vec<SourceRow>> {
-    Ok(Json(
+    let who = crate::accounts::asking().own();
+    let owner = who.is_owner();
+    Ok(Json(crate::accounts::ASKING.sync_scope(who, || {
         services()
             .iter()
+            .filter(|svc| owner || listener_may_browse(svc.id()))
             .map(|svc| SourceRow::of(svc.as_ref(), &s, s.source_enabled(svc.id())))
-            .collect(),
-    ))
+            .collect()
+    })))
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -324,9 +340,9 @@ pub(crate) async fn artist(
 pub(crate) async fn item(
     State(s): State<Arc<NodeState>>,
     Path((source, id)): Path<(String, String)>,
-) -> ApiResult<SourceItem> {
+) -> ApiResult<serde_json::Value> {
     let svc = find(&source)?;
-    Ok(Json(svc.item(&s, &id).await?))
+    Ok(Json(svc.item_json(&s, &id).await?))
 }
 
 #[cfg(test)]

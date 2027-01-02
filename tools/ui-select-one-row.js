@@ -50,7 +50,9 @@ const closeMenu = async (page) => { await page.keyboard.press('Escape'); await p
 
 async function run(browser, width) {
   const phone = width < 600; const android = width === 360; const at = `${width}${android ? ' Android' : ''}`;
-  const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: {} });
+  // (the node signed in to Pubky: collections go to a homeserver, so the toasts say which songs stay on this node;
+  // each page opened directly, so a Select › Add to collection… asks for that itself)
+  const { context, page, state } = await fx.create(browser, width, { mobile: phone, fixtures: { '/pubky': { body: { user: 'q' + 'k'.repeat(51) } } } });
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
   try {
     // 1. A one-song album, then an artist's one top song: no Select
@@ -226,7 +228,11 @@ async function run(browser, width) {
     const tap = (sel) => (phone ? page.locator(sel).first().tap() : page.locator(sel).first().click());
     const plPosts = [];
     await context.route('**/v1/playlists', (r) => {
-      if (r.request().method() === 'POST') { plPosts.push({ url: '/playlists', body: JSON.parse(r.request().postData() || '{}') }); return r.fulfill({ json: { summary: { ...fx.summary, id: 'new-1', name: 'New collection' } } }); }
+      if (r.request().method() === 'POST') {
+        const body = JSON.parse(r.request().postData() || '{}');
+        plPosts.push({ url: '/playlists', body });
+        return r.fulfill({ json: { summary: { ...fx.summary, id: 'new-1', name: `${body.name || 'New collection'} (2)` } } });
+      }
       return r.fallback();
     });
     await context.route('**/v1/playlists/*/items', (r) => {
@@ -269,8 +275,10 @@ async function run(browser, width) {
     await page.waitForSelector('dialog[open] [data-ppnew]', { timeout: 5000 });
     await tap('dialog[open] [data-ppnew]');
     await page.waitForFunction(() => !document.querySelector('dialog[open]') && !document.querySelector('.selbar'), null, { timeout: 5000 });
+    // (the add's toast has Open collection, so a message after it waits up to 2.5 s for its turn)
+    await page.waitForFunction(() => /Created “New collection \(2\)”/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 }).catch(() => {});
     const mixNewToast = (await page.textContent('#toast')).trim();
-    check(plPosts.length === 1 && JSON.stringify(plPosts[0].body) === JSON.stringify({ name: 'New collection', uris: ['https://tidal.com/track/1'] }) && /Created “New collection”.*1 song has no address yet and was left out/.test(mixNewToast), `${at} mixed New collection sends only addressable song and notes left out (${mixNewToast}, ${JSON.stringify(plPosts)})`);
+    check(plPosts.length === 1 && JSON.stringify(plPosts[0].body) === JSON.stringify({ name: 'New collection', uris: ['https://tidal.com/track/1'] }) && /Created “New collection \(2\)”.*1 song has no address yet and was left out/.test(mixNewToast), `${at} mixed New collection sends only addressable song and uses saved summary.name (${mixNewToast}, ${JSON.stringify(plPosts)})`);
 
     plPosts.length = 0;
     await context.route('**/v1/item/album/tidal-98', (r) => r.fulfill({
@@ -302,9 +310,9 @@ async function run(browser, width) {
     if (phone) await mixMenuBtn2.tap(); else await mixMenuBtn2.click();
     await page.waitForSelector('dialog[open] [data-ppnew]', { timeout: 5000 });
     await tap('dialog[open] [data-ppnew]');
-    await page.waitForFunction(() => !document.querySelector('dialog[open]') && /Created “Mixed Album”/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 });
+    await page.waitForFunction(() => !document.querySelector('dialog[open]') && /Created “Mixed Album \(2\)”/.test(document.querySelector('#toast')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
     const mixMenuNewToast = (await page.textContent('#toast')).trim();
-    check(plPosts.length === 1 && JSON.stringify(plPosts[0].body) === JSON.stringify({ name: 'Mixed Album', track_ids: [5], uris: ['https://tidal.com/track/1'] }) && /1 stays on this node/.test(mixMenuNewToast), `${at} mixed itemMenu New collection sends both track_ids and uris (${mixMenuNewToast}, ${JSON.stringify(plPosts)})`);
+    check(plPosts.length === 1 && JSON.stringify(plPosts[0].body) === JSON.stringify({ name: 'Mixed Album', track_ids: [5], uris: ['https://tidal.com/track/1'] }) && /Created “Mixed Album \(2\)”.*1 stays on this node/.test(mixMenuNewToast), `${at} mixed itemMenu New collection sends both track_ids and uris and uses saved summary.name (${mixMenuNewToast}, ${JSON.stringify(plPosts)})`);
 
     // Matched library songs, a streamed one and an unmatched one: those with an address go by it in the album's
     // order (by their ids, the library's would go after the streamed ones), the unmatched one stays on this node

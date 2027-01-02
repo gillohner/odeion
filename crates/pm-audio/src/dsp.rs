@@ -399,6 +399,12 @@ impl Crossfeed {
         &self.description
     }
 
+    /// Forget the stream so far (a seek).
+    pub fn reset(&mut self) {
+        self.lp.iter_mut().for_each(Equalizer::reset);
+        self.delay.iter_mut().flatten().for_each(|s| *s = 0.0);
+    }
+
     /// In place on interleaved stereo f64.
     pub fn process(&mut self, samples: &mut [f64]) {
         let mut one = [0.0f64];

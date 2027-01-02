@@ -79,7 +79,9 @@ async fn get_json(s: &NodeState, path: &str, query: &[(&str, String)]) -> Result
     if !resp.status().is_success() {
         return Err(upstream(format!("{path} answered {}", resp.status())));
     }
-    resp.json().await.map_err(upstream)
+    crate::capped::json(resp, crate::capped::SERVICE_JSON_MAX)
+        .await
+        .map_err(upstream)
 }
 
 fn id_of(v: &Value) -> Option<String> {
@@ -200,6 +202,7 @@ fn album_item(v: &Value) -> Option<SourceItem> {
         url: page_url("album", &id),
         tracks,
         library_album_id: None,
+        ..Default::default()
     })
 }
 
@@ -218,6 +221,7 @@ fn track_item(v: &Value) -> Option<SourceItem> {
         url: page_url("track", &id),
         tracks: track(v, 1, artist.as_deref()).into_iter().collect(),
         library_album_id: None,
+        ..Default::default()
     })
 }
 
@@ -428,6 +432,7 @@ fn version(kind: &str, v: &Value) -> Option<Version> {
         label,
         url: page_url(kind, &id),
         uri: (kind == "track").then(|| track_uri(&id)),
+        ..Default::default()
     })
 }
 
@@ -534,12 +539,12 @@ pub(crate) fn preview_url_blocking(base: &SharedBase, id: &str) -> Result<String
         .map_err(|_| "deezer base")?
         .trim_end_matches('/')
         .to_string();
-    let v: Value = crate::sources::http_client()
+    let resp = crate::sources::http_client()
         .get(format!("{b}/track/{id}"))
         .send()
-        .map_err(|e| e.to_string())?
-        .json()
         .map_err(|e| e.to_string())?;
+    let v: Value =
+        crate::capped::json_blocking(resp, crate::capped::SMALL_JSON_MAX).map_err(|e| e.to_string())?;
     if let Some(e) = v.get("error") {
         return Err(format!(
             "Deezer: {}",
@@ -604,5 +609,95 @@ mod tests {
             "album"
         )
         .is_err());
+    }
+
+    async fn check_get_json_oversized(stated: bool) {
+        let base = crate::capped::test_http::serve(move |_| crate::capped::test_http::MockReply::Oversized {
+            status: "200 OK",
+            content_type: "application/json",
+            stated_len: stated,
+            prefix: br#"{"id":1"#,
+            suffix: b"}",
+            total_len: crate::capped::SERVICE_JSON_MAX + 1,
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        *s.deezer_base.write().unwrap() = base;
+        let e = get_json(&s, "/track/1", &[]).await.unwrap_err();
+        assert!(e.message.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SERVICE_JSON_MAX >> 10
+        )));
+    }
+
+    fn check_preview_url_oversized(stated: bool) {
+        let base = crate::capped::test_http::serve(move |_| crate::capped::test_http::MockReply::Oversized {
+            status: "200 OK",
+            content_type: "application/json",
+            stated_len: stated,
+            prefix: br#"{"preview":"http://cdn/p.mp3""#,
+            suffix: b"}",
+            total_len: crate::capped::SMALL_JSON_MAX + 1,
+        });
+        let shared = Arc::new(RwLock::new(base));
+        let e = preview_url_blocking(&shared, "1").unwrap_err();
+        assert!(e.contains(&format!(
+            "longer than {} KiB",
+            crate::capped::SMALL_JSON_MAX >> 10
+        )));
+    }
+
+    #[tokio::test]
+    async fn get_json_stated_oversized_is_refused() {
+        check_get_json_oversized(true).await;
+    }
+
+    #[tokio::test]
+    async fn get_json_unstated_oversized_is_refused() {
+        check_get_json_oversized(false).await;
+    }
+
+    #[test]
+    fn preview_url_blocking_stated_oversized_is_refused() {
+        check_preview_url_oversized(true);
+    }
+
+    #[test]
+    fn preview_url_blocking_unstated_oversized_is_refused() {
+        check_preview_url_oversized(false);
+    }
+
+    #[tokio::test]
+    async fn normal_and_status_errors_stay_the_same() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let mode = Arc::new(AtomicUsize::new(0));
+        let m = mode.clone();
+        let base = crate::capped::test_http::serve(move |_| match m.load(Ordering::SeqCst) {
+            0 => crate::capped::test_http::MockReply::Small("401 Unauthorized", "text/plain", Vec::new()),
+            1 => crate::capped::test_http::MockReply::Small("404 Not Found", "text/plain", Vec::new()),
+            2 => {
+                crate::capped::test_http::MockReply::Small("429 Too Many Requests", "text/plain", Vec::new())
+            }
+            3 => crate::capped::test_http::MockReply::Small(
+                "503 Service Unavailable",
+                "text/plain",
+                Vec::new(),
+            ),
+            _ => crate::capped::test_http::MockReply::Small(
+                "200 OK",
+                "application/json",
+                br#"{"id":1}"#.to_vec(),
+            ),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), None).await;
+        *s.deezer_base.write().unwrap() = base;
+        for (step, code) in [(0, "401"), (1, "404"), (2, "429"), (3, "503")] {
+            mode.store(step, Ordering::SeqCst);
+            let e = get_json(&s, "/track/1", &[]).await.unwrap_err();
+            assert!(e.message.contains(code), "{code}: {}", e.message);
+        }
+        mode.store(4, Ordering::SeqCst);
+        assert_eq!(get_json(&s, "/track/1", &[]).await.unwrap()["id"], 1);
     }
 }

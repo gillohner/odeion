@@ -10,6 +10,8 @@
 //     new Try again, or draws the answer and its Also tagged; a late answer for a page left draws nothing;
 //   * chips wrap: nothing is wider than the screen;
 //   * a page of several kinds (and a Home row's See all) names each kind above its rows; one kind, or a Home row, names none;
+//   * a slow poll answer from before a Try again never draws over Try again's answer, and its polls stop; while Try again
+//     has no answer yet, the poll's still draws (no empty page if Try again never answers);
 //   * keyboard: after × (Enter) focus is on the next × (the one before for the last), on the heading
 //     once one tag is left; after Enter on a picked tag, on the heading; never back on the page.
 //   node tools/ui-tag-page.js [repo] [shots]
@@ -64,7 +66,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
 
 (async () => {
   const browser = await chromium.launch({ args: ZOOM_ARGS });
-  for (const w of [360, 390, 1440]) {
+  for (const w of [360, 390, 768, 1440]) {
     // ---- two tags, Pubky answers with an error ----
     {
       const { page, context, state, asked, release } = await open(browser, w, '/tag/apple-music,dracula', (l) => (l.length > 1 ? { status: 502, body: { error: PINAKES }, hold: true } : { body: { items: [item('On dracula')], tags: [] } }));
@@ -115,6 +117,27 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       const t = await read(page);
       check(t.path === '/tag/apple-music,dracula,track' && asked.join('|') === 'apple-music,dracula,track' && t.del.length === 3 && !t.add.length, `${w}: removing one asks for the three left (${asked.join('|')})`);
       check(!state.errors.length, `${w}: no page errors with four tags${state.errors.length ? ': ' + state.errors.join('; ') : ''}`);
+      await context.close();
+    }
+    // ---- empty-after-cleanTag route (/tag/%23): nothing is asked, shows Tags + No tag chosen + Open Your tags ----
+    {
+      const { page, context, state, asked } = await open(browser, w, '/tag/%23', () => ({ body: { items: [], tags: [] } }));
+      await sleep(300);
+      const r = await read(page);
+      const title = await page.title();
+      const emptyBtn = await page.locator('#tagbody .empty > .btn').textContent().catch(() => null);
+      check(asked.length === 0 && r.head === 'Tags' && title === 'Tags · Odeion' && /No tag chosen/.test(r.body) && emptyBtn === 'Open Your tags', `${w}: /tag/%23 asks nothing and shows Tags + No tag chosen (${asked.length} asked, head=${JSON.stringify(r.head)}, title=${JSON.stringify(title)}, btn=${JSON.stringify(emptyBtn)})`);
+      check(fits(r), `${w}: /tag/%23 fits on screen (${r.wide})`);
+      await page.screenshot({ path: path.join(SHOTS, `tag-empty-${w}.png`) });
+      if (emptyBtn) {
+        await page.click('#tagbody .empty > .btn');
+        const wentTags = await until(page, () => location.pathname === '/tags', null, 4000);
+        const backText = wentTags ? (await page.locator('[data-back]').first().textContent().catch(() => '')).trim() : '';
+        check(!!wentTags && backText === 'Tags', `${w}: Open Your tags navigates to /tags with back label "Tags" (${JSON.stringify(backText)})`);
+      } else {
+        check(false, `${w}: Open Your tags button missing`);
+      }
+      check(!state.errors.length, `${w}: /tag/%23 no page errors`);
       await context.close();
     }
     // ---- a label written twice counts once ----
@@ -254,15 +277,25 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       // collection under one heading (Pinakes' tile, the shared one, the post), its heading nearer its rows than the kind before
       const kinds = await page.evaluate(() => [...document.querySelectorAll('#tagbody > .hkind')].map((sec) => {
         const h = sec.querySelector(':scope > .section-head > h3'); const parts = [...sec.children].filter((x) => !x.matches('.section-head'));
-        const what = (x) => (x.matches('[data-hgrid]') ? `tiles:${[...x.querySelectorAll('.tile')].map((t) => t.title).join('|')}` : x.matches('.hcols') ? 'collections' : x.matches('.hpeople') ? 'people' : x.querySelector('[data-hopen]') ? `rows:${[...x.querySelectorAll('[data-hopen] .name')].map((t) => t.textContent).join('|')}` : x.matches('.list') ? 'songs' : '?');
+        const what = (x) => (x.matches('[data-hgrid]') ? `tiles:${[...x.querySelectorAll('.tile')].map((t) => t.title || t.querySelector('.t').textContent).join('|')}` : x.matches('.hcols') ? 'collections' : x.matches('.hpeople') ? 'people' : x.querySelector('[data-hopen]') ? `rows:${[...x.querySelectorAll('[data-hopen] .name')].map((t) => t.textContent).join('|')}` : x.matches('.list') ? 'songs' : '?');
         const prev = sec.previousElementSibling;
         return { name: h ? h.textContent : '', has: parts.map(what).join(' + '),
           below: parts[0] ? Math.round(parts[0].getBoundingClientRect().top - h.getBoundingClientRect().bottom) : 0,
           inner: parts.slice(1).map((x, i) => Math.round(x.getBoundingClientRect().top - parts[i].getBoundingClientRect().bottom)),
           above: prev ? Math.round(sec.getBoundingClientRect().top - prev.getBoundingClientRect().bottom) : null };
       }));
-      const want = [['Songs', 'songs'], ['Albums', 'tiles:Album One'], ['Collections', 'tiles:Night Mix + collections + rows:Morning Mix'], ['People', 'people'], ['Concerts', 'rows:Live set']];
+      // (Pinakes' tile and the shared one in one grid: two grids put each tile on a row of its own)
+      const want = [['Songs', 'songs'], ['Albums', 'tiles:Album One'], ['Collections', 'tiles:Night Mix|Dawn Drone + rows:Morning Mix'], ['People', 'people'], ['Concerts', 'rows:Live set']];
       check(JSON.stringify(kinds.map((k) => [k.name, k.has])) === JSON.stringify(want), `${w}: mixed tag page names each kind over its own rows, every collection under one (${JSON.stringify(kinds.map((k) => [k.name, k.has]))})`);
+      // The collection tiles fill a row before they start the next one, as many on a row as the grid has columns
+      const colRows = await page.evaluate(() => {
+        const sec = [...document.querySelectorAll('#tagbody > .hkind')].find((x) => /Collections/.test(x.querySelector('h3').textContent));
+        const tiles = sec ? [...sec.querySelectorAll('.tile')] : [];
+        const grid = sec && sec.querySelector('.grid');
+        const cols = grid ? getComputedStyle(grid).gridTemplateColumns.split(' ').length : 0;
+        return { tiles: tiles.length, cols, rows: new Set(tiles.map((t) => Math.round(t.getBoundingClientRect().top))).size };
+      });
+      check(colRows.tiles === 2 && colRows.cols > 0 && colRows.rows === Math.ceil(colRows.tiles / colRows.cols), `${w}: the tag page's collection tiles share rows (${colRows.tiles} tiles, ${colRows.cols} columns, ${colRows.rows} rows)`);
       check(kinds.length === want.length && kinds.every((k) => k.below > 0 && k.below <= 16 && (k.above == null || k.above >= 24) && k.inner.every((px) => px >= 16)), `${w}: a kind's heading sits nearer its own rows (<= 16 px) than the kind before (>= 24 px), parts under one heading 16 px apart (${JSON.stringify(kinds.map((k) => [k.above, k.below, k.inner]))})`);
       // Each tile and row opens its own item: the album's tile is the first of its group, the collections' come before it
       const opens = async (sel) => {
@@ -276,6 +309,8 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       check(album.startsWith('/album/'), `${w}: the album's tile opens the album (${album})`);
       const mix = await opens('#tagbody [data-hgrid] .tile[title="Night Mix"]');
       check(mix.startsWith('/shared/') && mix.endsWith('0035WKVKQDHSQ'), `${w}: the collection's tile opens that shared collection (${mix})`);
+      const dawn = await opens('#tagbody [data-hgrid] [data-hcol="0"]');
+      check(dawn.startsWith('/shared/') && dawn.endsWith('0035WKVKQDHSP'), `${w}: the shared collection's tile in the same grid opens that collection (${dawn})`);
       const post = await opens('#tagbody [data-hevents] [data-hopen]');
       check(post.startsWith('/shared/') && post.endsWith('0035WKVKQDHSR'), `${w}: the shared post's row opens that collection, not the concert (${post})`);
       check(!state.errors.length, `${w}: no page errors on mixed tag page`);
@@ -313,7 +348,8 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
           tags: [],
         },
       }));
-      await until(page, () => !!document.querySelector('#tagbody .hcols') && !!document.querySelector('#tagbody [data-hopen]'));
+      const drawn = await until(page, () => !!document.querySelector('#tagbody [data-hgrid] [data-hcol]') && !!document.querySelector('#tagbody [data-hopen]'));
+      check(drawn === true, `${w}: collections from three fields are drawn, the shared one in the tiles' grid (${drawn})`);
       const named = await page.evaluate(() => document.querySelectorAll('#tagbody h3, #tagbody .hkind').length);
       check(named === 0, `${w}: collections only, from three fields, name no kind (${named} headings)`);
       await context.close();
@@ -333,6 +369,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       const mixedHome = {
         items: [
           { kind: 'track', title: 'Song One', artist: 'Artist', uri: fx.SONG },
+          { kind: 'playlist', title: 'Night Mix', artist: 'Alice', uri: `pubky://${PK}/pub/social/v1/posts/0035WKVKQDHSQ` },
           { kind: 'album', title: 'Album One', artist: 'Artist', uri: 'https://musicbrainz.org/release-group/b1a9c0e9-d987-4042-ae91-78d6a3267d69' },
           { kind: 'concert', title: 'Live set', description: 'Sat 20:00', site: 'ra.co', uri: 'https://ra.co/events/1' },
         ],
@@ -364,6 +401,19 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
       check(hg.length === 4 && hg.every((px) => px >= 16), `${w}: full Home section keeps vertical gaps (${JSON.stringify(hg)})`);
       const hk = await page.evaluate(() => [...document.querySelectorAll('#hsfull > .hkind > .section-head > h3')].map((h) => h.textContent));
       check(JSON.stringify(hk) === JSON.stringify(['Songs', 'Albums', 'Collections', 'People', 'Concerts']), `${w}: full Home section names each kind (${JSON.stringify(hk)})`);
+      // The collection Pinakes knows and the shared one lie in one grid here too, and each opens its own collection
+      const hc = await page.evaluate(() => {
+        const sec = [...document.querySelectorAll('#hsfull > .hkind')].find((x) => x.querySelector('h3').textContent === 'Collections');
+        return sec ? { grids: sec.querySelectorAll('.grid').length, tiles: [...sec.querySelectorAll('.grid > .tile .t')].map((t) => t.textContent) } : null;
+      });
+      check(!!hc && hc.grids === 1 && hc.tiles.join('|') === 'Night Mix|Dawn Drone', `${w}: full Home section puts both collections in one grid (${JSON.stringify(hc)})`);
+      for (const [sel, id] of [['.tile[title="Night Mix"]', '0035WKVKQDHSQ'], ['[data-hcol="0"]', '0035WKVKQDHSP']]) {
+        await page.click(`#hsfull [data-hgrid] ${sel}`, { timeout: 5000 });
+        const to = await until(page, () => (location.pathname !== '/home/following' ? location.pathname : null), null, 4000);
+        check(to === `/shared/${PK}/${id}`, `${w}: full Home section: the tile opens its own collection (${to})`);
+        await page.goBack();
+        await until(page, () => location.pathname === '/home/following' && !!document.querySelector('#hsfull [data-hcol]'));
+      }
       await fx.go(page, '/search');
       await until(page, () => !!document.querySelector('#ex-following .hbody [data-hopen]') && !!document.querySelector('#ex-following .hbody .hpeople'));
       const cg = await page.evaluate(() => {
@@ -515,41 +565,88 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
           const tagsBox = row.querySelector('.hperson-tags');
           const rb = follow.getBoundingClientRect();
           const gapEl = document.elementFromPoint(rb.left + rb.width / 2, rb.top - 4);
+          const gapNearEl = document.elementFromPoint(rb.left + rb.width / 2, rb.top - 2);
           const b = getComputedStyle(follow, '::before');
           const hasBefore = b.content !== 'none';
           const hitW = rb.width - (hasBefore ? parseFloat(b.left || 0) + parseFloat(b.right || 0) : 0);
           const hitH = rb.height - (hasBefore ? parseFloat(b.top || 0) + parseFloat(b.bottom || 0) : 0);
           return {
             wide: document.documentElement.scrollWidth - innerWidth,
+            mainWide: document.getElementById('main').scrollWidth - document.getElementById('main').clientWidth,
             growW: Math.round(grow.getBoundingClientRect().width),
             growBottom: Math.round(grow.getBoundingClientRect().bottom),
             followTop: Math.round(rb.top),
             followH: Math.round(rb.height * 10) / 10,
             tagsBottom: tagsBox ? Math.round(tagsBox.getBoundingClientRect().bottom) : 0,
+            hasBefore,
             gapEl: !!gapEl,
             gapHitFollow: !!gapEl && (gapEl === follow || follow.contains(gapEl)),
+            gapNearEl: !!gapNearEl,
+            gapNearHitFollow: !!gapNearEl && (gapNearEl === follow || follow.contains(gapNearEl)),
             hitW: Math.round(hitW * 10) / 10,
             hitH: Math.round(hitH * 10) / 10,
             nameClip: name.scrollWidth > name.clientWidth + 1,
             chipClips: chips.filter((c) => c.scrollWidth > c.clientWidth + 1).map((c) => c.textContent.trim()),
           };
         });
-        check(pinfo.wide <= 0, `${cfg.label} person card: no horizontal overflow (${pinfo.wide})`);
+        check(pinfo.wide <= 0 && pinfo.mainWide <= 0, `${cfg.label} person card: no horizontal overflow (${pinfo.wide}, main ${pinfo.mainWide})`);
         check(pinfo.hitW >= 43.5 && pinfo.hitH >= 43.5, `${cfg.label} person card: Follow target >= 44 px (${pinfo.hitW}×${pinfo.hitH})`);
         if (cfg.wrap) {
           // (its own box, without the reach a touch screen adds: a narrow desktop window has none)
           check(pinfo.followH >= 43.5, `${cfg.label} person card: Follow on its own line is itself 44 px high (${pinfo.followH})`);
           check(pinfo.followTop >= pinfo.growBottom - 1 && pinfo.followTop >= pinfo.tagsBottom, `${cfg.label} person card: Follow wraps cleanly below details (${pinfo.followTop} >= ${pinfo.growBottom})`);
-          check(pinfo.gapEl && !pinfo.gapHitFollow, `${cfg.label} person card: 8 px gap above wrapped Follow does not hit Follow`);
+          check(!pinfo.hasBefore && pinfo.gapEl && !pinfo.gapHitFollow && pinfo.gapNearEl && !pinfo.gapNearHitFollow, `${cfg.label} person card: gap above wrapped Follow drops ::before reach and does not hit Follow`);
           check(pinfo.growW >= (cfg.width >= 360 ? 200 : 170) && !pinfo.nameClip && pinfo.chipClips.length === 0, `${cfg.label} person card: name and tag chips keep full width without clipping (grow=${pinfo.growW}, nameClip=${pinfo.nameClip}, chips=${JSON.stringify(pinfo.chipClips)})`);
         } else {
           check(pinfo.followTop < pinfo.growBottom, `${cfg.label} person card: Follow stays side-by-side (${pinfo.followTop} < ${pinfo.growBottom})`);
         }
         await page.locator('.hperson-row').screenshot({ path: path.join(SHOTS, `tag-person-${cfg.label}.png`) });
 
-        if (cfg.zoom >= 2) {
+        if (cfg.label === '320-phone' || cfg.label === '360-phone-z200' || cfg.label === '320-phone-z200') {
+          await fx.go(page, '/tag/progressiveelectroni');
+          await page.waitForSelector('#tagmkcol', { timeout: 8000 });
+          if (cfg.zoom > 1) { await textZoom(page, cfg.zoom); await page.waitForTimeout(100); }
+          const linfo = await page.evaluate(() => {
+            const m = document.getElementById('main');
+            const h2 = m.querySelector('.page-head h2');
+            const mr = m.getBoundingClientRect();
+            const hr = h2.getBoundingClientRect();
+            return {
+              wide: document.documentElement.scrollWidth - innerWidth,
+              mainWide: m.scrollWidth - m.clientWidth,
+              h2Over: Math.round((hr.right - mr.right) * 10) / 10,
+            };
+          });
+          check(linfo.wide <= 0 && linfo.mainWide <= 0 && linfo.h2Over <= 0.5, `${cfg.label} 20-char tag page: heading wraps inside #main (${JSON.stringify(linfo)})`);
+          await page.screenshot({ path: path.join(SHOTS, `tag-long-${cfg.label}.png`) });
+        }
+
+        if (['320-phone', '360-phone', '412-android', '360-phone-z130', '360-phone-z200', '320-phone-z200'].includes(cfg.label)) {
           await page.click('#tagmkcol');
           await page.waitForSelector('#smmore', { timeout: 8000 });
+          if (cfg.zoom > 1) { await textZoom(page, cfg.zoom); await page.waitForTimeout(100); }
+          const rinfo = await page.evaluate(() => {
+            const m = document.getElementById('main');
+            const box = document.querySelector('.reachopts');
+            const opts = [...box.querySelectorAll('.reachopt')];
+            const rows = opts.map((o) => Math.round(o.getBoundingClientRect().top));
+            const firstRowCount = rows.filter((t) => Math.abs(t - rows[0]) <= 2).length;
+            const minW = Math.min(...opts.map((o) => o.getBoundingClientRect().width));
+            return {
+              wide: document.documentElement.scrollWidth - innerWidth,
+              mainWide: m.scrollWidth - m.clientWidth,
+              boxW: Math.round(box.getBoundingClientRect().width),
+              minW: Math.round(minW),
+              cols: firstRowCount,
+            };
+          });
+          const wantCols = cfg.zoom > 1 || cfg.width < 340 ? 1 : 2;
+          check(rinfo.wide <= 0 && rinfo.mainWide <= 0, `${cfg.label} smart-edit reachopts: no horizontal overflow (${JSON.stringify(rinfo)})`);
+          check(rinfo.cols === wantCols && (wantCols === 2 || rinfo.minW >= rinfo.boxW - 2), `${cfg.label} smart-edit reachopts: ${wantCols} column(s) (${JSON.stringify(rinfo)})`);
+          await page.locator('.reachopts').screenshot({ path: path.join(SHOTS, `smart-reach-${cfg.label}.png`) });
+        }
+
+        if (cfg.zoom >= 2) {
           await page.evaluate(() => { document.querySelector('#smmore').open = true; });
           await page.click('#smadd');
           await page.locator('[data-smrule="0"] [data-k="field"]').selectOption('year');
@@ -561,6 +658,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
           await page.fill('[data-smrule="0"] [data-k="to"]', '2020');
           await page.fill('[data-smrule="1"] [data-k="value"]', 'ambient');
           const sinfo = await page.evaluate(() => {
+            const m = document.getElementById('main');
             const c = document.createElement('canvas').getContext('2d');
             const fitPlaceholder = (el) => {
               const st = getComputedStyle(el);
@@ -575,6 +673,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
             const r1Rm = r1.querySelector('[data-smrm]').getBoundingClientRect();
             return {
               wide: document.documentElement.scrollWidth - innerWidth,
+              mainWide: m.scrollWidth - m.clientWidth,
               exart: fitPlaceholder(document.querySelector('#smexart')),
               exgen: document.querySelector('#smexgen') ? fitPlaceholder(document.querySelector('#smexgen')) : null,
               exdays: document.querySelector('#smexdays') ? fitVal(document.querySelector('#smexdays')) : null,
@@ -585,7 +684,7 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
               sameRowRm: Math.abs(r1Rm.top - r1Inp.top) <= 10,
             };
           });
-          check(sinfo.wide <= 0, `${cfg.label} smart-edit: no horizontal overflow (${sinfo.wide})`);
+          check(sinfo.wide <= 0 && sinfo.mainWide <= 0, `${cfg.label} smart-edit: no horizontal overflow (${sinfo.wide}, main ${sinfo.mainWide})`);
           check(sinfo.exart.fits && (!sinfo.exgen || sinfo.exgen.fits), `${cfg.label} smart-edit: exclude placeholders fit without clipping (${JSON.stringify({ exart: sinfo.exart, exgen: sinfo.exgen })})`);
           check(sinfo.limit.fits && sinfo.minutes.fits && (!sinfo.exdays || sinfo.exdays.fits) && sinfo.yFrom.fits && sinfo.yTo.fits, `${cfg.label} smart-edit: number inputs fit 3–4 digits (${JSON.stringify({ limit: sinfo.limit, minutes: sinfo.minutes, exdays: sinfo.exdays, yFrom: sinfo.yFrom, yTo: sinfo.yTo })})`);
           check(sinfo.sameRowRm, `${cfg.label} smart-edit: text rule keeps remove button on the same row`);
@@ -626,6 +725,347 @@ const fits = (r) => r.wide <= 0 && r.right <= r.vw;
         check(dinfo.wide <= 0 && dinfo.exgen.fits && dinfo.exdays.fits, `480-desktop-z200 smart-edit: #smexgen and #smexdays fit without clipping or overflow (${JSON.stringify(dinfo)})`);
         check(!state.errors.length, `480-desktop-z200: no page errors`);
       } finally { await context.close(); }
+    }
+  }
+  // ---- pollTagPending preserves keyboard focus inside #tagbody and #tagcotags ----
+  {
+    const EXT_PENDING = 'https://tidal.com/track/998877';
+    const STREAM_PENDING = 'tidal:track:998877';
+    const matched2 = { ...fx.track2, id: 2, title: 'Pending Song', mbid: fx.track2.mbid, canonical_uri: fx.SONG2 };
+    for (const [w, mobile] of [[1280, false], [360, true]]) {
+      let pollCount = 0;
+      const { page, context, state } = await fx.create(browser, w, { mobile, touch: mobile, tracks: [fx.track, matched2] });
+      try {
+        await context.route('**/v1/home/tag?*', async (r) => {
+          pollCount++;
+          const body = pollCount === 1
+            ? {
+                items: [
+                  { uri: EXT_PENDING, playable: STREAM_PENDING, title: matched2.title, artist: 'Sefa, Dr. Peacock', kind: 'track', site: 'TIDAL', plays_from: { service: 'tidal', kind: 'track', id: '998877', label: 'TIDAL', url: EXT_PENDING, mode: 'full' }, sources: [{ service: 'tidal', stream_uri: STREAM_PENDING, url: EXT_PENDING }] },
+                ],
+                tags: [['dub', 2]],
+                identity_pending: true,
+              }
+            : {
+                items: [
+                  { uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', in_library: fx.track, kind: 'track', site: 'Your library', plays_from: { service: 'library', kind: 'track', id: '1', label: 'Your library', url: null, mode: 'full' } },
+                  { uri: fx.SONG2, entry_uris: [fx.SONG2], title: matched2.title, artist: 'Sefa, Dr. Peacock', in_library: matched2, kind: 'track', site: 'Your library', plays_from: { service: 'library', kind: 'track', id: '2', label: 'Your library', url: null, mode: 'full' }, sources: [{ service: 'library', track_id: 2 }, { service: 'tidal', stream_uri: STREAM_PENDING, url: EXT_PENDING }] },
+                ],
+                tags: [['dub', 2]],
+                identity_pending: false,
+              };
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+        });
+        await fx.go(page, '/tag/chill');
+        await page.waitForSelector(`#tagbody .srow[data-suri="${STREAM_PENDING}"] [data-smore]`, { timeout: 8000 });
+        await page.locator(`#tagbody .srow[data-suri="${STREAM_PENDING}"] [data-smore]`).focus();
+        await until(page, () => document.querySelectorAll('#tagbody .srow').length === 2 && !!document.querySelector('#tagbody .srow[data-tid="2"]'), null, 8000);
+        await sleep(50);
+        const kept = await page.evaluate(() => {
+          const a = document.activeElement;
+          const r = a && a.closest('.srow');
+          return {
+            hasMore: !!(a && a.hasAttribute('data-smore')),
+            tid: r ? r.dataset.tid : null,
+            srow: r ? r.dataset.srow : null,
+            tag: a ? a.tagName : null,
+          };
+        });
+        check(pollCount >= 2 && kept.hasMore && kept.tid === '2' && kept.srow === '1', `${w}: pollTagPending keeps focus on resolved row's ⋯ via sources[].stream_uri after reordering (${JSON.stringify({ pollCount, ...kept })})`);
+        if (w === 1280 || w === 360) await page.screenshot({ path: path.join(SHOTS, `tag-poll-focus-${w}.png`) });
+        check(!state.errors.length, `${w} pollTagPending: no page errors`);
+      } finally { await context.close(); }
+
+      // Also verify [data-splay] (desktop), #tagcotags [data-tag-add="dub"] disappearance fallback (skips hidden [data-splay] on phone), and #tagcotags focus preservation
+      {
+        let p2 = 0;
+        let resolveP3;
+        const p3Done = new Promise((res) => { resolveP3 = res; });
+        let releaseP3;
+        const p3Gate = new Promise((res) => { releaseP3 = res; });
+        const { page, context, state } = await fx.create(browser, w, { mobile, touch: mobile, tracks: [fx.track, matched2] });
+        try {
+          await context.route('**/v1/home/tag?*', async (r) => {
+            p2++;
+            if (p2 >= 3) await p3Gate;
+            const body = {
+              items: p2 === 1
+                ? [{ uri: EXT_PENDING, playable: STREAM_PENDING, title: matched2.title, artist: 'Sefa, Dr. Peacock', kind: 'track', site: 'TIDAL', plays_from: { service: 'tidal', kind: 'track', id: '998877', label: 'TIDAL', url: EXT_PENDING, mode: 'full' } }]
+                : [{ uri: fx.SONG2, entry_uris: [fx.SONG2, EXT_PENDING], title: matched2.title, artist: 'Sefa, Dr. Peacock', in_library: matched2, kind: 'track', site: 'Your library', plays_from: { service: 'library', kind: 'track', id: '2', label: 'Your library', url: null, mode: 'full' }, sources: [{ service: 'tidal', stream_uri: STREAM_PENDING, url: EXT_PENDING }] }],
+              tags: p2 >= 3 ? [] : [['dub', 2], ['ambient', 1]],
+              identity_pending: p2 < 3,
+            };
+            const out = r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+            if (p2 >= 3) resolveP3();
+            return out;
+          });
+          await fx.go(page, '/tag/chill');
+          if (!mobile) {
+            await page.waitForSelector(`#tagbody .srow[data-suri="${STREAM_PENDING}"] [data-splay]`, { timeout: 8000 });
+            await page.locator(`#tagbody .srow[data-suri="${STREAM_PENDING}"] [data-splay]`).focus();
+            await until(page, () => !!document.querySelector('#tagbody .srow[data-tid="2"]'), null, 8000);
+            await sleep(50);
+            const splayKept = await page.evaluate(() => {
+              const a = document.activeElement;
+              const r = a && a.closest('.srow');
+              return { hasSplay: !!(a && a.hasAttribute('data-splay')), tid: r ? r.dataset.tid : null };
+            });
+            check(p2 >= 2 && splayKept.hasSplay && splayKept.tid === '2', `${w}: pollTagPending keeps focus on [data-splay] (${JSON.stringify(splayKept)})`);
+          } else {
+            await page.waitForSelector('#tagcotags [data-tag-add="dub"]', { timeout: 8000 });
+          }
+
+          // Move focus to #tagcotags [data-tag-add="dub"]; on poll 3 co-tags clear, so focus falls back to visible row control (skipping hidden [data-splay] on phone)
+          await page.locator('#tagcotags [data-tag-add="dub"]').focus();
+          releaseP3();
+          await Promise.race([p3Done, sleep(8000)]);
+          await sleep(100);
+          const cotFallback = await page.evaluate((isMob) => {
+            const a = document.activeElement;
+            const r = a && a.closest('.srow');
+            return {
+              tid: r ? r.dataset.tid : null,
+              attr: a ? (a.hasAttribute('data-splay') ? 'splay' : a.hasAttribute('data-smore') ? 'smore' : a.tagName) : null,
+              visible: !!(a && a.getClientRects().length > 0),
+              expected: isMob ? 'smore' : 'splay',
+            };
+          }, mobile);
+          check(p2 >= 3 && cotFallback.tid === '2' && cotFallback.visible && cotFallback.attr === cotFallback.expected, `${w}: pollTagPending fallback from vanished #tagcotags lands on visible ${cotFallback.expected} (${JSON.stringify(cotFallback)})`);
+          check(!state.errors.length, `${w} pollTagPending splay/cotags: no page errors`);
+        } finally { releaseP3(); await context.close(); }
+      }
+
+      // Also verify pollTagPending preserves the scroll anchor when switching streaming sources,
+      // and keeps both focus and scroll anchor when resolving to sources[].track_id without in_library.
+      {
+        const QOBUZ_STREAM = 'qobuz:track:555666';
+        const QOBUZ_URL = 'https://open.qobuz.com/track/555666';
+        const fillers = Array.from({ length: 30 }, (_, i) => ({
+          uri: `https://musicbrainz.org/recording/55555555-5555-4555-8555-${String(i + 10).padStart(12, '0')}`,
+          title: `Filler Song ${i + 1}`,
+          artist: 'Sefa',
+          kind: 'track',
+          site: 'TIDAL',
+          plays_from: { service: 'tidal', kind: 'track', id: String(800 + i), label: 'TIDAL', url: `https://tidal.com/track/${800 + i}`, mode: 'full' },
+          sources: [{ service: 'tidal', stream_uri: `tidal:track:${800 + i}`, url: `https://tidal.com/track/${800 + i}` }],
+        }));
+        let p3 = 0;
+        let rel2; const gate2 = new Promise((res) => { rel2 = res; });
+        let seen2; const seen2P = new Promise((res) => { seen2 = res; });
+        let rel3; const gate3 = new Promise((res) => { rel3 = res; });
+        let seen3; const seen3P = new Promise((res) => { seen3 = res; });
+        const { page, context, state } = await fx.create(browser, w, { mobile, touch: mobile, tracks: [fx.track, matched2] });
+        await page.setViewportSize({ width: w, height: 640 });
+        try {
+          await context.route('**/v1/home/tag?*', async (r) => {
+            p3++;
+            if (p3 === 2) { seen2(); await Promise.race([gate2, sleep(10000)]); }
+            if (p3 >= 3) { seen3(); await Promise.race([gate3, sleep(10000)]); }
+            const body = p3 === 1
+              ? {
+                  items: [
+                    ...fillers.slice(0, 6),
+                    { uri: EXT_PENDING, playable: STREAM_PENDING, title: matched2.title, artist: 'Sefa, Dr. Peacock', kind: 'track', site: 'TIDAL', plays_from: { service: 'tidal', kind: 'track', id: '998877', label: 'TIDAL', url: EXT_PENDING, mode: 'full' }, sources: [{ service: 'tidal', stream_uri: STREAM_PENDING, url: EXT_PENDING }] },
+                    ...fillers.slice(6),
+                  ],
+                  tags: [['dub', 2]],
+                  identity_pending: true,
+                }
+              : p3 === 2
+                ? {
+                    items: [
+                      { uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', in_library: fx.track, kind: 'track', site: 'Your library', plays_from: { service: 'library', kind: 'track', id: '1', label: 'Your library', url: null, mode: 'full' } },
+                      ...fillers.slice(0, 6),
+                      { uri: fx.SONG2, entry_uris: [fx.SONG2, EXT_PENDING], title: matched2.title, artist: 'Sefa, Dr. Peacock', kind: 'track', site: 'Qobuz', plays_from: { service: 'qobuz', kind: 'track', id: '555666', label: 'Qobuz', url: QOBUZ_URL, mode: 'full' }, sources: [{ service: 'qobuz', stream_uri: QOBUZ_STREAM, url: QOBUZ_URL }, { service: 'tidal', stream_uri: STREAM_PENDING, url: EXT_PENDING }] },
+                      ...fillers.slice(6),
+                    ],
+                    tags: [['dub', 2]],
+                    identity_pending: true,
+                  }
+                : {
+                    items: [
+                      { uri: fx.SONG, title: fx.track.title, artist: 'Sefa, Dr. Peacock', in_library: fx.track, kind: 'track', site: 'Your library', plays_from: { service: 'library', kind: 'track', id: '1', label: 'Your library', url: null, mode: 'full' } },
+                      ...fillers.slice(0, 7),
+                      { uri: fx.SONG2, entry_uris: [fx.SONG2, EXT_PENDING], title: matched2.title, artist: 'Sefa, Dr. Peacock', kind: 'track', site: 'Your library', plays_from: { service: 'library', kind: 'track', id: '2', label: 'Your library', url: null, mode: 'full' }, sources: [{ service: 'library', track_id: 2 }, { service: 'qobuz', stream_uri: QOBUZ_STREAM, url: QOBUZ_URL }] },
+                      ...fillers.slice(7),
+                    ],
+                    tags: [['dub', 2]],
+                    identity_pending: false,
+                  };
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+          });
+          await fx.go(page, '/tag/chill');
+          await page.waitForSelector(`#tagbody .srow[data-suri="${STREAM_PENDING}"] [data-smore]`, { timeout: 8000 });
+          await page.evaluate((suri) => {
+            const m = document.querySelector('#main');
+            const row = document.querySelector(`#tagbody .srow[data-suri="${suri}"]`);
+            const mr = m.getBoundingClientRect();
+            m.scrollTop += (row.getBoundingClientRect().top - mr.top) + 10;
+          }, STREAM_PENDING);
+          const topBefore2 = await page.evaluate((suri) => document.querySelector(`#tagbody .srow[data-suri="${suri}"]`).getBoundingClientRect().top, STREAM_PENDING);
+          await page.locator(`#tagbody .srow[data-suri="${STREAM_PENDING}"] [data-smore]`).evaluate((el) => el.focus({ preventScroll: true }));
+          await Promise.race([seen2P, sleep(8000).then(() => { throw new Error('poll 2 not sent'); })]);
+          rel2();
+          await until(page, (u) => !!document.querySelector(`#tagbody .srow[data-suri="${u}"]`), QOBUZ_STREAM, 8000);
+          await sleep(50);
+          const afterPoll2 = await page.evaluate((u) => {
+            const a = document.activeElement;
+            const r = a && a.closest('.srow');
+            const target = document.querySelector(`#tagbody .srow[data-suri="${u}"]`);
+            return {
+              hasMore: !!(a && a.hasAttribute('data-smore')),
+              suri: r ? r.dataset.suri : null,
+              srow: r ? r.dataset.srow : null,
+              top: target ? target.getBoundingClientRect().top : null,
+            };
+          }, QOBUZ_STREAM);
+          check(afterPoll2.hasMore && afterPoll2.suri === QOBUZ_STREAM && afterPoll2.srow === '7', `${w}: pollTagPending keeps focus on switched stream_uri (${JSON.stringify(afterPoll2)})`);
+          check(afterPoll2.top != null && Math.abs(afterPoll2.top - topBefore2) <= 2, `${w}: pollTagPending preserves scroll anchor when stream_uri switches (${topBefore2.toFixed(1)} -> ${afterPoll2.top?.toFixed(1)})`);
+
+          const topBefore3 = afterPoll2.top;
+          await Promise.race([seen3P, sleep(8000).then(() => { throw new Error('poll 3 not sent'); })]);
+          rel3();
+          await until(page, () => !!document.querySelector('#tagbody .srow[data-tid="2"]'), null, 8000);
+          await sleep(50);
+          const afterPoll3 = await page.evaluate(() => {
+            const a = document.activeElement;
+            const r = a && a.closest('.srow');
+            const target = document.querySelector('#tagbody .srow[data-tid="2"]');
+            return {
+              hasMore: !!(a && a.hasAttribute('data-smore')),
+              tid: r ? r.dataset.tid : null,
+              srow: r ? r.dataset.srow : null,
+              top: target ? target.getBoundingClientRect().top : null,
+            };
+          });
+          check(afterPoll3.hasMore && afterPoll3.tid === '2' && afterPoll3.srow === '8', `${w}: pollTagPending keeps focus on sources[].track_id without in_library (${JSON.stringify(afterPoll3)})`);
+          check(afterPoll3.top != null && Math.abs(afterPoll3.top - topBefore3) <= 2, `${w}: pollTagPending preserves scroll anchor when resolving to track_id (${topBefore3.toFixed(1)} -> ${afterPoll3.top?.toFixed(1)})`);
+          check(!state.errors.length, `${w} pollTagPending sources/scroll: no page errors`);
+        } finally { rel2 && rel2(); rel3 && rel3(); await context.close(); }
+      }
+
+      // Also verify pollTagPending keeps keyboard focus on a shared collection tile's [data-hcolplay]
+      {
+        const SH_USER = 'zswn37ir9t8ge4r4posn4r7ow3eh384c8ud4kkxm585igt38x31o';
+        const SH_ID = '0035WKVKQDHSM';
+        let p4 = 0;
+        let rel4; const gate4 = new Promise((res) => { rel4 = res; });
+        let seen4; const seen4P = new Promise((res) => { seen4 = res; });
+        const { page, context, state } = await fx.create(browser, w, { mobile, touch: mobile, tracks: [fx.track, matched2] });
+        try {
+          await context.route('**/v1/home/tag?*', async (r) => {
+            p4++;
+            if (p4 >= 2) { seen4(); await Promise.race([gate4, sleep(10000)]); }
+            const body = {
+              items: p4 === 1
+                ? [{ uri: EXT_PENDING, playable: STREAM_PENDING, title: matched2.title, artist: 'Sefa, Dr. Peacock', kind: 'track', site: 'TIDAL', plays_from: { service: 'tidal', kind: 'track', id: '998877', label: 'TIDAL', url: EXT_PENDING, mode: 'full' } }]
+                : [{ uri: fx.SONG2, entry_uris: [fx.SONG2], title: matched2.title, artist: 'Sefa, Dr. Peacock', in_library: matched2, kind: 'track', site: 'Your library', plays_from: { service: 'library', kind: 'track', id: '2', label: 'Your library', url: null, mode: 'full' } }],
+              collections: [{ id: SH_ID, user: SH_USER, name: 'Night Drive', items: 4, covers: [] }],
+              tags: [['dub', 2]],
+              identity_pending: p4 < 2,
+            };
+            return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+          });
+          await fx.go(page, '/tag/chill');
+          await page.waitForSelector('#tagbody [data-hcol="0"] [data-hcolplay="0"]', { timeout: 8000 });
+          await page.locator('#tagbody [data-hcol="0"] [data-hcolplay="0"]').focus();
+          await Promise.race([seen4P, sleep(8000).then(() => { throw new Error('hcolPlay poll 2 not sent'); })]);
+          rel4();
+          await until(page, () => !!document.querySelector('#tagbody .srow[data-tid="2"]'), null, 8000);
+          await sleep(50);
+          const hcolFocus = await page.evaluate(() => {
+            const a = document.activeElement;
+            const tile = a && a.closest('[data-hcol]');
+            return {
+              hcol: tile ? tile.dataset.hcol : null,
+              hasPlay: !!(a && a.hasAttribute('data-hcolplay')),
+            };
+          });
+          check(p4 >= 2 && hcolFocus.hcol === '0' && hcolFocus.hasPlay, `${w}: pollTagPending keeps focus on shared collection [data-hcolplay] (${JSON.stringify(hcolFocus)})`);
+          check(!state.errors.length, `${w} pollTagPending hcolPlay: no page errors`);
+        } finally { rel4 && rel4(); await context.close(); }
+      }
+    }
+  }
+  // ---- an older answer never draws over a newer one: a poll for songs still being identified is out when Try again
+  //      asks again; Try again's answer draws, the poll's (slower, from before) is dropped and its polls stop ----
+  {
+    const lib = (t) => ({ uri: t.canonical_uri, title: t.title, artist: 'Sefa, Dr. Peacock', in_library: t, kind: 'track', site: 'Your library', plays_from: { service: 'library', kind: 'track', id: String(t.id), label: 'Your library', url: null, mode: 'full' } });
+    const stale = { uri: 'https://tidal.com/track/554433', playable: 'tidal:track:554433', title: 'Stale Song', artist: 'Someone', kind: 'track', site: 'TIDAL', plays_from: { service: 'tidal', kind: 'track', id: '554433', label: 'TIDAL', url: 'https://tidal.com/track/554433', mode: 'full' } };
+    for (const [w, mobile] of [[1280, false], [768, false], [360, true]]) {
+      let n = 0; let releasePoll; const pollGate = new Promise((r) => { releasePoll = r; });
+      let pollSeen; const pollSeenP = new Promise((r) => { pollSeen = r; });
+      const { page, context, state } = await fx.create(browser, w, { mobile, touch: w < 1025, tracks: [fx.track, fx.track2] });
+      try {
+        await context.route('**/v1/home/tag?*', async (r) => {
+          const k = ++n;
+          let body;
+          if (k === 1) body = { items: [lib(fx.track)], tags: [], partial: true, identity_pending: true };
+          else if (k === 2) { pollSeen(); await Promise.race([pollGate, sleep(10000)]); body = { items: [lib(fx.track), stale], tags: [], partial: true, identity_pending: true }; }
+          else if (k === 3) body = { items: [lib(fx.track), lib(fx.track2)], tags: [], identity_pending: false };
+          else body = { items: [stale], tags: [], partial: true, identity_pending: true };
+          r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {});
+        });
+        await fx.go(page, '/tag/chill');
+        await page.waitForSelector('#tagbody [data-hretry]', { timeout: 8000 });
+        await Promise.race([pollSeenP, sleep(10000).then(() => { throw new Error(`${w}: the poll's GET /home/tag (2nd) was not sent`); })]);
+        await page.click('#tagbody [data-hretry]');
+        const fresh = await until(page, () => !!document.querySelector('#tagbody .srow[data-tid="2"]'), null, 8000);
+        check(!!fresh, `${w}: Try again's answer draws (Road Home is there)`);
+        releasePoll();
+        // (the poll's answer lands now: give it time to draw if it would, then read what stands)
+        const drewStale = await until(page, () => /Stale Song/.test(document.querySelector('#tagbody').innerText), null, 1500);
+        await sleep(400);
+        const now = await page.evaluate(() => ({
+          rows: [...document.querySelectorAll('#tagbody .srow .name')].map((x) => x.textContent.trim()),
+          retry: !!document.querySelector('#tagbody [data-hretry]'),
+          play: (() => { const b = document.querySelector('#tagplay'); return b ? { hidden: b.hidden, disabled: b.disabled } : null; })(),
+        }));
+        check(!drewStale && now.rows.join('|') === 'Journey Through Time|Road Home' && !now.retry, `${w}: the older poll answer, landing after Try again's, draws nothing (${JSON.stringify(now)})`);
+        check(now.play && !now.play.hidden && !now.play.disabled, `${w}: Play songs stays usable after the dropped answer (${JSON.stringify(now.play)})`);
+        check(n === 3, `${w}: the older read's polls stop: 3 asks in all (${n})`);
+        await page.screenshot({ path: path.join(SHOTS, `tag-poll-after-retry-${w}.png`) });
+        check(!state.errors.length, `${w} poll after Try again: no page errors (${state.errors.slice(0, 2).join(' | ')})`);
+      } finally { releasePoll(); await context.close(); }
+    }
+    // ---- the other order: Try again has no answer yet when the poll's lands. The poll's draws, so the page is usable
+    //      again; then Try again's answer draws over it and the older polls stop ----
+    for (const [w, mobile] of [[1280, false], [360, true]]) {
+      let n = 0; const gate = () => { let go; const p = new Promise((r) => { go = r; }); return { p, go }; };
+      const pollAsked = gate(); const pollGo = gate(); const retryAsked = gate(); const retryGo = gate();
+      const within = (p, what) => Promise.race([p, sleep(10000).then(() => { throw new Error(`${w}: ${what}`); })]);
+      const { page, context, state } = await fx.create(browser, w, { mobile, touch: w < 1025, tracks: [fx.track, fx.track2] });
+      try {
+        await context.route('**/v1/home/tag?*', async (r) => {
+          const k = ++n;
+          let body = { items: [lib(fx.track), stale], tags: [], partial: true, identity_pending: true };
+          if (k === 1) body = { items: [lib(fx.track)], tags: [], partial: true, identity_pending: true };
+          else if (k === 2) { pollAsked.go(); await Promise.race([pollGo.p, sleep(20000)]); }
+          else if (k === 3) { retryAsked.go(); await Promise.race([retryGo.p, sleep(30000)]); body = { items: [lib(fx.track), lib(fx.track2)], tags: [], identity_pending: false }; }
+          r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) }).catch(() => {});
+        });
+        const look = () => page.evaluate(() => {
+          const b = document.querySelector('#tagplay');
+          return { rows: [...document.querySelectorAll('#tagbody .srow .name')].map((x) => x.textContent.trim()).join('|'), retry: !!document.querySelector('#tagbody [data-hretry]'), play: !!b && !b.hidden && !b.disabled, skeleton: !!document.querySelector('#tagbody .skeleton') };
+        });
+        await fx.go(page, '/tag/chill');
+        await page.waitForSelector('#tagbody [data-hretry]', { timeout: 8000 });
+        await within(pollAsked.p, "the poll's GET /home/tag (2nd) was not sent");
+        await page.click('#tagbody [data-hretry]');
+        await within(retryAsked.p, "Try again's GET /home/tag (3rd) was not sent");
+        pollGo.go();
+        await until(page, () => /Stale Song/.test(document.querySelector('#tagbody').innerText), null, 5000);
+        const mid = await look();
+        check(mid.rows === 'Journey Through Time|Stale Song' && mid.retry && mid.play && !mid.skeleton, `${w}: Try again without an answer: the poll's answer draws, with Try again and Play songs (${JSON.stringify(mid)})`);
+        retryGo.go();
+        await until(page, () => !!document.querySelector('#tagbody .srow[data-tid="2"]'), null, 8000);
+        await sleep(200); const asked = n;
+        await sleep(1500);
+        const end = await look();
+        check(end.rows === 'Journey Through Time|Road Home' && !end.retry && end.play, `${w}: then Try again's answer draws and stays (${JSON.stringify(end)})`);
+        check(n === asked, `${w}: the older read's polls stop once Try again's answer has drawn (${asked}, then ${n})`);
+        check(!state.errors.length, `${w} poll before Try again's answer: no page errors (${state.errors.slice(0, 2).join(' | ')})`);
+      } finally { pollGo.go(); retryGo.go(); await context.close(); }
     }
   }
   await browser.close();

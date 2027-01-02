@@ -28,8 +28,14 @@ pub struct FileStore {
     kept_as: Option<String>,
 }
 
-/// The streaming sign-ins the file holds, each read by its service.
-const SIGN_INS: [&str; 2] = [pm_sources::tidal::full::STATE_KEY, pm_sources::qobuz::STATE_KEY];
+/// The streaming sign-ins and personal media servers the file holds, each read by its service.
+const SIGN_INS: [&str; 5] = [
+    pm_sources::tidal::full::STATE_KEY,
+    pm_sources::qobuz::STATE_KEY,
+    pm_sources::opensubsonic::SETTING,
+    pm_sources::jellyfin::SETTING,
+    pm_sources::plex::SETTING,
+];
 
 /// Where the store notes that the sign-in under `key` was set aside at start (the value: the copy
 /// of the file kept with it): until the person signs in to it again (or the vault's copy is taken),
@@ -236,6 +242,23 @@ pub(crate) fn sign_in_reads(key: &str, value: &str) -> Result<(), String> {
         pm_pubky::ai::AI_API_KEY_SECRET => serde_json::from_str::<pm_pubky::ai::AiSecret>(value)
             .map(|_| ())
             .map_err(|e| format!("AI key: {}", where_in(&e))),
+        pm_sources::opensubsonic::SETTING => {
+            let srv = serde_json::from_str::<pm_sources::opensubsonic::Server>(value)
+                .map_err(|e| format!("OpenSubsonic: {}", where_in(&e)))?;
+            pm_sources::opensubsonic::validate_server(&srv)
+                .map_err(|e| format!("OpenSubsonic: {}", e.message))
+        }
+        pm_sources::jellyfin::SETTING => {
+            let srv = serde_json::from_str::<pm_sources::jellyfin::Server>(value)
+                .map_err(|e| format!("Jellyfin: {}", where_in(&e)))?;
+            pm_sources::jellyfin::validate_server(&srv).map_err(|e| format!("Jellyfin: {}", e.message))
+        }
+        pm_sources::plex::SETTING => {
+            let srv = serde_json::from_str::<pm_sources::plex::Server>(value)
+                .map_err(|e| format!("Plex: {}", where_in(&e)))?;
+            pm_sources::plex::validate_server(&srv, &pm_sources::guarded::TestAllow::default())
+                .map_err(|e| format!("Plex: {}", e.message))
+        }
         _ => Ok(()),
     }
 }
@@ -532,14 +555,14 @@ mod tests {
         std::fs::write(&file, cut).unwrap();
         let s = FileStore::open(dir.path()).unwrap();
         let (keys, name) = s.set_aside();
-        assert_eq!(keys, ["tidal.unofficial", "qobuz.unofficial"]);
+        assert_eq!(keys, SIGN_INS);
         let name = name.unwrap().to_string();
         assert!(
             name.starts_with("sign-ins.json.20") && name.ends_with(".unreadable"),
             "{name}"
         );
         assert_eq!(kept(dir.path()), vec![(name.clone(), cut.to_vec())]);
-        for k in ["tidal.unofficial", "qobuz.unofficial"] {
+        for k in SIGN_INS {
             assert!(SessionStore::get(&s, k).is_none());
             assert_eq!(
                 SessionStore::get(&s, &set_aside_key(k)).as_deref(),
@@ -669,5 +692,24 @@ mod tests {
             0,
             "nobody told of a change"
         );
+    }
+
+    #[test]
+    fn sign_in_reads_validates_media_server_urls_and_tokens() {
+        assert!(sign_in_reads(
+            pm_sources::opensubsonic::SETTING,
+            r#"{"url":"http://music.example.com:4533","user":"alice","password":"pw"}"#,
+        )
+        .is_err());
+        assert!(sign_in_reads(
+            pm_sources::jellyfin::SETTING,
+            r#"{"url":"http://192.168.1.10:8096","user_id":"u","user_name":"bob","token":"tok","device_id":"bad\"dev"}"#,
+        )
+        .is_err());
+        assert!(sign_in_reads(
+            pm_sources::plex::SETTING,
+            r#"{"url":"http://music.example.com:32400","token":"tok"}"#,
+        )
+        .is_err());
     }
 }

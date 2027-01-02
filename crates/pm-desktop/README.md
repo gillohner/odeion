@@ -39,7 +39,7 @@ The release workflow builds them (`docs/RELEASING.md`). The Tauri CLI is pinned 
 ```sh
 npm ci
 npx tauri build --bundles deb       # or appimage, dmg, msi, nsis
-npx tauri android init && npx tauri android build --apk   # needs the Android SDK and NDK
+npx tauri android init && npx tauri android build --apk --features phone-youtube   # needs the Android SDK and NDK
 ```
 
 Icons in `icons/` come from `crates/pm-web/static/icon.svg` (`npx tauri icon ../pm-web/static/icon.svg`).
