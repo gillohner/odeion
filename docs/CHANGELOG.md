@@ -4,6 +4,10 @@ Newest first. Dates are when the change landed on `main`.
 
 ## Unreleased
 
+### 2027-01-02
+
+- **Nothing changes on screen (groundwork for Listen together):** `/v1/events` `pong` answers now include `at`, the node's steady monotonic clock in milliseconds, and `pm-zones` gains a wall-clock-paced silent output (`ClockOutput`), `SilentSource`, `Zones::create_with`, and atomic `(position_ms, at_ms)` clock snapshots captured together inside `publish()`. Idle nodes and existing speakers and queues behave as before. Tests: `crates/pm-zones/src/outputs/clock.rs`, `crates/pm-zones/tests/zone.rs`, `crates/pm-api/tests/node_setup.rs`, `crates/pm-client/tests/resync.rs`.
+
 ### 2027-01-01
 
 - **An artist or album has one page, whichever source you open it from.** Your library, TIDAL and Qobuz are put together when their ids say it is the same artist or album (MusicBrainz, the links Pinakes keeps, the barcode), never by name alone. An artist lists your albums first, then what the services have beyond them, each release and top song once. An album says *Available in* with each source's quality; a press plays it from that one, this time. A deluxe or remastered edition stays a release of its own. Not yet in the app without a node. Tests: `crates/pm-api/src/tests/one_page.rs`, `tools/ui-one-page.js`.

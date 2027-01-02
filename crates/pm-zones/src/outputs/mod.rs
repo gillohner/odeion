@@ -1,11 +1,14 @@
 //! Reference outputs that need no hardware, and the group output that
 //! plays one stream to several outputs.
 
+mod clock;
 mod dsd_file;
 mod group;
 mod null;
 mod pull;
 mod wav;
+
+pub use clock::{monotonic_ms, ClockOutput, SilentSource, SilentSourceFactory};
 
 pub use dsd_file::{DsdContainer, DsdFile, DSD_SILENCE};
 pub use group::{intersect_caps, GroupOutput, GroupSink};
