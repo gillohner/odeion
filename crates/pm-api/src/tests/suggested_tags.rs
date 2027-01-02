@@ -847,6 +847,8 @@ async fn service_isrc_resolves_via_mb_gate_and_populates_catalogue_labels() {
             limit: None,
             by: None,
             reason: None,
+            ep_id: None,
+            resume_ms: None,
         },
     );
 

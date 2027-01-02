@@ -90,6 +90,31 @@ try:
     check('"Odeion crash report"' in desktop_lib, "the Android crash mail subject says Odeion")
     manifest = (app / "src" / "main" / "AndroidManifest.xml").read_text()
     check('android:name=".PubkyMusicApp"' in manifest, "the Application class keeps its name")
+    check('android:allowBackup="false"' in manifest, "Android Auto Backup is disabled")
+    check('android:fullBackupContent="@xml/odeion_backup_rules"' in manifest, "fullBackupContent excludes app storage")
+    check('android:dataExtractionRules="@xml/odeion_data_extraction_rules"' in manifest, "dataExtractionRules excludes cloud backup and device transfer")
+    check(
+        all(
+            attr in manifest
+            for attr in (
+                "android:allowBackup",
+                "android:fullBackupContent",
+                "android:dataExtractionRules",
+            )
+        )
+        and "tools:replace=" in manifest,
+        "manifest sets tools:replace for backup and data extraction attributes",
+    )
+    backup_xml = app / "src" / "main" / "res" / "xml" / "odeion_backup_rules.xml"
+    extract_xml = app / "src" / "main" / "res" / "xml" / "odeion_data_extraction_rules.xml"
+    check(backup_xml.exists() and '<exclude domain="root" path="." />' in backup_xml.read_text(), "odeion_backup_rules.xml excludes root")
+    check(
+        extract_xml.exists()
+        and "<cloud-backup>" in extract_xml.read_text()
+        and "<device-transfer>" in extract_xml.read_text()
+        and '<exclude domain="root" path="." />' in extract_xml.read_text(),
+        "odeion_data_extraction_rules.xml excludes cloud-backup and device-transfer",
+    )
     activity = manifest[manifest.index('android:name=".MainActivity"'):]
     activity = activity[: activity.index("</activity>")]
     usb = "android.hardware.usb.action.USB_DEVICE_ATTACHED"

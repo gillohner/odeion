@@ -214,7 +214,7 @@
   // Before /v1/sources loads, state.sources is null; fail closed in APK so restored off-state queues never probe YouTube.
   const ytEnabledHere = () => Array.isArray(state.sources) && state.sources.some((x) => x.id === 'youtube' && x.enabled !== false);
   const PHONE_CAPS = ['search', 'items', 'sources', 'library', 'songs', 'bookmarks', 'collections', 'listens', 'reviews', 'tags', 'add-songs', 'homeserver-files', 'service-library', 'service-downloads', 'home', 'lyrics', 'ai', 'podcasts', 'radio'];
-  const PHONE_VIEWS = { search: ['search', 'person'], items: ['item', 'releases', 'source-item', 'source-artist'], sources: ['sources'], radio: ['radio'], library: ['albums', 'artists', 'tracks', 'genres', 'genre'], songs: ['downloads'], home: ['home', 'home-section', 'person'], bookmarks: ['favourites'], tags: ['tags', 'tag'], collections: ['playlists', 'playlist', 'smart', 'smart-edit', 'shared'] };
+  const PHONE_VIEWS = { search: ['search', 'person'], items: ['item', 'releases', 'source-item', 'source-artist'], sources: ['sources'], podcasts: ['podcasts', 'podcast'], radio: ['radio'], library: ['albums', 'artists', 'tracks', 'genres', 'genre'], songs: ['downloads'], home: ['home', 'home-section', 'person'], bookmarks: ['favourites'], tags: ['tags', 'tag'], collections: ['playlists', 'playlist', 'smart', 'smart-edit', 'shared'] };
   const phoneView = (v) => v === 'queue' || v === 'settings' || Object.entries(PHONE_VIEWS).some(([c, vs]) => offers(c) && vs.includes(v));
   const canOpenShared = () => (phoneMode() ? phoneView('shared') : offers('pubky'));
   const phoneHome = () => (offers('home') ? 'home' : offers('search') ? 'search' : offers('library') ? 'tracks' : 'settings');
@@ -280,6 +280,7 @@
     audio.addEventListener('loadedmetadata', () => {
       const r = state.restoredAt; if (!r || r.it !== it || state.browserQueue[state.browserIndex] !== it) return;
       state.restoredAt = null;
+      if (typeof applyPodcastSpeed === 'function') applyPodcastSpeed(it);
       if (r.pos > 0) { try { audio.currentTime = r.pos; } catch { /* not seekable */ } }
       renderBar();
     }, { once: true });
@@ -1058,9 +1059,15 @@
       if (!replace && at !== 'now' && !o.quiet) toast(bitems.length === 1 ? (at === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(bitems.length, 'songs')} added`);
       return true;
     }
+    const zoneItems = qitems.map((q) => {
+      const rms = q && q.resume_ms > 5000 ? Math.round(q.resume_ms) : 0;
+      if (rms) return { ...q, resume_ms: rms };
+      const { resume_ms: _, ...rest } = q || {};
+      return rest;
+    });
     // (every change of the zone's queue takes its turn: an add can't be lost to a replace still waiting)
-    if (at === 'now') { try { await zoneOp(zid, async (t) => { await api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { items: qitems, at: 'next', replace: false, play: false }, { signal: t.signal }); const ev0 = evOf(zid); const st = await api('POST', `/zones/${encodeURIComponent(zid)}/transport`, { action: 'next' }, { repeat: true, signal: t.signal }); applyAnswer(st, ev0); }, o.turn); renderBar(); refreshQueue(); return true; } catch (e) { toast(e.message, 'error'); return false; } }
-    if (replace && o.shuffle !== undefined) return loadZoneQueue(qitems, o.shuffle, o);
-    const wait = replace ? startWait('play', zid, qitems[0].title || '', true, true) : null;
-    try { await zoneOp(zid, (t) => { if (replace) startSending(wait, zid); return api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { items: qitems, at, replace, play: replace }, { signal: t.signal }); }, o.turn); if (replace) startSent(wait); if (!replace && !o.quiet) toast(qitems.length === 1 ? (at === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(qitems.length, 'songs')} added`); refreshQueue(); return true; } catch (e) { if (replace) startFail(e.message, false, wait); else toast(e.message, 'error'); return false; }
+    if (at === 'now') { try { await zoneOp(zid, async (t) => { await api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { items: zoneItems, at: 'next', replace: false, play: false }, { signal: t.signal }); const ev0 = evOf(zid); const st = await api('POST', `/zones/${encodeURIComponent(zid)}/transport`, { action: 'next' }, { repeat: true, signal: t.signal }); applyAnswer(st, ev0); }, o.turn); renderBar(); refreshQueue(); return true; } catch (e) { toast(e.message, 'error'); return false; } }
+    if (replace && o.shuffle !== undefined) return loadZoneQueue(zoneItems, o.shuffle, o);
+    const wait = replace ? startWait('play', zid, zoneItems[0].title || '', true, true) : null;
+    try { await zoneOp(zid, (t) => { if (replace) startSending(wait, zid); return api('POST', `/zones/${encodeURIComponent(zid)}/queue`, { items: zoneItems, at, replace, play: replace }, { signal: t.signal }); }, o.turn); if (replace) startSent(wait); if (!replace && !o.quiet) toast(zoneItems.length === 1 ? (at === 'next' ? 'Playing next' : 'Added to queue') : `${countOf(zoneItems.length, 'songs')} added`); refreshQueue(); return true; } catch (e) { if (replace) startFail(e.message, false, wait); else toast(e.message, 'error'); return false; }
   };

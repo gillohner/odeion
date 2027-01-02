@@ -40,6 +40,13 @@ pub struct QueueItem {
     /// “Says”"); shown under its title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Podcast episode id when this item is a podcast episode (keeps episode identity and position
+    /// tracking across reloads and outputs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ep_id: Option<String>,
+    /// Resume position in milliseconds to seek to once when this item starts playing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_ms: Option<u64>,
 }
 
 /// Where the node may connect to fetch an item for someone other than the owner: addresses that
@@ -237,6 +244,8 @@ impl QueueItem {
             limit: None,
             by: None,
             reason: None,
+            ep_id: None,
+            resume_ms: None,
         }
     }
 
@@ -440,6 +449,14 @@ impl Queue {
             self.version += 1;
         }
         true
+    }
+
+    /// Take any one-shot resume position stored on queue item `id`.
+    pub fn consume_resume(&mut self, id: u64) -> Option<u64> {
+        self.items
+            .iter_mut()
+            .find(|it| it.id == id)
+            .and_then(|it| it.resume_ms.take())
     }
 
     /// The node's own addresses (`Zones::set_node_origins`).

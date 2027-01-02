@@ -127,6 +127,7 @@ async fn a_listener_reads_the_library_but_not_the_owners_things() {
         "/v1/library/tracks",
         "/v1/zones",
         "/v1/radio/tags",
+        "/v1/podcasts/subscriptions",
     ] {
         let (st, body) = call(&app, &listener, "GET", open, None).await;
         assert_ne!(st, StatusCode::FORBIDDEN, "{open}: {body}");
@@ -137,7 +138,7 @@ async fn a_listener_reads_the_library_but_not_the_owners_things() {
         "/v1/activity",
         "/v1/reviews",
         "/v1/sources/tidal/collection",
-        "/v1/podcasts/subscriptions",
+        "/v1/podcasts/gpodder",
         "/v1/people",
         "/v1/vault",
         "/v1/library/tracks/1/candidates",

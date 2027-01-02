@@ -4620,6 +4620,72 @@ async fn zone_stops_when_seek_reopen_is_refused_as_playing_elsewhere() {
     );
 }
 
+#[tokio::test]
+async fn queued_items_resume_once_across_track_transitions() {
+    let mut r = rig(&[("a", RATE, 80_000), ("b", RATE, 80_000)]);
+    r.gate.allow(10_000);
+    let mut a = QueueItem::new("a");
+    a.resume_ms = Some(6_000);
+    let mut b = QueueItem::new("b");
+    b.resume_ms = Some(7_000);
+    r.zone.enqueue(vec![a, b], Insert::End);
+    r.zone.play();
+    let st = r.zone.wait_stopped().await;
+    assert_eq!(st.error, None);
+    let mut want = frames(60_000, 80_000);
+    want.extend(frames(70_000, 80_000));
+    assert_eq!(*r.rec.samples.lock().unwrap(), want);
+    assert_eq!(
+        kinds(&drain_events(&mut r.events)),
+        [
+            "start:a:false",
+            "seek:6000",
+            "end:a",
+            "start:b:true",
+            "seek:7000",
+            "end:b",
+            "stopped"
+        ]
+    );
+    assert!(st.queue.iter().all(|it| it.resume_ms.is_none()));
+}
+
+#[tokio::test]
+async fn crossfade_skips_queued_item_with_resume_ms_and_uses_saved_position_once() {
+    let mut r = rig(&[("a", RATE, 80_000), ("b", RATE, 80_000)]);
+    r.gate.allow(10_000);
+    r.zone.set_crossfade_ms(1_000);
+    let mut a = QueueItem::new("a");
+    a.album = Some("Show A".into());
+    let mut b = QueueItem::new("b");
+    b.album = Some("Show B".into());
+    b.resume_ms = Some(7_000);
+    r.zone.enqueue(vec![a, b], Insert::End);
+    r.zone.play();
+    let st = r.zone.wait_stopped().await;
+    assert_eq!(st.error, None);
+    let mut want = frames(0, 80_000);
+    want.extend(frames(70_000, 80_000));
+    assert_eq!(*r.rec.samples.lock().unwrap(), want);
+    assert_eq!(
+        kinds(&drain_events(&mut r.events)),
+        [
+            "start:a:false",
+            "end:a",
+            "start:b:true",
+            "seek:7000",
+            "end:b",
+            "stopped"
+        ]
+    );
+    assert!(st.queue.iter().all(|it| it.resume_ms.is_none()));
+    r.zone.play_index(1);
+    let st2 = r.zone.wait_stopped().await;
+    assert_eq!(st2.error, None);
+    want.extend(frames(0, 80_000));
+    assert_eq!(*r.rec.samples.lock().unwrap(), want);
+}
+
 /// `Zones::create_with` runs a zone with its own `SourceFactory` (`SilentSourceFactory` on
 /// `ClockOutput`) without touching the shared factory or existing zones.
 #[tokio::test]

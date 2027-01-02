@@ -264,12 +264,56 @@ if "pubky_music_network" not in mtext:
     anchor = 'android:usesCleartextTraffic="${usesCleartextTraffic}"'
     if mtext.count(anchor) != 1:
         die(f"expected one `{anchor}` in {manifest}")
+    for existing_attr in ("android:allowBackup=", "android:fullBackupContent=", "android:dataExtractionRules="):
+        if existing_attr in mtext:
+            die(f"template {manifest} already sets `{existing_attr}`")
     mtext = mtext.replace(
         anchor,
         anchor + '\n        android:networkSecurityConfig="@xml/pubky_music_network"'
-        '\n        tools:replace="android:networkSecurityConfig"',
+        '\n        android:allowBackup="false"'
+        '\n        android:fullBackupContent="@xml/odeion_backup_rules"'
+        '\n        android:dataExtractionRules="@xml/odeion_data_extraction_rules"'
+        '\n        tools:replace="android:networkSecurityConfig,android:allowBackup,android:fullBackupContent,android:dataExtractionRules"',
     )
     manifest.write_text(mtext)
+
+# 6b. disable Android Auto Backup and device-to-device data extraction (sign-ins, sessions, vault keys)
+for attr in (
+    'android:allowBackup="false"',
+    'android:fullBackupContent="@xml/odeion_backup_rules"',
+    'android:dataExtractionRules="@xml/odeion_data_extraction_rules"',
+):
+    if mtext.count(attr) != 1:
+        die(f"expected one `{attr}` in {manifest}")
+(res_xml / "odeion_backup_rules.xml").write_text("""<?xml version="1.0" encoding="utf-8"?>
+<!-- tools/release/android-patch.py: keep sign-ins, sessions, vault keys and tokens on this device only. -->
+<full-backup-content>
+    <exclude domain="root" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="external" path="." />
+</full-backup-content>
+""")
+(res_xml / "odeion_data_extraction_rules.xml").write_text("""<?xml version="1.0" encoding="utf-8"?>
+<!-- tools/release/android-patch.py: keep sign-ins, sessions, vault keys and tokens on this device only. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </device-transfer>
+</data-extraction-rules>
+""")
 
 # 7. pad the content view by the system bars, keyboard and cutout, on the UI's background
 activity = activities[0]

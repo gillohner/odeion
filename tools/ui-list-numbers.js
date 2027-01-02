@@ -129,6 +129,7 @@ function makeFixtures() {
     '/sources/tidal/stream/103': { redirect: `${fx.ORIGIN}/audio/103.wav` },
     '/sources/qobuz/stream/551': { redirect: `${fx.ORIGIN}/audio/551.wav` },
     '/sources/audius/items/W0NJ0': { body: { source: 'audius', id: 'W0NJ0', title: 'Lone Track', creator: 'Ann', image: cov1, url: 'https://audius.co/ann/lone-track', tracks: [{ title: 'Lone Track', track_no: 1, duration_ms: 180000, format: 'MP3', url: `${fx.ORIGIN}/audio/audius-1.wav`, artist: 'Ann', image: cov1 }] } },
+    '/podcasts/shows/show-1': { body: { source: 'podcasts', id: 'show-1', title: 'Night Talks', creator: 'Bob', image: cov2, url: 'https://pod.example/night-talks', tracks: [{ title: 'Episode 1', duration_ms: 180000, format: 'audio', url: `${fx.ORIGIN}/audio/podcasts-1.wav`, artist: 'Bob', image: cov2, album: 'Night Talks' }] } },
     '/sources/podcasts/items/show-1': { body: { source: 'podcasts', id: 'show-1', title: 'Night Talks', creator: 'Bob', image: cov2, url: 'https://pod.example/night-talks', tracks: [{ title: 'Episode 1', duration_ms: 180000, format: 'audio', url: `${fx.ORIGIN}/audio/podcasts-1.wav`, artist: 'Bob', image: cov2, album: 'Night Talks' }] } },
     '/playlists': { body: [plColl] },
     '/playlists/p1/items': { body: { summary: { ...plColl, items: 1 } } },

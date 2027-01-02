@@ -154,7 +154,7 @@ async fn refresh(s: &Arc<NodeState>) -> Result<(), pm_library::LibraryError> {
     }
     tracing::info!(artists = todo.len(), "new releases: refreshing from MusicBrainz");
     let base = s.info_bases.read().expect("info bases").musicbrainz.clone();
-    let http = s.http_client();
+    let http = s.http_client_with_contact();
     for (artist_id, mbid) in todo {
         match fetch_groups(&http, &base, mbid).await {
             Ok(groups) => {
@@ -257,7 +257,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let s = crate::tests::state(dir.path(), None).await;
         let mbid = Mbid::parse("11111111-1111-1111-1111-111111111111").unwrap();
-        let err = super::fetch_groups(&s.http_client(), &base, mbid)
+        let err = super::fetch_groups(&s.http_client_with_contact(), &base, mbid)
             .await
             .unwrap_err();
         let needle = format!("longer than {} KiB", crate::capped::SERVICE_JSON_MAX >> 10);

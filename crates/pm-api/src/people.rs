@@ -163,6 +163,22 @@ pub(crate) fn listed_for_music(lib: &pm_library::Library, key: &str) -> bool {
         })
 }
 
+/// Keys of everyone listed with music access on (the library alone).
+pub(crate) fn music_keys(lib: &pm_library::Library) -> Vec<String> {
+    lib.get_setting(SETTING)
+        .ok()
+        .flatten()
+        .and_then(|j| serde_json::from_str::<Roster>(&j).ok())
+        .map(|r| {
+            r.people
+                .into_iter()
+                .filter(|p| p.access.music() && p.music_enabled)
+                .map(|p| p.key)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn load(s: &NodeState) -> Roster {
     s.library
         .lock()

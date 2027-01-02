@@ -557,6 +557,34 @@ async fn radio_and_podcasts_lifecycle_isolation_and_resume() {
     let (_, show_view) = h.json(&format!("/v1/sources/podcasts/items/{feed_id}")).await;
     assert_eq!(show_view["subscribed"], true);
     assert_eq!(show_view["tracks"][0]["played"], true);
+    let (show_st, canonical_show) = h.json(&format!("/v1/podcasts/shows/{feed_id}")).await;
+    assert_eq!(show_st, StatusCode::OK, "{canonical_show}");
+    assert_eq!(canonical_show["subscribed"], true);
+    assert_eq!(canonical_show["feed_url"], feed_url);
+    assert_eq!(canonical_show["tracks"][0]["played"], true);
+
+    // Unsubscribed / deep-linked episodes keep listening position too, while invalid IDs are rejected.
+    let unsub_id = pm_sources::podcasts::episode_id("https://podcast.example/synth.xml", "unsub-ep-1");
+    let unsub_prog = h
+        .http
+        .put(format!("{}/v1/podcasts/progress/{unsub_id}", h.base))
+        .bearer_auth(h.phone.key())
+        .json(&json!({ "position_ms": 42000 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unsub_prog.status(), StatusCode::OK);
+    let unsub_j: Value = unsub_prog.json().await.unwrap();
+    assert_eq!(unsub_j["position_ms"], 42000);
+    let bad_prog = h
+        .http
+        .put(format!("{}/v1/podcasts/progress/bad%20id!", h.base))
+        .bearer_auth(h.phone.key())
+        .json(&json!({ "position_ms": 1000 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_prog.status(), StatusCode::NOT_FOUND);
 
     // 6. Downloads: refused for Radio (404), allowed for Podcasts episode (into offline songs).
     let rad_dl = h
@@ -946,4 +974,106 @@ async fn phone_podcast_refresh_keeps_non_canonical_feed_id_in_place() {
         ref_j["subscriptions"][0]["episodes"], 2,
         "refresh must keep the stored non-canonical id and update its episodes: {ref_j}"
     );
+}
+
+#[tokio::test]
+async fn phone_podcast_progress_enforces_unsubscribed_cap_and_sequence_order() {
+    let h = Harness::new().await;
+    let feed_url = format!("{}/podcasts/synth.xml", h.mock_base);
+    let sub = h
+        .http
+        .post(format!("{}/v1/podcasts/subscriptions", h.base))
+        .bearer_auth(h.phone.key())
+        .json(&json!({ "feed": feed_url }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sub.status(), StatusCode::OK);
+    let sub_v: Value = sub.json().await.unwrap();
+    let feed_id = sub_v["id"].as_str().unwrap().to_string();
+    let (_, show_view) = h.json(&format!("/v1/podcasts/shows/{feed_id}")).await;
+    let sub_ep = show_view["tracks"][0]["ep_id"].as_str().unwrap().to_string();
+
+    // Seed subscribed episode progress + MAX_UNSUBSCRIBED_PROGRESS unsubscribed entries cleanly,
+    // then verify PUT for a 2001st unsubscribed episode evicts the oldest unsubscribed entry
+    // while keeping subscribed progress intact.
+    {
+        let mut prog = std::collections::HashMap::new();
+        prog.insert(
+            sub_ep.clone(),
+            pm_sources::podcasts::Progress {
+                position_ms: 55_000,
+                played: false,
+                updated: 1,
+                ..Default::default()
+            },
+        );
+        for i in 0..pm_sources::podcasts::MAX_UNSUBSCRIBED_PROGRESS {
+            prog.insert(
+                format!("unsub-ep-{i:04}"),
+                pm_sources::podcasts::Progress {
+                    position_ms: 10_000 + i as u64,
+                    played: false,
+                    updated: (100 + i) as i64,
+                    ..Default::default()
+                },
+            );
+        }
+        h.phone
+            .store()
+            .put(
+                pm_sources::podcasts::PROGRESS_SETTING,
+                Some(&serde_json::to_string(&prog).unwrap()),
+            )
+            .unwrap();
+    }
+
+    let overflow_ep = "unsub-ep-overflow";
+    let put_overflow = h
+        .http
+        .put(format!("{}/v1/podcasts/progress/{overflow_ep}", h.base))
+        .bearer_auth(h.phone.key())
+        .json(&json!({ "position_ms": 77_000 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_overflow.status(), StatusCode::OK);
+
+    let saved: std::collections::HashMap<String, pm_sources::podcasts::Progress> = serde_json::from_str(
+        &pm_sources::SessionStore::get(h.phone.store().as_ref(), pm_sources::podcasts::PROGRESS_SETTING)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        saved.contains_key(&sub_ep),
+        "subscribed progress must never be evicted"
+    );
+    assert!(saved.contains_key(overflow_ep), "new entry saved");
+    assert!(
+        !saved.contains_key("unsub-ep-0000"),
+        "oldest unsubscribed entry must be evicted"
+    );
+    assert_eq!(saved.len(), pm_sources::podcasts::MAX_UNSUBSCRIBED_PROGRESS + 1);
+
+    // Writer sequence rejects out-of-order stale progress writes.
+    let newer = h
+        .http
+        .put(format!("{}/v1/podcasts/progress/{sub_ep}", h.base))
+        .bearer_auth(h.phone.key())
+        .json(&json!({ "position_ms": 88_000, "writer": "tab-a", "seq": 2 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(newer.status(), StatusCode::OK);
+    let stale = h
+        .http
+        .put(format!("{}/v1/podcasts/progress/{sub_ep}", h.base))
+        .bearer_auth(h.phone.key())
+        .json(&json!({ "position_ms": 12_000, "writer": "tab-a", "seq": 1 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale.status(), StatusCode::OK);
+    let stale_v: Value = stale.json().await.unwrap();
+    assert_eq!(stale_v["position_ms"], 88_000);
 }

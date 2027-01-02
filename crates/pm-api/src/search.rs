@@ -866,6 +866,10 @@ pub(crate) fn text_words(q: &str) -> String {
 }
 
 pub(crate) fn card_hit(c: &pm_pubky::pinakes::Card) -> Option<SearchHit> {
+    card_hit_with(c, true)
+}
+
+pub(crate) fn card_hit_with(c: &pm_pubky::pinakes::Card, podcasts_on: bool) -> Option<SearchHit> {
     if !c.is_ok() {
         return None;
     }
@@ -879,6 +883,24 @@ pub(crate) fn card_hit(c: &pm_pubky::pinakes::Card) -> Option<SearchHit> {
     } else {
         c.artist_hint().or_else(|| c.site.clone())
     };
+    let feed_url = if kind == "podcast" && podcasts_on {
+        let also: Vec<(&str, bool)> = c
+            .also_on
+            .iter()
+            .map(|a| (a.uri.as_str(), a.derived.unwrap_or(false)))
+            .collect();
+        pm_sources::podcasts::feed_url_from_card(&c.uri, &also)
+    } else {
+        None
+    };
+    let id = match &feed_url {
+        Some(f) => {
+            let sid = pm_sources::podcasts::show_id(f);
+            keys.push(format!("pod:{sid}"));
+            sid
+        }
+        None => crate::discover::page_id(&c.uri),
+    };
     Some(SearchHit {
         kind: kind.into(),
         title: c
@@ -887,11 +909,12 @@ pub(crate) fn card_hit(c: &pm_pubky::pinakes::Card) -> Option<SearchHit> {
             .unwrap_or_else(|| format!("Untitled on {}", c.site.clone().unwrap_or_default())),
         subtitle,
         image: c.image.clone(),
-        id: crate::discover::page_id(&c.uri),
+        id,
         uri: crate::discover::playable_uri(&c.uri),
         page: Some(c.uri.clone()),
         keys,
         site: c.site.clone(),
+        feed_url,
         ..Default::default()
     })
 }
@@ -1485,10 +1508,11 @@ async fn pubky(s: &Arc<NodeState>, q: &str, limit: u32, owner: bool) -> Result<F
         .and_then(|p| p.facets.as_ref())
         .map(|f| kind_counts(&f.types))
         .unwrap_or_default();
+    let podcasts_on = s.source_enabled(crate::podcasts::SOURCE_ID);
     let mut hits: Vec<SearchHit> = exact
         .iter()
         .filter_map(|(card, also)| {
-            let mut h = card_hit(card)?;
+            let mut h = card_hit_with(card, podcasts_on)?;
             h.exact = true;
             h.also = also.clone();
             Some(h)
@@ -1498,7 +1522,7 @@ async fn pubky(s: &Arc<NodeState>, q: &str, limit: u32, owner: bool) -> Result<F
     let later = near
         .iter()
         .chain(text.iter())
-        .flat_map(|p| p.items.iter().filter_map(card_hit));
+        .flat_map(|p| p.items.iter().filter_map(|c| card_hit_with(c, podcasts_on)));
     for h in later {
         if !hits.iter().any(|x| x.page == h.page) {
             hits.push(h);
@@ -1515,7 +1539,12 @@ async fn pubky(s: &Arc<NodeState>, q: &str, limit: u32, owner: bool) -> Result<F
     };
     for mut h in by_tag
         .as_ref()
-        .map(|p| p.items.iter().filter_map(card_hit).collect::<Vec<_>>())
+        .map(|p| {
+            p.items
+                .iter()
+                .filter_map(|c| card_hit_with(c, podcasts_on))
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default()
     {
         // One row per group: a text hit that is also tagged says so

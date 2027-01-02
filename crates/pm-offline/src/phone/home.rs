@@ -2128,15 +2128,17 @@ pub(crate) async fn section(
                     .iter()
                     .filter(|c| c.is_ok())
                     .map(|c| {
-                        let url = c
+                        let also: Vec<(&str, bool)> = c
                             .also_on
                             .iter()
-                            .find(|a| !a.uri.is_empty())
-                            .map(|a| a.uri.as_str())
-                            .unwrap_or(c.uri.as_str());
+                            .map(|a| (a.uri.as_str(), a.derived.unwrap_or(false)))
+                            .collect();
+                        let feed_url = pm_sources::podcasts::feed_url_from_card(&c.uri, &also);
+                        let url = feed_url.as_deref().unwrap_or(c.uri.as_str());
                         json!({
                             "uri": url,
                             "page": url,
+                            "feed_url": feed_url,
                             "title": c.name,
                             "artist": c.artist_hint(),
                             "description": c.description,

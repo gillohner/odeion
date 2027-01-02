@@ -1438,12 +1438,38 @@ impl Engine {
         }
         let start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         // Where the item is now: the queue may have changed order while it opened
-        let index = {
+        let mut source = source;
+        let (index, resume_ms) = {
             let mut q = self.queue.lock().expect("queue poisoned");
             let index = q.position_of(item.id).unwrap_or(index);
             q.set_current(Some(index));
-            index
+            (index, q.consume_resume(item.id))
         };
+        let mut base_ms = 0;
+        let mut seek_from = None;
+        let mut gave_audio = false;
+        if let Some(ms) = resume_ms.filter(|&m| m > 5_000) {
+            let known = |d: &u64| *d > 0;
+            let length = source.duration_ms().filter(known);
+            let ms = match length.or(item.duration_ms.filter(known)) {
+                Some(d) => ms.min(d),
+                None => ms,
+            };
+            if let Err(e) = source.seek_ms(ms) {
+                if e.stops_playback() {
+                    self.fail_at(item.id, index, e.stop_reason());
+                    return false;
+                }
+                tracing::info!(zone = %self.id, "resume seek not possible: {e}");
+                self.emit(ZoneEvent::Error {
+                    message: format!("{CANNOT_SEEK} ({e})"),
+                });
+            } else {
+                base_ms = ms;
+                gave_audio = true;
+                seek_from = Some(0);
+            }
+        }
         self.emit(ZoneEvent::TrackStarted {
             item: item.clone(),
             index,
@@ -1452,21 +1478,24 @@ impl Engine {
             signal_path: proc.signal_path().clone(),
             gapless,
         });
+        if base_ms > 0 {
+            self.emit(ZoneEvent::Seeked { position_ms: base_ms });
+        }
         let format = stream_info_of(source.as_ref(), &item);
         self.current = Some(Current {
             index,
             item,
             source,
             proc,
-            base_ms: 0,
+            base_ms,
             start_frame,
             paused_at_ms: None,
             stream_title: None,
             fading: false,
             format,
-            seek_from: None,
+            seek_from,
             unfinished: false,
-            gave_audio: false,
+            gave_audio,
             reopening: None,
         });
         self.drop_prefetch();
@@ -1834,7 +1863,8 @@ impl Engine {
 
     /// Whether the fade into the next track starts with this block of the current one (which
     /// it then is): crossfade on, the track's last seconds reached, the next track open in the
-    /// same format, and not the next song of the same album (albums stay gapless).
+    /// same format, not the next song of the same album (albums stay gapless), and without a
+    /// saved resume position.
     fn start_crossfade(&mut self, out: &AudioBlock) -> bool {
         let xf = self.crossfade_ms();
         let Some(cur) = self.current.as_ref() else {
@@ -1872,11 +1902,12 @@ impl Engine {
             return false;
         }
         let same_album = matches!((&cur.item.album, &self.prefetch), (Some(a), Some(p)) if p.item.album.as_ref() == Some(a));
+        let has_resume = self.prefetch.as_ref().is_some_and(|p| p.item.resume_ms.is_some());
         let ready = self.prefetch.as_mut().is_some_and(|p| {
             p.settle(Duration::ZERO)
                 && matches!(&p.result, Prefetch::Done(Ok((_, proc))) if proc.output_format() == fmt)
         });
-        if same_album || !ready {
+        if same_album || has_resume || !ready {
             return false;
         }
         let Some(Prefetched {

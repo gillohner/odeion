@@ -64,7 +64,7 @@
       if (si) { v = 'source-item'; a = si; } else if (id != null && !recentSecretUrl(uriOf(kind, String(id)))) a = { kind, id };
     } else if (kind === 'person') { v = 'person'; a = h.id; }
     else if (kind === 'tag') { v = 'tag'; a = h.title; }
-    else if (kind === 'podcast' && h.sources.includes('podcasts')) { v = 'source-item'; a = { source: 'podcasts', id: h.id }; }
+    else if (kind === 'podcast' && !podOff() && ((h.sources || []).includes('podcasts') || h.feed_url || String(h.id || '').startsWith('feed:')) && !recentSecretUrl(h.feed_url)) { v = 'podcast'; a = { id: h.id, ...(h.feed_url ? { feed: h.feed_url } : {}) }; }
     else if (kind === 'playlist' && h.sources.includes('library')) { v = 'playlist'; a = h.id; }
     else if (kind === 'playlist') { v = 'shared'; a = sharedOf(h); }
     if (a == null) return null;

@@ -64,10 +64,6 @@ impl Default for InfoBases {
     }
 }
 
-fn client(s: &NodeState) -> reqwest::Client {
-    s.http_client()
-}
-
 fn in_flight() -> &'static Mutex<HashSet<(i64, String)>> {
     static SET: std::sync::OnceLock<Mutex<HashSet<(i64, String)>>> = std::sync::OnceLock::new();
     SET.get_or_init(|| Mutex::new(HashSet::new()))
@@ -231,7 +227,8 @@ fn commons_name(url: &str) -> Option<String> {
 
 async fn fetch(s: &NodeState, artist_id: i64, mbid: Mbid, name: &str, lang: &str) -> ArtistInfo {
     let bases = s.info_bases.read().expect("info bases").clone();
-    let http = client(s);
+    let plain_http = s.http_client();
+    let contact_http = s.http_client_with_contact();
     let mut info = ArtistInfo {
         musicbrainz: Some(format!("https://musicbrainz.org/artist/{mbid}")),
         ..ArtistInfo::default()
@@ -286,7 +283,7 @@ async fn fetch(s: &NodeState, artist_id: i64, mbid: Mbid, name: &str, lang: &str
         };
         commons_file = picture.as_deref().and_then(commons_name);
         if let (None, Some(src)) = (&commons_file, &picture) {
-            info.image = download(&http, src, &image_path(s, artist_id)).await;
+            info.image = download(&contact_http, src, &image_path(s, artist_id)).await;
             if info.image {
                 info.image_from = Some("Wikipedia".into());
             }
@@ -295,7 +292,7 @@ async fn fetch(s: &NodeState, artist_id: i64, mbid: Mbid, name: &str, lang: &str
     // 4. The portrait from Commons, with its author and licence.
     if let Some(file) = commons_file {
         if let Some((url, credit)) = about::commons_file(s, &file).await {
-            info.image = download(&http, &url, &image_path(s, artist_id)).await;
+            info.image = download(&contact_http, &url, &image_path(s, artist_id)).await;
             if info.image {
                 info.image_credit = Some(credit);
             }
@@ -311,7 +308,7 @@ async fn fetch(s: &NodeState, artist_id: i64, mbid: Mbid, name: &str, lang: &str
                 bases.commons.trim_end_matches('/'),
                 about::urlencode(&file.replace(' ', "_"))
             );
-            info.image = download(&http, &url, &image_path(s, artist_id)).await;
+            info.image = download(&contact_http, &url, &image_path(s, artist_id)).await;
             if info.image {
                 info.image_credit = Some(crate::types::ImageCredit {
                     file_page: Some(page),
@@ -324,7 +321,7 @@ async fn fetch(s: &NodeState, artist_id: i64, mbid: Mbid, name: &str, lang: &str
     // 5. fanart.tv: a portrait, with the project's key.
     if !info.image {
         if let Some(key) = bases.fanart_key.as_deref() {
-            if let Some(v) = about::get_json(
+            if let Some(v) = about::get_json_plain(
                 s,
                 &format!(
                     "{}/v3/music/{mbid}?api_key={key}",
@@ -334,7 +331,7 @@ async fn fetch(s: &NodeState, artist_id: i64, mbid: Mbid, name: &str, lang: &str
             .await
             {
                 if let Some(url) = fanart_thumb(&v) {
-                    info.image = download(&http, &url, &image_path(s, artist_id)).await;
+                    info.image = download(&plain_http, &url, &image_path(s, artist_id)).await;
                     if info.image {
                         info.image_from = Some("fanart.tv".into());
                     }
@@ -344,7 +341,7 @@ async fn fetch(s: &NodeState, artist_id: i64, mbid: Mbid, name: &str, lang: &str
     }
     // 6. TheAudioDB: a portrait and a biography where the others had none.
     if !info.image || info.bio.is_none() {
-        if let Some(v) = about::get_json(
+        if let Some(v) = about::get_json_plain(
             s,
             &format!(
                 "{}/api/v1/json/{}/artist-mb.php?i={mbid}",
@@ -357,7 +354,7 @@ async fn fetch(s: &NodeState, artist_id: i64, mbid: Mbid, name: &str, lang: &str
             let a = &v["artists"][0];
             if !info.image {
                 if let Some(url) = a["strArtistThumb"].as_str().filter(|u| !u.is_empty()) {
-                    info.image = download(&http, url, &image_path(s, artist_id)).await;
+                    info.image = download(&plain_http, url, &image_path(s, artist_id)).await;
                     if info.image {
                         info.image_from = Some("TheAudioDB".into());
                     }

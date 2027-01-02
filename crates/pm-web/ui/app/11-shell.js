@@ -64,11 +64,11 @@
   const shell = $('.shell');
   // The shell's arrangement; off the desktop the services warning moves from the sidebar to the top bar
   // The phone's tabs mark the current place; again when the shell changes
-  const LIB_VIEWS = ['library', 'albums', 'artists', 'tracks', 'genres', 'genre', 'favourites', 'item', 'releases', 'album', 'artist', 'shared', 'radio', 'identify', 'add-music'];
+  const LIB_VIEWS = ['library', 'albums', 'artists', 'tracks', 'genres', 'genre', 'favourites', 'item', 'releases', 'album', 'artist', 'shared', 'radio', 'podcasts', 'identify', 'add-music'];
   // A page opened from a tab (an album from Home, an artist from Search) keeps that tab marked: Back
   // goes there. The tab rides in the page's history entry, so Back and Forward mark it again. A page
   // opened on its own (a link, a reload without the entry) is marked as before: Library's pages are Library's
-  const DETAIL_VIEWS = new Set(['item', 'album', 'artist', 'releases', 'person', 'playlist', 'genre', 'tags', 'tag', 'source-item', 'source-artist', 'shared', 'home-section', 'smart', 'smart-edit', 'lossless', 'lossy', 'dsd']);
+  const DETAIL_VIEWS = new Set(['item', 'album', 'artist', 'releases', 'person', 'playlist', 'genre', 'tags', 'tag', 'source-item', 'source-artist', 'podcast', 'shared', 'home-section', 'smart', 'smart-edit', 'lossless', 'lossy', 'dsd']);
   const TAB_ROOTS = { home: 'home', search: 'search', discover: 'search', playlists: 'playlists', zones: 'zones' };
   const homeFallback = () => (offers('home') ? ['home', 'Home'] : ['search', 'Discover']);
   // (Identify for some songs, opened from their album's tags, is a page of that album's tab)

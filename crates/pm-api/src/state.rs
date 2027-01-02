@@ -168,6 +168,8 @@ pub struct NodeState {
     /// Optional bearer token; `None` = no auth (bind to localhost only). Read with
     /// [`NodeState::token`]; only [`crate::access_token`] changes it.
     pub(crate) token: std::sync::RwLock<Option<String>>,
+    /// Bounded concurrency and in-flight coalescing for podcast RSS feed fetches (`podcasts.rs`).
+    pub(crate) feed_fetch_gate: crate::podcasts::FeedFetchGate,
     /// Usage insights (usage.rs): off until the owner turns them on; their file is in the data
     /// folder, never in a backup. Tasks holding it weakly write and end what has run out.
     pub(crate) usage: Arc<crate::usage::Usage>,
@@ -368,6 +370,8 @@ pub struct NodeState {
     pub(crate) suggested_backfill_dirty: std::sync::atomic::AtomicBool,
     /// Pinakes cards for any link: by-uri, then paced resolves, cached.
     pub pinakes_reader: crate::pinakes_reader::PinakesReader,
+    /// Explicit test origin allowlist for guarded listener podcast fetches (`pm_sources::guarded`).
+    pub(crate) test_allow: pm_sources::guarded::TestAllow,
     /// Deezer API origin (tests point it at a mock).
     pub deezer_base: crate::deezer::SharedBase,
     /// Jamendo credentials and origin, shared with the audio thread.
@@ -400,8 +404,8 @@ pub struct NodeState {
     pub(crate) apps_from_config: std::sync::OnceLock<Vec<&'static str>>,
     /// Who on this node listens where, and the listen-along groups (presence.rs).
     pub presence: crate::presence::Presence,
-    /// Shared async HTTP client for upstream lookups, rebuilt when the contact
-    /// (and so the User-Agent) changes: `(contact, client)`.
+    /// Shared async HTTP client for contact-requiring upstreams (MusicBrainz, Wikimedia,
+    /// Nominatim, Pinakes), rebuilt when the contact (and so the User-Agent) changes: `(ua, client)`.
     http: Mutex<Option<(String, reqwest::Client)>>,
     scanning: Mutex<bool>,
     /// The node was asked to stop ([`Self::begin_stop`]): no new request is taken.
@@ -631,6 +635,7 @@ impl NodeState {
             zones: Zones::new(sources.clone()),
             sources,
             token: std::sync::RwLock::new(settings.token),
+            feed_fetch_gate: Default::default(),
             usage,
             token_file: std::sync::OnceLock::new(),
             token_changed: tokio::sync::watch::channel(0).0,
@@ -728,6 +733,7 @@ impl NodeState {
             #[cfg(test)]
             scan_read_hook: Mutex::new(None),
             pinakes_reader: Default::default(),
+            test_allow: Default::default(),
             presence: Default::default(),
             search_answers: Default::default(),
             search_library_epoch: Default::default(),
@@ -1211,20 +1217,44 @@ impl NodeState {
         *self.lrclib_base.write().expect("lrclib base") = Some(url.trim_end_matches('/').to_string());
     }
 
-    /// The User-Agent for upstream services: `pubky-music-node/<version> (<contact>)`.
+    /// The default User-Agent for outbound requests without personal contact:
+    /// `pubky-music-node/<version>`.
     pub fn user_agent(&self) -> String {
+        concat!("pubky-music-node/", env!("CARGO_PKG_VERSION")).to_string()
+    }
+
+    /// The User-Agent for services whose policy asks for a contact (MusicBrainz, Wikimedia,
+    /// Nominatim, Pinakes, Nexus): `pubky-music-node/<version> (<contact>)`, or [`Self::user_agent`]
+    /// when no contact is set.
+    pub fn user_agent_with_contact(&self) -> String {
         let contact = self.contact();
         if contact.is_empty() {
-            format!("pubky-music-node/{}", env!("CARGO_PKG_VERSION"))
+            self.user_agent()
         } else {
             format!("pubky-music-node/{} ({contact})", env!("CARGO_PKG_VERSION"))
         }
     }
 
-    /// An async HTTP client carrying the current User-Agent (20 s timeout);
-    /// cached until the contact changes.
+    /// The default async HTTP client (20 s timeout) carrying no personal contact. Use
+    /// [`Self::http_client_with_contact`] only for services that ask for a contact.
     pub fn http_client(&self) -> reqwest::Client {
-        let ua = self.user_agent();
+        static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        CLIENT
+            .get_or_init(|| {
+                reqwest::Client::builder()
+                    .user_agent(self.user_agent())
+                    .timeout(std::time::Duration::from_secs(20))
+                    .build()
+                    .expect("http client")
+            })
+            .clone()
+    }
+
+    /// An async HTTP client carrying the node's contact in its User-Agent (20 s timeout), cached
+    /// until the contact changes. Use only for services that ask for a contact (MusicBrainz,
+    /// Wikimedia, Nominatim, Pinakes, Nexus).
+    pub fn http_client_with_contact(&self) -> reqwest::Client {
+        let ua = self.user_agent_with_contact();
         let mut slot = self.http.lock().expect("http client lock");
         if let Some((key, c)) = slot.as_ref() {
             if *key == ua {
