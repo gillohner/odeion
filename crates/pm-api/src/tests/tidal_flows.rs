@@ -3964,3 +3964,574 @@ async fn a_tidal_songs_album_has_the_songs_cover() {
     assert_eq!(pg["albums"][0]["title"], "Night Drive", "{pg}");
     assert_eq!(pg["albums"][0]["image"], cover, "{pg}");
 }
+
+/// Two people signed in with the same TIDAL account still download one song at a time across the
+/// process (`pm_sources::readahead`), while keeping their proxy stream caches separated by person.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_people_sharing_tidal_account_keep_one_download_at_a_time() {
+    use base64::Engine;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let flac = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../pm-audio/tests/fixtures/60_mono_audio.flac"
+    ))
+    .unwrap();
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let asked_v1 = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let b64 = |v: &str| base64::engine::general_purpose::STANDARD.encode(v);
+    let b1 = base.clone();
+    let (a1, p1, q1, q1b, f1) = (
+        active.clone(),
+        peak.clone(),
+        asked_v1.clone(),
+        asked_v1.clone(),
+        flac.clone(),
+    );
+    let mock = Router::new()
+        .route(
+            "/v1/sessions",
+            get(|| async {
+                Json(serde_json::json!({"userId": 42, "countryCode": "CH", "sessionId": "sid"}))
+            }),
+        )
+        .route(
+            "/v1/tracks/{id}/playbackinfopostpaywall",
+            get(move |Path(id): Path<String>| {
+                let (b1, q1b, b64) = (b1.clone(), q1b.clone(), b64);
+                async move {
+                    q1b.lock().unwrap().push(format!("info:{id}"));
+                    let m = serde_json::json!({
+                        "mimeType": "audio/flac", "codecs": "flac", "encryptionType": "NONE",
+                        "urls": [format!("{b1}/file/{id}")]
+                    });
+                    Json(serde_json::json!({
+                        "assetPresentation": "FULL",
+                        "audioQuality": "LOSSLESS",
+                        "manifestMimeType": "application/vnd.tidal.bts",
+                        "manifest": b64(&m.to_string())
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/file/{id}",
+            get(move |Path(id): Path<String>| {
+                let (a1, p1, q1, f1) = (a1.clone(), p1.clone(), q1.clone(), f1.clone());
+                async move {
+                    let n = a1.fetch_add(1, SeqCst) + 1;
+                    p1.fetch_max(n, SeqCst);
+                    q1.lock().unwrap().push(format!("file:{id}"));
+                    let body = futures_util::stream::unfold(0usize, move |step| {
+                        let (a1, q1, id, f1) = (a1.clone(), q1.clone(), id.clone(), f1.clone());
+                        async move {
+                            if step == 4 {
+                                a1.fetch_sub(1, SeqCst);
+                                q1.lock().unwrap().push(format!("done:{id}"));
+                                return None;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                            let chunk = if step == 0 { f1 } else { vec![0u8; 4096] };
+                            Some((Ok::<_, std::io::Error>(chunk), step + 1))
+                        }
+                    });
+                    axum::body::Body::from_stream(body)
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, _ben) = two_people_node(dir.path(), &base).await;
+    point_tidal_at(&s, &base, false);
+    let app = router(s.clone());
+    let anna_tok = accounts::mint(&s, anna).unwrap();
+    let tok42 = {
+        let b = |v: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v);
+        format!(
+            "{}.{}.{}",
+            b(r#"{"alg":"RS256"}"#),
+            b(r#"{"uid":42,"cc":"CH","exp":4000000000}"#),
+            b("s")
+        )
+    };
+    // Both owner and Anna sign in with the SAME TIDAL account ("42")
+    let (st, r, _) = send_as(
+        &app,
+        "POST",
+        "/v1/sources/tidal/signin/import",
+        Some("s3cret"),
+        &[],
+        Some(serde_json::json!({"text": tok42})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let (st, r, _) = send_as(
+        &app,
+        "POST",
+        "/v1/sources/tidal/signin/import",
+        Some(&anna_tok),
+        &[],
+        Some(serde_json::json!({"text": tok42})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+
+    let (r1, r2) = tokio::join!(
+        send_as(
+            &app,
+            "GET",
+            "/v1/sources/tidal/stream/101",
+            Some("s3cret"),
+            &[],
+            None
+        ),
+        send_as(
+            &app,
+            "GET",
+            "/v1/sources/tidal/stream/102",
+            Some(&anna_tok),
+            &[("x-pm-ahead", "1")],
+            None
+        ),
+    );
+    assert_eq!(r1.0, StatusCode::OK, "owner stream");
+    assert_eq!(r2.0, StatusCode::OK, "anna stream");
+    assert_eq!(
+        peak.load(SeqCst),
+        1,
+        "two people on the same TIDAL account never download simultaneously: {:?}",
+        asked_v1.lock().unwrap()
+    );
+}
+
+/// Caching `GET /v1/sources/tidal/collection` stays per-person and is cleared on sign-out / account switch.
+#[tokio::test]
+async fn tidal_collection_cache_is_isolated_per_account_and_cleared_on_sign_out() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let col = |uid: &str| {
+        serde_json::json!({
+            "data": [{"id": uid, "type": "tracks"}],
+            "included": [
+                {"id": uid, "type": "tracks", "attributes": {"title": format!("Song {uid}"), "duration": "PT3M"}}
+            ]
+        })
+    };
+    let tracks_doc = |uid: &str| {
+        serde_json::json!({
+            "data": [
+                {"id": uid, "type": "tracks", "attributes": {"title": format!("Song {uid}"), "duration": "PT3M"}}
+            ],
+            "included": []
+        })
+    };
+    let mock = Router::new()
+        .route(
+            "/userCollectionTracks/me/relationships/items",
+            get(move |headers: axum::http::HeaderMap| async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth.contains("tok-a") {
+                    Json(col("101"))
+                } else {
+                    Json(col("202"))
+                }
+            }),
+        )
+        .route(
+            "/tracks",
+            get(move |headers: axum::http::HeaderMap| async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth.contains("tok-a") {
+                    Json(tracks_doc("101"))
+                } else {
+                    Json(tracks_doc("202"))
+                }
+            }),
+        )
+        .route(
+            "/userCollectionAlbums/me/relationships/items",
+            get(|| async { Json(serde_json::json!({"data": [], "included": []})) }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.api_base = base.clone();
+        ep.auth_base = base;
+    }
+    let app = router(s.clone());
+    let set_user = |tok: &str, uid: &str| {
+        s.library
+            .lock()
+            .unwrap()
+            .set_setting(
+                "tidal.user",
+                &serde_json::json!({"access_token": tok, "expires_at": 4_000_000_000i64, "user_id": uid})
+                    .to_string(),
+            )
+            .unwrap();
+    };
+    set_user("tok-a", "1");
+    let (st, c1) = call(&app, "GET", "/v1/sources/tidal/collection", None).await;
+    assert_eq!(st, StatusCode::OK, "{c1}");
+    assert_eq!(c1["tracks"][0]["title"], "Song 101", "{c1}");
+
+    // Sign out and sign in with another TIDAL account: must NOT serve stale Song 101
+    let (st, _) = call(&app, "DELETE", "/v1/sources/tidal/session", None).await;
+    assert_eq!(st, StatusCode::OK);
+    set_user("tok-b", "2");
+    let (st, c2) = call(&app, "GET", "/v1/sources/tidal/collection", None).await;
+    assert_eq!(st, StatusCode::OK, "{c2}");
+    assert_eq!(c2["tracks"][0]["title"], "Song 202", "{c2}");
+}
+
+/// When TIDAL refuses playback because the account is playing elsewhere, neither zones nor the
+/// browser stream endpoint retry or fall back to official 30s previews, and full tracks stay on.
+#[tokio::test]
+async fn tidal_playing_on_another_device_never_falls_back_to_preview_or_disables_mode() {
+    let preview_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let p2 = preview_hits.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let b2 = base.clone();
+    let mock = Router::new()
+        .route(
+            "/v1/tracks/{id}/playbackinfopostpaywall",
+            get(|| async {
+                (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({
+                        "status": 403,
+                        "subStatus": 4010,
+                        "userMessage": "Playback was paused because you are currently on another device."
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/trackManifests/{id}",
+            get(move |axum::extract::Path(id): axum::extract::Path<String>| {
+                let (p2, b2) = (p2.clone(), b2.clone());
+                async move {
+                    p2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let m3u8 = if id == "998" { "p-elsewhere.m3u8" } else { "p.m3u8" };
+                    Json(serde_json::json!({"data": {"attributes": {"uri": format!("{b2}/{m3u8}"), "trackPresentation": "PREVIEW", "formats": ["AACLC"]}}}))
+                }
+            }),
+        )
+        .route(
+            "/p-elsewhere.m3u8",
+            get(|| async {
+                (
+                    StatusCode::FORBIDDEN,
+                    "Playback was paused because you are currently on another device.",
+                )
+            }),
+        )
+        .route(
+            "/p.m3u8",
+            get({
+                let b3 = base.clone();
+                move || {
+                    let b3 = b3.clone();
+                    async move { format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{b3}/p.ts\n#EXT-X-ENDLIST\n") }
+                }
+            }),
+        )
+        .route("/p.ts", get(|| async { vec![0u8; 64] }));
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    point_tidal_at(&s, &base, false);
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.api_base = base.clone();
+        ep.creds = tidal::TidalCredentials {
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            scopes: String::new(),
+        };
+    }
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            "tidal.user",
+            &serde_json::json!({"access_token": "official", "expires_at": 4_000_000_000i64, "user_id": "42"})
+                .to_string(),
+        )
+        .unwrap();
+    tidal_unofficial::update(&s, &accounts::Who::Owner, |st| {
+        st.enabled = true;
+        st.session = Some(tidal_unofficial::Session {
+            access_token: "full".into(),
+            expires_at: 4_000_000_000,
+            user_id: Some("42".into()),
+            country: "CH".into(),
+            ..Default::default()
+        });
+    });
+    let app = router(s.clone());
+    // 1. Browser / app stream proxy: returns 409 with plain words, zero fallback hits to official preview
+    let (st, r) = call(&app, "GET", "/v1/sources/tidal/stream/999", None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{r}");
+    assert_eq!(r["error"], "TIDAL is playing on another device with this account");
+    assert_eq!(preview_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    // 2. Zone source open: returns SourceError::Stopped with plain words, zero fallback hits, mode stays enabled
+    let s2 = s.clone();
+    let err = tokio::task::spawn_blocking(move || {
+        crate::tidal::open_track_blocking(&s2.library, &s2.tidal, "999", &accounts::Who::Owner)
+            .err()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            &err,
+            pm_zones::SourceError::Stopped { reason, .. }
+                if reason == "TIDAL is playing on another device with this account"
+        ),
+        "expected SourceError::Stopped, got {err:?}"
+    );
+    assert_eq!(preview_hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let (_, uno) = call(&app, "GET", "/v1/sources/tidal/unofficial", None).await;
+    assert_eq!(uno["enabled"], true, "full tracks stays enabled: {uno}");
+    assert_eq!(uno["signed_in"], true, "stays signed in: {uno}");
+
+    // 3. Official HLS playlist refusal (`currently on another device`): 409 / SourceError::Stopped too
+    tidal_unofficial::update(&s, &accounts::Who::Owner, |st| st.enabled = false);
+    let (st, r) = call(&app, "GET", "/v1/sources/tidal/stream/998", None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{r}");
+    assert_eq!(r["error"], "TIDAL is playing on another device with this account");
+    let s3 = s.clone();
+    let err = tokio::task::spawn_blocking(move || {
+        crate::tidal::open_track_blocking(&s3.library, &s3.tidal, "998", &accounts::Who::Owner)
+            .err()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            &err,
+            pm_zones::SourceError::Stopped { reason, .. }
+                if reason == "TIDAL is playing on another device with this account"
+        ),
+        "expected SourceError::Stopped on official HLS, got {err:?}"
+    );
+}
+
+/// An ahead-of-time (`x-pm-ahead: 1`) 409 refusal must not populate or read the short-lived
+/// refusal cache, so a fresh non-ahead open seconds later still reaches TIDAL.
+#[tokio::test]
+async fn ahead_409_does_not_block_fresh_playback_ask_on_tidal() {
+    use base64::Engine;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    let flac = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../pm-audio/tests/fixtures/60_mono_audio.flac"
+    ))
+    .unwrap();
+    let busy = Arc::new(AtomicBool::new(true));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let bts = base64::engine::general_purpose::STANDARD.encode(format!(
+        r#"{{"mimeType":"audio/flac","codecs":"flac","encryptionType":"NONE","urls":["{base}/file.flac"]}}"#
+    ));
+    let (busy_c, hits_c) = (busy.clone(), hits.clone());
+    let mock = Router::new()
+        .route(
+            "/v1/tracks/{id}/playbackinfopostpaywall",
+            get(move || {
+                let (busy, hits, bts) = (busy_c.clone(), hits_c.clone(), bts.clone());
+                async move {
+                    hits.fetch_add(1, SeqCst);
+                    if busy.load(SeqCst) {
+                        (
+                            StatusCode::FORBIDDEN,
+                            Json(serde_json::json!({"subStatus": 4012, "userMessage": "Concurrent playback limit reached on another device"})),
+                        )
+                    } else {
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "trackId": 1,
+                                "assetPresentation": "FULL",
+                                "audioMode": "STEREO",
+                                "audioQuality": "LOSSLESS",
+                                "manifestMimeType": "application/vnd.tidal.bts",
+                                "manifest": bts
+                            })),
+                        )
+                    }
+                }
+            }),
+        )
+        .route("/file.flac", get(move || { let f = flac.clone(); async move { f } }));
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    point_tidal_at(&s, &base, false);
+    tidal_unofficial::update(&s, &accounts::Who::Owner, |st| {
+        st.enabled = true;
+        st.session = Some(tidal_unofficial::Session {
+            access_token: "full".into(),
+            expires_at: 4_000_000_000,
+            user_id: Some("42".into()),
+            country: "CH".into(),
+            ..Default::default()
+        });
+    });
+    let app = router(s.clone());
+    let (st, r, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/tidal/stream/997",
+        None,
+        &[
+            ("x-pm-ahead", "1"),
+            ("x-pm-player", "app-tidal"),
+            ("x-pm-seq", "42"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{r}");
+    assert_eq!(hits.load(SeqCst), 1);
+
+    // Other device stopped; fresh open (without x-pm-ahead) with same player/seq must ask TIDAL again.
+    busy.store(false, SeqCst);
+    let (st, _, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/tidal/stream/997",
+        None,
+        &[("x-pm-player", "app-tidal"), ("x-pm-seq", "42")],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hits.load(SeqCst),
+        2,
+        "fresh open must reach TIDAL instead of hitting cached ahead 409"
+    );
+}
+
+/// Same as `ahead_409_does_not_block_fresh_playback_ask_on_tidal`, for the official HLS fallback.
+#[tokio::test]
+async fn ahead_409_does_not_block_fresh_playback_ask_on_tidal_official_hls() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    let busy = Arc::new(AtomicBool::new(true));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (busy_c, hits_c, b_c, b2) = (busy.clone(), hits.clone(), base.clone(), base.clone());
+    let mock = Router::new()
+        .route(
+            "/trackManifests/{id}",
+            get(move || {
+                let b2 = b2.clone();
+                async move {
+                    Json(serde_json::json!({
+                        "data": {
+                            "attributes": {
+                                "uri": format!("{b2}/p.m3u8"),
+                                "trackPresentation": "PREVIEW",
+                                "formats": ["AACLC"]
+                            }
+                        }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/p.m3u8",
+            get(move || {
+                let (busy, hits, base) = (busy_c.clone(), hits_c.clone(), b_c.clone());
+                async move {
+                    hits.fetch_add(1, SeqCst);
+                    if busy.load(SeqCst) {
+                        (
+                            StatusCode::FORBIDDEN,
+                            "Playback was paused because you are currently on another device.",
+                        )
+                            .into_response()
+                    } else {
+                        format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{base}/p.ts\n#EXT-X-ENDLIST\n")
+                            .into_response()
+                    }
+                }
+            }),
+        )
+        .route("/p.ts", get(|| async { vec![0u8; 64] }));
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    point_tidal_at(&s, &base, false);
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.api_base = base.clone();
+        ep.creds = tidal::TidalCredentials {
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            scopes: String::new(),
+        };
+    }
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            "tidal.user",
+            &serde_json::json!({"access_token": "official", "expires_at": 4_000_000_000i64, "user_id": "42"})
+                .to_string(),
+        )
+        .unwrap();
+    let app = router(s.clone());
+    let (st, r, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/tidal/stream/996",
+        None,
+        &[
+            ("x-pm-ahead", "1"),
+            ("x-pm-player", "app-tidal-hls"),
+            ("x-pm-seq", "42"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{r}");
+    assert_eq!(hits.load(SeqCst), 1);
+
+    busy.store(false, SeqCst);
+    let (st, _, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/tidal/stream/996",
+        None,
+        &[("x-pm-player", "app-tidal-hls"), ("x-pm-seq", "42")],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hits.load(SeqCst),
+        2,
+        "fresh open must reach official HLS instead of hitting cached ahead 409"
+    );
+}

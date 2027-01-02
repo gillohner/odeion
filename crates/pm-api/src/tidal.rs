@@ -1,9 +1,8 @@
 //! TIDAL through the official TIDAL API (openapi.tidal.com/v2, JSON:API).
-//! The developer app's client credentials search the catalogue; one user
-//! signs in with OAuth 2 + PKCE (scopes incl. `playback`) so the node can
-//! fetch stream manifests and the user's collection. One account per node,
-//! never proxied for other people (handoff §2). Tokens live in the settings
-//! table of the node's own database.
+//! The developer app's client credentials search the catalogue; each person on
+//! the node may sign in with OAuth 2 + PKCE (scopes incl. `playback`) so the node
+//! can fetch stream manifests and their collection. Per-person tokens live in the
+//! settings table of the node's own database.
 
 use crate::accounts::Who;
 use crate::state::NodeState;
@@ -171,6 +170,10 @@ pub(crate) fn app_id(s: &NodeState) -> Option<String> {
 
 fn creds(s: &NodeState) -> TidalCredentials {
     endpoints(s).creds
+}
+
+pub(crate) fn is_configured(s: &NodeState) -> bool {
+    creds(s).configured()
 }
 
 fn can_use_v2(s: &NodeState) -> bool {
@@ -431,7 +434,7 @@ pub(crate) fn account_tag(lib: &pm_library::Library, who: &Who) -> Option<String
         return Some(h.finalize().to_hex()[..16].to_string());
     }
     let mode = crate::tidal_unofficial::load(lib, who);
-    let sess = mode.session.filter(|_| mode.enabled)?;
+    let sess = mode.session.filter(|s| mode.enabled && !s.unconfirmed)?;
     h.update(b"unofficial|");
     h.update(sess.user_id.as_deref().unwrap_or_default().as_bytes());
     h.update(b"|");
@@ -807,7 +810,8 @@ impl StreamingService for Tidal {
         SourceInfo {
             id: SOURCE_ID.into(),
             name: "TIDAL".into(),
-            description: "Your TIDAL subscription through the official API: search, albums and your collection; sign in once on this node".into(),
+            description:
+                "Your TIDAL subscription through the official API: search, albums and your collection".into(),
             status,
         }
     }
@@ -1416,10 +1420,6 @@ async fn finish_login(
         }
     };
     let mut session = session_from(&v, None)?;
-    // A person's sign-in is held to the account it is for (accounts.rs): it has to be known
-    if session.user_id.as_deref().is_none_or(|a| a.trim().is_empty()) && !who.is_owner() {
-        return Err(crate::accounts::account_unknown("TIDAL"));
-    }
     if let Some(uid) = session.user_id.clone() {
         // Country decides catalogue availability; best effort.
         let me = s
@@ -1458,7 +1458,7 @@ pub(crate) fn status_view(s: &NodeState, who: &Who, headers: &axum::http::Header
     let (playback_limit, public_client) = {
         let lib = s.library.lock().expect("library poisoned");
         (
-            lib.get_setting(PLAYBACK_LIMIT_KEY).ok().flatten(),
+            who.get(&lib, PLAYBACK_LIMIT_KEY),
             lib.get_setting(PUBLIC_CLIENT_KEY)
                 .ok()
                 .flatten()
@@ -1497,7 +1497,8 @@ pub(crate) async fn logout(
 ) -> ApiResult<TidalStatus> {
     let who = Who::of(&caller);
     store_user(&s, &who, None)?;
-    crate::service_library::clear_saved_tracks_for(&who, "tidal");
+    clear_collection_cache(&s.library.lock().expect("library poisoned"), &who);
+    crate::service_library::clear_saved_tracks_for(&s, &who, "tidal");
     Ok(Json(status_view(&s, &who, &headers)))
 }
 
@@ -1550,7 +1551,7 @@ pub(crate) fn sign_in(
             crate::tidal_unofficial::load(&lib, who),
             crate::tidal_unofficial::client_of(&lib),
             crate::signin::chosen(&lib, who, SOURCE_ID),
-            lib.get_setting(PLAYBACK_LIMIT_KEY).ok().flatten(),
+            who.get(&lib, PLAYBACK_LIMIT_KEY),
         )
     };
     let app = app_label(&c);
@@ -1696,7 +1697,7 @@ pub(crate) fn sign_in(
             InUse {
                 way: way.into(),
                 label,
-                user: d.user_id.clone(),
+                user: (!d.unconfirmed).then(|| d.user_id.clone()).flatten(),
                 expires_at: Some(d.expires_at),
                 gives: Some(
                     if d.client == crate::tidal_unofficial::ClientKind::Pkce {
@@ -1843,6 +1844,9 @@ impl crate::signin::SignInSource for TidalSignIn {
                 WAY_PASTE,
             ),
             (_, Some(id)) => {
+                if !who.is_owner() {
+                    return Err(crate::accounts::refused("other apps' files on this node"));
+                }
                 let imp = crate::imports::scan_tidal(crate::imports::Renewers::of(s))
                     .into_iter()
                     .find(|i| i.found.id == id)
@@ -1862,18 +1866,24 @@ impl crate::signin::SignInSource for TidalSignIn {
                 ))
             }
         };
-        // What a person pastes says itself whose account it is: TIDAL is asked instead, and
-        // someone else's account on this node is not kept (the owner's imports are as they were)
         let session = crate::tidal_unofficial::held_to_its_person(s, who, imp.session, false).await?;
         import_sign_in(s, who, session)?;
         Ok(way)
     }
 }
 
+/// Drop `who`'s cached TIDAL collection so sign-out or switching accounts never serves stale data.
+fn clear_collection_cache(lib: &pm_library::Library, who: &Who) {
+    if let Some(key) = who.setting(COLLECTION_KEY) {
+        let _ = lib.delete_setting(&key);
+    }
+}
+
 /// Sign out of one way: the device way also goes off, so TIDAL falls back to the official app.
 /// A browser sign-in on its way is dropped too, so its token answer is not kept after this.
 pub(crate) fn sign_out_of(s: &NodeState, who: &Who, way: &str) -> Result<(), ApiError> {
-    crate::service_library::clear_saved_tracks_for(who, "tidal");
+    clear_collection_cache(&s.library.lock().expect("library poisoned"), who);
+    crate::service_library::clear_saved_tracks_for(s, who, "tidal");
     if way != WAY_APP {
         crate::tidal_unofficial::update(s, who, |st| {
             st.session = None;
@@ -2466,19 +2476,26 @@ pub(crate) async fn collection(
     State(s): State<Arc<NodeState>>,
     Query(q): Query<CollectionQuery>,
 ) -> ApiResult<TidalCollection> {
+    let who = crate::accounts::asking().resolved(&s.library.lock().expect("library poisoned"));
     signed_in_user(&s)?;
+    let (cache_key, acct_tag) = {
+        let lib = s.library.lock().expect("library poisoned");
+        (who.setting(COLLECTION_KEY), account_tag(&lib, &who))
+    };
     if q.refresh.unwrap_or(0) == 0 {
-        let cached = s
-            .library
-            .lock()
-            .expect("library poisoned")
-            .get_setting(COLLECTION_KEY)
-            .ok()
-            .flatten()
-            .and_then(|j| serde_json::from_str::<(i64, TidalCollection)>(&j).ok())
-            .filter(|(at, _)| now_unix() - at < COLLECTION_TTL_SECS);
-        if let Some((_, c)) = cached {
-            return Ok(Json(c));
+        if let Some(key) = &cache_key {
+            let cached = s
+                .library
+                .lock()
+                .expect("library poisoned")
+                .get_setting(key)
+                .ok()
+                .flatten()
+                .and_then(|j| serde_json::from_str::<(i64, Option<String>, TidalCollection)>(&j).ok())
+                .filter(|(at, tag, _)| now_unix() - at < COLLECTION_TTL_SECS && *tag == acct_tag);
+            if let Some((_, _, c)) = cached {
+                return Ok(Json(c));
+            }
         }
     }
     // The collection resources take `me` for the signed-in user.
@@ -2503,10 +2520,12 @@ pub(crate) async fn collection(
         crate::streaming::mark_library(&lib, h);
     }
     let c = TidalCollection { tracks, albums };
-    let _ = lib.set_setting(
-        COLLECTION_KEY,
-        &serde_json::to_string(&(now_unix(), &c)).expect("serializes"),
-    );
+    if let Some(key) = &cache_key {
+        let _ = lib.set_setting(
+            key,
+            &serde_json::to_string(&(now_unix(), &acct_tag, &c)).expect("serializes"),
+        );
+    }
     Ok(Json(c))
 }
 
@@ -2684,16 +2703,38 @@ pub(crate) fn cache_get(s: &NodeState, key: &str) -> Option<Vec<Version>> {
     cache_get_ttl(s, key, 7 * 24 * 3600)
 }
 
+const VERSION_CACHE_VER: u8 = 2;
+
+pub(crate) fn decode_version_cache(j: &str, now: i64, ttl_secs: i64) -> Option<Vec<Version>> {
+    let (at, v) = if let Ok((at, v, ver)) = serde_json::from_str::<(i64, Vec<Version>, u8)>(j) {
+        if ver != VERSION_CACHE_VER {
+            return None;
+        }
+        (at, v)
+    } else {
+        // Legacy pre-v2 empty `[]` entries must stop counting automatically on every node.
+        let (at, v) = serde_json::from_str::<(i64, Vec<Version>)>(j).ok()?;
+        if v.is_empty() {
+            return None;
+        }
+        (at, v)
+    };
+    (now - at < ttl_secs).then_some(v)
+}
+
+pub(crate) fn encode_version_cache(now: i64, v: &[Version]) -> String {
+    serde_json::to_string(&(now, v, VERSION_CACHE_VER)).expect("serializes")
+}
+
 pub(crate) fn cache_get_ttl(s: &NodeState, key: &str, ttl_secs: i64) -> Option<Vec<Version>> {
     let lib = s.library.lock().expect("library poisoned");
     let j = lib.get_setting(key).ok().flatten()?;
-    let (at, v): (i64, Vec<Version>) = serde_json::from_str(&j).ok()?;
-    (now_unix() - at < ttl_secs).then_some(v)
+    decode_version_cache(&j, now_unix(), ttl_secs)
 }
 
 pub(crate) fn cache_put(s: &NodeState, key: &str, v: &[Version]) {
     let lib = s.library.lock().expect("library poisoned");
-    let _ = lib.set_setting(key, &serde_json::to_string(&(now_unix(), v)).expect("serializes"));
+    let _ = lib.set_setting(key, &encode_version_cache(now_unix(), v));
 }
 
 /// TIDAL albums with the library album's UPC.
@@ -2704,7 +2745,8 @@ pub(crate) async fn album_versions(s: &NodeState, album: &pm_model::Album) -> Re
     let Some(upc) = album.upc.as_ref() else {
         return Ok(Vec::new());
     };
-    let key = format!("tidal.version.album.{}", album.id.unwrap_or(0));
+    let country = country(s);
+    let key = format!("tidal.version.album.{country}.{}", album.id.unwrap_or(0));
     if let Some(v) = cache_get(s, &key) {
         return Ok(v);
     }
@@ -2712,7 +2754,7 @@ pub(crate) async fn album_versions(s: &NodeState, album: &pm_model::Album) -> Re
         s,
         "/albums",
         &[
-            ("countryCode", country(s)),
+            ("countryCode", country),
             ("filter[barcodeId]", upc.to_string()),
             ("include", "artists".into()),
         ],
@@ -2864,6 +2906,74 @@ pub(crate) fn keep_stream(cache: &mut Vec<CachedStream>, entry: CachedStream) {
     cache.push(entry);
 }
 
+/// Recent mid-stream playing-elsewhere refusals keyed by `(stream_key, player, seq)` so the
+/// browser's immediate error probe sees `409 Conflict` instead of re-hitting TIDAL or Qobuz.
+const STREAM_REFUSAL_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+const STREAM_REFUSAL_MAX: usize = 128;
+
+struct StreamRefusal {
+    key: String,
+    player: String,
+    seq: u64,
+    at: std::time::Instant,
+    msg: String,
+}
+
+fn stream_refusals() -> &'static std::sync::Mutex<Vec<StreamRefusal>> {
+    static REFUSALS: std::sync::OnceLock<std::sync::Mutex<Vec<StreamRefusal>>> = std::sync::OnceLock::new();
+    REFUSALS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+pub(crate) fn record_stream_refusal(key: &str, player: Option<&str>, seq: Option<u64>, msg: &str) {
+    let (Some(player), Some(seq)) = (player, seq) else {
+        return;
+    };
+    let mut list = stream_refusals().lock().expect("stream refusals");
+    list.retain(|r| r.at.elapsed() < STREAM_REFUSAL_TTL);
+    if list.len() >= STREAM_REFUSAL_MAX {
+        list.remove(0);
+    }
+    list.push(StreamRefusal {
+        key: key.to_string(),
+        player: player.to_string(),
+        seq,
+        at: std::time::Instant::now(),
+        msg: msg.to_string(),
+    });
+}
+
+pub(crate) fn check_stream_refusal(key: &str, player: Option<&str>, seq: Option<u64>) -> Option<String> {
+    let (Some(player), Some(seq)) = (player, seq) else {
+        return None;
+    };
+    let mut list = stream_refusals().lock().expect("stream refusals");
+    list.retain(|r| r.at.elapsed() < STREAM_REFUSAL_TTL);
+    list.iter()
+        .find(|r| r.key == key && r.player == player && r.seq == seq)
+        .map(|r| r.msg.clone())
+}
+
+fn tidal_official_elsewhere(status: reqwest::StatusCode, v: &Value) -> bool {
+    if !pm_sources::readahead::is_elsewhere_http_status(status.as_u16()) {
+        return false;
+    }
+    let sub = v["subStatus"].as_u64();
+    if matches!(sub, Some(4005 | 4006)) {
+        return false;
+    }
+    let detail = v["userMessage"]
+        .as_str()
+        .or(v["error"].as_str())
+        .or_else(|| {
+            v["errors"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(|e| e["detail"].as_str())
+        })
+        .unwrap_or("");
+    pm_sources::readahead::is_elsewhere_text(detail)
+}
+
 /// The longest name a player may give itself (more is no name).
 const PLAYER_MAX: usize = 64;
 
@@ -2948,6 +3058,12 @@ async fn stream_with_query(
             .map(|(_, _, b, mime)| (b.clone(), mime.clone()))
     };
     let (player, seq) = stream_player(&headers, raw_query);
+    let ahead = headers.get("x-pm-ahead").is_some_and(|v| v.as_bytes() == b"1");
+    if !ahead {
+        if let Some(msg) = check_stream_refusal(&key, player.as_deref(), seq) {
+            return Err(ApiError::new(StatusCode::CONFLICT, msg));
+        }
+    }
     let ask = crate::growing::Ask {
         key: &key,
         who: &person,
@@ -2956,7 +3072,7 @@ async fn stream_with_query(
         mime: "audio/flac",
         // The app's player asking for the next song while one plays: an early open (it waits for
         // the account's download under way, however long)
-        ahead: headers.get("x-pm-ahead").is_some_and(|v| v.as_bytes() == b"1"),
+        ahead,
         player: player.as_deref(),
         seq,
     };
@@ -2966,13 +3082,19 @@ async fn stream_with_query(
         Err(crate::growing::StartErr::Full) => return Ok(crate::growing::come_back_later()),
     };
     // Full tracks (unofficial) first when switched on; any trouble falls back to the official
-    // stream (a preview), as on the node. The fetch runs on its own (one per track and person,
-    // read ahead and holding the account's turn to download): an ask that has waited a moment
-    // for the whole track is answered as it comes
+    // stream (a preview), as on the node, except when TIDAL refused playback because this account
+    // is playing on another device (409 Conflict, never a preview fallback).
     let full = if cached.is_none()
         && crate::tidal_unofficial::load(&s.library.lock().expect("library poisoned"), &who).enabled
     {
-        let (s2, id2, who2, key2) = (s.clone(), id.clone(), who.clone(), key.clone());
+        let (s2, id2, who2, key2, key3, player2) = (
+            s.clone(),
+            id.clone(),
+            who.clone(),
+            key.clone(),
+            key.clone(),
+            player.clone(),
+        );
         let started = s.streams.join_or_start(
             ask,
             move |f| {
@@ -2987,6 +3109,12 @@ async fn stream_with_query(
                     // a song asked for since): never the official stream in its place
                     Err(_) if pm_sources::readahead::is_cancelled() => {
                         return Err("the play was given up".into());
+                    }
+                    Err(pm_sources::tidal::full::FullError::PlayingElsewhere(msg)) => {
+                        if !ahead {
+                            record_stream_refusal(&key3, player2.as_deref(), seq, &msg);
+                        }
+                        return Err(format!("409 {msg}"));
                     }
                     Err(e) => {
                         tracing::warn!(track = %id2, "TIDAL full track not available: {e:?}");
@@ -3010,7 +3138,17 @@ async fn stream_with_query(
                         Ok(0) => break,
                         Ok(k) => k,
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                        Err(e) => return Err(e.to_string()),
+                        Err(e) => {
+                            let s = e.to_string();
+                            if pm_sources::readahead::is_elsewhere_text(&s) {
+                                let msg = "TIDAL is playing on another device with this account";
+                                if !ahead {
+                                    record_stream_refusal(&key3, player2.as_deref(), seq, msg);
+                                }
+                                return Err(format!("409 {msg}"));
+                            }
+                            return Err(s);
+                        }
                     };
                     n += k;
                     if n > STREAM_MAX_BYTES {
@@ -3040,6 +3178,10 @@ async fn stream_with_query(
         match crate::growing::answer(fetch, rx, &headers).await {
             crate::growing::Answer::Whole(b, mime) => Some((b, mime)),
             crate::growing::Answer::Now(resp) => return Ok(resp),
+            crate::growing::Answer::Failed(e) if e.starts_with("409 ") => {
+                let msg = e.trim_start_matches("409 ");
+                return Err(ApiError::new(StatusCode::CONFLICT, msg));
+            }
             crate::growing::Answer::Failed(e) if e == "off" || e == "not available" => {
                 tracing::info!(track = %id, "TIDAL full track for a browser: {e}; the official stream plays");
                 None
@@ -3076,9 +3218,16 @@ async fn stream_with_query(
                 .send()
                 .await
                 .map_err(upstream)?;
+            let status = resp.status();
             let v: Value = crate::capped::json(resp, crate::capped::PLAYBACK_JSON_MAX)
                 .await
                 .map_err(upstream)?;
+            if tidal_official_elsewhere(status, &v) {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "TIDAL is playing on another device with this account",
+                ));
+            }
             let m = parse_manifest(&v).map_err(upstream)?;
             if m.drm {
                 return Err(upstream("this track is DRM-protected"));
@@ -3131,7 +3280,17 @@ async fn stream_with_query(
                 Err(crate::growing::StartErr::Overtaken) => return Ok(crate::growing::overtaken()),
                 Err(crate::growing::StartErr::Full) => return Ok(crate::growing::come_back_later()),
             };
-            let (bytes, mime) = crate::growing::whole(fetch, rx).await.map_err(upstream)?;
+            let (bytes, mime) = crate::growing::whole(fetch, rx).await.map_err(|m| {
+                if pm_sources::readahead::is_elsewhere_text(&m) {
+                    let msg = "TIDAL is playing on another device with this account";
+                    if !ahead {
+                        record_stream_refusal(&key, player.as_deref(), seq, msg);
+                    }
+                    ApiError::new(StatusCode::CONFLICT, msg)
+                } else {
+                    upstream(m)
+                }
+            })?;
             tracing::info!(track = %id, bytes = bytes.len(), presentation = %m.presentation, "TIDAL stream fetched for a browser");
             (bytes, mime)
         }
@@ -3274,7 +3433,7 @@ pub(crate) fn open_track_blocking(
         Ok(Some(f)) => {
             // open_blocking logged what TIDAL answered
             if let Ok(lib) = library.lock() {
-                let _ = lib.delete_setting(PLAYBACK_LIMIT_KEY);
+                let _ = who.put(&lib, PLAYBACK_LIMIT_KEY, None);
             }
             // DASH seeks by segment; a single file streams as it comes
             // (read ahead of playback, holding the account's turn until it is all in)
@@ -3295,6 +3454,9 @@ pub(crate) fn open_track_blocking(
         // (it opens again at its turn, with a fresh sign-in: never the preview in its place)
         Err(pm_sources::tidal::full::FullError::Track(m)) if m.contains("ran out while the song waited") => {
             return Err(err(m));
+        }
+        Err(pm_sources::tidal::full::FullError::PlayingElsewhere(reason)) => {
+            return Err(pm_zones::SourceError::Stopped { uri, reason });
         }
         Err(e) => tracing::warn!(
             track = id,
@@ -3322,8 +3484,15 @@ pub(crate) fn open_track_blocking(
         ])
         .send()
         .map_err(|e| err(format!("manifest request: {e}")))?;
+    let status = resp.status();
     let v: Value = crate::capped::json_blocking(resp, crate::capped::PLAYBACK_JSON_MAX)
         .map_err(|e| err(format!("manifest body: {e}")))?;
+    if tidal_official_elsewhere(status, &v) {
+        return Err(pm_zones::SourceError::Stopped {
+            uri,
+            reason: "TIDAL is playing on another device with this account".into(),
+        });
+    }
     let m = parse_manifest(&v).map_err(err)?;
     if m.drm {
         return Err(err(
@@ -3341,13 +3510,19 @@ pub(crate) fn open_track_blocking(
         Some(m.preview_reason.clone().unwrap_or_else(|| m.presentation.clone()))
     };
     if let Ok(lib) = library.lock() {
-        let _ = match &limit {
-            Some(r) => lib.set_setting(PLAYBACK_LIMIT_KEY, r),
-            None => lib.delete_setting(PLAYBACK_LIMIT_KEY).map(|_| ()),
-        };
+        let _ = who.put(&lib, PLAYBACK_LIMIT_KEY, limit.as_deref());
     }
     tracing::info!(track = id, formats = ?m.formats, presentation = %m.presentation, "TIDAL manifest");
-    let segs = crate::hls::open_segments(client, &m.uri).map_err(err)?;
+    let segs = crate::hls::open_segments(client, &m.uri).map_err(|m| {
+        if pm_sources::readahead::is_elsewhere_text(&m) {
+            pm_zones::SourceError::Stopped {
+                uri: uri.clone(),
+                reason: "TIDAL is playing on another device with this account".into(),
+            }
+        } else {
+            err(m)
+        }
+    })?;
     let ext = if m.formats.iter().any(|f| f.starts_with("FLAC")) {
         Some("m4a")
     } else {
@@ -3923,5 +4098,26 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.message.contains("503"), "{}", e.message);
+    }
+
+    #[test]
+    fn tidal_official_elsewhere_ignores_429_and_5xx() {
+        let payload = serde_json::json!({
+            "userMessage": "Concurrent request limit reached on another device",
+            "subStatus": 4010
+        });
+        assert!(!tidal_official_elsewhere(
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            &payload
+        ));
+        assert!(!tidal_official_elsewhere(
+            reqwest::StatusCode::BAD_GATEWAY,
+            &payload
+        ));
+        assert!(!tidal_official_elsewhere(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            &payload
+        ));
+        assert!(tidal_official_elsewhere(reqwest::StatusCode::CONFLICT, &payload));
     }
 }

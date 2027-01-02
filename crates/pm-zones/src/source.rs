@@ -14,12 +14,40 @@ use pm_model::{AudioBlock, AudioFormat, OutputCaps, SignalPath};
 pub enum SourceError {
     #[error("cannot open {uri}: {reason}")]
     Open { uri: String, reason: String },
+    #[error("{reason}")]
+    Stopped { uri: String, reason: String },
     #[error("decode error: {0}")]
     Decode(String),
     #[error("seek failed: {0}")]
     Seek(String),
     #[error("no path from {format} to this output: {reason}")]
     Negotiate { format: AudioFormat, reason: String },
+}
+
+impl SourceError {
+    /// True when playback stopped or was refused because another device holds the account.
+    pub fn stops_playback(&self) -> bool {
+        match self {
+            Self::Stopped { .. } => true,
+            Self::Decode(m) => {
+                let low = m.to_ascii_lowercase();
+                low.contains("playing on another device")
+                    || low.contains("on another device")
+                    || low.contains("playing elsewhere")
+                    || low.contains("too many active streams")
+            }
+            _ => false,
+        }
+    }
+
+    /// Plain-words reason to surface when playback stops immediately without retrying.
+    pub fn stop_reason(&self) -> String {
+        match self {
+            Self::Stopped { reason, .. } => reason.clone(),
+            Self::Decode(m) => m.clone(),
+            other => other.to_string(),
+        }
+    }
 }
 
 /// ReplayGain values from the track's tags, in dB (applied by the

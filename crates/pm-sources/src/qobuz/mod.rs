@@ -1053,13 +1053,15 @@ pub fn hex(b: &[u8]) -> String {
 }
 
 /// Whether a failure is the mode's (switch it off), an ended session (clear session, keep quality),
-/// only this track's, or a Qobuz that could not be reached or is busy (neither: try again soon).
+/// only this track's, a Qobuz that could not be reached or is busy (neither: try again soon), or the
+/// account playing on another device.
 #[derive(Debug)]
 pub enum StreamError {
     Mode(String),
     Ended(EndedSession),
     Track(String),
     Unavailable(String),
+    PlayingElsewhere(String),
 }
 
 /// The signed `track/getFileUrl` request: Qobuz checks
@@ -1114,6 +1116,12 @@ pub fn app_refused(status: u16, v: &Value) -> bool {
 
 /// What `track/getFileUrl` answered to `token`, judged: the stream URL, or why not.
 pub fn judge_file_url(status: u16, v: &Value, token: &str) -> Result<String, StreamError> {
+    if crate::readahead::is_elsewhere_http_status(status) && crate::readahead::is_elsewhere_text(&message(v))
+    {
+        return Err(StreamError::PlayingElsewhere(
+            "Qobuz is playing on another device with this account".into(),
+        ));
+    }
     match status {
         200..=299 => {}
         400 if app_refused(status, v) => {
@@ -2153,6 +2161,48 @@ mod tests {
             assert_eq!(
                 title(serde_json::json!({"title": "Time", "version": none})),
                 "Time"
+            );
+        }
+    }
+
+    #[test]
+    fn playing_on_another_device_is_reported_without_ending_or_refreshing() {
+        for (status, msg) in [
+            (400, "Your account is playing on another device"),
+            (401, "Playback stopped because another device is streaming"),
+            (403, "Concurrent streaming limit reached"),
+            (409, "Simultaneous playback on another device"),
+        ] {
+            let err =
+                judge_file_url(status, &serde_json::json!({"message": msg}), "tok").expect_err("must fail");
+            match err {
+                StreamError::PlayingElsewhere(m) => {
+                    assert_eq!(m, "Qobuz is playing on another device with this account");
+                }
+                other => panic!("status {status} ({msg:?}) classified as {other:?}"),
+            }
+        }
+        // Regular 401/403/400 still behave as before
+        assert!(matches!(
+            judge_file_url(401, &serde_json::json!({"message": "Invalid token"}), "tok"),
+            Err(StreamError::Ended(_))
+        ));
+        assert!(matches!(
+            judge_file_url(403, &serde_json::json!({"message": "Format restricted"}), "tok"),
+            Err(StreamError::Track(_))
+        ));
+        // 429 and 5xx never classify as PlayingElsewhere even with loose words in body
+        for (status, msg) in [
+            (429, "Concurrent streaming limit reached"),
+            (502, "Simultaneous gateway error on another device"),
+            (503, "Too many streams right now"),
+        ] {
+            assert!(
+                matches!(
+                    judge_file_url(status, &serde_json::json!({"message": msg}), "tok"),
+                    Err(StreamError::Unavailable(_))
+                ),
+                "status {status} ({msg:?}) must stay Unavailable"
             );
         }
     }

@@ -2915,6 +2915,15 @@ fn page(
     }
 }
 
+/// Whether a Pinakes card's recording claim agrees with its address (ISRC checked against
+/// MusicBrainz; any other card rejected only when it declares several unmerged recordings).
+pub(crate) fn detail_links_fit(lib: &Library, r: &pm_pubky::pinakes::ResourceDetail) -> bool {
+    match MusicUri::parse(&r.card.uri).ok() {
+        Some(MusicUri::Isrc { isrc }) => crate::song_identity::isrc_resource_fits(lib, &isrc.to_string(), r),
+        _ => !crate::song_identity::resource_is_ambiguous(r),
+    }
+}
+
 /// The item of a full card: library matches by MBID, ISRC and UPC, every
 /// link of the group, and where it plays from.
 pub(crate) fn detail_item(
@@ -2955,6 +2964,11 @@ pub(crate) fn detail_item(
                 .and_then(|t| t.album.as_ref().and_then(|a| a.id))
         });
     let kind = kind_of(&r.card);
+    let also_on = if kind != "track" || detail_links_fit(&lib, r) {
+        also_on_rows(r.also_on())
+    } else {
+        Vec::new()
+    };
     let feed_url = if kind == "podcast" && !turned_off(&acc, crate::podcasts::SOURCE_ID) {
         let also: Vec<(&str, bool)> = r
             .also_on()
@@ -2980,7 +2994,7 @@ pub(crate) fn detail_item(
         group_size: r.card.group.as_ref().map(|g| g.size),
         group_id: r.card.group.as_ref().map(|g| g.id.clone()),
         playable: playable_uri(&r.card.uri),
-        also_on: also_on_rows(r.also_on()),
+        also_on,
         page: Some(r.card.uri.clone()),
         plays_from: None,
         connect: Vec::new(),

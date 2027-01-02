@@ -406,7 +406,8 @@ pub(crate) fn isrc_resource_fits(lib: &Library, isrc: &str, r: &pm_pubky::pinake
         return false;
     }
     let claim = CardRecordingClaim::from_resource(r);
-    !claim.ambiguous && sure_recording(lib, isrc).is_none_or(|sure| claim.matches(&sure))
+    !claim.ambiguous
+        && (claim.ids.is_empty() || sure_recording(lib, isrc).is_none_or(|sure| claim.matches(&sure)))
 }
 
 /// Single ISRC recording check and storage path for every Pinakes link writer (`keep_card`,
@@ -793,6 +794,28 @@ pub(crate) async fn isrcs_of_recording(s: &Arc<NodeState>, mbid: &str, wait: Dur
     known().1
 }
 
+/// Asks MusicBrainz which recordings map to `isrc` when not yet cached, failing open if offline
+/// or unanswered so tracks with unknown ISRCs still link across services.
+pub(crate) async fn ensure_isrc_recordings(s: &Arc<NodeState>, isrc: &str, wait: Duration) {
+    let Some(norm_i) = validated_isrc(isrc) else {
+        return;
+    };
+    let done = has_cached_isrc_recordings(&s.library.lock().expect("library poisoned"), &norm_i);
+    let key = format!("mb:{norm_i}");
+    if done || !can_try_now(&key) {
+        return;
+    }
+    let (st, code) = (s.clone(), norm_i.clone());
+    let asked = tokio::spawn(async move {
+        let ok = match mb_client_if_active(&st) {
+            Some(mb) => ask_isrcs(&st, &mb, std::slice::from_ref(&code)).await,
+            None => false,
+        };
+        finish_try(&format!("mb:{code}"), ok);
+    });
+    let _ = tokio::time::timeout(wait, asked).await;
+}
+
 /// Learns the ISRCs of the library's songs, so that they meet the services' songs in search and on
 /// their pages: the files' own ISRC tags first, then MusicBrainz, many recordings a request and kept
 /// for good. `false`: MusicBrainz didn't answer, the rest waits for the next time.
@@ -1168,7 +1191,7 @@ pub(crate) fn cached_link_identity(lib: &Library, uri: &str) -> CachedLinkIdenti
             .get_setting(&format!("{LINK_NO_ISRC_AT_PREFIX}{n}"))
             .ok()
             .flatten()
-            .and_then(|v| v.parse::<i64>().ok())
+            .and_then(|v| v.strip_prefix("v2:")?.parse::<i64>().ok())
             .is_some_and(|at| pm_library::db::now_unix().saturating_sub(at) < EMPTY_RESULT_TTL_SECS);
     let meta = cached_link_meta(lib, uri);
     CachedLinkIdentity {
@@ -1636,7 +1659,7 @@ pub(crate) fn save_link_identity_with(
     } else if checked_no_isrc {
         let _ = lib.set_setting(
             &format!("{LINK_NO_ISRC_AT_PREFIX}{n}"),
-            &pm_library::db::now_unix().to_string(),
+            &format!("v2:{}", pm_library::db::now_unix()),
         );
     }
     if ambiguous {
@@ -1925,6 +1948,7 @@ pub(crate) fn schedule_missing(s: &Arc<NodeState>, uris: Vec<String>, allow_pina
         stream::iter(work_keys)
             .for_each_concurrent(CONCURRENCY, |(raw, k)| async move {
                 let mut ok = false;
+                let mut svc_failed = false;
                 let mut found_isrc: Option<String> = None;
                 let mut found_card: Option<pm_pubky::pinakes::Card> = None;
                 let mut found_meta: Option<CachedLinkMeta> = None;
@@ -1958,6 +1982,12 @@ pub(crate) fn schedule_missing(s: &Arc<NodeState>, uris: Vec<String>, allow_pina
                     {
                         ok = true;
                         found_isrc = Some(isrc);
+                    } else {
+                        svc_failed = match svc.as_str() {
+                            "tidal" => crate::tidal::is_configured(s_ref),
+                            "qobuz" => crate::qobuz::ready(s_ref, &crate::accounts::asking()).is_ok(),
+                            _ => false,
+                        };
                     }
                 }
 
@@ -1992,6 +2022,7 @@ pub(crate) fn schedule_missing(s: &Arc<NodeState>, uris: Vec<String>, allow_pina
                 }
                 if ok {
                     let lib = s_ref.library.lock().expect("library poisoned");
+                    let no_isrc = !svc_failed && found_isrc.is_none();
                     if let Some(card) = found_card.as_ref() {
                         save_card_identity(&lib, &raw, card, found_meta.as_ref());
                         save_link_identity_with(
@@ -2001,7 +2032,7 @@ pub(crate) fn schedule_missing(s: &Arc<NodeState>, uris: Vec<String>, allow_pina
                             None,
                             found_meta.as_ref(),
                             pm_pubky::song_identity::card_is_multi_recording(card),
-                            found_isrc.is_none(),
+                            no_isrc,
                         );
                     } else {
                         save_link_identity_with(
@@ -2011,7 +2042,7 @@ pub(crate) fn schedule_missing(s: &Arc<NodeState>, uris: Vec<String>, allow_pina
                             None,
                             found_meta.as_ref(),
                             false,
-                            found_isrc.is_none(),
+                            no_isrc,
                         );
                     }
                 }

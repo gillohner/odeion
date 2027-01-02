@@ -318,10 +318,19 @@ const NAME_FOR: Duration = Duration::from_secs(5);
 const MISSED_FOR: Duration = Duration::from_secs(600);
 const DOWN_FOR: Duration = Duration::from_secs(60);
 
-/// What Qobuz had no answer for, per person and account, and until when.
-fn missed() -> &'static std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>> {
-    static M: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>> =
-        std::sync::OnceLock::new();
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct MissedKey {
+    db: std::path::PathBuf,
+    who: String,
+    account: String,
+    what: String,
+}
+
+/// What Qobuz had no answer for, per node, person and account, and until when.
+fn missed() -> &'static std::sync::Mutex<std::collections::HashMap<MissedKey, std::time::Instant>> {
+    static M: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<MissedKey, std::time::Instant>>,
+    > = std::sync::OnceLock::new();
     M.get_or_init(Default::default)
 }
 
@@ -359,7 +368,7 @@ pub(crate) async fn item_quietly(s: &NodeState, id: &str) -> Result<SourceItem, 
             ..Default::default()
         })
     };
-    quietly(&who, &sess, id, asked).await
+    quietly(s, &who, &sess, id, asked).await
 }
 
 /// A song and its ISRC in one request, asked for like [`item_quietly`].
@@ -369,19 +378,28 @@ pub(crate) async fn track_quietly(s: &NodeState, id: &str) -> Result<(SourceItem
     let (app, sess) = ready(s, &who)?;
     let http = s.http_client();
     let asked = pm_sources::qobuz::track_detail(&http, &app, &sess.token, id);
-    quietly(&who, &sess, &format!("track:{id}"), asked).await
+    quietly(s, &who, &sess, &format!("track:{id}"), asked).await
 }
 
 /// Waits for `asked` (about the item `id`) as [`item_quietly`] says.
 async fn quietly<T>(
+    s: &NodeState,
     who: &Who,
     sess: &Session,
     id: &str,
     asked: impl std::future::Future<Output = Result<T, CallError>>,
 ) -> Result<T, ApiError> {
-    let key = |what: &str| {
-        let account = sess.user_id.as_deref().unwrap_or_default();
-        format!("{}|{account}|{what}", who.tag())
+    let account = sess
+        .user_id
+        .as_deref()
+        .filter(|x| !x.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| blake3::hash(sess.token.as_bytes()).to_hex()[..16].to_string());
+    let key = |what: &str| MissedKey {
+        db: s.db_path.clone(),
+        who: who.tag(),
+        account: account.clone(),
+        what: what.to_string(),
     };
     let give_up = |m: &str| ApiError::new(StatusCode::BAD_GATEWAY, m);
     {
@@ -433,8 +451,7 @@ fn isrc_kept(s: &NodeState, who: &Who, sess: &Session, isrc: &str) -> Option<Vec
         &s.library.lock().expect("library poisoned"),
         &isrc_key(who, sess, isrc),
     )?;
-    let (at, v) = serde_json::from_str::<(i64, Vec<Version>)>(&kept).ok()?;
-    (now() - at < ISRC_KEPT).then_some(v)
+    crate::tidal::decode_version_cache(&kept, now(), ISRC_KEPT)
 }
 
 /// What [`isrc_versions`] kept for the asking person, asking nobody. `None`: never looked up, or the
@@ -536,7 +553,7 @@ pub(crate) async fn isrc_versions(s: &NodeState, isrc: &str) -> Result<Vec<Versi
             ..Default::default()
         })
         .collect();
-    let j = serde_json::to_string(&(now(), &out)).expect("serializes");
+    let j = crate::tidal::encode_version_cache(now(), &out);
     let _ = who.put(&s.library.lock().expect("library poisoned"), &key, Some(&j));
     Ok(out)
 }
@@ -1078,7 +1095,7 @@ impl crate::signin::SignInSource for QobuzSignIn {
             st.session = None;
             st.health = None;
         });
-        crate::service_library::clear_saved_tracks_for(who, "qobuz");
+        crate::service_library::clear_saved_tracks_for(s, who, "qobuz");
         crate::search::forget_answers(s);
         Ok(())
     }
@@ -1106,7 +1123,7 @@ pub(crate) async fn logout(
         st.session = None;
         st.health = None;
     });
-    crate::service_library::clear_saved_tracks_for(&who, "qobuz");
+    crate::service_library::clear_saved_tracks_for(&s, &who, "qobuz");
     crate::search::forget_answers(&s);
     Ok(Json(view(&s, &who)))
 }
@@ -1172,7 +1189,7 @@ pub fn record(library: &pm_library::LibraryLock, who: &Who, r: &Result<String, S
             });
         }
         Err(StreamError::Ended(e)) => end(&mut st, e),
-        Err(StreamError::Track(_) | StreamError::Unavailable(_)) => return,
+        Err(StreamError::Track(_) | StreamError::Unavailable(_) | StreamError::PlayingElsewhere(_)) => return,
     }
     save(&lib, who, &st);
 }
@@ -1205,11 +1222,24 @@ pub(crate) fn open_track_blocking(
     let r = file_url_blocking(library, id, who);
     record(library, who, &r);
     let url = r.map_err(|e| match e {
+        StreamError::PlayingElsewhere(reason) => pm_zones::SourceError::Stopped {
+            uri: track_uri(id),
+            reason,
+        },
         StreamError::Ended(e) => fail(e.to_string()),
         StreamError::Mode(m) | StreamError::Track(m) | StreamError::Unavailable(m) => fail(m),
     })?;
     let reader =
-        pm_sources::qobuz::open_file_blocking(crate::sources::http_client(), &url, hold).map_err(fail)?;
+        pm_sources::qobuz::open_file_blocking(crate::sources::http_client(), &url, hold).map_err(|m| {
+            if pm_sources::readahead::is_elsewhere_text(&m) {
+                pm_zones::SourceError::Stopped {
+                    uri: track_uri(id),
+                    reason: "Qobuz is playing on another device with this account".into(),
+                }
+            } else {
+                fail(m)
+            }
+        })?;
     let ext = if content_type_for(format) == "audio/mpeg" {
         "mp3"
     } else {
@@ -1259,8 +1289,14 @@ async fn stream_with_query(
     let mime = content_type_for(format);
     let (person, tag) = (who.own().tag(), who.tag());
     let key = format!("qobuz/{tag}/{id}/{format}");
-    let (s2, id2, who2) = (s.clone(), id.clone(), who.clone());
+    let (s2, id2, who2, key2) = (s.clone(), id.clone(), who.clone(), key.clone());
     let (player, seq) = crate::tidal::stream_player(&headers, raw_query);
+    if !ahead {
+        if let Some(msg) = crate::tidal::check_stream_refusal(&key, player.as_deref(), seq) {
+            return Err(ApiError::new(StatusCode::CONFLICT, msg));
+        }
+    }
+    let player2 = player.clone();
     let ask = crate::growing::Ask {
         key: &key,
         who: &person,
@@ -1302,12 +1338,28 @@ async fn stream_with_query(
             let url = r.map_err(|e| match e {
                 StreamError::Mode(m) => fail(502, m),
                 StreamError::Ended(e) => fail(502, e.to_string()),
+                StreamError::PlayingElsewhere(m) => {
+                    if !ahead {
+                        crate::tidal::record_stream_refusal(&key2, player2.as_deref(), seq, &m);
+                    }
+                    fail(409, m)
+                }
                 StreamError::Track(m) => fail(404, m),
                 StreamError::Unavailable(m) => fail(503, m),
             })?;
             let (mut reader, len) =
                 pm_sources::qobuz::open_file_sized_blocking(crate::sources::http_client(), &url, hold)
-                    .map_err(|e| fail(502, e))?;
+                    .map_err(|e| {
+                        if pm_sources::readahead::is_elsewhere_text(&e) {
+                            let msg = "Qobuz is playing on another device with this account";
+                            if !ahead {
+                                crate::tidal::record_stream_refusal(&key2, player2.as_deref(), seq, msg);
+                            }
+                            fail(409, msg.into())
+                        } else {
+                            fail(502, e)
+                        }
+                    })?;
             // (one too big to hold is refused before it is downloaded)
             if len.is_some_and(|n| n > STREAM_MAX_BYTES as u64) {
                 return Err(fail(502, "track larger than the node relays".into()));
@@ -1320,7 +1372,17 @@ async fn stream_with_query(
                     Ok(0) => break,
                     Ok(k) => k,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(e) => return Err(fail(502, e.to_string())),
+                    Err(e) => {
+                        let s = e.to_string();
+                        if pm_sources::readahead::is_elsewhere_text(&s) {
+                            let msg = "Qobuz is playing on another device with this account";
+                            if !ahead {
+                                crate::tidal::record_stream_refusal(&key2, player2.as_deref(), seq, msg);
+                            }
+                            return Err(fail(409, msg.into()));
+                        }
+                        return Err(fail(502, s));
+                    }
                 };
                 n += k;
                 if n > STREAM_MAX_BYTES {
@@ -1360,6 +1422,7 @@ async fn stream_with_query(
             };
             Err(match code {
                 "404" => ApiError::not_found(words),
+                "409" => ApiError::new(StatusCode::CONFLICT, words),
                 "503" => ApiError::new(StatusCode::SERVICE_UNAVAILABLE, words),
                 _ => ApiError::new(StatusCode::BAD_GATEWAY, words),
             })

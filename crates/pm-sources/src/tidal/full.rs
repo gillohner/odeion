@@ -404,11 +404,13 @@ impl FullStream {
     }
 }
 
-/// Whether a failure is the mode's (switch it off) or only this track's.
+/// Whether a failure is the mode's (switch it off), only this track's, or the account playing
+/// on another device.
 #[derive(Debug)]
 pub enum FullError {
     Mode(String),
     Track(String),
+    PlayingElsewhere(String),
 }
 
 /// What TIDAL answered for a track, as the log and the health line say it: never a URL or token.
@@ -502,6 +504,31 @@ pub fn playback_info(
     )
     .map_err(|e| FullError::Track(format!("playback info: {e}")))?;
     let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+    if crate::readahead::is_elsewhere_http_status(status) {
+        let detail = v["userMessage"]
+            .as_str()
+            .or(v["error"].as_str())
+            .or_else(|| {
+                v["errors"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .and_then(|e| e["detail"].as_str())
+            })
+            .unwrap_or("");
+        let raw_fallback;
+        let check = if detail.is_empty() {
+            raw_fallback = String::from_utf8_lossy(&bytes);
+            raw_fallback.as_ref()
+        } else {
+            detail
+        };
+        let sub = v["subStatus"].as_u64();
+        if sub != Some(4005) && sub != Some(4006) && crate::readahead::is_elsewhere_text(check) {
+            return Err(FullError::PlayingElsewhere(
+                "TIDAL is playing on another device with this account".into(),
+            ));
+        }
+    }
     match status {
         200..=299 => Ok(v),
         404 => Err(FullError::Track("TIDAL has no stream for this track".into())),
@@ -1042,11 +1069,13 @@ pub fn open_as(
                 first = Some(format!("{answer}"));
                 (answer, media) = (a, m);
             }
+            Err(e @ FullError::PlayingElsewhere(_)) => return Err(e),
             Err(e) => {
                 tracing::info!(
                     "TIDAL full track {id}: asking LOSSLESS after AAC failed ({}); playing the AAC answer",
                     match &e {
-                        FullError::Mode(x) | FullError::Track(x) => x.as_str(),
+                        FullError::Mode(x) | FullError::Track(x) | FullError::PlayingElsewhere(x) =>
+                            x.as_str(),
                     }
                 );
             }
@@ -1069,7 +1098,15 @@ pub fn open_as(
     let source: Box<dyn std::io::Read + Send> = match &media {
         Media::File(url, ..) => {
             let (reader, len) =
-                crate::readahead::open_stream_cancellable(client, url, "stream").map_err(FullError::Track)?;
+                crate::readahead::open_stream_cancellable(client, url, "stream").map_err(|e| {
+                    if crate::readahead::is_elsewhere_text(&e) {
+                        FullError::PlayingElsewhere(
+                            "TIDAL is playing on another device with this account".into(),
+                        )
+                    } else {
+                        FullError::Track(e)
+                    }
+                })?;
             length = len;
             reader
         }
@@ -1182,7 +1219,11 @@ pub fn status(st: &ModeState, client_from: Option<String>, browser_available: bo
         service: "tidal".into(),
         enabled: st.enabled,
         signed_in: st.session.is_some(),
-        user: st.session.as_ref().and_then(|x| x.user_id.clone()),
+        user: st
+            .session
+            .as_ref()
+            .filter(|x| !x.unconfirmed)
+            .and_then(|x| x.user_id.clone()),
         from: st.session.as_ref().and_then(|x| x.from.clone()),
         quality: if st.quality.is_empty() {
             "max".into()
@@ -1436,5 +1477,131 @@ mod tests {
             at("info 3") < at("file 1 done"),
             "another account waited: {log:?}"
         );
+    }
+
+    #[test]
+    fn playing_on_another_device_is_reported_and_leaves_mode_on() {
+        let client: &'static reqwest::blocking::Client =
+            Box::leak(Box::new(reqwest::blocking::Client::new()));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let c2 = calls.clone();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let app = axum::Router::new().route(
+                    "/tracks/{id}/playbackinfopostpaywall",
+                    axum::routing::get(move || {
+                        let c2 = c2.clone();
+                        async move {
+                            c2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            (
+                                axum::http::StatusCode::FORBIDDEN,
+                                axum::Json(serde_json::json!({
+                                    "status": 403,
+                                    "subStatus": 4010,
+                                    "userMessage": "Playback was paused because you are currently on another device."
+                                })),
+                            )
+                        }
+                    }),
+                );
+                let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let at = format!("http://{}", l.local_addr().unwrap());
+                tx.send(at).unwrap();
+                axum::serve(l, app).await.unwrap();
+            });
+        });
+        let base = rx.recv().unwrap();
+        let sess = Session {
+            access_token: "t".into(),
+            user_id: Some("elsewhere-1".into()),
+            country: "CH".into(),
+            ..Default::default()
+        };
+        let ep = endpoints(&base);
+        let r = open_as(client, &ep, &sess, "HI_RES_LOSSLESS", "1");
+        match &r {
+            Err(FullError::PlayingElsewhere(msg)) => {
+                assert_eq!(msg, "TIDAL is playing on another device with this account");
+            }
+            other => panic!(
+                "expected PlayingElsewhere, got {:?}",
+                other.as_ref().map(|_| "Ok")
+            ),
+        }
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "never retries LOSSLESS after PlayingElsewhere"
+        );
+        // Mode stays enabled and session stays intact
+        let store = MemoryStore::default();
+        update(&store, |st| {
+            st.enabled = true;
+            st.session = Some(sess.clone());
+        });
+        record(&store, &r.map(Some));
+        let st = load(&store);
+        assert!(st.enabled, "playing elsewhere must not disable full tracks");
+        assert!(st.session.is_some());
+    }
+
+    #[test]
+    fn playback_info_does_not_classify_429_or_5xx_as_playing_elsewhere() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let app = axum::Router::new()
+                    .route(
+                        "/tracks/429/playbackinfopostpaywall",
+                        axum::routing::get(|| async {
+                            (
+                                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                                axum::Json(serde_json::json!({
+                                    "status": 429,
+                                    "userMessage": "Concurrent request limit reached"
+                                })),
+                            )
+                        }),
+                    )
+                    .route(
+                        "/tracks/502/playbackinfopostpaywall",
+                        axum::routing::get(|| async {
+                            (
+                                axum::http::StatusCode::BAD_GATEWAY,
+                                "<html>Simultaneous upstream failure on another device</html>",
+                            )
+                        }),
+                    );
+                let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let at = format!("http://{}", l.local_addr().unwrap());
+                tx.send(at).unwrap();
+                axum::serve(l, app).await.unwrap();
+            });
+        });
+        let base = rx.recv().unwrap();
+        let client = reqwest::blocking::Client::new();
+        let sess = Session {
+            access_token: "t".into(),
+            user_id: Some("u".into()),
+            country: "CH".into(),
+            ..Default::default()
+        };
+        for id in ["429", "502"] {
+            let r = playback_info(&client, &base, &sess, id, "LOSSLESS");
+            assert!(
+                matches!(r, Err(FullError::Track(_))),
+                "status {id} must stay FullError::Track, got {:?}",
+                r.as_ref().map(|_| "Ok")
+            );
+        }
     }
 }

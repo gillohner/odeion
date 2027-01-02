@@ -488,11 +488,7 @@ pub(crate) async fn refresh_all_within(s: &NodeState, deadline: Duration) {
     let whos = {
         let lib = s.library.lock().expect("library poisoned");
         let mut list = vec![Who::Owner];
-        for k in crate::people::listed_keys(&lib).unwrap_or_default() {
-            if crate::people::listed_for_music(&lib, &k) {
-                list.push(Who::Listener(k));
-            }
-        }
+        list.extend(crate::people::music_keys(&lib).into_iter().map(Who::Listener));
         list
     };
     refresh_jobs(s, whos, deadline, 1).await;

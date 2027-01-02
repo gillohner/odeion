@@ -9,9 +9,9 @@ use crate::song_identity::{isrcs_of_recording, known_song_links_for, song_addres
 use crate::state::NodeState;
 use crate::types::*;
 use pm_model::MusicUri;
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 /// The services that find a song by its ISRC.
 const BY_ISRC: [&str; 4] = ["tidal", "qobuz", "deezer", "spotify"];
@@ -20,27 +20,12 @@ const ISRCS_FOR: Duration = Duration::from_millis(1500);
 const SERVICE_FOR: Duration = Duration::from_millis(2500);
 /// How many of a recording's ISRCs are tried on a service.
 const ISRCS: usize = 3;
-/// A service that refused or didn't answer isn't asked for the same song again this long.
-const AGAIN: Duration = Duration::from_secs(600);
 /// How many lookups a list that is shown makes, for the next time it is opened.
 const ROWS: usize = 6;
-
-fn refused() -> &'static Mutex<HashMap<String, Instant>> {
-    static REFUSED: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
-    REFUSED.get_or_init(Default::default)
-}
 
 /// One service's songs with one of `isrcs`, as the asking person gets them.
 async fn on_service(s: &NodeState, svc: &str, isrcs: &[String]) -> Option<Version> {
     for isrc in isrcs.iter().take(ISRCS) {
-        let key = format!("{}|{svc}|{isrc}", crate::accounts::asking().tag());
-        {
-            let mut r = refused().lock().unwrap_or_else(|e| e.into_inner());
-            r.retain(|_, at| at.elapsed() < AGAIN);
-            if r.contains_key(&key) {
-                continue;
-            }
-        }
         let asked = async {
             match svc {
                 "tidal" => crate::tidal::isrc_versions(s, isrc).await,
@@ -58,13 +43,7 @@ async fn on_service(s: &NodeState, svc: &str, isrcs: &[String]) -> Option<Versio
                     });
                 }
             }
-            _ => {
-                refused()
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(key, Instant::now());
-                return None;
-            }
+            _ => return None,
         }
     }
     None
@@ -116,13 +95,17 @@ fn kept(s: &NodeState, uris: &[String], expected_recording: Option<&str>) -> Vec
     out
 }
 
-fn sure_isrcs_of(s: &NodeState, uris: &[String]) -> Vec<String> {
+fn sure_isrcs_of(s: &NodeState, uris: &[String], want_mbid: Option<&str>) -> Vec<String> {
     let lib = s.library.lock().expect("library poisoned");
     let mut seen = HashSet::new();
     let mut isrcs: Vec<String> = uris
         .iter()
         .flat_map(|u| isrcs_in(&song_addresses(&lib, u)))
-        .filter(|i| !crate::song_identity::is_multi_recording_isrc(&lib, i))
+        .filter(|i| {
+            !crate::song_identity::is_multi_recording_isrc(&lib, i)
+                && want_mbid
+                    .is_none_or(|w| crate::song_identity::sure_recording(&lib, i).is_none_or(|r| r == w))
+        })
         .collect();
     isrcs.retain(|i| seen.insert(i.clone()));
     isrcs
@@ -239,7 +222,16 @@ pub(crate) async fn add_to_page(s: &Arc<NodeState>, pg: &mut ItemPage, link: Opt
             }
         }
     }
-    let isrcs = sure_isrcs_of(s, &uris);
+    if let Some(l) = link {
+        let isrc = {
+            let lib = s.library.lock().expect("library poisoned");
+            crate::song_identity::cached_link_identity(&lib, l).isrc
+        };
+        if let Some(i) = isrc {
+            crate::song_identity::ensure_isrc_recordings(s, &i, ISRCS_FOR).await;
+        }
+    }
+    let isrcs = sure_isrcs_of(s, &uris, want_mbid.as_deref());
     let own = link.and_then(service_of);
     let here = |svc: &str| own == Some(svc) || pg.versions.iter().any(|v| v.source == svc && !v.maybe);
     let ask: Vec<&str> = BY_ISRC
@@ -270,7 +262,7 @@ pub(crate) fn add_to_rows(s: &NodeState, rows: &mut [DiscoverItem]) {
     for it in rows.iter_mut().filter(|it| is_song(it)) {
         let uri = it.page.clone().unwrap_or_else(|| it.uri.clone());
         let own = service_of(&uri);
-        let isrcs = sure_isrcs_of(s, std::slice::from_ref(&uri));
+        let isrcs = sure_isrcs_of(s, std::slice::from_ref(&uri), None);
         let mut more = kept(s, std::slice::from_ref(&uri), None);
         for i in isrcs.iter().take(ISRCS) {
             more.extend(crate::tidal::isrc_kept_versions(s, i).unwrap_or_default());
@@ -295,7 +287,7 @@ pub(crate) fn look_up_later(s: &Arc<NodeState>, rows: &[DiscoverItem]) {
     for it in rows.iter().filter(|it| is_song(it)) {
         let uri = it.page.as_deref().unwrap_or(&it.uri);
         let own = service_of(uri);
-        let Some(isrc) = sure_isrcs_of(s, std::slice::from_ref(&uri.to_string()))
+        let Some(isrc) = sure_isrcs_of(s, std::slice::from_ref(&uri.to_string()), None)
             .into_iter()
             .next()
         else {

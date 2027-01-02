@@ -423,12 +423,35 @@ async function barDrawsPauseOnRetry(browser, width) {
   } finally { await context.close(); }
 }
 
+async function browserPauseAfterErrorStillPicksUp(browser, width) {
+  // 12. If the browser's own <audio> element fires `pause` right after `error` (not `browserPause`),
+  // the mid-song pick-up still runs instead of cancelling itself.
+  const { page, context, state, playRow } = await open(browser, width);
+  try {
+    await playRow(1);
+    await past(page, 1);
+    const given = (await srcs(page)).length;
+    await page.evaluate(() => {
+      const el = document.querySelector('#browser');
+      window.__broken = true;
+      el.dispatchEvent(new Event('error'));
+      el.pause();
+    });
+    await sleep(2000);
+    const up = await playing(page);
+    assert.deepEqual((await srcs(page)).slice(given).map(songOf), [2], `${width}: Song 2 still picks up after browser pause event`);
+    assert.equal(songOf(up.src), 2, `${width}: and plays (${up.src})`);
+    assert.ok(up.time >= 1, `${width}: from where it broke off (${up.time})`);
+    assert.deepEqual(state.errors, [], `${width}: no page errors`);
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
   let failed = 0;
   try {
     for (const width of (process.env.UI_WIDTHS ? process.env.UI_WIDTHS.split(',').map(Number) : [1280, 1024, 768])) {
-      for (const [name, fn] of [['a song started meanwhile keeps playing', staleMidSong], ['a later song at the same place is picked up', laterSongPickedUp], ['the same song started again', samePlayedAgain], ['Pause in the wait stays paused', pausedStaysPaused], ['Previous in the wait', previousInTheWait], ['a seek in the wait', seekInTheWait], ['an earlier song removed in the wait', earlierSongRemoved], ['a saved song that does not open', savedNotOpened], ['Pause then Play in the wait', pauseThenPlay], ['Play in the wait', playInTheWait], ['a failed Move in the wait', failedMoveInTheWait], ['bar draws Pause when mid-song retry opens', barDrawsPauseOnRetry]]) {
+      for (const [name, fn] of [['a song started meanwhile keeps playing', staleMidSong], ['a later song at the same place is picked up', laterSongPickedUp], ['the same song started again', samePlayedAgain], ['Pause in the wait stays paused', pausedStaysPaused], ['Previous in the wait', previousInTheWait], ['a seek in the wait', seekInTheWait], ['an earlier song removed in the wait', earlierSongRemoved], ['a saved song that does not open', savedNotOpened], ['Pause then Play in the wait', pauseThenPlay], ['Play in the wait', playInTheWait], ['a failed Move in the wait', failedMoveInTheWait], ['bar draws Pause when mid-song retry opens', barDrawsPauseOnRetry], ['browser pause after error still picks up', browserPauseAfterErrorStillPicksUp]]) {
         try { await Promise.race([fn(browser, width), sleep(60000).then(() => { throw new Error('timed out after 60 s'); })]); console.log(`PASS ${width} ${name}`); } catch (e) { failed++; console.log(`FAIL ${width} ${name}: ${e.message}`); }
       }
     }

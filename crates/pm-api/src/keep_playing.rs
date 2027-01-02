@@ -134,17 +134,15 @@ pub(crate) async fn continue_after_service_song(
                 .collect()
         })
         .await;
-    // The zone may have moved on meanwhile (a new queue, a Stop and Play): only an ended queue
-    // still at that song goes on
+    // The zone may have moved on meanwhile (a new queue, a Stop and Play): check the live queue
+    // lock as well as transport state so a recent clear/replace is never missed while the engine
+    // thread catches up.
     let st = zone.state();
-    if picks.is_empty()
-        || !st.radio
-        || st.queue.last().map(|q| q.id) != Some(last.id)
-        || st.now_playing.is_some()
-    {
+    let q = zone.queue();
+    if picks.is_empty() || !st.radio || q.last().map(|q| q.id) != Some(last.id) || st.now_playing.is_some() {
         return;
     }
-    let start = st.queue.len();
+    let start = q.len();
     tracing::info!(zone = %zone.id(), added = picks.len(), "radio: continuing after a streaming song");
     if zone.enqueue(picks, pm_zones::Insert::End).is_empty() {
         return;

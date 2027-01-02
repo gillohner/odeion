@@ -540,7 +540,8 @@ async fn one(
                     pm_sources::tidal::full::open_as(tidal_client(), &tidal::endpoints(&p2), &sess, q, &tid)
                         .map_err(|e| match e {
                             pm_sources::tidal::full::FullError::Mode(m)
-                            | pm_sources::tidal::full::FullError::Track(m) => m,
+                            | pm_sources::tidal::full::FullError::Track(m)
+                            | pm_sources::tidal::full::FullError::PlayingElsewhere(m) => m,
                         })
                 };
                 let mut f = open(quality)?;
@@ -579,7 +580,8 @@ async fn one(
                         }
                         pm_sources::qobuz::StreamError::Mode(m)
                         | pm_sources::qobuz::StreamError::Track(m)
-                        | pm_sources::qobuz::StreamError::Unavailable(m) => m,
+                        | pm_sources::qobuz::StreamError::Unavailable(m)
+                        | pm_sources::qobuz::StreamError::PlayingElsewhere(m) => m,
                     })
                 },
             )?;
