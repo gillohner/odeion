@@ -6,7 +6,7 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2027-01-02
 
-- **Songs waiting on this node or phone in a collection now have *Select* (and long-press on a phone) like every other song list.** Before, a collection of local songs that weren't matched to MusicBrainz yet had no *Select* button and long-pressing a row opened its menu instead, so you could only queue, tag, add to another collection or remove them one by one. Now *Select* lets you act on several at once and remove them together with *Undo*. Test: `tools/ui-collection-local-select.js`.
+- **Songs waiting on this node or phone in a collection now have *Select* (and long-press on a phone) like every other song list.** Before, a collection of local songs that weren't matched to MusicBrainz yet had no *Select* button and long-pressing a row opened its menu instead, so you could only queue, tag, add to another collection or remove them one by one. Now *Select* lets you act on several at once and remove them together with *Undo*. Tests: `tools/ui-collection-local-select.js`, `tools/ui-playlist-local-only.js`.
 - **Nothing changes on screen (groundwork for Listen together):** `/v1/events` `pong` answers now include `at`, the node's steady monotonic clock in milliseconds, and `pm-zones` gains a wall-clock-paced silent output (`ClockOutput`), `SilentSource`, `Zones::create_with`, and atomic `(position_ms, at_ms)` clock snapshots captured together inside `publish()`. Idle nodes and existing speakers and queues behave as before. Tests: `crates/pm-zones/src/outputs/clock.rs`, `crates/pm-zones/tests/zone.rs`, `crates/pm-api/tests/node_setup.rs`, `crates/pm-client/tests/resync.rs`.
 
 ### 2027-01-01
