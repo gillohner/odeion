@@ -370,3 +370,1342 @@ async fn a_join_that_turns_out_wrong_is_taken_back() {
     crate::tidal::cache_put(&s, "pinakes.version.t", &[Version { from, ..before }]);
     assert_eq!(now().await.len(), 1, "kept since: used");
 }
+
+#[tokio::test]
+async fn qobuz_and_library_songs_recover_pinakes_links_from_isrc_hub() {
+    use axum::routing::post;
+    use std::collections::BTreeMap;
+
+    const CAYA_REC: &str = "70ac6733-068f-4613-b06b-bea17cfbcc30";
+    const CAYA_ISRC: &str = "USGF19942503";
+    const AAG_REC: &str = "d550b70a-31cd-4c23-a7c3-0f1488b84417";
+    const AAG_ISRC: &str = "USGF19972701";
+    const COLD_REC: &str = "66666666-6666-4666-8666-666666666666";
+    const COLD_ISRC: &str = "USCLD0000001";
+    const MULTI_ISRC: &str = "CH3960600037";
+    const MULTI_A: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const MULTI_B: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+    const CONF_REC: &str = "33333333-3333-4333-8333-333333333333";
+    const CONF_OTHER: &str = "44444444-4444-4444-8444-444444444444";
+    const CONF_ISRC: &str = "USCNF0000001";
+    const REV_REC: &str = "55555555-5555-4555-8555-555555555555";
+    const REV_OTHER: &str = "77777777-7777-4777-8777-777777777777";
+    const REV_ISRC: &str = "USREV0000001";
+
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    let pinakes_isrc_asks: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let pinakes_isrc_log = pinakes_isrc_asks.clone();
+
+    let isrcs_of_rec = |mbid: &str| match mbid {
+        CAYA_REC => vec![CAYA_ISRC],
+        AAG_REC => vec![AAG_ISRC],
+        COLD_REC => vec![COLD_ISRC],
+        CONF_REC => vec![CONF_ISRC],
+        _ => Vec::new(),
+    };
+    let recs_of_isrc = |isrc: &str| match isrc {
+        CAYA_REC => Vec::new(),
+        CAYA_ISRC => vec![CAYA_REC],
+        AAG_ISRC => vec![AAG_REC],
+        COLD_ISRC => vec![COLD_REC],
+        CONF_ISRC => vec![CONF_REC],
+        MULTI_ISRC => vec![MULTI_A, MULTI_B],
+        _ => Vec::new(),
+    };
+
+    let mock = Router::new()
+        .route(
+            "/mb/recording/{id}",
+            get(move |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                Json(serde_json::json!({"id": id, "title": "Track", "isrcs": isrcs_of_rec(&id)}))
+            }),
+        )
+        .route(
+            "/mb/isrc/{isrc}",
+            get(move |axum::extract::Path(isrc): axum::extract::Path<String>| async move {
+                let recs: Vec<_> = recs_of_isrc(&isrc)
+                    .into_iter()
+                    .map(|id| serde_json::json!({"id": id, "title": "Track"}))
+                    .collect();
+                if recs.is_empty() {
+                    (StatusCode::NOT_FOUND, Json(serde_json::json!({})))
+                } else {
+                    (StatusCode::OK, Json(serde_json::json!({"isrc": isrc, "recordings": recs})))
+                }
+            }),
+        )
+        .route(
+            "/mb/recording",
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                let rows: Vec<_> = [CAYA_REC, AAG_REC, COLD_REC, CONF_REC]
+                    .into_iter()
+                    .filter(|r| q["query"].contains(r) || isrcs_of_rec(r).iter().any(|i| q["query"].contains(i)))
+                    .map(|r| serde_json::json!({"id": r, "title": "Track", "isrcs": isrcs_of_rec(r)}))
+                    .collect();
+                Json(serde_json::json!({"count": rows.len(), "recordings": rows}))
+            }),
+        )
+        .route(
+            "/v1/oauth2/token",
+            post(|| async { Json(serde_json::json!({"access_token": "app", "expires_in": 14400})) }),
+        )
+        .route(
+            "/tracks",
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                let data: Vec<_> = match q.get("filter[isrc]").map(String::as_str) {
+                    Some(CAYA_ISRC) => vec![serde_json::json!({"id": "77610759", "type": "tracks", "attributes": {"title": "Come As You Are", "isrc": CAYA_ISRC, "duration": "PT3M39S"}})],
+                    Some(AAG_ISRC) => vec![serde_json::json!({"id": "2570672", "type": "tracks", "attributes": {"title": "About A Girl (Live)", "isrc": AAG_ISRC, "duration": "PT3M38S"}})],
+                    _ => Vec::new(),
+                };
+                Json(serde_json::json!({"data": data}))
+            }),
+        )
+        .route(
+            "/track/get",
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                let (id, title, isrc) = match q.get("track_id").map(String::as_str) {
+                    Some("14158546") => (14158546_i64, "Come As You Are", CAYA_ISRC),
+                    Some("755930") => (755930, "About A Girl (Live)", AAG_ISRC),
+                    Some("755931") => (755931, "Cold Song", COLD_ISRC),
+                    Some("999001") => (999001, "Falling", MULTI_ISRC),
+                    _ => return (StatusCode::NOT_FOUND, Json(serde_json::json!({}))),
+                };
+                (
+                    StatusCode::OK,
+                    Json(serde_json::json!({
+                        "id": id,
+                        "title": title,
+                        "isrc": isrc,
+                        "performer": {"name": "Artist"},
+                        "duration": 218,
+                        "album": {"id": "a1", "title": "Album"}
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/track/search",
+            get(|| async { Json(serde_json::json!({"tracks": {"items": []}})) }),
+        )
+        .route(
+            "/v1/search",
+            get(|| async { Json(serde_json::json!({"items": [], "cursor": null, "reach_truncated": false})) }),
+        )
+        .route(
+            "/v1/resources/by-uri",
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                let uri = q["uri"].as_str();
+                if uri.contains("/isrc/") {
+                    pinakes_isrc_log.lock().unwrap().push(uri.to_string());
+                }
+                if uri == format!("https://musicbrainz.org/recording/{CAYA_REC}")
+                    || uri == format!("https://musicbrainz.org/recording/{AAG_REC}")
+                    || uri == format!("https://musicbrainz.org/recording/{COLD_REC}")
+                    || uri == format!("https://musicbrainz.org/recording/{CONF_REC}")
+                    || uri == format!("https://musicbrainz.org/recording/{REV_REC}")
+                    || uri == "https://open.qobuz.com/track/755931"
+                {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "rec-empty", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "Track", "site": "MusicBrainz",
+                            "also_on": []
+                        })),
+                    );
+                }
+                if uri == format!("https://musicbrainz.org/recording/{CONF_OTHER}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "rec-other", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "Other Track", "site": "MusicBrainz",
+                            "also_on": [{"uri": "https://music.apple.com/song/8888", "site": "Apple Music"}]
+                        })),
+                    );
+                }
+                if uri == format!("https://musicbrainz.org/isrc/{CAYA_ISRC}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "isrc-caya", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "Come As You Are", "site": "MusicBrainz",
+                            "facts": {"mbid": CAYA_REC, "isrc": CAYA_ISRC},
+                            "also_on": [
+                                {"uri": "https://tidal.com/track/77610759", "site": "TIDAL"},
+                                {"uri": "https://open.spotify.com/track/0MKGH8UMfCnq5w7nG06oM5", "site": "Spotify"},
+                                {"uri": "https://music.apple.com/song/1586410663", "site": "Apple Music"}
+                            ]
+                        })),
+                    );
+                }
+                if uri == format!("https://musicbrainz.org/isrc/{AAG_ISRC}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "isrc-aag", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "About A Girl (Live)", "site": "MusicBrainz",
+                            "facts": {"mbid": AAG_REC, "isrc": AAG_ISRC},
+                            "also_on": [
+                                {"uri": "https://tidal.com/track/2570672", "site": "TIDAL"},
+                                {"uri": "https://open.spotify.com/track/48YkpE5enOln5c7jXSTuHL", "site": "Spotify"},
+                                {"uri": "https://music.apple.com/song/999", "site": "Apple Music", "derived": true, "kind": "maybe"}
+                            ]
+                        })),
+                    );
+                }
+                if uri == format!("https://musicbrainz.org/isrc/{MULTI_ISRC}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "isrc-multi", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "The Call", "site": "MusicBrainz",
+                            "also_on": [{"uri": "https://open.spotify.com/track/trapMulti", "site": "Spotify"}]
+                        })),
+                    );
+                }
+                if uri == format!("https://musicbrainz.org/isrc/{CONF_ISRC}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "isrc-conflict", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "Wrong", "site": "MusicBrainz",
+                            "facts": {"mbid": CONF_OTHER, "isrc": CONF_ISRC},
+                            "also_on": [{"uri": "https://open.spotify.com/track/trapConflict", "site": "Spotify"}]
+                        })),
+                    );
+                }
+                if uri == format!("https://musicbrainz.org/isrc/{REV_ISRC}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "isrc-reverse", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "Other Reverse", "site": "MusicBrainz",
+                            "also_on": [
+                                {"uri": format!("https://musicbrainz.org/recording/{REV_OTHER}"), "site": "MusicBrainz"},
+                                {"uri": "https://open.spotify.com/track/trapReverse", "site": "Spotify"}
+                            ]
+                        })),
+                    );
+                }
+                (StatusCode::NOT_FOUND, Json(serde_json::json!({})))
+            }),
+        )
+        .route(
+            "/v1/resolve",
+            post(move |Json(body): Json<serde_json::Value>| async move {
+                let uri = body["uri"].as_str().unwrap_or("");
+                if uri == format!("https://musicbrainz.org/isrc/{COLD_ISRC}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "isrc-cold", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "Cold Song", "site": "MusicBrainz",
+                            "facts": {"mbid": COLD_REC, "isrc": COLD_ISRC},
+                            "also_on": [{"uri": "https://open.spotify.com/track/coldSpotify", "site": "Spotify"}]
+                        })),
+                    );
+                }
+                (StatusCode::NOT_FOUND, Json(serde_json::json!({})))
+            }),
+        )
+        .fallback(|| async { (StatusCode::NOT_FOUND, Json(serde_json::json!({}))) });
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, _) = two_people_node(dir.path(), &base).await;
+    s.set_contact("test@example.org").unwrap();
+    s.set_pinakes_base(&base).unwrap();
+    *s.mb_base.write().unwrap() = format!("{base}/mb");
+    for isrc in [CAYA_ISRC, AAG_ISRC, COLD_ISRC, MULTI_ISRC, CONF_ISRC] {
+        crate::tidal::cache_put(&s, &format!("deezer.version.isrc.{isrc}"), &[]);
+    }
+    let lib_caya = {
+        let lib = s.library.lock().unwrap();
+        let mode = |token: &str| {
+            serde_json::json!({"enabled": true, "quality": "max", "session": {"token": token, "user_id": token, "hires": true}})
+                .to_string()
+        };
+        lib.set_setting(
+            qobuz::APP_KEY,
+            r#"{"id": "100000000", "secret": "s3cret", "from": "settings"}"#,
+        )
+        .unwrap();
+        lib.set_setting(qobuz::STATE_KEY, &mode("t-owner")).unwrap();
+        lib.set_setting(&format!("person.{anna}.{}", qobuz::STATE_KEY), &mode("t-anna"))
+            .unwrap();
+        lib.set_setting(accounts::SOURCE_POLICY_KEY, "own").unwrap();
+        song_identity::save_isrc_recordings(&lib, CONF_ISRC, &[CONF_REC.into()]);
+        song_identity::save_recording_isrcs(&lib, CONF_REC, &[CONF_ISRC.into()]);
+        add_song(&lib, dir.path(), "caya.flac", CAYA_REC)
+    };
+    let app = router(s.clone());
+    let tok = accounts::mint(&s, anna).unwrap();
+
+    // 1. Library song whose Pinakes recording card has empty `also_on` recovers Spotify & Apple Music via `isrc` hub
+    let (st, pg_lib, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/lib-{lib_caya}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_lib}");
+    let lib_sources: BTreeMap<String, Vec<String>> =
+        pg_lib["also_on"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .fold(BTreeMap::new(), |mut m, v| {
+                m.entry(v["source"].as_str().unwrap().to_string())
+                    .or_default()
+                    .push(v["url"].as_str().unwrap_or("").to_string());
+                m
+            });
+    assert!(
+        lib_sources.contains_key("spotify") && lib_sources.contains_key("apple-music"),
+        "library song page must recover Spotify & Apple Music from Pinakes ISRC card: {pg_lib}"
+    );
+
+    // 2. Qobuz song resolving to library-owned recording recovers Spotify & Apple Music (never duplicating Qobuz)
+    let caya_qobuz_id = pm_sources::pages::page_id("https://open.qobuz.com/track/14158546");
+    let (st, pg_caya, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/{caya_qobuz_id}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_caya}");
+    let caya_also = sources(&pg_caya);
+    assert!(
+        caya_also.contains(&("library".into(), false))
+            && caya_also.contains(&("tidal".into(), false))
+            && caya_also.contains(&("spotify".into(), false))
+            && caya_also.contains(&("apple-music".into(), false)),
+        "Qobuz song page backed by library recording must keep Spotify & Apple Music: {pg_caya}"
+    );
+    let caya_open: Vec<_> = pg_caya["open_on"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["source"].as_str().unwrap().to_string())
+        .collect();
+    assert!(
+        caya_open.contains(&"spotify".into()) && caya_open.contains(&"apple-music".into()),
+        "open_on must include Spotify & Apple Music: {pg_caya}"
+    );
+
+    // 3. Qobuz song NOT in library recovers Spotify + probable Apple Music (`maybe`), excluding `maybe` from `open_on`
+    let aag_qobuz_id = pm_sources::pages::page_id("https://open.qobuz.com/track/755930");
+    let (st, pg_aag, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/{aag_qobuz_id}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_aag}");
+    let aag_also = sources(&pg_aag);
+    assert!(
+        aag_also.contains(&("tidal".into(), false))
+            && aag_also.contains(&("spotify".into(), false))
+            && aag_also.contains(&("apple-music".into(), true)),
+        "Qobuz song page not in library must recover Spotify & probable Apple Music from Pinakes ISRC card: {pg_aag}"
+    );
+    let aag_open: Vec<_> = pg_aag["open_on"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v["source"].as_str().unwrap().to_string())
+        .collect();
+    assert!(!aag_open.contains(&"apple-music".into()), "{pg_aag}");
+
+    // 3b. Cold ISRC (`by-uri` 404 -> `POST /v1/resolve`) resolves on a Qobuz song page
+    let cold_qobuz_id = pm_sources::pages::page_id("https://open.qobuz.com/track/755931");
+    let (st, pg_cold, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/{cold_qobuz_id}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_cold}");
+    assert!(
+        sources(&pg_cold).contains(&("spotify".into(), false)),
+        "cold Pinakes ISRC hub must resolve via /v1/resolve on Qobuz page: {pg_cold}"
+    );
+
+    // 4. Multi-recording ISRC (`CH3960600037`) must NOT join Pinakes links, local ISRC match, or `keep_card_links`
+    {
+        let lib = s.library.lock().unwrap();
+        let mut local_dup = untagged_track(dir.path().join("dup.flac"), "The Call", "Gotthard");
+        local_dup.isrc = Some(pm_model::Isrc::parse(MULTI_ISRC).unwrap());
+        lib.upsert_track(&local_dup).unwrap();
+    }
+    let multi_qobuz_id = pm_sources::pages::page_id("https://open.qobuz.com/track/999001");
+    let (st, pg_multi, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/{multi_qobuz_id}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_multi}");
+    assert!(
+        !sources(&pg_multi)
+            .iter()
+            .any(|(svc, _)| svc == "spotify" || svc == "library"),
+        "multi-recording ISRC must not join Pinakes links or library ISRC track: {pg_multi}"
+    );
+    assert!(
+        pinakes_isrc_asks
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|u| u.contains(CAYA_ISRC)),
+        "{:?}",
+        pinakes_isrc_asks.lock().unwrap()
+    );
+    {
+        let lib = s.library.lock().unwrap();
+        let isrc_uri = format!("https://musicbrainz.org/isrc/{MULTI_ISRC}");
+        let card: pm_pubky::pinakes::Card = serde_json::from_value(serde_json::json!({
+            "id": "isrc-multi",
+            "uri": isrc_uri,
+            "status": "ok",
+            "also_on": [{"uri": "https://open.spotify.com/track/trapMulti", "site": "Spotify"}]
+        }))
+        .unwrap();
+        song_identity::keep_card_links(&lib, &isrc_uri, &card, &card.also_on);
+        assert!(
+            song_identity::known_song_links(&lib, &isrc_uri).is_empty(),
+            "keep_card_links must refuse Pinakes links on a multi-recording ISRC"
+        );
+    }
+
+    // 5. Conflicting Pinakes ISRC card must not join `CONF_REC` nor black out `CONF_OTHER`, even in reverse order
+    let (st, pg_conf, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/mb-{CONF_REC}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_conf}");
+    assert!(
+        !sources(&pg_conf).iter().any(|(svc, _)| svc == "spotify"),
+        "ISRC card pointing to a different recording MBID must not join: {pg_conf}"
+    );
+    let (st, pg_other, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/mb-{CONF_OTHER}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_other}");
+    assert!(
+        sources(&pg_other).contains(&("apple-music".into(), false)),
+        "other recording's own card must remain intact: {pg_other}"
+    );
+    // Reverse order: `isrc-{REV_ISRC}` opened before `REV_REC` learns `REV_ISRC -> [REV_REC]`
+    let _ = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/isrc-{REV_ISRC}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    {
+        let lib = s.library.lock().unwrap();
+        song_identity::save_isrc_recordings(&lib, REV_ISRC, &[REV_REC.into()]);
+        song_identity::save_recording_isrcs(&lib, REV_REC, &[REV_ISRC.into()]);
+    }
+    let (st, pg_rev, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/mb-{REV_REC}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_rev}");
+    assert!(
+        !sources(&pg_rev).iter().any(|(svc, _)| svc == "spotify"),
+        "reverse-order conflicting ISRC card must be cleared once recording is known: {pg_rev}"
+    );
+}
+
+#[tokio::test]
+async fn youtube_and_deezer_appear_when_enabled_and_hide_when_switched_off() {
+    const BOH_REC: &str = "b1a9c0e9-d987-4042-ae91-78d6a3267d69";
+    const AAG_REC: &str = "d550b70a-31cd-4c23-a7c3-0f1488b84417";
+    const AAG_ISRC: &str = "USGF19972701";
+
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    let mock = Router::new()
+        .route(
+            "/mb/recording/{id}",
+            get(move |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                let isrcs = if id == AAG_REC { vec![AAG_ISRC] } else { Vec::new() };
+                Json(serde_json::json!({"id": id, "title": "Song", "isrcs": isrcs}))
+            }),
+        )
+        .route(
+            "/mb/isrc/{isrc}",
+            get(move |axum::extract::Path(isrc): axum::extract::Path<String>| async move {
+                if isrc == AAG_ISRC {
+                    (StatusCode::OK, Json(serde_json::json!({"isrc": isrc, "recordings": [{"id": AAG_REC, "title": "About A Girl"}]})))
+                } else {
+                    (StatusCode::NOT_FOUND, Json(serde_json::json!({})))
+                }
+            }),
+        )
+        .route(
+            "/track/get",
+            get(|| async {
+                Json(serde_json::json!({
+                    "id": 755930, "title": "About A Girl", "isrc": AAG_ISRC,
+                    "performer": {"name": "Nirvana"}, "duration": 218,
+                    "album": {"id": "a1", "title": "Unplugged"}
+                }))
+            }),
+        )
+        .route(
+            "/v1/search",
+            get(|| async { Json(serde_json::json!({"items": [], "cursor": null, "reach_truncated": false})) }),
+        )
+        .route(
+            "/v1/resources/by-uri",
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                let uri = q["uri"].as_str();
+                if uri == format!("https://musicbrainz.org/recording/{BOH_REC}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "boh", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "Bohemian Rhapsody", "site": "MusicBrainz",
+                            "also_on": [
+                                {"uri": "https://open.spotify.com/track/2OBofMJx94NryV2SK8p8Zf", "site": "Spotify"},
+                                {"uri": "https://www.deezer.com/track/66289986", "site": "Deezer"},
+                                {"uri": "https://www.youtube.com/watch?v=bSnlKl_PoQU", "site": "YouTube"}
+                            ]
+                        })),
+                    );
+                }
+                if uri == format!("https://musicbrainz.org/recording/{AAG_REC}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "aag-empty", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "About A Girl", "site": "MusicBrainz",
+                            "also_on": []
+                        })),
+                    );
+                }
+                if uri == format!("https://musicbrainz.org/isrc/{AAG_ISRC}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "aag-isrc", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "About A Girl", "site": "MusicBrainz",
+                            "facts": {"mbid": AAG_REC, "isrc": AAG_ISRC},
+                            "also_on": [
+                                {"uri": "https://open.spotify.com/track/48YkpE5enOln5c7jXSTuHL", "site": "Spotify"},
+                                {"uri": "https://www.deezer.com/track/1105733", "site": "Deezer"},
+                                {"uri": "https://music.youtube.com/watch?v=_24pJQUj7zg", "site": "YouTube Music"}
+                            ]
+                        })),
+                    );
+                }
+                (StatusCode::NOT_FOUND, Json(serde_json::json!({})))
+            }),
+        )
+        .fallback(|| async { (StatusCode::NOT_FOUND, Json(serde_json::json!({}))) });
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, _) = two_people_node(dir.path(), &base).await;
+    s.set_contact("test@example.org").unwrap();
+    s.set_pinakes_base(&base).unwrap();
+    *s.mb_base.write().unwrap() = format!("{base}/mb");
+    crate::tidal::cache_put(&s, &format!("deezer.version.isrc.{AAG_ISRC}"), &[]);
+    {
+        let lib = s.library.lock().unwrap();
+        let mode = |token: &str| {
+            serde_json::json!({"enabled": true, "quality": "max", "session": {"token": token, "user_id": token, "hires": true}})
+                .to_string()
+        };
+        lib.set_setting(
+            qobuz::APP_KEY,
+            r#"{"id": "100000000", "secret": "s3cret", "from": "settings"}"#,
+        )
+        .unwrap();
+        lib.set_setting(qobuz::STATE_KEY, &mode("t-owner")).unwrap();
+        lib.set_setting(&format!("person.{anna}.{}", qobuz::STATE_KEY), &mode("t-anna"))
+            .unwrap();
+    }
+    s.set_source_enabled("tidal", false).unwrap();
+    let app = router(s.clone());
+    let tok = accounts::mint(&s, anna).unwrap();
+
+    // Enabled YouTube + Deezer stay in `also_on` & `open_on` (both on `mb-...` and Qobuz `isrc` fallback)
+    s.set_source_enabled("youtube", true).unwrap();
+    s.set_source_enabled("deezer", true).unwrap();
+    let (st, pg_boh, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/mb-{BOH_REC}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_boh}");
+    let boh_also = sources(&pg_boh);
+    assert!(
+        boh_also.contains(&("youtube".into(), false)) && boh_also.contains(&("deezer".into(), false)),
+        "enabled YouTube and Deezer must stay in also_on: {pg_boh}"
+    );
+    let open_svcs = |pg: &serde_json::Value| -> Vec<String> {
+        pg["open_on"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["source"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let boh_open = open_svcs(&pg_boh);
+    assert!(
+        boh_open.contains(&"youtube".into()) && boh_open.contains(&"deezer".into()),
+        "enabled YouTube and Deezer must stay in open_on: {pg_boh}"
+    );
+    let aag_qobuz_id = pm_sources::pages::page_id("https://open.qobuz.com/track/755930");
+    let (st, pg_qobuz, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/{aag_qobuz_id}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_qobuz}");
+    let q_also = sources(&pg_qobuz);
+    assert!(
+        q_also.contains(&("youtube".into(), false)) && q_also.contains(&("deezer".into(), false)),
+        "Qobuz song page must recover enabled YouTube Music and Deezer from Pinakes ISRC card: {pg_qobuz}"
+    );
+    let q_open = open_svcs(&pg_qobuz);
+    assert!(
+        q_open.contains(&"youtube".into()) && q_open.contains(&"deezer".into()),
+        "{pg_qobuz}"
+    );
+
+    // Switched off on Sources: YouTube Music & Deezer disappear on song pages (including `open_on`) while Spotify stays
+    s.set_source_enabled("youtube", false).unwrap();
+    s.set_source_enabled("deezer", false).unwrap();
+    let (st, pg_off, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/mb-{BOH_REC}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_off}");
+    let off_also = sources(&pg_off);
+    assert!(
+        !off_also
+            .iter()
+            .any(|(svc, _)| svc == "youtube" || svc == "deezer"),
+        "disabled YouTube and Deezer must be hidden from song page: {pg_off}"
+    );
+    assert!(off_also.contains(&("spotify".into(), false)), "{pg_off}");
+    let (st, pg_qoff, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/{aag_qobuz_id}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_qoff}");
+    assert!(
+        !sources(&pg_qoff)
+            .iter()
+            .any(|(svc, _)| svc == "youtube" || svc == "deezer")
+            && !open_svcs(&pg_qoff)
+                .iter()
+                .any(|svc| svc == "youtube" || svc == "deezer"),
+        "disabled YouTube Music and Deezer must stay hidden on Qobuz page too: {pg_qoff}"
+    );
+}
+
+#[tokio::test]
+async fn conflicting_isrc_card_is_rejected_before_storing_when_mapping_uncached() {
+    const R1_BYURI: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+    const R2_BYURI: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2";
+    const I_BYURI: &str = "USCNF0000001";
+    const R1_RESOLVE: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3";
+    const R2_RESOLVE: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb4";
+    const I_RESOLVE: &str = "USCNF0000002";
+    const R1_CARD_BYURI: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5";
+    const R2_CARD_BYURI: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb6";
+    const I_CARD_BYURI: &str = "USCNF0000003";
+
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    let mock = Router::new()
+        .route(
+            "/mb/recording/{id}",
+            get(move |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                Json(serde_json::json!({"id": id, "title": "Song", "isrcs": []}))
+            }),
+        )
+        .route(
+            "/mb/isrc/{isrc}",
+            get(|| async { (StatusCode::NOT_FOUND, Json(serde_json::json!({}))) }),
+        )
+        .route(
+            "/v1/search",
+            get(|| async { Json(serde_json::json!({"items": [], "cursor": null, "reach_truncated": false})) }),
+        )
+        .route(
+            "/v1/resources/by-uri",
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                let uri = q["uri"].as_str();
+                if uri == "https://open.qobuz.com/track/888001" {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "q-byuri", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "R1 Song", "site": "Qobuz",
+                            "facts": {"mbid": R1_BYURI, "isrc": I_BYURI},
+                            "also_on": []
+                        })),
+                    );
+                }
+                if uri == format!("https://musicbrainz.org/isrc/{I_BYURI}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "isrc-r2-byuri", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "Wrong R2", "site": "MusicBrainz",
+                            "facts": {"mbid": R2_BYURI, "isrc": I_BYURI},
+                            "also_on": [
+                                {"uri": format!("https://musicbrainz.org/recording/{R2_BYURI}"), "site": "MusicBrainz"},
+                                {"uri": "https://tidal.com/track/777991", "site": "TIDAL"}
+                            ]
+                        })),
+                    );
+                }
+                if uri == "https://open.qobuz.com/track/888002" {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "q-resolve", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "R1 Resolve", "site": "Qobuz",
+                            "facts": {"mbid": R1_RESOLVE, "isrc": I_RESOLVE},
+                            "also_on": []
+                        })),
+                    );
+                }
+                if uri == "https://open.qobuz.com/track/888003" {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "q-card-byuri", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "R1 HasOther", "site": "Qobuz",
+                            "facts": {"mbid": R1_CARD_BYURI, "isrc": I_CARD_BYURI},
+                            "also_on": [{"uri": "https://open.spotify.com/track/r1spotify", "site": "Spotify"}]
+                        })),
+                    );
+                }
+                if uri == format!("https://musicbrainz.org/isrc/{I_CARD_BYURI}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "isrc-r2-card-byuri", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "Wrong R2 HasOther", "site": "MusicBrainz",
+                            "facts": {"mbid": R2_CARD_BYURI, "isrc": I_CARD_BYURI},
+                            "also_on": [
+                                {"uri": format!("https://musicbrainz.org/recording/{R2_CARD_BYURI}"), "site": "MusicBrainz"},
+                                {"uri": "https://tidal.com/track/777993", "site": "TIDAL"}
+                            ]
+                        })),
+                    );
+                }
+                (StatusCode::NOT_FOUND, Json(serde_json::json!({})))
+            }),
+        )
+        .route(
+            "/v1/resolve",
+            post(move |Json(body): Json<serde_json::Value>| async move {
+                let uri = body["uri"].as_str().unwrap_or("");
+                if uri == format!("https://musicbrainz.org/isrc/{I_RESOLVE}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "isrc-r2-resolve", "uri": uri, "status": "ok",
+                            "type": "MusicRecording", "name": "Wrong R2 Resolve", "site": "MusicBrainz",
+                            "facts": {"mbid": R2_RESOLVE, "isrc": I_RESOLVE},
+                            "also_on": [
+                                {"uri": format!("https://musicbrainz.org/recording/{R2_RESOLVE}"), "site": "MusicBrainz"},
+                                {"uri": "https://tidal.com/track/777992", "site": "TIDAL"}
+                            ]
+                        })),
+                    );
+                }
+                (StatusCode::NOT_FOUND, Json(serde_json::json!({})))
+            }),
+        )
+        .fallback(|| async { (StatusCode::NOT_FOUND, Json(serde_json::json!({}))) });
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, _) = two_people_node(dir.path(), &base).await;
+    s.set_contact("test@example.org").unwrap();
+    s.set_pinakes_base(&base).unwrap();
+    *s.mb_base.write().unwrap() = format!("{base}/mb");
+    for isrc in [I_BYURI, I_RESOLVE, I_CARD_BYURI] {
+        crate::tidal::cache_put(&s, &format!("deezer.version.isrc.{isrc}"), &[]);
+    }
+    let app = router(s.clone());
+    let tok = accounts::mint(&s, anna).unwrap();
+
+    for (qobuz_url, isrc, bad_tidal) in [
+        (
+            "https://open.qobuz.com/track/888001",
+            I_BYURI,
+            "https://tidal.com/track/777991",
+        ),
+        (
+            "https://open.qobuz.com/track/888002",
+            I_RESOLVE,
+            "https://tidal.com/track/777992",
+        ),
+        (
+            "https://open.qobuz.com/track/888003",
+            I_CARD_BYURI,
+            "https://tidal.com/track/777993",
+        ),
+    ] {
+        {
+            let lib = s.library.lock().unwrap();
+            assert!(
+                song_identity::sure_recording(&lib, isrc).is_none(),
+                "precondition: no ISRC->recording mapping cached for {isrc}"
+            );
+            song_identity::save_link_identity(&lib, qobuz_url, Some(isrc), None, None);
+        }
+        let pid = pm_sources::pages::page_id(qobuz_url);
+        let (st, pg, _) = send_as(
+            &app,
+            "GET",
+            &format!("/v1/item/song/{pid}"),
+            Some(&tok),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{pg}");
+        assert!(
+            !sources(&pg).iter().any(|(svc, _)| svc == "tidal"),
+            "song page for {qobuz_url} must exclude R2 TIDAL link: {pg}"
+        );
+        let open_urls: Vec<_> = pg["open_on"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v["url"].as_str())
+            .collect();
+        assert!(
+            !open_urls.contains(&bad_tidal),
+            "open_on must exclude R2 TIDAL link {bad_tidal}: {pg}"
+        );
+        assert!(
+            pg["plays_from"].is_null(),
+            "plays_from must not offer R2 TIDAL link: {pg}"
+        );
+        let lib = s.library.lock().unwrap();
+        let isrc_uri = format!("https://musicbrainz.org/isrc/{isrc}");
+        assert!(
+            !song_identity::known_song_links(&lib, &isrc_uri)
+                .iter()
+                .any(|l| l.url == bad_tidal),
+            "stored ISRC links must exclude R2 TIDAL link {bad_tidal}"
+        );
+        assert!(
+            !song_identity::known_song_links(&lib, qobuz_url)
+                .iter()
+                .any(|l| l.url == bad_tidal),
+            "stored Qobuz links must exclude R2 TIDAL link {bad_tidal}"
+        );
+    }
+
+    // Even if another caller ingested `isrc/{I}` first (with `mbid.of.link` NOT cached on the
+    // Qobuz URL), `R1`'s Qobuz page must still filter out `R2`'s stored ISRC link via `want_mbid`.
+    let q_pre_url = "https://open.qobuz.com/track/888001";
+    let pre_isrc_uri = format!("https://musicbrainz.org/isrc/{I_BYURI}");
+    assert!(matches!(
+        crate::pinakes_reader::card(&s, &pre_isrc_uri).await,
+        crate::pinakes_reader::Card::Found(_)
+    ));
+    let pid_pre = pm_sources::pages::page_id(q_pre_url);
+    let (st, pg_pre, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/{pid_pre}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_pre}");
+    assert!(
+        !sources(&pg_pre).iter().any(|(svc, _)| svc == "tidal"),
+        "Qobuz R1 page must still exclude R2 TIDAL link even when ISRC card was ingested by another caller: {pg_pre}"
+    );
+}
+
+#[tokio::test]
+async fn pinakes_isrc_error_backoff_respects_retry_after_and_preserves_found() {
+    use axum::response::IntoResponse;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+
+    const REC_429: &str = "11111111-1111-4111-8111-200000000429";
+    const ISRC_429: &str = "USERR0000429";
+    const REC_503: &str = "11111111-1111-4111-8111-200000000503";
+    const ISRC_503: &str = "USERR0000503";
+    const REC_TO: &str = "11111111-1111-4111-8111-200000000504";
+    const ISRC_TO: &str = "USERR0000504";
+    const REC_FOUND: &str = "11111111-1111-4111-8111-200000000200";
+    const ISRC_FOUND: &str = "USERR0000200";
+
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    let count_429 = Arc::new(AtomicUsize::new(0));
+    let count_503 = Arc::new(AtomicUsize::new(0));
+    let count_to = Arc::new(AtomicUsize::new(0));
+    let count_found = Arc::new(AtomicUsize::new(0));
+    let found_fail = Arc::new(AtomicBool::new(false));
+    let release_to = Arc::new(tokio::sync::Notify::new());
+
+    let mock = Router::new()
+        .route(
+            "/mb/recording/{id}",
+            get(move |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                Json(serde_json::json!({"id": id, "title": "Song", "isrcs": []}))
+            }),
+        )
+        .route(
+            "/mb/isrc/{isrc}",
+            get(|| async { (StatusCode::NOT_FOUND, Json(serde_json::json!({}))) }),
+        )
+        .route(
+            "/v1/search",
+            get(|| async { Json(serde_json::json!({"items": [], "cursor": null, "reach_truncated": false})) }),
+        )
+        .route(
+            "/v1/resources/by-uri",
+            get({
+                let count_429 = count_429.clone();
+                let count_503 = count_503.clone();
+                let count_to = count_to.clone();
+                let count_found = count_found.clone();
+                let found_fail = found_fail.clone();
+                let release_to = release_to.clone();
+                move |Query(q): Query<HashMap<String, String>>| {
+                    let count_429 = count_429.clone();
+                    let count_503 = count_503.clone();
+                    let count_to = count_to.clone();
+                    let count_found = count_found.clone();
+                    let found_fail = found_fail.clone();
+                    let release_to = release_to.clone();
+                    async move {
+                        let uri = q["uri"].as_str();
+                        // Branch 1 (card): q-429 has no other card
+                        if uri == "https://open.qobuz.com/track/991429" {
+                            return (
+                                StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "id": "q-429", "uri": uri, "status": "ok",
+                                    "type": "MusicRecording", "name": "429 Song", "site": "Qobuz",
+                                    "facts": {"mbid": REC_429, "isrc": ISRC_429},
+                                    "also_on": []
+                                })),
+                            )
+                            .into_response();
+                        }
+                        if uri == format!("https://musicbrainz.org/isrc/{ISRC_429}") {
+                            count_429.fetch_add(1, SeqCst);
+                            return (
+                                StatusCode::TOO_MANY_REQUESTS,
+                                [(axum::http::header::RETRY_AFTER, "2")],
+                                Json(serde_json::json!({"error": "rate limited"})),
+                            )
+                                .into_response();
+                        }
+                        // Branch 2 (card_by_uri): q-503 already has another card
+                        if uri == "https://open.qobuz.com/track/991503" {
+                            return (
+                                StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "id": "q-503", "uri": uri, "status": "ok",
+                                    "type": "MusicRecording", "name": "503 Song", "site": "Qobuz",
+                                    "facts": {"mbid": REC_503, "isrc": ISRC_503},
+                                    "also_on": [{"uri": "https://open.spotify.com/track/hasother503", "site": "Spotify"}]
+                                })),
+                            )
+                            .into_response();
+                        }
+                        if uri == format!("https://musicbrainz.org/isrc/{ISRC_503}") {
+                            count_503.fetch_add(1, SeqCst);
+                            return (
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                [(axum::http::header::RETRY_AFTER, "2")],
+                                Json(serde_json::json!({"error": "unavailable"})),
+                            )
+                                .into_response();
+                        }
+                        // Timeout branch
+                        if uri == "https://open.qobuz.com/track/991504" {
+                            return (
+                                StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "id": "q-to", "uri": uri, "status": "ok",
+                                    "type": "MusicRecording", "name": "Timeout Song", "site": "Qobuz",
+                                    "facts": {"mbid": REC_TO, "isrc": ISRC_TO},
+                                    "also_on": [{"uri": "https://open.spotify.com/track/hasother504", "site": "Spotify"}]
+                                })),
+                            )
+                            .into_response();
+                        }
+                        if uri == format!("https://musicbrainz.org/isrc/{ISRC_TO}") {
+                            count_to.fetch_add(1, SeqCst);
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_secs(10),
+                                release_to.notified(),
+                            )
+                            .await;
+                            return (
+                                StatusCode::GATEWAY_TIMEOUT,
+                                Json(serde_json::json!({"error": "timeout"})),
+                            )
+                                .into_response();
+                        }
+                        // Found card preserved under subsequent 503
+                        if uri == "https://open.qobuz.com/track/991200" {
+                            return (
+                                StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "id": "q-found", "uri": uri, "status": "ok",
+                                    "type": "MusicRecording", "name": "Found Song", "site": "Qobuz",
+                                    "facts": {"mbid": REC_FOUND, "isrc": ISRC_FOUND},
+                                    "also_on": []
+                                })),
+                            )
+                            .into_response();
+                        }
+                        if uri == format!("https://musicbrainz.org/isrc/{ISRC_FOUND}") {
+                            count_found.fetch_add(1, SeqCst);
+                            if found_fail.load(SeqCst) {
+                                return (
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    Json(serde_json::json!({"error": "unavailable"})),
+                                )
+                                    .into_response();
+                            }
+                            return (
+                                StatusCode::OK,
+                                Json(serde_json::json!({
+                                    "id": "isrc-found", "uri": uri, "status": "ok",
+                                    "type": "MusicRecording", "name": "Found Song", "site": "MusicBrainz",
+                                    "facts": {"mbid": REC_FOUND, "isrc": ISRC_FOUND},
+                                    "also_on": [{"uri": "https://music.apple.com/song/999200", "site": "Apple Music", "derived": true, "kind": "maybe"}]
+                                })),
+                            )
+                                .into_response();
+                        }
+                        (StatusCode::NOT_FOUND, Json(serde_json::json!({}))).into_response()
+                    }
+                }
+            }),
+        )
+        .fallback(|| async { (StatusCode::NOT_FOUND, Json(serde_json::json!({}))) });
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, _) = two_people_node(dir.path(), &base).await;
+    s.set_contact("test@example.org").unwrap();
+    s.set_pinakes_base(&base).unwrap();
+    *s.mb_base.write().unwrap() = format!("{base}/mb");
+    *s.pinakes_reader.retry_after.lock().unwrap() = std::time::Duration::from_millis(50);
+    for isrc in [ISRC_429, ISRC_503, ISRC_TO, ISRC_FOUND] {
+        crate::tidal::cache_put(&s, &format!("deezer.version.isrc.{isrc}"), &[]);
+    }
+
+    let app = router(s.clone());
+    let tok = accounts::mint(&s, anna).unwrap();
+
+    for (qobuz_url, isrc) in [
+        ("https://open.qobuz.com/track/991429", ISRC_429),
+        ("https://open.qobuz.com/track/991503", ISRC_503),
+        ("https://open.qobuz.com/track/991504", ISRC_TO),
+        ("https://open.qobuz.com/track/991200", ISRC_FOUND),
+    ] {
+        let lib = s.library.lock().unwrap();
+        song_identity::save_link_identity(&lib, qobuz_url, Some(isrc), None, None);
+    }
+
+    // 1. 429 on `card` branch: single request, honors Retry-After: 2 (even though retry_after=50ms)
+    let id_429 = pm_sources::pages::page_id("https://open.qobuz.com/track/991429");
+    let (st, _, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/{id_429}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    let (st, _, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/{id_429}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        count_429.load(SeqCst),
+        1,
+        "429 with Retry-After: 2 must be asked once and backed off across reloads"
+    );
+
+    // 2. 503 on `card_by_uri` branch: single request, honors Retry-After: 2
+    let id_503 = pm_sources::pages::page_id("https://open.qobuz.com/track/991503");
+    let (st, _, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/{id_503}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+    let (st, _, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/{id_503}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        count_503.load(SeqCst),
+        1,
+        "503 with Retry-After: 2 must be asked once and backed off across reloads"
+    );
+
+    // 3. Timeout on Pinakes ISRC lookup: reload while hung in-flight AND after completion
+    // returns immediately without asking again.
+    *s.pinakes_reader.retry_after.lock().unwrap() = std::time::Duration::from_secs(2);
+    let id_to = pm_sources::pages::page_id("https://open.qobuz.com/track/991504");
+    let (st, _, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/{id_to}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    let reload_inflight = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        send_as(
+            &app,
+            "GET",
+            &format!("/v1/item/song/{id_to}"),
+            Some(&tok),
+            &[],
+            None,
+        ),
+    )
+    .await
+    .expect("timed-out ISRC reload while hung must return immediately from backoff cache");
+    assert_eq!(reload_inflight.0, StatusCode::OK);
+    release_to.notify_waiters();
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let reload = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        send_as(
+            &app,
+            "GET",
+            &format!("/v1/item/song/{id_to}"),
+            Some(&tok),
+            &[],
+            None,
+        ),
+    )
+    .await
+    .expect("timed-out ISRC reload after completion must stay backed off");
+    assert_eq!(reload.0, StatusCode::OK);
+    assert_eq!(
+        count_to.load(SeqCst),
+        1,
+        "timed-out ISRC lookup must not re-query Pinakes on immediate reload"
+    );
+    *s.pinakes_reader.retry_after.lock().unwrap() = std::time::Duration::from_millis(50);
+
+    // 4. Existing Found card (short-TTL empty also_on with probable link) is refreshed after TTL
+    // expiry, hits 503 (`count_found == 2`), preserves the Found card, and backs off (`count_found` stays 2).
+    *s.pinakes_reader.retry_after.lock().unwrap() = std::time::Duration::from_millis(500);
+    let id_found = pm_sources::pages::page_id("https://open.qobuz.com/track/991200");
+    let (st, pg_ok, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/{id_found}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(sources(&pg_ok).contains(&("apple-music".into(), true)));
+    assert_eq!(count_found.load(SeqCst), 1);
+    tokio::time::sleep(std::time::Duration::from_millis(550)).await;
+    found_fail.store(true, SeqCst);
+    let (st, pg_still, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/{id_found}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        count_found.load(SeqCst),
+        2,
+        "must attempt refresh after short TTL"
+    );
+    assert!(
+        sources(&pg_still).contains(&("apple-music".into(), true)),
+        "existing Found card must never be hidden during Pinakes 503 error: {pg_still}"
+    );
+    let (st, pg_backoff, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/{id_found}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(sources(&pg_backoff).contains(&("apple-music".into(), true)));
+    assert_eq!(
+        count_found.load(SeqCst),
+        2,
+        "preserved Found card must stay backed off after 503"
+    );
+}
+
+#[tokio::test]
+async fn pinakes_switch_clears_isrc_mbid_declarations() {
+    const ISRC: &str = "USSWT0000001";
+    const R_OLD: &str = "11111111-1111-4111-8111-300000000001";
+    const R_NEW: &str = "11111111-1111-4111-8111-300000000002";
+
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        pinakes_base: "http://127.0.0.1:1".into(),
+        nexus_base: "http://127.0.0.1:1".into(),
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), None, pubky).await;
+    let isrc_uri = format!("https://musicbrainz.org/isrc/{ISRC}");
+    {
+        let lib = s.library.lock().unwrap();
+        let old_detail: pm_pubky::pinakes::ResourceDetail = serde_json::from_value(serde_json::json!({
+            "id": "old-isrc",
+            "uri": isrc_uri,
+            "status": "ok",
+            "type": "MusicRecording",
+            "facts": {"mbid": R_OLD, "isrc": ISRC},
+            "also_on": [{"uri": "https://open.spotify.com/track/old", "site": "Spotify"}]
+        }))
+        .unwrap();
+        song_identity::keep_card(&lib, &isrc_uri, &old_detail);
+    }
+
+    s.set_pinakes_base("http://127.0.0.1:2").unwrap();
+
+    {
+        let lib = s.library.lock().unwrap();
+        let new_card: pm_pubky::pinakes::Card = serde_json::from_value(serde_json::json!({
+            "id": "new-isrc",
+            "uri": isrc_uri,
+            "status": "ok",
+            "type": "MusicRecording",
+            "also_on": [{"uri": "https://open.spotify.com/track/newvalid", "site": "Spotify"}]
+        }))
+        .unwrap();
+        song_identity::keep_card_links(&lib, &isrc_uri, &new_card, &new_card.also_on);
+        song_identity::save_isrc_recordings(&lib, ISRC, &[R_NEW.into()]);
+        let links = song_identity::known_song_links(&lib, &isrc_uri);
+        assert!(
+            links
+                .iter()
+                .any(|l| l.url == "https://open.spotify.com/track/newvalid"),
+            "new Pinakes server's valid link must not be cleared by stale old-server declaration: {links:?}"
+        );
+    }
+}

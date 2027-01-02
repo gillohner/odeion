@@ -21,6 +21,11 @@ pub const RESOLVE_INTERVAL: Duration = Duration::from_millis(2100);
 const FOUND_TTL: Duration = Duration::from_secs(3600);
 /// A pending or unknown link is not resolved again sooner than this.
 pub const RETRY_AFTER: Duration = Duration::from_secs(20);
+/// Minimum and maximum negative backoff honored from a server's `Retry-After` header.
+const MIN_ERROR_RETRY_AFTER: Duration = Duration::from_secs(1);
+const MAX_ERROR_RETRY_AFTER: Duration = Duration::from_secs(300);
+/// Maximum number of entries kept in each negative `by-uri` cache.
+const MAX_BY_URI_MISSES: usize = 4096;
 /// Re-check a newly resolved `ok` card with no `also_on` links at most this many times
 /// (`retry_after`, then `3 * retry_after`) before keeping it for [`FOUND_TTL`], so delayed
 /// cross-service matches appear soon without hammering Pinakes for links with no matches.
@@ -48,23 +53,67 @@ enum LookupOutcome {
 
 struct CacheEntry {
     at: Instant,
+    backoff_until: Option<Instant>,
     card: Card,
     empty_also_on_hits: u32,
+    ingested: bool,
 }
 
 #[derive(Default)]
 struct ReaderCache {
     epoch: u64,
     map: HashMap<String, CacheEntry>,
+    by_uri_misses: HashMap<String, Instant>,
+    by_uri_errors: HashMap<String, Instant>,
+}
+
+fn insert_bounded_deadline(map: &mut HashMap<String, Instant>, uri: String, until: Instant, now: Instant) {
+    map.retain(|_, exp| *exp > now);
+    if !map.contains_key(&uri) && map.len() >= MAX_BY_URI_MISSES {
+        if let Some(oldest) = map.iter().min_by_key(|(_, exp)| **exp).map(|(k, _)| k.clone()) {
+            map.remove(&oldest);
+        }
+    }
+    map.entry(uri)
+        .and_modify(|cur| *cur = (*cur).max(until))
+        .or_insert(until);
+}
+
+fn bounded_error_backoff(retry_after: Option<Duration>, default_retry: Duration) -> Duration {
+    match retry_after {
+        Some(d) => d.clamp(MIN_ERROR_RETRY_AFTER.min(default_retry), MAX_ERROR_RETRY_AFTER),
+        None => default_retry,
+    }
+}
+
+fn pinakes_error_retry_after(err: &PinakesError) -> Option<Duration> {
+    match err {
+        PinakesError::RateLimited { retry_after } | PinakesError::ServiceUnavailable { retry_after } => {
+            *retry_after
+        }
+        _ => None,
+    }
+}
+
+fn discovery_error_retry_after(err: &pm_pubky::discovery::DiscoveryError) -> Option<Duration> {
+    match err {
+        pm_pubky::discovery::DiscoveryError::Pinakes(e) => pinakes_error_retry_after(e),
+        _ => None,
+    }
 }
 
 impl ReaderCache {
-    fn preserve_found(&mut self, uri: &str) -> Option<Card> {
+    fn preserve_found(&mut self, uri: &str, backoff: Option<Duration>) -> Option<Card> {
         let entry = self.map.get_mut(uri)?;
         if !matches!(entry.card, Card::Found(_)) {
             return None;
         }
-        entry.at = Instant::now();
+        let now = Instant::now();
+        entry.at = now;
+        if let Some(b) = backoff {
+            let until = now + b;
+            entry.backoff_until = Some(entry.backoff_until.map_or(until, |cur| cur.max(until)));
+        }
         Some(entry.card.clone())
     }
 }
@@ -122,17 +171,28 @@ impl PinakesReader {
         }
         let e = c.map.get(uri)?;
         let ttl = entry_ttl(e, retry);
-        (e.at.elapsed() < ttl).then(|| e.card.clone())
+        let valid = e.at.elapsed() < ttl || e.backoff_until.is_some_and(|until| Instant::now() < until);
+        valid.then(|| e.card.clone())
     }
 
     pub(crate) fn remember(&self, uri: &str, card: &Card, start_epoch: u64) -> Card {
+        self.remember_with_backoff(uri, card, start_epoch, None)
+    }
+
+    fn remember_with_backoff(
+        &self,
+        uri: &str,
+        card: &Card,
+        start_epoch: u64,
+        backoff: Option<Duration>,
+    ) -> Card {
         let retry = *self.retry_after.lock().expect("reader retry");
         let mut c = self.cache.lock().expect("reader cache");
         if c.epoch != start_epoch {
             return card.clone();
         }
         if !matches!(card, Card::Found(_)) {
-            if let Some(kept) = c.preserve_found(uri) {
+            if let Some(kept) = c.preserve_found(uri, backoff) {
                 return kept;
             }
         }
@@ -149,15 +209,89 @@ impl PinakesReader {
             },
             _ => 0,
         };
+        let now = Instant::now();
         c.map.insert(
             uri.to_string(),
             CacheEntry {
-                at: Instant::now(),
+                at: now,
+                backoff_until: backoff.map(|b| now + b),
                 card: card.clone(),
                 empty_also_on_hits,
+                ingested: false,
             },
         );
+        if matches!(card, Card::Found(_)) {
+            c.by_uri_misses.remove(uri);
+            c.by_uri_errors.remove(uri);
+        }
         card.clone()
+    }
+
+    pub(crate) fn ingest_once(&self, s: &NodeState, uri: &str, card: &Card, start_epoch: u64) {
+        if !matches!(card, Card::Found(_) | Card::Reading(Some(_))) {
+            return;
+        }
+        let should_ingest = {
+            let mut c = self.cache.lock().expect("reader cache");
+            if c.epoch != start_epoch {
+                false
+            } else if let Some(entry) = c.map.get_mut(uri) {
+                if entry.ingested {
+                    false
+                } else {
+                    entry.ingested = true;
+                    true
+                }
+            } else {
+                true
+            }
+        };
+        if should_ingest {
+            crate::suggested_tags::ingest_reader_card(s, uri, card, start_epoch);
+        }
+    }
+
+    fn recent_by_uri_miss(&self, uri: &str, current_epoch: u64) -> bool {
+        let c = self.cache.lock().expect("reader cache");
+        c.epoch == current_epoch && c.by_uri_misses.get(uri).is_some_and(|exp| Instant::now() < *exp)
+    }
+
+    fn note_by_uri_miss(&self, uri: &str, start_epoch: u64) {
+        let retry = *self.retry_after.lock().expect("reader retry");
+        let mut c = self.cache.lock().expect("reader cache");
+        if c.epoch == start_epoch {
+            let now = Instant::now();
+            insert_bounded_deadline(&mut c.by_uri_misses, uri.to_string(), now + retry, now);
+        }
+    }
+
+    fn recent_by_uri_error(&self, uri: &str, current_epoch: u64) -> bool {
+        let c = self.cache.lock().expect("reader cache");
+        c.epoch == current_epoch && c.by_uri_errors.get(uri).is_some_and(|exp| Instant::now() < *exp)
+    }
+
+    pub(crate) fn note_by_uri_error(&self, uri: &str, start_epoch: u64, retry_after: Option<Duration>) {
+        let _ = self.note_by_uri_error_or_preserve(uri, start_epoch, retry_after);
+    }
+
+    fn note_by_uri_error_or_preserve(
+        &self,
+        uri: &str,
+        start_epoch: u64,
+        retry_after: Option<Duration>,
+    ) -> Option<Card> {
+        let retry = *self.retry_after.lock().expect("reader retry");
+        let backoff = bounded_error_backoff(retry_after, retry);
+        let mut c = self.cache.lock().expect("reader cache");
+        if c.epoch != start_epoch {
+            return None;
+        }
+        if let Some(kept) = c.preserve_found(uri, Some(backoff)) {
+            return Some(kept);
+        }
+        let now = Instant::now();
+        insert_bounded_deadline(&mut c.by_uri_errors, uri.to_string(), now + backoff, now);
+        None
     }
 
     fn preserve_found_and_backoff(&self, uri: &str, start_epoch: u64) -> Option<Card> {
@@ -165,13 +299,15 @@ impl PinakesReader {
         if c.epoch != start_epoch {
             return None;
         }
-        c.preserve_found(uri)
+        c.preserve_found(uri, None)
     }
 
     pub fn clear(&self, new_epoch: u64) {
         let mut c = self.cache.lock().expect("reader cache");
         c.epoch = new_epoch;
         c.map.clear();
+        c.by_uri_misses.clear();
+        c.by_uri_errors.clear();
     }
 
     /// Wait for the next resolve slot.
@@ -238,14 +374,13 @@ async fn lookup_by_uri(s: &std::sync::Arc<NodeState>, start_epoch: u64, uri: &st
                 let Some(d) = maybe_d else {
                     return LookupOutcome::Error;
                 };
-                match d.resource_for(&u).await {
+                match d.resource_for_once(&u).await {
                     Ok(Some(r)) => {
                         if st.pinakes_epoch() != start_epoch {
                             return LookupOutcome::Error;
                         }
                         let c = card_from_resource(r);
                         let kept = st.pinakes_reader.remember(&u, &c, start_epoch);
-                        crate::suggested_tags::ingest_reader_card(&st, &u, &kept, start_epoch);
                         LookupOutcome::Card(kept)
                     }
                     Ok(None) => {
@@ -259,7 +394,11 @@ async fn lookup_by_uri(s: &std::sync::Arc<NodeState>, start_epoch: u64, uri: &st
                     }
                     Err(e) => {
                         tracing::debug!(uri = %u, "pinakes by-uri: {e}");
-                        match st.pinakes_reader.preserve_found_and_backoff(&u, start_epoch) {
+                        let retry_after = discovery_error_retry_after(&e);
+                        match st
+                            .pinakes_reader
+                            .note_by_uri_error_or_preserve(&u, start_epoch, retry_after)
+                        {
                             Some(kept) => LookupOutcome::Card(kept),
                             None => LookupOutcome::Error,
                         }
@@ -276,22 +415,75 @@ async fn lookup_by_uri(s: &std::sync::Arc<NodeState>, start_epoch: u64, uri: &st
     fut.await
 }
 
+async fn cached_or_by_uri(s: &std::sync::Arc<NodeState>, uri: &str) -> Result<(Card, u64), u64> {
+    let start_epoch = s.pinakes_epoch();
+    if crate::activity::is_search_link(uri) {
+        return Ok((Card::Unknown, start_epoch));
+    }
+    if let Some(c) = s.pinakes_reader.cached(uri, start_epoch) {
+        return Ok((c, start_epoch));
+    }
+    if s.pinakes_reader.recent_by_uri_error(uri, start_epoch) {
+        return Ok((Card::Unknown, start_epoch));
+    }
+    match lookup_by_uri(s, start_epoch, uri).await {
+        LookupOutcome::Card(c) => Ok((c, start_epoch)),
+        LookupOutcome::NotFound => Err(start_epoch),
+        LookupOutcome::Error => Ok((Card::Unknown, start_epoch)),
+    }
+}
+
+/// Like [`card`], without automatically persisting `song_identity` or `suggested_tags` links so
+/// callers that require recording validation can inspect the card before calling `ingest_once`.
+pub(crate) async fn card_without_ingest(s: &std::sync::Arc<NodeState>, uri: &str) -> (Card, u64) {
+    let uri = uri.trim().to_string();
+    match cached_or_by_uri(s, &uri).await {
+        Ok(res) => res,
+        Err(_) => resolve_raw(s, &uri).await,
+    }
+}
+
+/// Like [`card_by_uri`], without automatically persisting `song_identity` or `suggested_tags` links.
+pub(crate) async fn card_by_uri_without_ingest(s: &std::sync::Arc<NodeState>, uri: &str) -> (Card, u64) {
+    let uri = uri.trim();
+    let start_epoch = s.pinakes_epoch();
+    if crate::activity::is_search_link(uri) {
+        return (Card::Unknown, start_epoch);
+    }
+    if let Some(c) = s.pinakes_reader.cached(uri, start_epoch) {
+        return (c, start_epoch);
+    }
+    if s.pinakes_reader.recent_by_uri_miss(uri, start_epoch)
+        || s.pinakes_reader.recent_by_uri_error(uri, start_epoch)
+    {
+        return (Card::Unknown, start_epoch);
+    }
+    match lookup_by_uri(s, start_epoch, uri).await {
+        LookupOutcome::Card(c) => (c, start_epoch),
+        LookupOutcome::NotFound => {
+            s.pinakes_reader.note_by_uri_miss(uri, start_epoch);
+            (Card::Unknown, start_epoch)
+        }
+        LookupOutcome::Error => (Card::Unknown, start_epoch),
+    }
+}
+
 /// The card for `uri`: cached, else by-uri, else a (paced, deduplicated)
 /// resolve. Never an error: an unreachable Pinakes is `Unknown`.
 pub async fn card(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
     let uri = uri.trim().to_string();
-    if crate::activity::is_search_link(&uri) {
-        return Card::Unknown;
-    }
-    let start_epoch = s.pinakes_epoch();
-    if let Some(c) = s.pinakes_reader.cached(&uri, start_epoch) {
-        return c;
-    }
-    match lookup_by_uri(s, start_epoch, &uri).await {
-        LookupOutcome::Card(c) => c,
-        LookupOutcome::NotFound => resolve(s, &uri).await,
-        LookupOutcome::Error => Card::Unknown,
-    }
+    let (c, epoch) = card_without_ingest(s, &uri).await;
+    s.pinakes_reader.ingest_once(s, &uri, &c, epoch);
+    c
+}
+
+/// Cached card or existing Pinakes `by-uri` entry without triggering a resolve.
+#[cfg(test)]
+pub(crate) async fn card_by_uri(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
+    let uri = uri.trim();
+    let (c, epoch) = card_by_uri_without_ingest(s, uri).await;
+    s.pinakes_reader.ingest_once(s, uri, &c, epoch);
+    c
 }
 
 /// A link's card without waiting for Pinakes to read it: the cache, else what Pinakes already
@@ -300,40 +492,32 @@ pub async fn card(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
 /// links never holds the browser's connections while the reads wait their turn.
 pub async fn card_now(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
     let uri = uri.trim().to_string();
-    if crate::activity::is_search_link(&uri) {
-        return Card::Unknown;
-    }
-    let start_epoch = s.pinakes_epoch();
-    if let Some(c) = s.pinakes_reader.cached(&uri, start_epoch) {
-        return c;
-    }
-    match lookup_by_uri(s, start_epoch, &uri).await {
-        LookupOutcome::Card(c) => c,
-        LookupOutcome::NotFound => {
+    match cached_or_by_uri(s, &uri).await {
+        Ok((c, epoch)) => {
+            s.pinakes_reader.ingest_once(s, &uri, &c, epoch);
+            c
+        }
+        Err(start_epoch) => {
             if s.discovery().is_some() {
                 let st = s.clone();
-                let u = uri.clone();
                 tokio::spawn(async move {
                     if st.pinakes_epoch() == start_epoch
-                        && st.pinakes_reader.cached(&u, start_epoch).is_none()
+                        && st.pinakes_reader.cached(&uri, start_epoch).is_none()
                     {
-                        resolve(&st, &u).await;
+                        resolve(&st, &uri).await;
                     }
                 });
             }
             Card::Reading(None)
         }
-        LookupOutcome::Error => Card::Unknown,
     }
 }
 
-/// Ask Pinakes to read `uri`, once at a time per `(epoch, link)`. Never an import's search link:
-/// its words are a private playlist's.
-pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
-    if crate::activity::is_search_link(uri) {
-        return Card::Unknown;
-    }
+async fn resolve_raw(s: &std::sync::Arc<NodeState>, uri: &str) -> (Card, u64) {
     let start_epoch = s.pinakes_epoch();
+    if crate::activity::is_search_link(uri) {
+        return (Card::Unknown, start_epoch);
+    }
     let key = (start_epoch, uri.to_string());
     let fut = {
         let mut inflight = s.pinakes_reader.inflight.lock().expect("reader inflight");
@@ -353,6 +537,7 @@ pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
                 if cur_epoch != start_epoch {
                     return Card::Unknown;
                 }
+                let mut error_retry_after: Option<Option<Duration>> = None;
                 let raw = match maybe_d {
                     None => Card::Unknown,
                     Some(d) => {
@@ -360,20 +545,27 @@ pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
                         if st.pinakes_epoch() != start_epoch {
                             return Card::Unknown;
                         }
-                        match d.pinakes().resolve(&u).await {
+                        match d.pinakes().resolve_once(&u).await {
                             Ok(r) => card_from_resource(r),
                             Err(PinakesError::Pending(r)) => Card::Reading(Some(r)),
                             Err(e) => {
                                 tracing::debug!(uri = %u, "pinakes resolve: {e}");
+                                error_retry_after = Some(pinakes_error_retry_after(&e));
                                 Card::Unknown
                             }
                         }
                     }
                 };
                 if st.pinakes_epoch() == start_epoch {
-                    let kept = st.pinakes_reader.remember(&u, &raw, start_epoch);
-                    crate::suggested_tags::ingest_reader_card(&st, &u, &kept, start_epoch);
-                    kept
+                    if let Some(retry_after) = error_retry_after {
+                        let retry = *st.pinakes_reader.retry_after.lock().expect("reader retry");
+                        let backoff = bounded_error_backoff(retry_after, retry);
+                        st.pinakes_reader.note_by_uri_error(&u, start_epoch, retry_after);
+                        st.pinakes_reader
+                            .remember_with_backoff(&u, &raw, start_epoch, Some(backoff))
+                    } else {
+                        st.pinakes_reader.remember(&u, &raw, start_epoch)
+                    }
                 } else {
                     raw
                 }
@@ -385,7 +577,16 @@ pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
             f
         }
     };
-    fut.await
+    (fut.await, start_epoch)
+}
+
+/// Ask Pinakes to read `uri`, once at a time per `(epoch, link)`. Never an import's search link:
+/// its words are a private playlist's.
+pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
+    let uri = uri.trim();
+    let (c, epoch) = resolve_raw(s, uri).await;
+    s.pinakes_reader.ingest_once(s, uri, &c, epoch);
+    c
 }
 
 /// Resolve links in the background (rows that are not in Pinakes yet), so
@@ -941,5 +1142,138 @@ mod tests {
         assert!(matches!(new_resp, Card::Found(_)));
         slow_release.add_permits(1);
         assert_eq!(old_req.await.unwrap(), Card::Unknown);
+    }
+
+    #[tokio::test]
+    async fn miss_and_error_caches_prune_expired_and_stay_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let pubky = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: "http://127.0.0.1:1".into(),
+            nexus_base: "http://127.0.0.1:1".into(),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), None, pubky).await;
+        let epoch = s.pinakes_epoch();
+        let reader = &s.pinakes_reader;
+        *reader.retry_after.lock().unwrap() = Duration::from_secs(20);
+        let now = Instant::now();
+        {
+            let mut c = reader.cache.lock().unwrap();
+            c.by_uri_misses.insert(
+                "https://musicbrainz.org/isrc/EXPIRED00001".into(),
+                now - Duration::from_secs(1),
+            );
+            c.by_uri_errors.insert(
+                "https://musicbrainz.org/isrc/EXPIRED00002".into(),
+                now - Duration::from_secs(1),
+            );
+        }
+        for i in 0..(MAX_BY_URI_MISSES + 25) {
+            let u = format!("https://musicbrainz.org/isrc/USBND{i:07}");
+            reader.note_by_uri_miss(&u, epoch);
+            reader.note_by_uri_error(&u, epoch, Some(Duration::from_secs(20 + i as u64)));
+        }
+        {
+            let c = reader.cache.lock().unwrap();
+            assert!(!c
+                .by_uri_misses
+                .contains_key("https://musicbrainz.org/isrc/EXPIRED00001"));
+            assert!(!c
+                .by_uri_errors
+                .contains_key("https://musicbrainz.org/isrc/EXPIRED00002"));
+            assert_eq!(c.by_uri_misses.len(), MAX_BY_URI_MISSES);
+            assert_eq!(c.by_uri_errors.len(), MAX_BY_URI_MISSES);
+            assert!(
+                !c.by_uri_errors
+                    .contains_key("https://musicbrainz.org/isrc/USBND0000000"),
+                "earliest-expiring error entry must be evicted at capacity"
+            );
+        }
+        assert_eq!(
+            bounded_error_backoff(Some(Duration::ZERO), RETRY_AFTER),
+            MIN_ERROR_RETRY_AFTER
+        );
+        assert_eq!(
+            bounded_error_backoff(Some(Duration::from_secs(86_400)), RETRY_AFTER),
+            MAX_ERROR_RETRY_AFTER
+        );
+        assert_eq!(bounded_error_backoff(None, RETRY_AFTER), RETRY_AFTER);
+    }
+
+    #[tokio::test]
+    async fn resolve_429_and_503_back_off_with_single_attempt() {
+        let by_uri_calls = Arc::new(AtomicUsize::new(0));
+        let resolve_429_calls = Arc::new(AtomicUsize::new(0));
+        let resolve_503_calls = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock = Router::new()
+            .route(
+                "/v1/resources/by-uri",
+                get({
+                    let by_uri_calls = by_uri_calls.clone();
+                    move || {
+                        let by_uri_calls = by_uri_calls.clone();
+                        async move {
+                            by_uri_calls.fetch_add(1, SeqCst);
+                            (StatusCode::NOT_FOUND, r#"{"error":"not found"}"#)
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/resolve",
+                post({
+                    let resolve_429_calls = resolve_429_calls.clone();
+                    let resolve_503_calls = resolve_503_calls.clone();
+                    move |Json(body): Json<Value>| {
+                        let resolve_429_calls = resolve_429_calls.clone();
+                        let resolve_503_calls = resolve_503_calls.clone();
+                        async move {
+                            let uri = body["uri"].as_str().unwrap_or("");
+                            if uri.ends_with("429") {
+                                resolve_429_calls.fetch_add(1, SeqCst);
+                                (
+                                    StatusCode::TOO_MANY_REQUESTS,
+                                    [(header::RETRY_AFTER, "2")],
+                                    r#"{"error":"rate limited"}"#,
+                                )
+                            } else {
+                                resolve_503_calls.fetch_add(1, SeqCst);
+                                (
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    [(header::RETRY_AFTER, "2")],
+                                    r#"{"error":"unavailable"}"#,
+                                )
+                            }
+                        }
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let pubky = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), None, pubky).await;
+        *s.pinakes_reader.retry_after.lock().unwrap() = Duration::from_millis(50);
+
+        for uri in [
+            "https://musicbrainz.org/isrc/USRES0000429",
+            "https://musicbrainz.org/isrc/USRES0000503",
+        ] {
+            assert_eq!(card(&s, uri).await, Card::Unknown);
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            assert_eq!(card(&s, uri).await, Card::Unknown);
+            assert_eq!(card_by_uri(&s, uri).await, Card::Unknown);
+        }
+        assert_eq!(by_uri_calls.load(SeqCst), 2);
+        assert_eq!(resolve_429_calls.load(SeqCst), 1);
+        assert_eq!(resolve_503_calls.load(SeqCst), 1);
     }
 }
