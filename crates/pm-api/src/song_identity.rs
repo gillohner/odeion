@@ -320,10 +320,7 @@ pub(crate) fn resource_matches_recording(r: &pm_pubky::pinakes::ResourceDetail, 
             return false;
         }
     }
-    if !also_recs.is_empty() && !also_recs.iter().any(|m| m == &want) && !was_ok() {
-        return false;
-    }
-    true
+    also_recs.is_empty() || also_recs.iter().any(|m| m == &want) || was_ok()
 }
 
 fn declared_card_mbids(r: &pm_pubky::pinakes::ResourceDetail) -> Vec<String> {
