@@ -676,7 +676,7 @@
               if (!c) return;
               const txt = [[f.albums, 'albums'], [f.artists, 'artists'], [f.tracks, 'songs']].filter(([l]) => l.length).map(([l, w]) => countOf(l.length, w))
                 .concat(items.length ? [`${fmtCount(items.length)} from other services`] : []).join(' · ') || '';
-              if (txt) c.textContent = txt;
+              if (txt) c.innerHTML = countPartsHtml(txt);
             };
             const attachGroups = (it) => {
               if (!it) return it;

@@ -578,6 +578,7 @@ html[data-shell="phone"] .dialog:has(> #dfbox)[open] > #dfmsg:empty { margin-top
 /* ---- page scaffolding ---- */
 .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--sp-4); flex-wrap: wrap; }
 .page-head .count { color: var(--muted); font-weight: var(--fw-medium); font-size: var(--fs-md); margin-left: var(--sp-2h); }
+.page-head .count-part { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
 /* A one-line title (Songs, Your library, Zones, Home) sits level with the buttons on its row: at
    their foot a 24 px title read 3-7 px lower than 31-38 px buttons. A head with an eyebrow and a
    counts line (a genre, a source's album) keeps its buttons on the foot line. */
@@ -622,11 +623,15 @@ html[data-shell="phone"] .section-head:has(> h3 + .muted):not(:where(#genreshead
 html[data-shell="phone"] :is(#shsongs, #pllocal) .section-head:has(> .selstart) { flex-wrap: wrap; gap: var(--sp-4) var(--sp-3); }
 html[data-shell="phone"] :is(#shsongs, #pllocal) .section-head:has(> .selstart) > .btn.selstart { margin-left: auto; }
 html[data-shell="phone"] :is(#shsongs, #pllocal) .section-head:has(> .selstart) > h3 + .muted { order: 3; flex-basis: 100%; margin: 0; }
-/* Song lists on Album, Artist, and Search stay one row on standard phones and wrap cleanly below Select when narrow or text-zoomed. */
+/* Song lists on Album, Artist, and Search with "more on Pubky" stay one row on standard phones and wrap cleanly below Select when narrow or text-zoomed; short Search counts stay on row 1 unless ultra-narrow. */
 html[data-shell="phone"] :is(#isongs, [data-skind="song"]) { container: sechead / inline-size; }
 @container sechead (width < calc(150px + 20ch)) {
-  html[data-shell="phone"] :is(#isongs, [data-skind="song"]) .section-head:has(> .selstart) { flex-wrap: wrap; gap: var(--sp-4) var(--sp-3); }
-  html[data-shell="phone"] :is(#isongs, [data-skind="song"]) .section-head:has(> .selstart) > h3 + .muted { order: 3; flex-basis: 100%; margin: 0; }
+  html[data-shell="phone"] :is(#isongs .section-head:has(> .selstart), [data-skind="song"] .section-head:has(> .muted[data-long]):has(> .selstart)) { flex-wrap: wrap; gap: var(--sp-4) var(--sp-3); }
+  html[data-shell="phone"] :is(#isongs .section-head:has(> .selstart), [data-skind="song"] .section-head:has(> .muted[data-long]):has(> .selstart)) > h3 + .muted { order: 3; flex-basis: 100%; margin: 0; }
+}
+@container sechead (width < calc(96px + 10ch)) {
+  html[data-shell="phone"] [data-skind="song"] .section-head:has(> .selstart) { flex-wrap: wrap; gap: var(--sp-4) var(--sp-3); }
+  html[data-shell="phone"] [data-skind="song"] .section-head:has(> .selstart) > h3 + .muted { order: 3; flex-basis: 100%; margin: 0; }
 }
 /* A text button inside a sentence (a playlist's "Couldn’t find where these songs play. Try again",
    forget beside a saved speaker address, an artist page's in your library) reads as a link, like
@@ -691,6 +696,7 @@ html[data-shell="phone"] #main .page-head:has(> .actions > #tagmkcol) { containe
 @container taghead (width < calc(140px + 16.8ch)) {
   html[data-shell="phone"] .page-head > .actions:has(> #tagmkcol) { gap: var(--sp-1); }
   html[data-shell="phone"] .page-head > .actions:has(> #tagmkcol) > #tagplay { padding-left: var(--sp-2h); padding-right: var(--sp-2h); }
+  html[data-shell="phone"] .page-head > .actions:has(> #tagmkcol) > #tagmkcol { gap: var(--sp-1); padding-left: var(--sp-2); padding-right: var(--sp-2); }
 }
 /* (and Songs' Play all is its word there, so the filter, Play all and + keep one row with a larger font size) */
 /* A page head's icon buttons (Songs' Shuffle and Add music, Collections' Ideas, below) are as tall as Play all and New beside
@@ -3333,7 +3339,7 @@ html[data-shell="phone"] .selacts > .btn:is(.starting, .is-spinning)::after { or
 html[data-shell="phone"] .selecting .track .row-actions { display: none; }
 /* Phone / coarse touch: selection checkboxes keep a >= 44x44 px tap target inside overflow-hidden lists
    and tracks without shifting row layout or clipping at the list border. */
-html[data-shell="phone"] .selecting .srow { padding-left: 0; }
+html[data-shell="phone"] .selecting .srow { padding-left: 0; padding-right: var(--sp-3); }
 html[data-shell="phone"] .srow > .selbox { width: 44px; min-height: 44px; padding: 0; justify-content: center; flex: none; }
 html[data-shell="phone"] .srow > .selbox::before { content: none; }
 html[data-shell="phone"] .selecting .track > .selbox { position: relative; isolation: isolate; min-height: 44px; }

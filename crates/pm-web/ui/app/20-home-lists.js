@@ -1049,7 +1049,8 @@
   };
   // A count of 0 is not shown: the page's empty state says there is nothing ("Genres 0" above
   // "No genres yet" said it twice). A text count ("0 of 12", a zone's name) is shown as it is.
-  const pageHead = (title, count, actions = '') => libNav() + `<div class="page-head"><h2>${esc(title)}${count != null && count !== 0 ? `<span class="count">${esc(fmtCount(count))}</span>` : ''}</h2><div class="actions">${actions}</div></div>`;
+  const countPartsHtml = (count) => esc(fmtCount(count)).split(' · ').map((p) => `<span class="count-part">${p}</span>`).join(' · ');
+  const pageHead = (title, count, actions = '') => libNav() + `<div class="page-head"><h2>${esc(title)}${count != null && count !== 0 ? `<span class="count">${countPartsHtml(count)}</span>` : ''}</h2><div class="actions">${actions}</div></div>`;
   // One way back (08-item-page.md): history, labelled with the previous page; on a deep link the page's section.
   const backBtn = (view, label) => `<button class="back" data-back="${view}">${icon('back')} <span class="back-l">${esc((navDepth > 0 && history.state && history.state.backLabel) || label)}</span></button>`;
   // A name cut with … shows whole on hover, measured then (the window may have changed); a name that fits has no tooltip.

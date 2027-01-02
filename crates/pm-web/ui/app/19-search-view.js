@@ -463,7 +463,8 @@
     for (const [kind, label] of SEARCH_KINDS) {
       const items = shown[kind];
       if (!items.length && (!pendingAny || (run.facets.kind && run.facets.kind !== kind))) continue;
-      const head = `<div class="section-head"><h3>${label}</h3><span class="muted small">${items.length ? items.length : ''}${items.length && counts[kind] > byKind[kind].length ? ' · more on Pubky' : ''}</span></div>`;
+      const morePubky = items.length && counts[kind] > byKind[kind].length;
+      const head = `<div class="section-head"><h3>${label}</h3><span class="muted small"${morePubky ? ' data-long' : ''}>${items.length ? items.length : ''}${morePubky ? ' · more on Pubky' : ''}</span></div>`;
       let body;
       if (!items.length) body = skel(kind === 'song' ? 4 : 1, kind === 'album' || kind === 'artist');
       else if (kind === 'song') body = songRows(items.slice(0, songCap).map((h) => ({ ...h, artist: h.subtitle, id: h.id })), { showAlbum: true, numbers: 'index', extra: (t) => `${t.tagged || t.suggested ? `<span class="muted small tagged-by">tagged ${esc(t.tagged || t.suggested)}</span>` : ''}${rowBadge(t)}` });
