@@ -709,8 +709,8 @@ html[data-shell="phone"] #main .page-head:has(> .actions > #tagmkcol) { containe
   html:not([data-shell="phone"]) .page-head:has(> .actions > #plideas) .count { margin-left: var(--sp-1h); }
   html:not([data-shell="phone"]) .page-head:has(> .actions > #plideas) .actions { gap: var(--sp-1h); flex-wrap: nowrap; }
 }
-/* (a touch screen's head buttons are 40 px tall: Ideas is as wide, so it stays round there too) */
-@media (max-width: 720px) and (pointer: coarse) { html:not([data-shell="phone"]) .page-head .actions > #plideas { min-width: 40px; } }
+/* (a touch screen's head buttons are at least 40 px tall and grow with text zoom: Ideas is as wide, so it stays round there too) */
+@media (max-width: 720px) and (pointer: coarse) { html:not([data-shell="phone"]) .page-head .actions > #plideas { min-width: 40px; min-width: max(40px, calc(1lh + var(--sp-2) * 2 + 2px)); } }
 /* A phone: a 44 px square icon. Its head keeps the filter, Play all, Shuffle and Add music on one row
    while the filter keeps 120 px to type; on a narrower head (a 320 px phone, a large font size) Shuffle
    steps out (the player's Shuffle is still there). Measured: the row needs 232 px + Play all, which is
@@ -858,9 +858,9 @@ html[data-shell="phone"] #main > .hero.person { container: phero / inline-size; 
   html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > :is(#plplay, #shplay, #smplay)), .person) > .art { width: 96px; grid-row: 1; grid-column: 1 / -1; font-size: var(--fs-2xl); }
   html[data-shell="phone"] #main > .hero:is(:has(> div > .actions > :is(#plplay, #shplay, #smplay)), .person) > div:not(.art) > :is(.eyebrow, h1, .sub) { grid-column: 1 / -1; }
 }
-/* Touch screens in the desktop layout (tablets): 40 px targets */
+/* Touch screens in the desktop layout (tablets): at least 40 px targets, growing with text zoom alongside worded buttons */
 @media (pointer: coarse) {
-  .actions > .btn { min-height: 40px; }
+  .actions > .btn:where(:not(.sm)) { min-height: 40px; min-height: max(40px, calc(1lh + var(--sp-2) * 2 + 2px)); }
   .actions > :is(.hero-zone, #imore, #plmore) { min-width: 40px; padding-left: var(--sp-2h); padding-right: var(--sp-2h); justify-content: center; }
 }
 .empty { text-align: center; padding: 56px 20px; border: 1px dashed var(--line-strong); border-radius: var(--r-lg); color: var(--muted); }
@@ -1523,6 +1523,7 @@ html[data-shell="phone"] #plhead > .count { flex-basis: 100%; text-align: right;
 .tile .art .tile-pill.ok { background: var(--accent); color: var(--on-accent); }
 .pl-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); margin-top: var(--sp-2); }
 .pl-tags { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h); row-gap: max(var(--sp-1h), calc(2 * var(--tag-up))); column-gap: var(--sp-1h); margin-top: var(--sp-2h); margin-bottom: var(--tag-up); max-width: 100%; min-width: 0; }
+.pl-tags:empty { display: none; }
 .pl-tags .chips { margin: 0; max-width: 100%; min-width: 0; }
 .pl-tags .chip { max-width: 100%; min-width: 0; overflow-wrap: anywhere; text-align: left; }
 .plshare-btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-strong); }

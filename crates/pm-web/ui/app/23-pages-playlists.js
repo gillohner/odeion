@@ -1278,8 +1278,9 @@
           const place = again ? keepPlace(plOwned) : null;
           // (the eyebrow is the kind alone: who sees the playlist and where it is kept is the sharing
           // note's sentence under the buttons, said once, at every width)
+          const plTagsFetch = !!(pub && postUri && (canTag() || offers('home') || offers('discover')));
           main.innerHTML = backBtn('playlists', 'Collections') + `<div class="hero">${mosaic(d.summary.covers, d.summary.name)}<div><div class="eyebrow">Collection</div><h1>${esc(d.summary.name)}</h1><p class="sub">${countOf(songCount + localSongs.length, 'songs')}${albumCount ? ` · ${countOf(albumCount, 'albums')}` : ''}${linkCount ? ` · ${countOf(linkCount, 'links')}` : ''}${total ? ' · ' + mins(total) : ''}${libNote}</p>
-              <div class="actions" style="margin-top:12px"><button class="btn primary" id="plplay"${songsHere ? '' : ' disabled title="Nothing to play yet"'}>${icon('play')} Play</button>${oneSong ? '' : `<button class="btn" id="plshuffle">${icon('shuffle')} Shuffle</button>`}<button class="btn hero-zone" id="plzone" aria-label="Play on…" title="Play on…">${icon('zone')}<span class="lbl"> Play on…</span></button><button class="btn sm" id="pltagai" data-empty="${songsHere ? '0' : '1'}"${aiReady() && songsHere && canTag() ? '' : ' hidden'}>${icon('tag')} Tag these</button>${sharingActions}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="plmore" title="More">${icon('more')}</button></div><p class="muted small" id="plsyncnote" role="status">${sharingNote}</p><div class="pl-tags" id="pltags"><span class="pill ${pub ? 'ok' : ''}" id="plvis">${pub ? 'Public' : 'Private'}</span>${canTag() ? `<button type="button" class="ptag ptag-add" id="pltag" aria-label="Add a tag" title="Add a tag: public on your homeserver">${icon('plus')}</button>` : ''}</div></div></div>`
+              <div class="actions" style="margin-top:12px"><button class="btn primary" id="plplay"${songsHere ? '' : ' disabled title="Nothing to play yet"'}>${icon('play')} Play</button>${oneSong ? '' : `<button class="btn" id="plshuffle">${icon('shuffle')} Shuffle</button>`}<button class="btn hero-zone" id="plzone" aria-label="Play on…" title="Play on…">${icon('zone')}<span class="lbl"> Play on…</span></button><button class="btn sm" id="pltagai" data-empty="${songsHere ? '0' : '1'}"${aiReady() && songsHere && canTag() ? '' : ' hidden'}>${icon('tag')} Tag these</button>${sharingActions}<button aria-haspopup="menu" aria-expanded="false" class="btn ghost" id="plmore" title="More">${icon('more')}</button></div><p class="muted small" id="plsyncnote" role="status">${sharingNote}</p><div class="pl-tags" id="pltags">${canTag() ? `${plTagsFetch ? '' : '<span class="muted small">No tags yet</span>'}<button type="button" class="ptag ptag-add" id="pltag" aria-label="Add a tag" title="Add a tag: public on your homeserver">${icon('plus')}</button>` : ''}</div></div></div>`
             // (a collection whose songs are all on this node only lists them below: no Songs card
             // saying "This collection is empty" over them; it stays in the page, hidden, for its bindings).
             // An empty one leads to the songs, as empty Bookmarks do (favWayOn: Open Songs, or Add music
@@ -2170,7 +2171,7 @@
             };
           };
           bindTagBtn();
-          if (pub && postUri && (canTag() || offers('home') || offers('discover')) && tagsBox) {
+          if (plTagsFetch && tagsBox) {
             const tagsGen = navGen;
             let plTags = [];
             let plPub = { state: 'none', tags: [], faces: {} };
@@ -2181,12 +2182,12 @@
               const list = mergeCollectionTags(plTags, plPub.tags);
               const edit = canTag() && !plUnread;
               const hadFocus = tagsBox.contains(document.activeElement);
-              tagsBox.innerHTML = `<span class="pill ok" id="plvis">Public</span>${list.map((t) => tagChip(t.label, {
+              tagsBox.innerHTML = `${list.map((t) => tagChip(t.label, {
                 count: t.count, own: !!t.own,
                 ariaLabel: tagCountAria(t.label, { count: t.count, kind: 'collection', own: !!t.own }),
                 attrs: `data-pltag-open="${esc(t.key)}"${edit ? ` aria-pressed="${!!t.own}"` : ''}`,
                 title: t.own ? 'Your tag · tap to remove' : `${t.count} ${t.count === 1 ? 'person' : 'people'}`,
-              })).join('')}${plUnread ? '<span class="muted small">Your tags didn’t load.</span>' : ''}${edit ? `<button type="button" class="ptag ptag-add" id="pltag" aria-label="Add a tag" title="Add a tag: public on your homeserver">${icon('plus')}</button>` : ''}`;
+              })).join('')}${plUnread ? '<span class="muted small">Your tags didn’t load.</span>' : (!list.length && edit ? '<span class="muted small">No tags yet</span>' : '')}${edit ? `<button type="button" class="ptag ptag-add" id="pltag" aria-label="Add a tag" title="Add a tag: public on your homeserver">${icon('plus')}</button>` : ''}`;
               const refreshPl = async (focusLbl = null) => {
                 const seq = ++plTagsSeq;
                 let unread = false;
@@ -2266,7 +2267,7 @@
               if (tagsGen !== navGen || state.view !== 'playlist' || state.viewArg !== plId || !tagsBox.isConnected || plTagsSeq > 0) return;
               plTags = (tr && tr.tags) || [];
               if (dr) plPub = { state: 'ok', tags: dr.tags || [], faces: dr.faces || {} };
-              if (plTags.length || plPub.tags.length || plUnread) drawPlTags();
+              drawPlTags(null, true);
             }).catch(() => {});
           }
           $$('[data-pfilter]', main).forEach((b) => b.onclick = () => { state.plFilter = b.dataset.pfilter ? { id: plId, key: b.dataset.pfilter } : null; render(); });
