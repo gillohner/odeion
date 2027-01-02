@@ -830,8 +830,8 @@
         try {
           await busy(el, () => Promise.resolve(fn()), ev);
           mutated = true;
-        } catch (er) {
-          toast((er && er.message) || 'Could not update tag', 'error');
+        } catch {
+          // busy() already reported the error toast (unless AbortError).
           ok = false;
         }
         if (ok) drawSheet(nextFocus);
@@ -1211,7 +1211,8 @@
     }).join('');
     const errGroup = ht.groups.find((g) => !g.pub.unknown && g.pub.state === 'error');
     const pubFailed = !!errGroup;
-    const loading = !items.length && !extraItems && !pubFailed && ht.groups.some((g) => g.pub.state === 'loading');
+    // Show Pubky skeletons while any group's /discover/uri lookup is in flight, even when own or suggested chips are already drawn.
+    const loading = !pubFailed && ht.groups.some((g) => g.pub.state === 'loading');
     const unread = !!(ht.canEdit && ht.groups.some((g) => !g.own && g.unread));
     const status = pubFailed && !unread ? `<span class="muted small">Pubky tags didn't load</span><button type="button" class="btn sm" data-htag-pubretry="${errGroup.scope}" aria-label="Try again: Pubky tags ${esc(lower1(errGroup.name))}">Try again</button>`
       : loading ? '<span class="ptag tag-skel" aria-hidden="true"></span><span class="ptag tag-skel" aria-hidden="true"></span>'
@@ -1724,16 +1725,6 @@
       });
     };
   };
-  // The faces come with the people's names and pictures once their profiles are read
-  const fillHeroFaces = async (box, ht) => {
-    const ids = ht.groups.flatMap((g) => Object.values(g.pub.faces || {}).flat());
-    if (!ids.length || ids.every((x) => profileCache.has(x))) return;
-    const cards = await loadProfiles(ids);
-    if (!box.isConnected || box.dataset.for !== ht.key) return;
-    const got = new Map(cards.map((c) => [c.id, c]));
-    const pick = (id) => got.get(id) || cardOf(id);
-    $$('[data-htag-faces]', box).forEach((b) => { const g = ht.groups.find((x) => x.scope === b.dataset.htagFaces); const fids = facesOf(g.pub, b.dataset.label); b.innerHTML = tagFaces(fids.map(pick), new Map(g.pub.tags || []).get(b.dataset.label) || fids.length); });
-  };
   let heroTagsRo = null;
   // A redraw held while a typed tag is sent (ht.held): it settles once the tags are drawn again (the
   // send failed: this page; it landed: the page drawn again) or the page is gone, so a Pubky Try again
@@ -1824,7 +1815,6 @@
     }
     // One observer, on the current box (a redrawn page has a new one)
     if (!box.dataset.fold && window.ResizeObserver) { box.dataset.fold = '1'; if (heroTagsRo) heroTagsRo.disconnect(); let w = box.clientWidth; heroTagsRo = new ResizeObserver(() => { if (!box.isConnected) { heroTagsRo.disconnect(); return; } if (box.clientWidth !== w) { w = box.clientWidth; foldHeroTags(box); } }); heroTagsRo.observe(box); }
-    fillHeroFaces(box, ht);
     heldDrawn(ht);
   };
   let heroTagsGen = 0;

@@ -841,8 +841,29 @@ const ZOOM_ARGS = ['--blink-settings=textSizeAdjustEnabled=true', '--enable-blin
           await sleep(100);
           const sheetDraft = await page.evaluate(() => ({ focused: document.activeElement?.dataset?.tsheetIn === 'song', val: document.querySelector('dialog.tagsheet input[data-tsheet-in="song"]')?.value }));
           check(sheetDraft.focused && sheetDraft.val === 'trance', `${at}: async /profiles redraw inside Tag sheet preserves input focus and draft (${JSON.stringify(sheetDraft)})`);
+          await page.evaluate(() => {
+            window.__tagSheetToastAlerts = [];
+            const el = document.querySelector('#toast');
+            if (!el) return;
+            window.__tagSheetToastObs?.disconnect();
+            window.__tagSheetToastObs = new MutationObserver((recs) => {
+              for (const r of recs) {
+                if (r.type === 'attributes' && r.attributeName === 'role') {
+                  window.__tagSheetToastAlerts.push([el.getAttribute('role'), (el.textContent || '').trim()]);
+                }
+              }
+            });
+            window.__tagSheetToastObs.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ['role'] });
+          });
           await page.press('dialog.tagsheet input[data-tsheet-in="song"]', 'Enter');
           await until(() => page.evaluate(() => /Homeserver refused write/.test(document.querySelector('#toast')?.textContent || '')));
+          await sleep(120);
+          const toasts = await page.evaluate(() => {
+            window.__tagSheetToastObs?.disconnect();
+            return window.__tagSheetToastAlerts || [];
+          });
+          check(toasts.length === 1 && /Homeserver refused write/.test(toasts[0]?.[1] || ''),
+            `${at}: failed PUT inside Tag sheet shows error toast once (${JSON.stringify(toasts)})`);
           check(await page.evaluate(() => document.activeElement?.dataset?.tsheetIn === 'song'),
             `${at}: failed PUT inside Tag sheet keeps input focus`);
           state.failPutUri = null;

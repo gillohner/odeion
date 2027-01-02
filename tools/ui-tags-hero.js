@@ -110,8 +110,17 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       const hero = () => page.locator('#main .hero');
       const group = (scope) => page.locator(`#htags [data-tag-scope="${scope}"]`);
       const chip = (label) => page.locator(`#htags [data-htag-chip="${label}"]`);
+      const waitForFn = async (fn, timeout = 10000) => {
+        const end = Date.now() + timeout;
+        for (;;) {
+          const v = await page.evaluate(fn).catch(() => null);
+          if (v) return v;
+          if (Date.now() > end) throw new Error('timed out waiting in the page');
+          await sleep(50);
+        }
+      };
       const openSheet = async () => { await page.locator('#htags .tgroup').first().dispatchEvent('contextmenu'); await page.locator('dialog.tagsheet[open]').waitFor(); };
-      const closeSheet = async () => { await page.keyboard.press('Escape'); await page.waitForFunction(() => !document.querySelector('dialog.tagsheet[open]')); };
+      const closeSheet = async () => { await page.keyboard.press('Escape'); await waitForFn(() => !document.querySelector('dialog.tagsheet[open]')); };
       const sheetSec = (scope) => page.locator(`dialog.tagsheet [data-tsheet-sec="${scope}"]`);
       const sheetRow = (scope, label) => sheetSec(scope).locator(`.tsheet-item[data-label="${label}"]`);
       const labels = async () => page.locator('#htags [data-htag-chip]:visible').evaluateAll((els) => els.map((e) => e.dataset.htagChip));
@@ -224,7 +233,7 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
 
       // ---- B: many tags fold to about two rows and "+N" opening Tag sheet ----
       own = { [CANON]: [], [LINK]: [] };
-      pub[CANON] = { tags: Array.from({ length: 30 }, (_, i) => [`tag-${String(i).padStart(2, '0')}`, 30 - i]), taggers: 30, faces: {} };
+      pub = { [CANON]: { tags: Array.from({ length: 30 }, (_, i) => [`tag-${String(i).padStart(2, '0')}`, 30 - i]), taggers: 30, faces: {} } };
       await go('/song/tidal-a'); await chip('tag-00').waitFor(); await sleep(300);
       const rows = async () => group('song').locator('.ptag:visible').evaluateAll((els) => { const t = els.map((e) => e.getBoundingClientRect().top).sort((a, b) => a - b); return t.filter((x, k) => k === 0 || x - t[k - 1] > 8).length; });
       assert.ok(await rows() <= 2, `at most two rows of tags at ${width} (${await rows()})`);
@@ -333,7 +342,7 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       await shot('album-unmatched');
       await page.locator('#hmatch [data-htag-match]').click();
       await page.locator('#main h1, #main h2').filter({ hasText: /Confirm matches/ }).first().waitFor();
-      await page.waitForFunction(() => document.activeElement && document.activeElement.closest && !!document.activeElement.closest('.idalbum'), null, { timeout: 5000 }).catch(() => {});
+      await waitForFn(() => document.activeElement && document.activeElement.closest && !!document.activeElement.closest('.idalbum'), 5000).catch(() => {});
       assert.equal(await page.evaluate(() => { const a = document.activeElement; const sec = a && a.closest('.idalbum'); return sec ? sec.querySelector('[data-track]').dataset.track : null; }), '501', 'straight to this album\'s folder');
       // Once only: a redraw of the list (here: back and forward) stays put and says nothing more
       await page.evaluate(() => { document.querySelector('#toast').textContent = ''; window.scrollTo(0, 0); });
@@ -382,7 +391,7 @@ const item = (kind, id, o) => ({  kind, id, title: o.title || 'Frenchcore Worldw
       // Their tag moved while their homeserver can't be reached: it can still refuse the new one, so the old one stays
       own = { [CANON]: [], [LINK]: [{ label: 'waits', synced: true }] };
       await go('/song/tidal-a'); await chip('waits').waitFor(); await openSheet(); await sheetRow('link', 'waits').locator('[data-tsheet-move]').click();
-      await page.waitForFunction(() => /so it stays here too/.test(document.querySelector('#toast.show')?.textContent || ''), null, { timeout: 10000 });
+      await waitForFn(() => /so it stays here too/.test(document.querySelector('#toast.show')?.textContent || ''), 10000);
       assert.deepEqual(writes.at(-1), { m: 'PUT', k: CANON, label: 'waits' }); assert.ok(own[LINK].some((t) => t.label === 'waits'), 'not taken off the link');
       await closeSheet();
       own = { 'album:137': 'needs_match' }; // (the node says so to a listener too)
