@@ -647,6 +647,10 @@ html[data-shell="phone"] :is(#isongs, [data-skind="song"]) { container: sechead 
 .hero .sub { font-size: var(--fs-lg); color: var(--fg-2); margin-top: var(--sp-1h); }
 .hero .facts { color: var(--muted); margin-top: var(--sp-1); }
 .hero .actions { margin-top: var(--sp-4); }
+/* A hero's bordered icon buttons (Bookmark, Play on… as its icon; a service's album too) are as tall as Play and Shuffle beside them: the
+   18 px icon is shorter than the words' line, so they were 2 px lower. One line (lh, so it follows the text size; the
+   px first for a browser without lh) plus the padding and border. No weight of its own: touch screens and phones keep theirs */
+:where(.hero, .artist-hero) .actions > .btn:where(:not(.sm)) { min-height: 38px; min-height: calc(1lh + var(--sp-2) * 2 + 2px); }
 /* Phones and narrow windows: Play and Shuffle keep their words; Play on… is its icon, so ♡ and ⋯ stay on the row (UX sweep A16) */
 html[data-shell="phone"] .hero-zone .lbl { display: none; }
 /* (up to 900 px, a shared collection's Duplicate and Copy link are their icons too, with their names, so Play,
