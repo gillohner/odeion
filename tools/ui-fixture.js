@@ -124,7 +124,26 @@ async function create(browser, width, opts={}) {
  const shot=page.screenshot.bind(page);page.screenshot=(o={})=>shot({timeout:60000,...o}); // (and a picture needs the whole browser: over 15 s when it gets hardly any processor time)
  return {context,page,state};
 }
-const go = async (page,p) => {await page.goto(ORIGIN+p);};
+// The app closes a menu, a dialog or Now playing with one step back in the history (popTransient), which
+// lands a moment later and would end a page.goto already on its way (net::ERR_ABORTED). So `go` first waits
+// until no such step is due: the history entry of a layer is still there, the layer isn't. A layer on top of
+// Now playing (a sheet, the shortcuts) has an entry of its own. Asked from node, as a test can stop the page's
+// clock, and at most 2 s in all, also when the page doesn't answer.
+const backDue = () => {
+ const s = history.state || {}; if (!s.transient) return false;
+ const np = '#nowplaying:not([hidden])';
+ return !document.querySelector(`dialog[open], .popover:not([hidden]), ${s.layer ? `${np} .np-bsheet:not([hidden]):not(.closing)` : np}`);
+};
+const go = async (page, p) => {
+ const end = Date.now() + 2000;
+ while (!page.isClosed() && Date.now() < end) {
+  let timer; const limit = new Promise((r) => { timer = setTimeout(() => r(false), end - Date.now()); });
+  const due = await Promise.race([page.evaluate(backDue).catch(() => false), limit]); clearTimeout(timer);
+  if (!due) break;
+  await new Promise((r) => setTimeout(r, 20));
+ }
+ await page.goto(ORIGIN + p);
+};
 async function cleanCopy(page) {
  const text = await page.evaluate(() => {
   const attrs=[...document.querySelectorAll('[aria-label],[title],[placeholder]')].filter(e=>e.getClientRects().length).flatMap(e=>['aria-label','title','placeholder'].map(a=>e.getAttribute(a)||''));
