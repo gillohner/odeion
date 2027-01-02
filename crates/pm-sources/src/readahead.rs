@@ -593,6 +593,7 @@ pub fn total_size(urls: &[String], download: &Control, within: Duration) -> Resu
 }
 
 /// Open a streaming HTTP GET body whose reads abort immediately when `cancel` is set.
+/// Returns a concise upstream error message without URLs when the status is not 2xx.
 pub fn open_stream_cancellable(
     client: &reqwest::blocking::Client,
     url: &str,
@@ -602,8 +603,13 @@ pub fn open_stream_cancellable(
         let resp = client
             .get(url)
             .send()
-            .and_then(|r| r.error_for_status())
             .map_err(|e| format!("{err_prefix}: {}", e.without_url()))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let mut body = String::new();
+            let _ = std::io::Read::take(resp, 8192).read_to_string(&mut body);
+            return Err(stream_http_error(err_prefix, status, &body));
+        }
         let len = resp.content_length();
         return Ok((Box::new(resp), len));
     };
@@ -618,8 +624,16 @@ pub fn open_stream_cancellable(
                 .get(url)
                 .send()
                 .await
-                .and_then(|r| r.error_for_status())
                 .map_err(|e| format!("{err_prefix}: {}", e.without_url()))?;
+            let status = resp.status();
+            if !status.is_success() {
+                let body = match tokio::time::timeout(std::time::Duration::from_secs(2), resp.text()).await {
+                    Ok(Ok(t)) => t,
+                    _ => String::new(),
+                };
+                let snippet: String = body.chars().take(2048).collect();
+                return Err(stream_http_error(err_prefix, status, &snippet));
+            }
             let len = resp.content_length();
             Ok::<_, String>((resp, len))
         };
@@ -639,6 +653,43 @@ pub fn open_stream_cancellable(
         }),
         len,
     ))
+}
+
+fn stream_http_error(err_prefix: &str, status: reqwest::StatusCode, body: &str) -> String {
+    if is_elsewhere_text(body) {
+        return body.trim().to_string();
+    }
+    let kind = if status.is_client_error() {
+        "client error"
+    } else {
+        "server error"
+    };
+    format!("{err_prefix}: HTTP status {kind} ({status})")
+}
+
+/// Whether an upstream error payload or message says the service stopped or refused playback
+/// because this account is already playing on another device.
+/// Known non-concurrency errors (`asset is not ready`, generic `does not have streaming
+/// privileges`) are excluded so we never misdiagnose plan or track failures as another device.
+pub fn is_elsewhere_text(raw: &str) -> bool {
+    let low = raw.to_ascii_lowercase();
+    if low.contains("asset is not ready") || low.contains("does not have streaming privileges") {
+        return false;
+    }
+    [
+        "another device",
+        "other device",
+        "playing elsewhere",
+        "concurrent",
+        "simultaneous",
+        "already playing",
+        "already streaming",
+        "too many streams",
+        "stream limit",
+        "device limit",
+    ]
+    .iter()
+    .any(|needle| low.contains(needle))
 }
 
 struct CancelStreamReader {
@@ -837,6 +888,10 @@ impl Drop for Asking {
 
 /// A read error with no URL in it (a signed stream URL is a credential).
 fn plain(e: &std::io::Error) -> String {
+    let msg = e.to_string();
+    if is_elsewhere_text(&msg) {
+        return msg;
+    }
     format!("the stream broke off ({:?})", e.kind())
 }
 
@@ -1904,5 +1959,24 @@ mod tests {
         // Its turn comes: it goes on after the ordinary wait
         flag.store(false, Ordering::SeqCst);
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)), Ok(true));
+    }
+
+    #[test]
+    fn readahead_preserves_playing_elsewhere_error() {
+        struct ElsewhereReader;
+        impl Read for ElsewhereReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other(
+                    "Playback was paused because you are currently on another device.",
+                ))
+            }
+        }
+        let mut r = ReadAhead::new(Box::new(ElsewhereReader), None);
+        let mut buf = [0u8; 64];
+        let err = r.read(&mut buf).unwrap_err();
+        assert!(
+            is_elsewhere_text(&err.to_string()),
+            "expected preserved playing-elsewhere text, got: {err}"
+        );
     }
 }

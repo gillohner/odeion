@@ -3,6 +3,7 @@
   // official player (IFrame Player API) for YouTube links. `audio` stands for whichever is in use,
   // so the player bar, transport, media keys and repeat drive both the same way.
   wordHere();
+  const elsewhereRefusal = (why) => /(?:TIDAL|Qobuz) is playing on another device/i.test(String(why || ''));
   const audioEl = $('#browser');
   const ytOf = (u) => { const m = /^youtube:video:([A-Za-z0-9_-]{11})$/.exec(u || '') || /^(?:https?:\/\/)?(?:www\.|m\.|music\.)?(?:youtube\.com\/(?:watch\?(?:[^#]*&)?v=|shorts\/|embed\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/.exec(u || ''); return m ? m[1] : null; };
   const yt = (() => {
@@ -183,7 +184,7 @@
       const d = e.detail || {}, err = d.error || {};
       if (!external || d.id !== external.id || seq !== external.seq || d.url !== src || held || err.overtaken) return;
       external = null; opening = false; want = false; live = false; at = Math.max(0, Number(d.at) || 0);
-      fire('pause'); fire(err.refused ? 'nativerefused' : 'nativefailed', { why: String(err.message || 'it did not start'), at: d.at || 0 });
+      fire('pause'); fire(err.refused ? 'nativerefused' : 'nativefailed', { why: String(err.message || 'it did not start'), at: d.at || 0, mid: false });
     });
     const mine = () => live && !!st && st.url === src;
     const playing = () => mine() && st.transport === 'playing';
@@ -215,16 +216,16 @@
       if (st.transport === 'paused' && st.error && !st.broke) { want = false; fire('pause'); return; }
       // A break mid-song: the page's mid-song retry, whatever the page heard before it (at its
       // very start: the song's one retry)
-      if (st.broke && !(was && was.url === src && was.broke) && !st.taken) { fire('pause'); if (st.position_ms > 0) fire('error'); else fire('nativefailed', { why: st.error || 'the stream broke off', at: 0 }); return; }
+      if (st.broke && !(was && was.url === src && was.broke) && !st.taken) { fire('pause'); if (st.position_ms > 0 && !elsewhereRefusal(st.error)) fire('error'); else { if (elsewhereRefusal(st.error)) { want = false; live = false; } fire('nativefailed', { why: st.error || 'the stream broke off', at: (st.position_ms || 0) / 1000, mid: !fresh || (st.position_ms || 0) > 0 }); } return; }
       // (a song opened again while it played: its start is a start, for the bar and the spinner)
       const before = !fresh && was && was.url === src ? was.transport : 'stopped';
       if (st.transport === 'playing') fresh = false;
       if (st.transport === 'playing' && before !== 'playing') { want = false; done = false; fire('play'); fire('playing'); }
       // A break mid-song: the page's mid-song retry; a song that didn't start: its one retry; a
-      // device gone (a DAC unplugged): paused, said in the bar
-      else if (st.transport !== 'playing' && before === 'playing') { fire('pause'); if (st.error && !st.taken && !st.broke && st.transport === 'stopped' && st.position_ms === 0) fire('nativefailed', st.error); }
+      // device gone (a DAC unplugged): paused, said in the bar; playing elsewhere: stop without retrying
+      else if (st.transport !== 'playing' && before === 'playing') { fire('pause'); if (st.error && !st.taken && !st.broke && st.transport === 'stopped' && (st.position_ms === 0 || elsewhereRefusal(st.error))) { if (elsewhereRefusal(st.error)) { want = false; live = false; } fire('nativefailed', { why: st.error, at: (st.position_ms || 0) / 1000, mid: true }); } }
       // The song handed ahead didn't open (the node busy), or failed while opening: the page's one retry
-      else if (st.error && !st.taken && st.transport === 'stopped' && (!was || !was.error) && st.position_ms === 0) { want = false; live = false; fire('pause'); fire('nativefailed', st.error); }
+      else if (st.error && !st.taken && st.transport === 'stopped' && (!was || !was.error) && (st.position_ms === 0 || elsewhereRefusal(st.error))) { want = false; live = false; fire('pause'); fire('nativefailed', { why: st.error, at: (st.position_ms || 0) / 1000, mid: !fresh || (st.position_ms || 0) > 0 }); }
       if (was && was.duration_ms !== st.duration_ms) fire('durationchange');
       if (!was || was.position_ms !== st.position_ms) fire('timeupdate');
     });
@@ -278,7 +279,7 @@
             if (tok !== seq) return;
             opening = false; want = false; if (e && e.overtaken) return;
             if (e && e.taken) { fire('pause'); return; }
-            live = false; fire(e && e.refused ? 'nativerefused' : 'nativefailed', { why: String((e && e.message) || e), at: pos });
+            live = false; fire(e && e.refused ? 'nativerefused' : 'nativefailed', { why: String((e && e.message) || e), at: pos, mid: !fresh });
             return;
           }
           if (tok !== seq) return;
@@ -288,7 +289,7 @@
             if (src && st && st.url === src && st.transport === 'playing' && !held) { fresh = false; want = false; done = false; fire('play'); fire('playing'); }
             else if (st !== prior && mine() && st.transport === 'paused' && st.error && !st.broke) { want = false; fire('pause'); }
             // (the output didn't open: said, as for a failed start)
-            else if (src && st && st.url === src && st.transport === 'stopped' && st.error && !st.broke) { want = false; live = false; fire('pause'); fire('nativefailed', { why: st.error, at: pos }); return; }
+            else if (src && st && st.url === src && st.transport === 'stopped' && st.error && !st.broke) { want = false; live = false; fire('pause'); fire('nativefailed', { why: st.error, at: pos, mid: !fresh }); return; }
           }
           if (held) call('native_pause').catch(() => {});
           return;
@@ -310,7 +311,7 @@
           // Said through the engine's own events, whoever pressed play (the bar, the lock screen,
           // a retry): only what the app can't play itself goes to <audio>; anything else may pass
           // (the page tries once more)
-          fire('pause'); fire(e && e.refused ? 'nativerefused' : 'nativefailed', { why: String((e && e.message) || e), at: at });
+          fire('pause'); fire(e && e.refused ? 'nativerefused' : 'nativefailed', { why: String((e && e.message) || e), at: at, mid: false });
           return;
         }
         if (tok !== seq) return;
@@ -318,7 +319,7 @@
         // Its start, as the app says it now (the updates waited while it opened)
         if (src === u && st && st.url === u && st.transport === 'playing' && !held) { fresh = false; want = false; done = false; fire('play'); fire('playing'); }
         else if (st !== prior && mine() && st.transport === 'paused' && st.error && !st.broke) { want = false; fire('pause'); }
-        else if (src === u && st && st.url === u && st.transport === 'stopped' && st.error && !st.broke) { want = false; live = false; fire('pause'); fire('nativefailed', { why: st.error, at: at }); return; }
+        else if (src === u && st && st.url === u && st.transport === 'stopped' && st.error && !st.broke) { want = false; live = false; fire('pause'); fire('nativefailed', { why: st.error, at: at, mid: false }); return; }
         // Paused while it opened
         if (held && src === u) call('native_pause').catch(() => {});
       },

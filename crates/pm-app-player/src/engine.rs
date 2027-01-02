@@ -36,6 +36,11 @@ fn is_device_gone(message: &str) -> bool {
     message.ends_with(": paused") || message.contains("no longer where this phone plays")
 }
 
+fn is_playing_elsewhere(message: &str) -> bool {
+    let low = message.to_ascii_lowercase();
+    low.contains("playing on another device")
+}
+
 /// What the page's `<audio>`-like engine reads.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Status {
@@ -362,7 +367,7 @@ impl Page {
                     self.retry_until = None;
                 } else {
                     self.error = Some(reason.clone());
-                    if !is_device_gone(reason) {
+                    if !is_device_gone(reason) && !is_playing_elsewhere(reason) {
                         self.arm_retry_grace(retry_grace);
                     }
                 }
@@ -421,12 +426,13 @@ impl Page {
                 self.opening = None;
                 self.error = Some(message.clone());
                 let gone = is_device_gone(message);
+                let elsewhere = is_playing_elsewhere(message);
                 let refused =
                     crate::source::is_refusal(message) || message.contains(crate::source::CANT_PLAY_HERE);
                 // The output didn't open again for a play from the pause: parked where it paused
-                // (except when `device_gone` already paused the zone).
+                // (except when `device_gone` already paused the zone, or another device took playback).
                 if let Some(at) = self.resuming.take() {
-                    if self.current.is_some() && self.broke_at.is_none() && !refused && !gone {
+                    if self.current.is_some() && self.broke_at.is_none() && !refused && !gone && !elsewhere {
                         self.breaking = message.starts_with("decode:");
                         self.broke_at = Some(at);
                         self.arm_retry_grace(retry_grace);
@@ -437,8 +443,13 @@ impl Page {
                     }
                 }
                 // The stream broke (the zone says "decode: …" and then ends the song): paused
-                // where it was last heard, at once, and the zone stops there
-                if message.starts_with("decode:") && self.current.is_some() && self.broke_at.is_none() {
+                // where it was last heard, at once, and the zone stops there (unless another device
+                // took playback on the account, which must stop immediately without retrying).
+                if message.starts_with("decode:")
+                    && self.current.is_some()
+                    && self.broke_at.is_none()
+                    && !elsewhere
+                {
                     self.breaking = true;
                     self.broke_at = Some(self.heard_at);
                     if !refused && !gone {
@@ -449,7 +460,7 @@ impl Page {
                         stop: true,
                     };
                 }
-                if !refused && !gone {
+                if !refused && !gone && !elsewhere {
                     self.arm_retry_grace(retry_grace);
                 }
                 true.into()
@@ -795,7 +806,7 @@ impl AppPlayer {
                 p.taken_at = None;
                 p.broke_at = None;
                 p.breaking = false;
-                if !is_device_gone(&message) {
+                if !is_device_gone(&message) && !is_playing_elsewhere(&message) {
                     p.arm_retry_grace(self.inner.retry_grace);
                 }
                 *self.inner.paused_dac.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -4623,5 +4634,48 @@ mod tests {
         );
         pg2.on(&ZoneEvent::Stopped { queue_ended: true });
         assert_eq!(pg2.broke_at, Some(1_200));
+    }
+
+    #[test]
+    fn playing_elsewhere_does_not_arm_retry_grace() {
+        let format = pm_model::AudioFormat::pcm(44_100, 16, 2);
+        let signal_path = pm_model::SignalPath { stages: vec![] };
+        // 1. Mid-track decode error caused by playing on another device must not arm retry grace or broke_at.
+        let mut pg = Page {
+            url: Some("http://127.0.0.1:1/v1/sources/tidal/stream/1".into()),
+            hold: false,
+            ..Page::default()
+        };
+        pg.on(&ZoneEvent::TrackStarted {
+            item: QueueItem {
+                id: 1,
+                ..QueueItem::new("http://127.0.0.1:1/v1/sources/tidal/stream/1")
+            },
+            index: 0,
+            source_format: format,
+            output_format: format,
+            signal_path,
+            gapless: false,
+        });
+        pg.note(Some((1, 2_000)), Transport::Playing);
+        pg.on(&ZoneEvent::Error {
+            message: "decode: TIDAL is playing on another device with this account".into(),
+        });
+        assert!(pg.retry_until.is_none(), "must not arm retry grace");
+        assert!(
+            pg.broke_at.is_none(),
+            "must not enter mid-song broken-stream retry"
+        );
+        assert!(!pg.breaking, "must not mark breaking");
+        // 2. Direct ZoneEvent::Error for Qobuz must not arm retry grace.
+        let mut pg2 = Page {
+            url: Some("http://127.0.0.1:1/v1/sources/qobuz/stream/2".into()),
+            hold: false,
+            ..Page::default()
+        };
+        pg2.on(&ZoneEvent::Error {
+            message: "Qobuz is playing on another device with this account".into(),
+        });
+        assert!(pg2.retry_until.is_none(), "must not arm retry grace for Qobuz");
     }
 }

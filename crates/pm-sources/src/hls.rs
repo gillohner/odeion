@@ -146,12 +146,22 @@ pub fn open_segments(
 ) -> Result<crate::segmented::Segments, String> {
     let mut url = url.to_string();
     for _ in 0..2 {
-        let resp = client
-            .get(&url)
-            .send()
-            .map_err(|e| e.without_url().to_string())?
-            .error_for_status()
-            .map_err(|e| e.without_url().to_string())?;
+        use std::io::Read;
+        let resp = client.get(&url).send().map_err(|e| e.without_url().to_string())?;
+        let status = resp.status();
+        if !status.is_success() {
+            let mut body = String::new();
+            let _ = resp.take(8192).read_to_string(&mut body);
+            if crate::readahead::is_elsewhere_text(&body) {
+                return Err(body.trim().to_string());
+            }
+            let kind = if status.is_client_error() {
+                "client error"
+            } else {
+                "server error"
+            };
+            return Err(format!("HLS playlist HTTP {kind} ({status})"));
+        }
         let text = crate::capped::text_blocking(resp, PLAYLIST_MAX)?;
         match parse(&url, &text)? {
             Playlist::Master(mut variants) => {

@@ -300,12 +300,6 @@ fn token_refusal(status: reqwest::StatusCode, v: &Value) -> String {
     format!("token endpoint {status}: {}", said.join(": "))
 }
 
-/// Spotify refused a renewal for good: the sign-in itself was revoked (`invalid_grant`). A wrong
-/// app (`invalid_client`), a rate limit or anything else may pass.
-fn refused_for_good(e: &ApiError) -> bool {
-    e.message.contains("token endpoint ") && e.message.contains("invalid_grant")
-}
-
 /// Client-credentials token for catalogue search without a user.
 async fn app_token(s: &NodeState) -> Result<String, ApiError> {
     if let Some((t, exp)) = app_token_cache().lock().expect("app token").clone() {
@@ -383,105 +377,6 @@ async fn account_of_token(s: &NodeState, access_token: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// What is known of the account of a kept sign-in ([`account_known`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kept {
-    /// Its account is known, or nothing is kept.
-    Known,
-    /// It can't be renewed any more (no renewal kept, or Spotify refused it): it plays nothing,
-    /// so it holds no account.
-    Dead,
-    /// It could not be asked about now.
-    NotNow,
-}
-
-/// The account of `holder`'s kept sign-in: one kept without it (Spotify did not answer when it
-/// was made) asks Spotify now and keeps the answer.
-async fn account_known(s: &NodeState, holder: &Who) -> Kept {
-    let Some(kept) = load_user(s, holder) else {
-        return Kept::Known;
-    };
-    if names_account(&kept) {
-        return Kept::Known;
-    }
-    // (a renewal on the way asks too)
-    let token = match user_token(s, holder).await {
-        Ok(Some(token)) => token,
-        Ok(None) => return Kept::Dead,
-        // Spotify revoked the sign-in; anything else, a wrong app or a rate limit, is asked again.
-        // (A renewal refused because another one renewed it meanwhile, its refresh token changed
-        // since: that sign-in lives on, and is asked about again)
-        Err(e) if refused_for_good(&e) => {
-            let renewed_meanwhile =
-                load_user(s, holder).is_none_or(|now| now.refresh_token != kept.refresh_token);
-            return if renewed_meanwhile {
-                Kept::NotNow
-            } else {
-                Kept::Dead
-            };
-        }
-        Err(_) => return Kept::NotNow,
-    };
-    let Some(mut u) = load_user(s, holder) else {
-        return Kept::Known;
-    };
-    if names_account(&u) {
-        return Kept::Known;
-    }
-    let Some(account) = account_of_token(s, &token).await else {
-        return Kept::NotNow;
-    };
-    u.user_id = Some(account);
-    let Some(key) = holder.setting(USER_KEY) else {
-        return Kept::NotNow;
-    };
-    // Only over the sign-in that was asked about
-    let lib = s.library.lock().expect("library poisoned");
-    let still = |cur: &str| serde_json::from_str::<UserSession>(cur).is_ok_and(|c| c.access_token == token);
-    // (not stored: changed meanwhile, or the write failed; it is asked again next time)
-    if crate::vault_cache::store_refreshed(&lib, &key, still, &serde_json::to_string(&u).expect("serializes"))
-    {
-        Kept::Known
-    } else {
-        Kept::NotNow
-    }
-}
-
-/// Before someone other than the owner keeps a sign-in: every Spotify sign-in already kept on
-/// this node has to name its account, or the new one can't be held to "one account is one
-/// person's" (accounts.rs). One that can't be renewed any more plays nothing and holds no
-/// account; one that can't be asked about now stops the sign-in, saying whose it is and what to do.
-async fn others_accounts_known(s: &NodeState, who: &Who) -> Result<(), ApiError> {
-    let listed = crate::people::listed_keys(&s.library.lock().expect("library poisoned"))?;
-    let holders = std::iter::once(Who::Owner).chain(listed.into_iter().map(Who::Listener));
-    for holder in holders.filter(|h| h != who) {
-        if account_known(s, &holder).await != Kept::NotNow {
-            continue;
-        }
-        let (whose, fix) = match &holder {
-            // (the one asking is someone the owner added: no other person is named to them)
-            Who::Listener(_) => (
-                "another person's".to_string(),
-                "that person signs out of Spotify and in again in their Settings, or the node's owner \
-                 removes their music access"
-                    .to_string(),
-            ),
-            _ => (
-                "the owner's".to_string(),
-                "the node's owner signs out of Spotify and in again".to_string(),
-            ),
-        };
-        return Err(ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!(
-                "A Spotify sign-in kept on this node ({whose}) could not be checked (Spotify did not say \
-                 whose account it is), so yours was not kept. Try again later; if it stays, {fix}."
-            ),
-        ));
-    }
-    Ok(())
-}
-
 /// This person's access token, refreshed when within a minute of expiry.
 pub(crate) async fn user_token(s: &NodeState, who: &Who) -> Result<Option<String>, ApiError> {
     let Some(mut u) = load_user(s, who) else {
@@ -504,8 +399,8 @@ pub(crate) async fn user_token(s: &NodeState, who: &Who) -> Result<Option<String
     if let Some(r) = v["refresh_token"].as_str() {
         u.refresh_token = Some(r.to_string());
     }
-    // A sign-in kept without Spotify having said whose account it is: asked now, so that the
-    // account is known to be somebody's here (accounts.rs). Best effort, as at sign-in
+    // A sign-in kept without Spotify having said whose account it is: asked now, best effort
+    // as at sign-in
     if !names_account(&u) {
         u.user_id = account_of_token(s, &u.access_token).await;
     }
@@ -1221,15 +1116,6 @@ async fn finish_login(
         session.country = me["country"].as_str().map(str::to_string);
         session.product = me["product"].as_str().map(str::to_string);
     }
-    // The owner's sign-in is kept even when Spotify did not say whose it is. Someone else's is
-    // kept only for an account that is nobody else's on this node (accounts.rs), so it has to
-    // be known first
-    if !who.is_owner() {
-        if session.user_id.is_none() {
-            return Err(crate::accounts::account_unknown("Spotify"));
-        }
-        others_accounts_known(s, &who).await?;
-    }
     {
         // Stored and marked new under one guard: no vault pass sees one without the other (the
         // vault is the owner's)
@@ -1525,7 +1411,11 @@ pub(crate) async fn album_versions(s: &NodeState, album: &pm_model::Album) -> Re
     let Some(upc) = album.upc.as_ref() else {
         return Ok(Vec::new());
     };
-    let key = format!("spotify.version.album.{}", album.id.unwrap_or(0));
+    let key = format!(
+        "spotify.version.album.{}.{}",
+        crate::accounts::asking().tag(),
+        album.id.unwrap_or(0)
+    );
     if let Some(v) = crate::tidal::cache_get(s, &key) {
         return Ok(v);
     }
@@ -1925,36 +1815,6 @@ impl crate::signin::SignInSource for SpotifySignIn {
 #[cfg(test)]
 mod refusal_tests {
     use super::*;
-
-    /// Only a revoked sign-in counts as refused for good: a wrong app or a rate limit doesn't.
-    #[test]
-    fn only_a_revoked_renewal_is_refused_for_good() {
-        let said = |status: u16, v: serde_json::Value| {
-            upstream(token_refusal(reqwest::StatusCode::from_u16(status).unwrap(), &v))
-        };
-        let revoked = said(
-            400,
-            serde_json::json!({"error": "invalid_grant", "error_description": "Refresh token revoked"}),
-        );
-        assert!(
-            revoked.message.contains("Refresh token revoked"),
-            "{}",
-            revoked.message
-        );
-        assert!(refused_for_good(&revoked));
-        for (status, v) in [
-            (
-                400,
-                serde_json::json!({"error": "invalid_client", "error_description": "Invalid client"}),
-            ),
-            (401, serde_json::json!({"error": "invalid_client"})),
-            (429, serde_json::json!({})),
-            (503, serde_json::json!({"error": "server_error"})),
-        ] {
-            assert!(!refused_for_good(&said(status, v.clone())), "{status} {v}");
-        }
-        assert!(!refused_for_good(&upstream("connection refused")));
-    }
 
     async fn spotify_oversized_state(stated: bool) -> (tempfile::TempDir, Arc<NodeState>) {
         let base = crate::capped::test_http::serve(move |line| {

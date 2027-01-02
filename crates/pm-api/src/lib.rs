@@ -5359,6 +5359,9 @@ mod tests {
                     Ok(None) => Ok(None),
                     Err(crate::tidal_unofficial::FullError::Mode(e)) => Err(format!("mode: {e}")),
                     Err(crate::tidal_unofficial::FullError::Track(e)) => Err(format!("track: {e}")),
+                    Err(crate::tidal_unofficial::FullError::PlayingElsewhere(e)) => {
+                        Err(format!("elsewhere: {e}"))
+                    }
                 }
             })
         })
