@@ -1024,8 +1024,27 @@ pub(crate) async fn remove_local(
     Ok(Json(d))
 }
 
-/// `POST /v1/playlists/{id}/local/remove`: atomically validate `{index, track_id}` pairs under
-/// the library lock and take those node-only songs out together, returning removed entries for Undo.
+/// Short FNV-1a 64-bit hash of the ordered node-only track ids, checked by `POST /local/remove`
+/// so a request made against a list that changed (including retries after a lost response or
+/// restart) refuses with 409 instead of deleting an unselected copy.
+pub(crate) fn local_list_hash(ids: &[i64]) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for (i, id) in ids.iter().enumerate() {
+        if i > 0 {
+            h ^= b',' as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        for b in id.to_string().as_bytes() {
+            h ^= *b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+    }
+    format!("{h:016x}")
+}
+
+/// `POST /v1/playlists/{id}/local/remove`: atomically validate the whole node-only list state
+/// (`list_hash`) and every `{index, track_id}` pair under the library lock, taking those
+/// node-only songs out together and returning removed entries for Undo.
 pub(crate) async fn remove_local_batch(
     State(s): State<Arc<NodeState>>,
     Path(id): Path<String>,
@@ -1033,6 +1052,10 @@ pub(crate) async fn remove_local_batch(
 ) -> ApiResult<RemoveLocalResult> {
     if body.items.is_empty() {
         return Err(ApiError::bad_request("nothing to remove"));
+    }
+    let expected_hash = body.list_hash.trim().to_string();
+    if expected_hash.is_empty() {
+        return Err(ApiError::bad_request("missing list_hash"));
     }
     let mut seen_idx = std::collections::HashSet::with_capacity(body.items.len());
     for spec in &body.items {
@@ -1043,33 +1066,32 @@ pub(crate) async fn remove_local_batch(
             )));
         }
     }
-    let op_key = body
-        .op_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|o| !o.is_empty())
-        .map(|o| format!("owner:{id}:{o}"));
     let mut sorted = body.items;
     sorted.sort_by_key(|s| s.index);
-    let items_sig: Vec<(usize, i64)> = sorted.iter().map(|s| (s.index, s.track_id)).collect();
-    // Hold the library lock across load, op_id lookup, mutation, and op_id insert (order:
-    // library -> collection_local_remove_ops) so deleted collections return 404, concurrent retries
-    // serialize safely without double-deleting duplicate tracks, and op_id reuse with other items
-    // returns 409 Conflict.
+    // Hold the library lock across load, list_hash validation, mutation, and detail build so
+    // deleted collections return 404 and any concurrent edit or retry after a lost answer returns 409.
     let lib = s.library.lock().expect("library poisoned");
     let (row, p) = load(&lib, &id)?;
-    if let Some(ref k) = op_key {
-        if let Some((cached_sig, cached_res)) = s.collection_local_remove_ops.get(k) {
-            if cached_sig != items_sig {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    "This remove action already ran with different songs",
-                ));
-            }
-            return Ok(Json(cached_res));
+    // Match `local_tracks()` by ignoring IDs whose tracks no longer exist in the library.
+    let raw_ids = local_ids(&lib, &id);
+    let mut ids = Vec::with_capacity(raw_ids.len());
+    let mut live_titles = Vec::with_capacity(raw_ids.len());
+    for tid in raw_ids {
+        if let Some(t) = lib.get_track(TrackId(tid))? {
+            ids.push(tid);
+            live_titles.push(if t.title.is_empty() {
+                "this song".to_string()
+            } else {
+                t.title
+            });
         }
     }
-    let mut ids = local_ids(&lib, &id);
+    if local_list_hash(&ids) != expected_hash {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "This collection changed elsewhere — review the songs and try again",
+        ));
+    }
     for spec in &sorted {
         if ids.get(spec.index) != Some(&spec.track_id) {
             return Err(ApiError::new(
@@ -1078,35 +1100,30 @@ pub(crate) async fn remove_local_batch(
             ));
         }
     }
-    let mut titles = Vec::with_capacity(sorted.len());
-    for spec in &sorted {
-        let title = lib
-            .get_track(TrackId(spec.track_id))?
-            .map(|t| t.title)
-            .filter(|t| !t.is_empty())
-            .unwrap_or_else(|| "this song".to_string());
-        titles.push(title);
-    }
+    let titles: Vec<String> = sorted
+        .iter()
+        .map(|spec| live_titles[spec.index].clone())
+        .collect();
     for spec in sorted.iter().rev() {
         ids.remove(spec.index);
     }
     set_local_ids(&lib, &id, &ids)?;
+    let mut after_counts = std::collections::HashMap::new();
+    for &tid in &ids {
+        *after_counts.entry(tid).or_insert(0usize) += 1;
+    }
     let removed = sorted
         .iter()
         .zip(titles)
         .map(|(spec, title)| RemovedLocalEntry {
             index: spec.index,
             track_id: spec.track_id,
-            after_copies: ids.iter().filter(|&&tid| tid == spec.track_id).count(),
+            after_copies: after_counts.get(&spec.track_id).copied().unwrap_or(0),
             title,
         })
         .collect();
     let d = detail(&lib, &row, &p);
     let result = RemoveLocalResult { detail: d, removed };
-    if let Some(k) = op_key {
-        s.collection_local_remove_ops
-            .insert(k, (items_sig, result.clone()));
-    }
     drop(lib);
     s.notify_library();
     Ok(Json(result))

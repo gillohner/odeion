@@ -41,6 +41,15 @@ const l3 = { ...fx.track, id: 103, title: 'Local Three', canonical_uri: null, mb
 const l4 = { ...fx.track, id: 104, title: 'Local Four', canonical_uri: null, mbid: null };
 const l5 = { ...fx.track, id: 105, title: 'Local Five', canonical_uri: null, mbid: null };
 const LOCAL_MAP = new Map([l1, l2, l3, l4, l5].map((t) => [t.id, t]));
+const localListHash = (tracks) => {
+  const s = (tracks || []).map((t) => t.id).join(',');
+  let h = 0xcbf29ce484222325n;
+  for (let i = 0; i < s.length; i++) {
+    h ^= BigInt(s.charCodeAt(i));
+    h = BigInt.asUintN(64, h * 0x100000001b3n);
+  }
+  return h.toString(16).padStart(16, '0');
+};
 
 async function openHarness(browser, width, opts = {}) {
   const phone = width < 600;
@@ -50,17 +59,18 @@ async function openHarness(browser, width, opts = {}) {
     c_mix: { name: 'Mixed Homeserver', items: [{ uri: U1, added_at: 1 }], locals: [l1, l2, l3] },
     c_concurrent: { name: 'Concurrent Local', items: [], locals: [l1, l2, l3, l4, l5] },
     c_dups: { name: 'Duplicate Locals', items: [], locals: [l1, l2, l1] },
+    c_dup_stale: { name: 'Duplicate Stale', items: [], locals: [l1, l1] },
     c_listener: { name: 'Listener Mix', items: [{ uri: U1, added_at: 1 }], locals: [] },
     c_phone: { name: 'Phone Synced', items: [{ uri: U1, added_at: 1 }, { uri: U1, added_at: 2 }], locals: [] },
     c_target: { name: 'Target Mix', items: [], locals: [] },
   };
   const reqs = { deletes: [], batchDeletes: [], restores: [], adds: [], tags: [], plays: [] };
-  const batchOpCache = new Map();
   let failBatchLocal = false;
   let delayBatchLocalMs = 0;
   const pubkySignedIn = !!opts.pubkySignedIn;
   const listenerRole = !!opts.listener;
   const genuinePhone = !!opts.phoneMode;
+  const oldNode = !!opts.oldNode;
   const kitchenZone = { id: 'kitchen', name: 'Kitchen', output: 'upnp:kitchen', queue: [], queue_index: 0, queue_version: 1, transport: 'stopped', shuffle: false, repeat: 'off', volume: 50, outputs: [], now_playing: null };
 
   const { context, page, state } = await fx.create(browser, width, {
@@ -82,6 +92,7 @@ async function openHarness(browser, width, opts = {}) {
             name: 'Fixture node',
             offline: false,
             collection_undo: true,
+            ...(oldNode ? {} : { local_batch_remove: true }),
             library: { tracks: 6, albums: 1, artists: 2, files: 6, missing_files: 0 },
           },
       },
@@ -156,6 +167,7 @@ async function openHarness(browser, width, opts = {}) {
         return json(detailOf(id));
       }
       if (m === 'POST' && sub === 'local/remove') {
+        if (oldNode) return json({ error: 'Not found' }, 404);
         const b = JSON.parse(req.postData() || '{}');
         if (listenerRole) return json({ error: 'Only the owner can edit node-only songs' }, 403);
         reqs.batchDeletes.push({ id, body: b });
@@ -164,15 +176,16 @@ async function openHarness(browser, width, opts = {}) {
           delayBatchLocalMs = 0;
           await sleep(ms);
         }
-        if (b.op_id && batchOpCache.has(`${id}:${b.op_id}`)) {
-          return json(batchOpCache.get(`${id}:${b.op_id}`));
-        }
         if (failBatchLocal) {
           failBatchLocal = false;
           return json({ error: 'Local batch delete failed' }, 500);
         }
         const items = Array.isArray(b.items) ? b.items : [];
         if (!items.length) return json({ error: 'Nothing to remove' }, 400);
+        if (!b.list_hash || typeof b.list_hash !== 'string') return json({ error: 'missing list_hash' }, 400);
+        if (b.list_hash !== localListHash(c.locals)) {
+          return json({ error: 'This collection changed elsewhere — review the songs and try again' }, 409);
+        }
         const seen = new Set();
         for (const spec of items) {
           if (typeof spec.index !== 'number' || seen.has(spec.index)) return json({ error: 'Duplicate index' }, 400);
@@ -192,9 +205,7 @@ async function openHarness(browser, width, opts = {}) {
             const t = LOCAL_MAP.get(spec.track_id);
             return { index: spec.index, track_id: spec.track_id, after_copies: remCounts.get(spec.track_id) || 0, title: t ? t.title : 'this song' };
           });
-        const out = { ...detailOf(id), removed };
-        if (b.op_id) batchOpCache.set(`${id}:${b.op_id}`, out);
-        return json(out);
+        return json({ ...detailOf(id), removed });
       }
       if (m === 'DELETE' && sub.startsWith('local/')) {
         const idx = Number(sub.slice('local/'.length));
@@ -373,7 +384,12 @@ const localTitles = (page) => page.evaluate(() => [...document.querySelectorAll(
         await page.keyboard.press('Enter');
         await until(() => page.evaluate(() => !document.querySelector('#pllocal') && !document.querySelector('.selbar')), `${at}: removing all local songs hides #pllocal`);
         check(reqs.deletes.length === del0 && reqs.batchDeletes.length === batch0 + 1, `${at}: multi-select Remove uses one POST /local/remove (deletes+=${reqs.deletes.length - del0}, batch+=${reqs.batchDeletes.length - batch0})`);
-        const sentPairs = [...((reqs.batchDeletes[reqs.batchDeletes.length - 1] || {}).body?.items || [])].sort((a, b) => a.index - b.index);
+        const lastBatch = reqs.batchDeletes[reqs.batchDeletes.length - 1] || {};
+        const sentPairs = [...(lastBatch.body?.items || [])].sort((a, b) => a.index - b.index);
+        check(
+          lastBatch.body?.list_hash === localListHash([l1, l2]) && lastBatch.body?.op_id === undefined,
+          `${at}: Remove sends list_hash for [l1, l2] without op_id (${JSON.stringify(lastBatch.body)})`,
+        );
         check(JSON.stringify(sentPairs) === JSON.stringify([{ index: 0, track_id: 101 }, { index: 1, track_id: 102 }]), `${at}: Remove sends {index, track_id} pairs (${JSON.stringify(sentPairs)})`);
         const focusAfterEmpty = await page.evaluate(() => {
           const a = document.activeElement;
@@ -562,13 +578,65 @@ const localTitles = (page) => page.evaluate(() => [...document.querySelectorAll(
         const restBody = reqs.restores[reqs.restores.length - 1]?.body;
         const dupEntry = (restBody?.local || []).find((x) => x.track_id === 101);
         check(reqs.restores.length === restBefore + 1 && dupEntry && dupEntry.after_copies === 1 && JSON.stringify(cols.c_dups.locals.map((t) => t.id)) === '[101,102,101]', `dups: Undo keeps after_copies=1 and restores exact duplicate order (${JSON.stringify(restBody)})`);
+
+        // 4c. Duplicate list [l1, l1] where another device already deleted one copy -> [l1]:
+        //     index 0 is still l1, yet list_hash mismatches so server returns 409, keeps [l1], and UI reloads.
+        await fx.go(page, '/playlist/c_dup_stale');
+        await until(() => localTitles(page).then((xs) => xs.length === 2), 'dup_stale: 2 local songs');
+        await page.click('#pllocal [data-selstart]');
+        await page.locator('#pllocal .selbox input').nth(0).check();
+        cols.c_dup_stale.locals.pop();
+        await page.click('.selbar [data-sel="remove"]');
+        const dupStaleToast = await until(() => page.evaluate(() => {
+          const t = document.getElementById('toast');
+          const b = t && t.querySelector('.toast-act');
+          return t && t.classList.contains('show') && /changed/i.test(t.textContent)
+            ? { text: t.textContent, hasAct: !!(b && b.textContent.trim()) }
+            : false;
+        }), 'dup_stale: conflict toast appears');
+        check(dupStaleToast && !dupStaleToast.hasAct, `dup_stale: shows conflict toast without Undo (${JSON.stringify(dupStaleToast)})`);
+        check(JSON.stringify(cols.c_dup_stale.locals.map((t) => t.id)) === '[101]', `dup_stale: preserves remaining Local One (${JSON.stringify(cols.c_dup_stale.locals.map((t) => t.id))})`);
+        await until(() => localTitles(page).then((xs) => JSON.stringify(xs) === JSON.stringify(['Local One'])), 'dup_stale: UI reloads to remaining Local One');
         check(!state.errors.length, 'concurrent/dups: no page errors');
       } finally {
         await context.close();
       }
     }
 
-    // 5. Listener role and genuine phoneMode (/info mode: 'phone')
+    // 5. Older node without local_batch_remove capability:
+    //    #pllocal Select omits Remove (no fallback to sequential DELETEs), while single-row Remove still works.
+    for (const [width, android] of [[360, true], [1280, false]]) {
+      const at = `${width}-old-node`;
+      const { context, page, state, cols, reqs } = await openHarness(browser, width, { android, oldNode: true });
+      try {
+        await fx.go(page, '/playlist/c_local');
+        await until(() => localTitles(page).then((xs) => xs.length === 2), `${at}: 2 local songs`);
+        await page.click('#pllocal [data-selstart]');
+        await until(() => page.evaluate(() => !!document.querySelector('.selbar')), `${at}: selbar opens`);
+        await page.click('.selbar [data-sel="all"]');
+        const acts = await page.evaluate(() => [...document.querySelectorAll('.selbar [data-sel]')].map((b) => b.dataset.sel));
+        check(
+          !acts.includes('remove') && acts.includes('play') && acts.includes('queue') && acts.includes('playlist') && acts.includes('tag'),
+          `${at}: old node omits batch Remove from selection bar (${acts.join(', ')})`,
+        );
+        await page.click('.selbar [data-sel="cancel"]');
+        await until(() => page.evaluate(() => !document.querySelector('.selbar')), `${at}: selbar closes`);
+
+        // Single-row Remove still uses DELETE /local/0
+        const del0 = reqs.deletes.length;
+        await page.click('#pllocal [data-lrm="0"]');
+        await until(() => localTitles(page).then((xs) => xs.length === 1), `${at}: single-row Remove removes 1 song`);
+        check(
+          reqs.deletes.length === del0 + 1 && reqs.batchDeletes.length === 0 && JSON.stringify(cols.c_local.locals.map((t) => t.id)) === '[102]',
+          `${at}: single-row Remove calls DELETE /local/0 without POST /local/remove`,
+        );
+        check(!state.errors.length, `${at}: no page errors`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 6. Listener role and genuine phoneMode (/info mode: 'phone')
     {
       const { context, page, state } = await openHarness(browser, 412, { listener: true, pubkySignedIn: true });
       try {

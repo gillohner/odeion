@@ -1359,6 +1359,7 @@ async fn info(
         last_scan,
         collection_undo: true,
         queue_undo: true,
+        local_batch_remove: true,
     }))
 }
 

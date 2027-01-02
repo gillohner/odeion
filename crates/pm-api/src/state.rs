@@ -105,11 +105,6 @@ pub struct NodeState {
     /// Bounded idempotency cache for collection item Undo (`POST /playlists/{id}/items/restore`).
     pub(crate) collection_restore_ops:
         pm_pubky::collections_util::RestoreOpCache<crate::types::RestorePlaylistResult>,
-    /// Bounded idempotency cache for atomic batch removal of node-only songs
-    /// (`POST /playlists/{id}/local/remove`). Stores canonical `(index, track_id)` pairs alongside
-    /// the cached result so `op_id` reuse with different songs conflicts.
-    pub(crate) collection_local_remove_ops:
-        pm_pubky::collections_util::RestoreOpCache<(Vec<(usize, i64)>, crate::types::RemoveLocalResult)>,
     /// Last cleared queue per zone (in memory only, short TTL) for atomic Clear-queue Undo.
     pub(crate) cleared_queues: Mutex<HashMap<String, SavedClearedQueue>>,
     /// Serializes Undo per zone so concurrent duplicate requests cannot race.
@@ -758,7 +753,6 @@ impl NodeState {
             sync_activity: Mutex::new(Default::default()),
             zones_in_listeners_hands: Mutex::new(Default::default()),
             collection_restore_ops: Default::default(),
-            collection_local_remove_ops: Default::default(),
             cleared_queues: Mutex::new(Default::default()),
             zone_undo_locks: Mutex::new(Default::default()),
             clear_undo_gc: Default::default(),

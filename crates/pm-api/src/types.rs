@@ -38,6 +38,9 @@ pub struct Info {
     /// Whether this node keeps a cleared zone queue briefly so Undo can restore it atomically.
     #[serde(default)]
     pub queue_undo: bool,
+    /// Whether this node supports `POST /v1/playlists/{id}/local/remove` for batch removal of node-only songs.
+    #[serde(default)]
+    pub local_batch_remove: bool,
 }
 
 /// The last library scan, for "your library is up to date" and the files it skipped.
@@ -1149,7 +1152,7 @@ pub struct RemoveLocalItems {
     #[serde(default)]
     pub items: Vec<RemoveLocalSpec>,
     #[serde(default)]
-    pub op_id: Option<String>,
+    pub list_hash: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

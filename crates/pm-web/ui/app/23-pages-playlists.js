@@ -1458,6 +1458,16 @@
             }), playOpts.ev);
           };
           const canUndoCollection = () => !!(state.info && (state.info.collection_undo || (Array.isArray(state.info.capabilities) && state.info.capabilities.includes('collection-undo'))));
+          const canBatchRemoveLocal = () => !!(state.info && (state.info.local_batch_remove || (Array.isArray(state.info.capabilities) && state.info.capabilities.includes('local-batch-remove'))));
+          const localListHash = (tracks) => {
+            const s = (tracks || []).map((t) => t.id).join(',');
+            let h = 0xcbf29ce484222325n;
+            for (let i = 0; i < s.length; i++) {
+              h ^= BigInt(s.charCodeAt(i));
+              h = BigInt.asUintN(64, h * 0x100000001b3n);
+            }
+            return h.toString(16).padStart(16, '0');
+          };
           const titleOfPlItem = (it, song) => {
             if (song && song.title && !song.pending && song.title !== 'Loading…') return song.title;
             return it ? itemName({ uri: it.uri }) : '';
@@ -1684,9 +1694,8 @@
             }).filter(Boolean);
             if (!items.length) return;
             if (items.length !== idx.length) throw new Error('Some selected songs cannot be removed yet');
-            const opId = `lrm-${Date.now()}-${state.plLocalRmSeq = (state.plLocalRmSeq || 0) + 1}`;
             try {
-              const res = await api('POST', `/playlists/${d.summary.id}/local/remove`, { op_id: opId, items }, { signal });
+              const res = await api('POST', `/playlists/${d.summary.id}/local/remove`, { list_hash: localListHash(d.local_tracks), items }, { signal });
               const removed = Array.isArray(res && res.removed) ? res.removed : [];
               if (removed.length) {
                 const snap = {
@@ -1704,7 +1713,7 @@
           }, null, tf);
           if (localSongs.length) {
             bindSongRows($('#pllocal'), localSongs, { identify: identifyLocal });
-            enableSelect($('#pllocal'), localSongs, { keys: localKeys, held: () => plHeld(plId), remove: removePlLocalSelect });
+            enableSelect($('#pllocal'), localSongs, { keys: localKeys, held: () => plHeld(plId), ...(canBatchRemoveLocal() ? { remove: removePlLocalSelect } : {}) });
           }
           // (the last one there: to the Songs card's last song that shows, its ⋯)
           $$('[data-lrm]', main).forEach((b) => b.onclick = (e) => {
