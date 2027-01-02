@@ -8,7 +8,7 @@
   // waits for the node's answer as for Ring.
   const LOGIN_WHY = { ended: 'Your session ended. Log in again.', out: 'You logged out.' };
   // This browser's own state that belongs to the account, not the device (theme and layout stay)
-  const ACCOUNT_KEYS = ['pm.token', 'pm.zone', 'pm.zoneName', 'pm.zoneGroup', 'pm.zoneGone', 'pm.alongHome', 'pm.zonePicked', 'pm.browserQueue', 'pm.browserAt', 'pm.setupHidden', 'pm.bar', 'pm.pendingLogin', 'pm.tagPublicNoticeSeen'];
+  const ACCOUNT_KEYS = ['pm.token', 'pm.zone', 'pm.zoneName', 'pm.zoneGroup', 'pm.zoneGone', 'pm.alongHome', 'pm.zonePicked', 'pm.browserQueue', 'pm.browserAt', 'pm.setupHidden', 'pm.bar', 'pm.pendingLogin', 'pm.tagPublicNoticeSeen', 'pm.repeat', 'pm.shuffle', 'pm.homeCounts'];
   // Short-lived pending Ring sign-in id in this origin's localStorage so a new tab opened by Ring
   // polls the same sign-in instead of starting another (never put in the address). Kept only once
   // Ring was opened from here: a page loaded again before that shows every way to log in.
@@ -66,7 +66,7 @@
       // Another tab may have logged in again meanwhile: its token stays
       if (localStorage.getItem('pm.token') !== mine) return;
       ACCOUNT_KEYS.forEach((k) => localStorage.removeItem(k));
-      Object.keys(localStorage).filter((k) => k.startsWith('pm.up.') || k.startsWith('pm.srcmine.') || k.startsWith('pm.svclib.') || k.startsWith('pm.svchome.') || k.startsWith('pm.searches.')).forEach((k) => localStorage.removeItem(k));
+      Object.keys(localStorage).filter((k) => k.startsWith('pm.up.') || k.startsWith('pm.srcmine.') || k.startsWith('pm.svclib.') || k.startsWith('pm.svchome.') || k.startsWith('pm.searches.') || k.startsWith('pm.eqOn.') || k.startsWith('pm.list.')).forEach((k) => localStorage.removeItem(k));
     } catch { /* no storage */ }
   };
   const ringFirst = () => matchMedia('(pointer: coarse)').matches || /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
@@ -310,8 +310,14 @@
         // own ?, ! or …)
         const said = String(why).replace(/[.\s]+$/, '') || 'The node refused';
         const end = /[?!…]$/.test(said) ? '' : '.';
-        const again = await choiceDialog({ title: 'Couldn’t log out', text: `${said[0].toUpperCase()}${said.slice(1)}${end} You are still logged in.`, choices: [{ label: 'Try again', value: true, primary: true }] });
-        if (again) return logOutNow();
+        const inApp = canNodeLeave();
+        const again = await choiceDialog({
+          title: 'Couldn’t log out',
+          text: `${said[0].toUpperCase()}${said.slice(1)}${end} You are still logged in.`,
+          choices: [{ label: 'Try again', value: true, primary: true }, ...(inApp ? [{ label: 'Leave this node', value: 'leave' }] : [])],
+          onPick: async ({ value }) => (value === 'leave' && inApp ? leaveNode(null, false) : true),
+        });
+        if (again === true) return logOutNow();
         return;
       }
     }

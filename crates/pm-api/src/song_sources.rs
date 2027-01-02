@@ -5,7 +5,7 @@
 //! What a service answers is kept by that service's own module, per person and account (`qobuz`) or
 //! country (`tidal`): one person's answer never stands in for another's.
 
-use crate::song_identity::{isrcs_of_recording, known_song_links, song_addresses};
+use crate::song_identity::{isrcs_of_recording, known_song_links_for, song_addresses};
 use crate::state::NodeState;
 use crate::types::*;
 use pm_model::MusicUri;
@@ -78,7 +78,7 @@ fn isrcs_in(addresses: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn service_of(url: &str) -> Option<&'static str> {
+pub(crate) fn service_of(url: &str) -> Option<&'static str> {
     pm_sources::pages::service_item(url).map(|(svc, _, _)| svc)
 }
 
@@ -93,12 +93,12 @@ fn is_song(it: &DiscoverItem) -> bool {
 }
 
 /// The links kept for a song as page sources, the probable ones marked.
-fn kept(s: &NodeState, uris: &[String]) -> Vec<Version> {
+fn kept(s: &NodeState, uris: &[String], expected_recording: Option<&str>) -> Vec<Version> {
     let lib = s.library.lock().expect("library poisoned");
     let mut seen = HashSet::new();
     let mut out: Vec<Version> = uris
         .iter()
-        .flat_map(|u| known_song_links(&lib, u))
+        .flat_map(|u| known_song_links_for(&lib, u, expected_recording))
         .filter(|l| seen.insert(l.url.clone()))
         .map(|l| Version {
             source: service_of(&l.url)
@@ -116,6 +116,109 @@ fn kept(s: &NodeState, uris: &[String]) -> Vec<Version> {
     out
 }
 
+fn sure_isrcs_of(s: &NodeState, uris: &[String]) -> Vec<String> {
+    let lib = s.library.lock().expect("library poisoned");
+    let mut seen = HashSet::new();
+    let mut isrcs: Vec<String> = uris
+        .iter()
+        .flat_map(|u| isrcs_in(&song_addresses(&lib, u)))
+        .filter(|i| !crate::song_identity::is_multi_recording_isrc(&lib, i))
+        .collect();
+    isrcs.retain(|i| seen.insert(i.clone()));
+    isrcs
+}
+
+fn already_present(existing: &[Version], v: &Version, match_maybe: bool) -> bool {
+    existing.iter().any(|o| {
+        o.url.trim_end_matches('/') == v.url.trim_end_matches('/')
+            || (o.source == v.source
+                && (!o.maybe || v.maybe)
+                && ((match_maybe && v.maybe) || BY_ISRC.contains(&v.source.as_str())))
+    })
+}
+
+/// Pinakes links for the song's unambiguous ISRCs when its recording card lacked them.
+async fn pinakes_isrc(
+    s: &Arc<NodeState>,
+    isrcs: &[String],
+    want_mbid: Option<&str>,
+    has_other_card: bool,
+) -> Vec<Version> {
+    if s.discovery().is_none() || isrcs.is_empty() {
+        return Vec::new();
+    }
+    let active: Mutex<Option<(String, u64)>> = Mutex::new(None);
+    let work = async {
+        let mut out = Vec::new();
+        for (idx, isrc) in isrcs.iter().take(ISRCS).enumerate() {
+            let multi = {
+                let lib = s.library.lock().expect("library poisoned");
+                crate::song_identity::is_multi_recording_isrc(&lib, isrc)
+            };
+            if multi {
+                continue;
+            }
+            let isrc_uri = format!("https://musicbrainz.org/isrc/{isrc}");
+            let start_epoch = s.pinakes_epoch();
+            *active.lock().expect("active isrc") = Some((isrc_uri.clone(), start_epoch));
+            let (card, epoch) = if idx == 0 && !has_other_card {
+                crate::pinakes_reader::card_without_ingest(s, &isrc_uri).await
+            } else {
+                crate::pinakes_reader::card_by_uri_without_ingest(s, &isrc_uri).await
+            };
+            *active.lock().expect("active isrc") = None;
+            let effective_want = want_mbid.map(str::to_string).or_else(|| {
+                let lib = s.library.lock().expect("library poisoned");
+                crate::song_identity::sure_recording(&lib, isrc)
+            });
+            match &card {
+                crate::pinakes_reader::Card::Found(r) => {
+                    if crate::song_identity::resource_is_ambiguous(r) {
+                        s.pinakes_reader.ingest_once(s, &isrc_uri, &card, epoch);
+                        continue;
+                    }
+                    if let Some(want) = effective_want.as_deref() {
+                        if !crate::song_identity::resource_matches_recording(r, want) {
+                            continue;
+                        }
+                    }
+                    s.pinakes_reader.ingest_once(s, &isrc_uri, &card, epoch);
+                    let mut rows = crate::discover::also_on_rows(r.also_on());
+                    let probable = r.card.probable();
+                    for mut v in crate::discover::also_on_rows(&probable) {
+                        v.maybe = true;
+                        v.uri = None;
+                        rows.push(v);
+                    }
+                    for v in rows {
+                        if !already_present(&out, &v, true) {
+                            out.push(v);
+                        }
+                    }
+                }
+                crate::pinakes_reader::Card::Reading(Some(r))
+                    if effective_want
+                        .as_deref()
+                        .is_none_or(|want| crate::song_identity::resource_matches_recording(r, want)) =>
+                {
+                    s.pinakes_reader.ingest_once(s, &isrc_uri, &card, epoch);
+                }
+                _ => {}
+            }
+        }
+        out
+    };
+    match tokio::time::timeout(SERVICE_FOR, work).await {
+        Ok(rows) => rows,
+        Err(_) => {
+            if let Some((uri, epoch)) = active.lock().expect("active isrc").take() {
+                s.pinakes_reader.note_by_uri_error(&uri, epoch, None);
+            }
+            Vec::new()
+        }
+    }
+}
+
 /// Adds to a song page's sources everywhere else the song is known to be. `song` is the song's
 /// address (`pg.song_uri`), `link` the page's own service link.
 pub(crate) async fn add_to_page(s: &Arc<NodeState>, pg: &mut ItemPage, link: Option<&str>) {
@@ -126,33 +229,36 @@ pub(crate) async fn add_to_page(s: &Arc<NodeState>, pg: &mut ItemPage, link: Opt
     if uris.is_empty() {
         return;
     }
+    let mut want_mbid = None;
     for u in &uris {
         if let Ok(MusicUri::Recording { mbid }) = MusicUri::parse(u) {
-            isrcs_of_recording(s, &mbid.to_string(), ISRCS_FOR).await;
+            let m = mbid.to_string();
+            isrcs_of_recording(s, &m, ISRCS_FOR).await;
+            if want_mbid.is_none() {
+                want_mbid = Some(m);
+            }
         }
     }
-    let isrcs = {
-        let lib = s.library.lock().expect("library poisoned");
-        let all: Vec<String> = uris.iter().flat_map(|u| song_addresses(&lib, u)).collect();
-        let mut seen = HashSet::new();
-        let mut isrcs = isrcs_in(&all);
-        isrcs.retain(|i| seen.insert(i.clone()));
-        isrcs
-    };
+    let isrcs = sure_isrcs_of(s, &uris);
     let own = link.and_then(service_of);
     let here = |svc: &str| own == Some(svc) || pg.versions.iter().any(|v| v.source == svc && !v.maybe);
     let ask: Vec<&str> = BY_ISRC
         .into_iter()
         .filter(|svc| !here(svc) && s.source_enabled(svc))
         .collect();
-    let found = futures_util::future::join_all(ask.iter().map(|svc| on_service(s, svc, &isrcs))).await;
+    let has_other_card = pg.versions.iter().any(|v| {
+        v.source != "library" && v.source != "musicbrainz" && own != Some(v.source.as_str()) && !v.maybe
+    });
+    let (found, from_pinakes) = tokio::join!(
+        futures_util::future::join_all(ask.iter().map(|svc| on_service(s, svc, &isrcs))),
+        pinakes_isrc(s, &isrcs, want_mbid.as_deref(), has_other_card),
+    );
     pg.versions.extend(found.into_iter().flatten());
-    for v in kept(s, &uris) {
-        let same = |o: &Version| {
-            o.url.trim_end_matches('/') == v.url.trim_end_matches('/')
-                || (o.source == v.source && (v.maybe || BY_ISRC.contains(&v.source.as_str())))
-        };
-        if own != Some(v.source.as_str()) && !pg.versions.iter().any(same) {
+    for v in from_pinakes
+        .into_iter()
+        .chain(kept(s, &uris, want_mbid.as_deref()))
+    {
+        if own != Some(v.source.as_str()) && !already_present(&pg.versions, &v, true) {
             pg.versions.push(v);
         }
     }
@@ -164,21 +270,17 @@ pub(crate) fn add_to_rows(s: &NodeState, rows: &mut [DiscoverItem]) {
     for it in rows.iter_mut().filter(|it| is_song(it)) {
         let uri = it.page.clone().unwrap_or_else(|| it.uri.clone());
         let own = service_of(&uri);
-        let isrcs = {
-            let lib = s.library.lock().expect("library poisoned");
-            isrcs_in(&song_addresses(&lib, &uri))
-        };
-        let mut more = kept(s, std::slice::from_ref(&uri));
+        let isrcs = sure_isrcs_of(s, std::slice::from_ref(&uri));
+        let mut more = kept(s, std::slice::from_ref(&uri), None);
         for i in isrcs.iter().take(ISRCS) {
             more.extend(crate::tidal::isrc_kept_versions(s, i).unwrap_or_default());
             more.extend(crate::qobuz::isrc_kept_versions(s, i).unwrap_or_default());
         }
         for v in more.into_iter().filter(|v| !v.maybe) {
-            let same = |o: &Version| {
-                o.url.trim_end_matches('/') == v.url.trim_end_matches('/')
-                    || (o.source == v.source && BY_ISRC.contains(&v.source.as_str()))
-            };
-            if own != Some(v.source.as_str()) && s.source_enabled(&v.source) && !it.also_on.iter().any(same) {
+            if own != Some(v.source.as_str())
+                && s.source_enabled(&v.source)
+                && !already_present(&it.also_on, &v, false)
+            {
                 it.also_on.push(v);
             }
         }
@@ -193,11 +295,12 @@ pub(crate) fn look_up_later(s: &Arc<NodeState>, rows: &[DiscoverItem]) {
     for it in rows.iter().filter(|it| is_song(it)) {
         let uri = it.page.as_deref().unwrap_or(&it.uri);
         let own = service_of(uri);
-        let first = {
-            let lib = s.library.lock().expect("library poisoned");
-            isrcs_in(&song_addresses(&lib, uri)).into_iter().next()
+        let Some(isrc) = sure_isrcs_of(s, std::slice::from_ref(&uri.to_string()))
+            .into_iter()
+            .next()
+        else {
+            continue;
         };
-        let Some(isrc) = first else { continue };
         let asked = |svc: &str| match svc {
             "tidal" => crate::tidal::isrc_kept_versions(s, &isrc).is_some(),
             _ => crate::qobuz::isrc_kept_versions(s, &isrc).is_some(),

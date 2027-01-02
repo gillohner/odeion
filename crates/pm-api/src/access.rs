@@ -628,6 +628,8 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Post, "/playlists/{id}/items/restore"),
             (Delete, "/playlists/{id}/items/{index}"),
             (Post, "/playlists/{id}/play"),
+            (Post, "/shared/{user}/playlists/{id}/copy"),
+            (Post, "/shared/{user}/collections/{id}/duplicate"),
             (Get, "/collections/{id}/suggestions"),
             (Post, "/collections/{id}/suggestions/dismiss"),
             (Get, "/playlists/{id}/suggestions"),
@@ -771,6 +773,7 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
         &[
             (Get, "/me/music"),
             (Post, "/library/new-releases/refresh"),
+            (Post, "/collections/{id}/local/remove"),
             (Delete, "/collections/{id}/local/{index}"),
             (Get, "/collections/{id}/play-from"),
             (Put, "/collections/{id}/order"),
@@ -787,12 +790,11 @@ pub static ROUTES: &[(Capability, &[(Verb, &str)])] = &[
             (Get, "/reviews"),
             (Put, "/reviews"),
             (Delete, "/reviews"),
+            (Post, "/playlists/{id}/local/remove"),
             (Delete, "/playlists/{id}/local/{index}"),
             (Get, "/playlists/{id}/play-from"),
             (Put, "/playlists/{id}/order"),
             (Put, "/playlists/{id}/items/{index}/source"),
-            (Post, "/shared/{user}/playlists/{id}/copy"),
-            (Post, "/shared/{user}/collections/{id}/duplicate"),
             (Get, "/cards"),
             (Put, "/home/layout"),
             (Put, "/discover/layout"),
@@ -1608,6 +1610,13 @@ mod tests {
                                         *route,
                                         "/sources/{source}/library/{kind}" | "/sources/{source}/discover"
                                     ) && PER_PERSON.contains(source));
+                                // Duplicating a shared collection writes a private collection on the
+                                // caller's own homeserver (`personal_collections.rs`).
+                                let opened_shared_copy = matches!(
+                                    (verb, *route),
+                                    (Verb::Post, "/shared/{user}/playlists/{id}/copy")
+                                        | (Verb::Post, "/shared/{user}/collections/{id}/duplicate")
+                                );
                                 if closed {
                                     assert!(was.is_none() && now.is_some(), "listener: {ctx}");
                                 } else if sign_out {
@@ -1619,6 +1628,7 @@ mod tests {
                                     || opened_history
                                     || opened_home
                                     || opened_sources
+                                    || opened_shared_copy
                                 {
                                     assert!(was.is_some() && now.is_none(), "listener opened: {ctx}");
                                 } else {

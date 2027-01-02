@@ -279,7 +279,7 @@
     const hide = () => { t.classList.remove('show'); toast.keep = 0; toast.h = setTimeout(() => { t.textContent = ''; }, 400); const n = toast.next; if (n) { toast.next = null; clearTimeout(toast.nextT); toast(n); } };
     // (listeners, not on… properties: focusin and focusout have none; the next toast drops them)
     const unhook = () => { if (toast.ac) toast.ac.abort(); toast.ac = null; };
-    if (action) { b = document.createElement('button'); b.className = 'btn sm toast-act'; b.textContent = action.label; b.onclick = () => { clearTimeout(toast.h); unhook(); b.remove(); hide(); Promise.resolve(action.run()).catch((e) => toast(e.message, 'error')); }; t.appendChild(b); }
+    if (action) { b = document.createElement('button'); b.className = 'btn sm toast-act'; b.textContent = action.label; b.onclick = () => { const had = focusLeft(); clearTimeout(toast.h); unhook(); b.remove(); hide(); Promise.resolve(action.run(had)).catch((e) => toast(e.message, 'error')); }; t.append(' ', b); }
     t.className = `toast show ${kind}`;
     placeToast(t);
     clearTimeout(toast.h);
@@ -480,7 +480,7 @@
   const withTagAdds = (ref, tags) => {
     if (!tags) return tags;
     const key = tagTargetKey(ref); const asked = tagsAsked.get(tags) || Infinity; const out = tags.filter((t) => !(t.add && t.add.off));
-    for (const a of tagAdds) if (!a.off && a.key === key && (!a.at || asked < a.at) && !out.some((t) => cleanTag(t.label) === a.label)) out.push({ label: a.label, uri: '', synced: false, add: a });
+    for (const a of tagAdds) if (!a.off && a.key === key && (!a.at || asked < a.at) && !out.some((t) => cleanTag(t.label) === a.label)) out.push({ label: a.label, uri: a.uri || '', synced: false, add: a });
     return out;
   };
   const tagJustAdded = (label) => tagAdds.some((a) => !a.off && a.label === cleanTag(label) && (!a.at || Date.now() - a.when < 60000));
@@ -490,10 +490,10 @@
   };
   const watchTagWrite = (method, path, body, p) => {
     if (method === 'PUT' && path === '/tags') {
-      const add = { key: tagTargetKey(body), label: cleanTag(body.label), at: 0, when: 0, off: false };
+      const add = { key: tagTargetKey(body), label: cleanTag(body.label), uri: '', at: 0, when: 0, off: false };
       while (tagAdds.length > 50) tagAdds.shift();
       tagAdds.push(add);
-      p.then(() => { add.at = ++tagClock; add.when = Date.now(); }, () => { add.off = true; });
+      p.then((r) => { add.at = ++tagClock; add.when = Date.now(); if (r && r.uri) add.uri = r.uri; }, () => { add.off = true; });
     } else if (method === 'DELETE' && path.startsWith('/tags?')) {
       const label = cleanTag(new URLSearchParams(path.slice(6)).get('label'));
       p.then(() => { for (const a of tagAdds) if (a.at && a.label === label) a.off = true; }, () => {});

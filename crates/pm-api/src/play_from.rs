@@ -722,6 +722,17 @@ pub(crate) fn checked_order(order: &[String]) -> Result<Vec<String>, ApiError> {
     Ok(normalize(order))
 }
 
+/// Keep only services this node knows from another person's saved `source_order`; returns `None`
+/// when nothing known remains so the duplicate follows the caller's own play order.
+pub(crate) fn known_order(order: &[String]) -> Option<Vec<String>> {
+    let known: Vec<String> = order
+        .iter()
+        .filter(|s| ORDER_SERVICES.contains(&s.trim().to_ascii_lowercase().as_str()))
+        .cloned()
+        .collect();
+    (!known.is_empty()).then(|| normalize(&known))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

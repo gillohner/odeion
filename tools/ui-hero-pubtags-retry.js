@@ -44,8 +44,8 @@ const groupState = (page) => page.evaluate((sel) => {
     pub: b('[data-htag-pubretry]'), mine: b('[data-htag-retry]'),
     tries: g.querySelectorAll('[data-htag-pubretry], [data-htag-retry]').length,
     plus: !!g.querySelector('[data-htag-plus]'),
-    jazz: !!g.querySelector('.tagitem[data-label="jazz"]'),
-    focus: a && a !== document.body ? `${a.tagName.toLowerCase()}${a.dataset.htagPubretry ? '[data-htag-pubretry]' : a.dataset.htagRetry ? '[data-htag-retry]' : a.dataset.htagPlus ? '[data-htag-plus]' : a.dataset.htagOpen ? `[data-htag-open=${a.dataset.htagOpen}]` : ''} "${(a.getAttribute('aria-label') || a.textContent || '').trim().slice(0, 40)}"` : 'body',
+    jazz: !!g.querySelector('.ptag[data-htag-chip="jazz"]'),
+    focus: a && a !== document.body ? `${a.tagName.toLowerCase()}${a.dataset.htagPubretry ? '[data-htag-pubretry]' : a.dataset.htagRetry ? '[data-htag-retry]' : a.dataset.htagPlus ? '[data-htag-plus]' : a.dataset.htagChip ? `[data-htag-chip=${a.dataset.htagChip}]` : ''} "${(a.getAttribute('aria-label') || a.textContent || '').trim().slice(0, 40)}"` : 'body',
     overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
   };
 }, GROUP);
@@ -127,7 +127,7 @@ async function run(browser, width, kind, id) {
   // Answering now: its tag is drawn, the focus goes to the +
   ctx.pub = 200; was = counts(ctx);
   await page.focus(PUB); await page.keyboard.press('Enter');
-  check(await page.waitForSelector(`${GROUP} .tagitem[data-label="jazz"]`, { timeout: 4000 }).then(() => true, () => false), `${where}: Pubky's tag is drawn`);
+  check(await page.waitForSelector(`${GROUP} .ptag[data-htag-chip="jazz"]`, { timeout: 4000 }).then(() => true, () => false), `${where}: Pubky's tag is drawn`);
   check(await focusOn(page, '[data-htag-plus="song"]'), `${where}: the focus is on the group's + (${(await groupState(page))?.focus})`);
   s = await groupState(page); n = counts(ctx);
   check(!!s && !/didn.t load/.test(s.text) && !s.pub, `${where}: the words and Try again are gone (${s && s.text})`);
@@ -150,7 +150,7 @@ async function runBoth(browser, width) {
   await page.screenshot({ path: path.join(SHOTS, `both-${width}.png`) });
   ctx.pub = 200; ctx.tagsStatus = 200; const was = counts(ctx);
   await page.focus(`${GROUP} [data-htag-retry]`); await page.keyboard.press('Enter');
-  check(await page.waitForSelector(`${GROUP} .tagitem[data-label="jazz"]`, { timeout: 4000 }).then(() => true, () => false), `${where}: Try again brings Pubky's tag too`);
+  check(await page.waitForSelector(`${GROUP} .ptag[data-htag-chip="jazz"]`, { timeout: 4000 }).then(() => true, () => false), `${where}: Try again brings Pubky's tag too`);
   const n = counts(ctx);
   check(n.items > was.items && n.asks > was.asks && n.pub > was.pub, `${where}: it reads the page, your tags and Pubky again (${JSON.stringify({ was, n })})`);
   s = await groupState(page);
@@ -159,23 +159,21 @@ async function runBoth(browser, width) {
   await ctx.context.close();
 }
 
-// Two groups: the link group's late answer draws the tags again while the song group's Try again waits
+// Two identities: the link's late answer draws the flow again while the song identity's Try again waits
 async function runTwo(browser, width) {
   const where = `song ${width}px, two groups`;
   const lg = gate();
   const ctx = await setup(browser, width, 'song', 'lib-1', { link: true, linkHold: lg.p });
   const { page, state } = ctx;
-  const linkShown = await page.waitForSelector('#htags .tgroup[data-tag-scope="link"]', { timeout: 4000 }).then(() => true, () => false);
-  check(linkShown, `${where}: the link has its own group`);
   let s = await groupState(page);
   check(!!s && !!s.pub, `${where}: the song group has its Pubky Try again while the link group waits`);
-  if (!s || !s.pub || !linkShown) { await ctx.context.close(); return; }
+  if (!s || !s.pub) { await ctx.context.close(); return; }
   const g = gate(); ctx.pubHold = g.p; const was = ctx.pubAsks;
   await page.focus(PUB); await page.keyboard.press('Enter');
   await page.waitForFunction((sel) => document.querySelector(sel)?.getAttribute('aria-busy') === 'true', PUB, { timeout: 2000 }).catch(() => {});
   await page.evaluate((sel) => { window.__old = document.querySelector(sel); }, PUB);
   ctx.linkHold = null; lg.go();
-  const redrawn = await page.waitForSelector('#htags .tgroup[data-tag-scope="link"] .tagitem[data-label="dub"]', { timeout: 4000 }).then(() => true, () => false);
+  const redrawn = await page.waitForSelector('#htags .tgroup .ptag[data-htag-chip="dub"]', { timeout: 4000 }).then(() => true, () => false);
   check(redrawn, `${where}: the link group's answer draws the tags again`);
   const nb = await page.evaluate((sel) => { const b = document.querySelector(sel); return b ? { fresh: b !== window.__old, busy: b.getAttribute('aria-busy') === 'true', focus: document.activeElement === b } : null; }, PUB);
   check(!!nb && nb.fresh, `${where}: the song group's Try again is drawn again (${JSON.stringify(nb)})`);
@@ -198,15 +196,14 @@ async function runListenerTwo(browser, width) {
   const ctx = await setup(browser, width, 'song', 'lib-1', { listener: true, pubTags: [], link: true, linkHold: lg.p });
   const { page, state } = ctx;
   const s = await groupState(page);
-  const linkShown = !!(await page.$('#htags .tgroup[data-tag-scope="link"]'));
-  check(linkShown && !!s && !!s.pub, `${where}: the song group has its Pubky Try again while the link group waits (${JSON.stringify(s && s.pub)})`);
-  if (!linkShown || !s || !s.pub) { await ctx.context.close(); return; }
+  check(!!s && !!s.pub, `${where}: the song group has its Pubky Try again while the link group waits (${JSON.stringify(s && s.pub)})`);
+  if (!s || !s.pub) { await ctx.context.close(); return; }
   ctx.pub = 200;
   await page.focus(PUB); await page.keyboard.press('Enter');
   check(await focusOn(page, `${GROUP} [data-htag-plus]`), `${where}: the focus is on the song group's + (${(await groupState(page))?.focus})`);
   await page.evaluate((sel) => { window.__oldGroup = document.querySelector(sel); }, GROUP);
   lg.go();
-  check(await page.waitForSelector('#htags .tgroup[data-tag-scope="link"] .tagitem[data-label="dub"]', { timeout: 4000 }).then(() => true, () => false), `${where}: the link group's answer draws the tags again`);
+  check(await page.waitForSelector('#htags .tgroup .ptag[data-htag-chip="dub"]', { timeout: 4000 }).then(() => true, () => false), `${where}: the link group's answer draws the tags again`);
   const f = await page.evaluate((sel) => { const g = document.querySelector(sel); const a = document.activeElement; return { fresh: !!g && g !== window.__oldGroup, on: !!g && a === g.querySelector('[data-htag-plus]'), at: a === document.body ? 'body' : `${a.tagName.toLowerCase()}.${a.className}` }; }, GROUP);
   check(f.fresh && f.on, `${where}: the focus stays on the song group's + drawn again (${JSON.stringify(f)})`);
   check(!state.errors.length, `${where}: no page errors (${state.errors.join('; ')})`);
@@ -243,7 +240,7 @@ async function runSending(browser, width, status = 500) {
   // (the old Try again stops spinning only once it is off the page or the answer is drawn)
   await page.evaluate((sel) => { const b = document.querySelector(sel); window.__early = false; new MutationObserver(() => { if (b.isConnected && b.getAttribute('aria-busy') !== 'true') window.__early = true; }).observe(b, { attributes: true }); }, PUB);
   sent.go();
-  check(await page.waitForSelector(`${GROUP} .tagitem[data-label="jazz"]`, { timeout: 4000 }).then(() => true, () => false), `${where}: ${status === 200 ? 'the page drawn again' : 'the send failed'}: Pubky's tag is drawn`);
+  check(await page.waitForSelector(`${GROUP} .ptag[data-htag-chip="jazz"]`, { timeout: 4000 }).then(() => true, () => false), `${where}: ${status === 200 ? 'the page drawn again' : 'the send failed'}: Pubky's tag is drawn`);
   g = await groupState(page);
   check(!!g && !/Pubky tags didn.t load/.test(g.text) && !g.pub, `${where}: the words and Try again are gone (${g && g.text})`);
   check(!(await page.evaluate(() => window.__early)), `${where}: Try again didn't stop spinning while the row still said it didn't load`);
@@ -262,7 +259,7 @@ async function runListener(browser, width) {
   if (!s || !s.pub) { await ctx.context.close(); return; }
   ctx.pub = 200;
   await page.focus(PUB); await page.keyboard.press('Enter');
-  check(await page.waitForSelector('[data-htag-open="jazz"]', { timeout: 4000 }).then(() => true, () => false) && await focusOn(page, `${GROUP} [data-htag-plus]`), `${where}: Pubky's tag is drawn and the focus is on + (${(await groupState(page))?.focus})`);
+  check(await page.waitForSelector('[data-htag-chip="jazz"]', { timeout: 4000 }).then(() => true, () => false) && await focusOn(page, `${GROUP} [data-htag-plus]`), `${where}: Pubky's tag is drawn and the focus is on + (${(await groupState(page))?.focus})`);
   check(!state.errors.length, `${where}: no page errors (${state.errors.join('; ')})`);
   await ctx.context.close();
   // Pubky has no tags for it
@@ -302,7 +299,7 @@ async function runPlusKept(browser, width) {
 async function runDraftPubRetry(browser, width) {
   for (const [label, pubTags, expectSel] of [
     ['empty', [], `${GROUP} input[data-htag-add="song"]`],
-    ['loaded', [['jazz', 3]], `${GROUP} [data-htag-open="jazz"]`],
+    ['loaded', [['jazz', 3]], `${GROUP} [data-htag-chip="jazz"]`],
   ]) {
     const where = `song ${width}px, draft + pubretry (${label})`;
     const ctx = await setup(browser, width, 'song', 'lib-1', { pubTags });

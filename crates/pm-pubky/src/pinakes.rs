@@ -1178,26 +1178,59 @@ impl PinakesClient {
         Ok(self.lookup(&[uri.to_string()]).await?.into_iter().next())
     }
 
+    async fn resource_by_uri_with(
+        &self,
+        uri: &str,
+        single_attempt: bool,
+    ) -> Result<Option<ResourceDetail>, PinakesError> {
+        let url = crate::nexus::with_query(&self.url("/resources/by-uri"), &[("uri", uri)]);
+        let resp = if single_attempt {
+            self.send_once(|| self.http.get(&url)).await?
+        } else {
+            self.send(|| self.http.get(&url)).await?
+        };
+        match Self::json::<ResourceDetail>(resp).await {
+            Ok(d) => Ok(Some(d)),
+            Err(PinakesError::NotFound) => Ok(None),
+            Err(PinakesError::BadRequest(_)) => {
+                tracing::debug!("by-uri route not on this Pinakes yet; falling back to lookup");
+                let card = if single_attempt {
+                    self.lookup_catalogue_once(&[uri.to_string()])
+                        .await?
+                        .into_iter()
+                        .next()
+                } else {
+                    self.card_for_uri(uri).await?
+                };
+                match card {
+                    Some(card) => {
+                        let url = self.url(&format!("/resources/{}", card.id));
+                        let resp = if single_attempt {
+                            self.send_once(|| self.http.get(&url)).await?
+                        } else {
+                            self.send(|| self.http.get(&url)).await?
+                        };
+                        Self::json(resp).await.map(Some)
+                    }
+                    None => Ok(None),
+                }
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     /// Full read for one URI (any spelling) via `GET /v1/resources/by-uri`,
     /// which ships in the next core release (answers §2). On the previous
     /// version the path matches `/resources/{id}` and answers 400, so this
     /// falls back to `lookup` + `resource(id)`. `None` when Pinakes has not
     /// seen the link; never fetches.
     pub async fn resource_by_uri(&self, uri: &str) -> Result<Option<ResourceDetail>, PinakesError> {
-        let url = crate::nexus::with_query(&self.url("/resources/by-uri"), &[("uri", uri)]);
-        let resp = self.send(|| self.http.get(&url)).await?;
-        match Self::json::<ResourceDetail>(resp).await {
-            Ok(d) => Ok(Some(d)),
-            Err(PinakesError::NotFound) => Ok(None),
-            Err(PinakesError::BadRequest(_)) => {
-                tracing::debug!("by-uri route not on this Pinakes yet; falling back to lookup");
-                match self.card_for_uri(uri).await? {
-                    Some(card) => self.resource(&card.id).await.map(Some),
-                    None => Ok(None),
-                }
-            }
-            Err(e) => Err(e),
-        }
+        self.resource_by_uri_with(uri, false).await
+    }
+
+    /// Single-attempt `resource_by_uri`: never sleeps on `429`/`503` and surfaces `Retry-After`.
+    pub async fn resource_by_uri_once(&self, uri: &str) -> Result<Option<ResourceDetail>, PinakesError> {
+        self.resource_by_uri_with(uri, true).await
     }
 
     /// One URI's card with its "also on" list, for a search: `GET /v1/resources/by-uri`, and on a
