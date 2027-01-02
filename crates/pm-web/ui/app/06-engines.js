@@ -54,6 +54,28 @@
   // another codec) the page plays itself (`nativerefused`).
   const tauriInvoke = () => (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) || (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) || null;
   const canNodeLeave = () => !!(window.pmDesktop && window.pmDesktop.nodeLeave && tauriInvoke());
+  // One node_leave at a time across the profile menu, Log out dialog, and Settings › This device
+  let leavingNode = null;
+  const leaveNode = (b, usePhone = false, keep = false) => {
+    if (leavingNode) return leavingNode;
+    const f = tauriInvoke();
+    if (!f) { toast('That needs the Odeion app', 'error'); return Promise.resolve(false); }
+    if (b) b.disabled = true;
+    const p = Promise.resolve().then(() => f('node_leave', { usePhone })).then(
+      () => {
+        if (b && !keep) b.disabled = false;
+        if (b && keep) queueMicrotask(() => { b.disabled = true; b.setAttribute('aria-busy', 'true'); b.classList.add('is-busy', 'is-spinning'); });
+        return true;
+      },
+      (e) => {
+        if (b) b.disabled = false;
+        toast(String((e && e.message) || e || 'Couldn’t leave'), 'error');
+        return false;
+      },
+    ).finally(() => { leavingNode = null; });
+    leavingNode = p;
+    return p;
+  };
   // A phone-mode command to the app (Add songs, Connect to a node): busy at once, sent once (keep:
   // still busy after it went, as the app is leaving this page)
   const phoneCmd = (b, cmd, keep = false, args = {}) => {

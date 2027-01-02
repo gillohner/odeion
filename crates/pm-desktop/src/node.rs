@@ -401,17 +401,51 @@ pub async fn add_endpoint(s: &Settings, address: &str, key: &pm_stream::Key) -> 
         .collect())
 }
 
-/// Revoke this device's bearer token when leaving a node; never waits long (`4 s` max) and
-/// treats 2xx, 401, or an empty token as signed out. Returns `Err` when the node could not be
-/// reached or refused with another status so the connect page can warn the person.
-pub async fn revoke_token_best_effort(s: Settings) -> Result<(), String> {
+/// Outcome of asking a node to end this device's bearer token (`DELETE /v1/me/token`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevokeOutcome {
+    /// The node confirmed the token ended (`ended: true`, an older node's `signed_out: true`
+    /// without `ended`, or `401`), or there was no token to revoke.
+    Confirmed,
+    /// The node answered 2xx with `ended: false`: the node's own API token is still valid and
+    /// must be replaced on the node (no retry).
+    ApiTokenKept,
+    /// The node could not be reached, timed out, returned another status, or returned an
+    /// unexpected 2xx body that did not confirm sign-out.
+    Failed(String),
+}
+
+impl RevokeOutcome {
+    pub fn is_confirmed(&self) -> bool {
+        matches!(self, Self::Confirmed)
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct SignOutResponse {
+    #[serde(default)]
+    signed_out: Option<bool>,
+    #[serde(default)]
+    ended: Option<bool>,
+}
+
+/// Revoke this device's bearer token when leaving a node (`4 s` max). Reads the bounded JSON
+/// answer (`SMALL_MAX`) so `ended: false` (the node's own API token) is never treated as signed
+/// out. Older Odeion nodes before `ended` existed returned `200 {"signed_out": true}` only after
+/// revoking a listener token (and `400` for an API token), so `signed_out: true` without `ended`
+/// also counts as confirmed; an empty or non-JSON `2xx` does not. `401` or an empty token counts
+/// as confirmed.
+pub async fn revoke_token_best_effort(s: Settings) -> RevokeOutcome {
     if s.token.is_empty() {
-        return Ok(());
+        return RevokeOutcome::Confirmed;
     }
     if s.base().trim().is_empty() {
-        return Err("no node address".into());
+        return RevokeOutcome::Failed("no node address".into());
     }
-    let client = client().map_err(|e| e.to_string())?;
+    let client = match client() {
+        Ok(c) => c,
+        Err(e) => return RevokeOutcome::Failed(e.to_string()),
+    };
     let req = client
         .delete(api(&s, "me/token"))
         .bearer_auth(&s.token)
@@ -419,14 +453,24 @@ pub async fn revoke_token_best_effort(s: Settings) -> Result<(), String> {
     match tokio::time::timeout(Duration::from_secs(4), req.send()).await {
         Ok(Ok(resp)) => {
             let code = resp.status().as_u16();
-            if (200..=299).contains(&code) || code == 401 {
-                Ok(())
-            } else {
-                Err(format!("The node answered {code}"))
+            if code == 401 {
+                return RevokeOutcome::Confirmed;
+            }
+            if !(200..=299).contains(&code) {
+                return RevokeOutcome::Failed(format!("The node answered {code}"));
+            }
+            match read_json::<SignOutResponse>(resp, SMALL_MAX).await {
+                Ok(body) if body.ended == Some(false) => RevokeOutcome::ApiTokenKept,
+                Ok(body) if body.ended == Some(true) => RevokeOutcome::Confirmed,
+                // Main's older nodes (before `ended` was added) answered `{"signed_out": true}`
+                // only when a listener token was revoked, and `400` for the node's API token.
+                Ok(body) if body.ended.is_none() && body.signed_out == Some(true) => RevokeOutcome::Confirmed,
+                Ok(_) => RevokeOutcome::Failed("the node did not confirm sign-out".into()),
+                Err(e) => RevokeOutcome::Failed(e),
             }
         }
-        Ok(Err(e)) => Err(e.without_url().to_string()),
-        Err(_) => Err("timed out".into()),
+        Ok(Err(e)) => RevokeOutcome::Failed(e.without_url().to_string()),
+        Err(_) => RevokeOutcome::Failed("timed out".into()),
     }
 }
 

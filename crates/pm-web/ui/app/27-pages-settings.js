@@ -88,8 +88,15 @@
             return group('This node', row('Leave this node', why, `${usePhoneBtn}<button class="btn" id="nodeleave">Leave this node</button>`), 'nodedevleave');
           };
           const bindNodeLeave = (root) => {
-            const leave = $('#nodeleave', root); if (leave) leave.onclick = (e) => phoneCmd(e.currentTarget, 'node_leave', true, { usePhone: false });
-            const phone = $('#nodeusephone', root); if (phone) phone.onclick = (e) => phoneCmd(e.currentTarget, 'node_leave', true, { usePhone: true });
+            const leave = $('#nodeleave', root);
+            const phone = $('#nodeusephone', root);
+            if (leavingNode) {
+              const btns = [leave, phone].filter(Boolean);
+              btns.forEach((b) => { b.disabled = true; b.setAttribute('aria-busy', 'true'); b.classList.add('is-busy', 'is-spinning'); });
+              leavingNode.then((ok) => { if (!ok) btns.forEach((b) => { b.disabled = false; b.removeAttribute('aria-busy'); b.classList.remove('is-busy', 'is-spinning'); }); });
+            }
+            if (leave) leave.onclick = (e) => leaveNode(e.currentTarget, false, true);
+            if (phone) phone.onclick = (e) => leaveNode(e.currentTarget, true, true);
           };
           if (isOffline()) {
             let d = null; try { d = await api('GET', '/offline'); } catch { d = null; }

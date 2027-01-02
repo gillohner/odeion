@@ -299,9 +299,9 @@ pub async fn phone_ring(app: AppHandle, state: State<'_, AppState>) -> Result<Op
     }
 }
 
-/// Keeps an approved Pubky session as phone mode's own and remembers phone mode: from here the app
-/// starts in it, so the session must not be ended any more. [`open_kept`] opens it.
-pub async fn keep_session(
+/// Keeps an approved Pubky session secret for `pubky` without marking phone mode as the next
+/// startup screen (`phone.json` is written only when phone mode actually opens).
+pub(crate) async fn keep_session_only(
     app: &AppHandle,
     session: &pm_pubky::homeserver::PubkySession,
 ) -> Result<Saved, String> {
@@ -314,6 +314,16 @@ pub async fn keep_session(
     if let Some(secret) = pm_pubky::homeserver::export_session_secret(session).await {
         keep_session_secret(&dir(app, &saved.pubky)?, &secret)?;
     }
+    Ok(saved)
+}
+
+/// Keeps an approved Pubky session as phone mode's own and remembers phone mode: from here the app
+/// starts in it, so the session must not be ended any more.
+pub async fn keep_session(
+    app: &AppHandle,
+    session: &pm_pubky::homeserver::PubkySession,
+) -> Result<Saved, String> {
+    let saved = keep_session_only(app, session).await?;
     let path = saved_path(app).ok_or("no folder for the app's settings")?;
     store_saved(&path, Some(&saved))?;
     tracing::info!("phone mode: signed in with Pubky Ring");
@@ -341,11 +351,6 @@ pub async fn open_account(app: &AppHandle, state: &AppState, pubky: &str) -> Res
             Err(e)
         }
     }
-}
-
-/// Opens phone mode for the session [`keep_session`] kept.
-pub async fn open_kept(app: &AppHandle, state: &AppState, saved: &Saved) -> Result<Option<String>, String> {
-    open(app, state, saved, false).await
 }
 
 /// Where TIDAL is: TIDAL itself, or (Android emulator CI only, feature `phone-mode-fixture`)

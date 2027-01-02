@@ -311,9 +311,13 @@
         const said = String(why).replace(/[.\s]+$/, '') || 'The node refused';
         const end = /[?!…]$/.test(said) ? '' : '.';
         const inApp = canNodeLeave();
-        const again = await choiceDialog({ title: 'Couldn’t log out', text: `${said[0].toUpperCase()}${said.slice(1)}${end} You are still logged in.`, choices: [{ label: 'Try again', value: true, primary: true }, ...(inApp ? [{ label: 'Leave this node', value: 'leave' }] : [])] });
-        if (again === 'leave' && inApp) { tauriInvoke()('node_leave', { usePhone: false }).catch((e) => toast(String((e && e.message) || e || 'Couldn’t leave'), 'error')); return; }
-        if (again) return logOutNow();
+        const again = await choiceDialog({
+          title: 'Couldn’t log out',
+          text: `${said[0].toUpperCase()}${said.slice(1)}${end} You are still logged in.`,
+          choices: [{ label: 'Try again', value: true, primary: true }, ...(inApp ? [{ label: 'Leave this node', value: 'leave' }] : [])],
+          onPick: async ({ value }) => (value === 'leave' && inApp ? leaveNode(null, false) : true),
+        });
+        if (again === true) return logOutNow();
         return;
       }
     }

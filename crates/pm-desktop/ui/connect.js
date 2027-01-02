@@ -66,14 +66,21 @@
     $('ring').className = 'secondary';
   }
 
+  let currentLeaveNode = '';
   function showLeaveNote(note) {
     const box = $('leave-note');
     if (!box) return;
     if (!note || !note.node) {
+      currentLeaveNode = '';
       box.hidden = true;
       return;
     }
-    $('leave-note-msg').textContent = `This device may still be signed in on ${note.node}; its owner can remove it in Settings › People.`;
+    currentLeaveNode = note.node;
+    const apiToken = !!note.api_token;
+    $('leave-note-msg').textContent = apiToken
+      ? `This device left ${note.node}, but the node’s own API token still works and has to be replaced on the node.`
+      : `This device may still be signed in on ${note.node}; its owner can remove it in Settings › People.`;
+    show('leave-retry', !apiToken);
     box.hidden = false;
   }
 
@@ -434,6 +441,7 @@
     switch (res.outcome) {
       case 'connected': return;
       case 'phone_notice': showAside(res.notice); return;
+      case 'leave_notice': connectView(); return;
       case 'no_node_desktop': showNoNodeDesktop(); return;
       case 'node_unreachable': showNodeDown(res); return;
       case 'record_failed': showRecordErr(res.message); return;
@@ -493,8 +501,11 @@
       try {
         const res = await invoke('retry_leave_sign_out');
         if (res && res.ok) {
-          showLeaveNote(null);
+          showLeaveNote(res.next || null);
           announce('Signed out on the node.');
+        } else if (res && res.api_token) {
+          showLeaveNote({ node: currentLeaveNode, api_token: true });
+          announce(res.message || '');
         } else {
           fail(res && res.message ? `Still couldn’t sign out: ${res.message}` : 'Still couldn’t sign out.');
         }
@@ -508,10 +519,13 @@
     };
   }
   if ($('leave-dismiss')) {
-    $('leave-dismiss').onclick = () => {
+    $('leave-dismiss').onclick = async () => {
       clearErr();
       showLeaveNote(null);
-      invoke('dismiss_leave_notice').catch(() => {});
+      try {
+        const next = await invoke('dismiss_leave_notice');
+        if (next && next.node) showLeaveNote(next);
+      } catch (e) {}
     };
   }
   if ($('back-phone')) {
@@ -678,6 +692,8 @@
   const start = () => invoke('saved')
     .then(async (s) => {
       if (s) return reconnect(s.node_url);
+      const notice = await invoke('leave_notice').catch(() => null);
+      if (notice && notice.node) return connectView();
       const phone = await invoke('phone_saved').catch(() => null);
       return phone ? openPhone() : connectView();
     })

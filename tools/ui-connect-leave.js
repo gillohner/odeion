@@ -506,6 +506,96 @@ async function openConnect(browser, width, answers) {
       await d.page.waitForFunction(() => window.__calls.includes('dismiss_leave_notice') && document.getElementById('leave-note').hidden, null, { timeout: 5000 });
       assert.deepEqual(d.errors, []);
       await d.ctx.close();
+
+      // 9. API token leave note (ended:false) hides Retry, explains API token must be replaced on node,
+      //    and unconfirmed leave with kept phone account shows both note + "Use on this phone" (#back-phone).
+      const apiNote = await openConnect(browser, width, {
+        leave_notice: { node: 'Living room', api_token: true },
+      });
+      await apiNote.page.waitForSelector('#leave-note:not([hidden])', { timeout: 5000 });
+      const apiMsg = (await apiNote.page.locator('#leave-note-msg').textContent()).trim();
+      assert.ok(
+        apiMsg.includes('API token') && apiMsg.includes('replaced on the node') && !apiMsg.includes('Settings › People'),
+        `${width}: API token leave note wording (${apiMsg})`
+      );
+      assert.equal(await apiNote.page.locator('#leave-retry:not([hidden])').count(), 0, `${width}: API token leave note hides retry`);
+      assert.ok((await apiNote.page.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 0, `${width}: API token note no overflow`);
+      await apiNote.page.screenshot({ path: path.join(SHOTS, `leave-note-api-token-${width}.png`) });
+      assert.deepEqual(apiNote.errors, []);
+      await apiNote.ctx.close();
+
+      const keptNote = await openConnect(browser, width, {
+        leave_notice: { node: 'Living room', api_token: false },
+        phone_account: { pubky: ANN, short_key: 'o3ft…wbmy', has_phone_session: true },
+      });
+      await keptNote.page.waitForSelector('#leave-note:not([hidden])', { timeout: 5000 });
+      await keptNote.page.waitForSelector('#kept:not([hidden]) #back-phone', { timeout: 5000 });
+      assert.ok(await keptNote.page.locator('#leave-retry').isVisible(), `${width}: retry visible alongside kept account`);
+      assert.ok(await keptNote.page.locator('#back-phone').isVisible(), `${width}: Use on this phone visible alongside leave note`);
+      await keptNote.page.screenshot({ path: path.join(SHOTS, `leave-note-kept-${width}.png`) });
+      assert.deepEqual(keptNote.errors, []);
+      await keptNote.ctx.close();
+    }
+
+    // 10. Profile menu & Log out dialog leave controls stay busy while leaving and fire once
+    {
+      const run = await create(browser, 412, {
+        mobile: true,
+        touch: true,
+        token: 'pml_test_busy_leave',
+        fixtures: {
+          '/me': { body: { role: 'listener', key: ANN, can: LISTENER_CAN, zones: [], owner: OLGA, owner_name: 'Olga Marchetti' } },
+          '/info': { body: { name: 'Living room', version: '0.2.4', offline: false, library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 } } },
+          '/profiles': { body: [{ id: OLGA, name: 'Olga Marchetti' }] },
+          '/me/homeserver': { body: { connected: false } },
+          '/me/sources': { body: { policy: 'own', using: 'own', can_choose: false, sources: [] } },
+          '/outputs': { body: [] },
+        },
+      });
+      await run.context.route('**/v1/me/token', async (r) => r.abort('failed'));
+      await run.context.addInitScript(() => {
+        window.__leaveCount = 0;
+        window.__resolveLeave = null;
+        window.pmDesktop = { version: '0.2.4', channel: 'stable', platform: 'android', phoneAvailable: true, nodeLeave: true };
+        window.__TAURI__ = {
+          core: {
+            invoke: (cmd) => {
+              if (cmd === 'node_leave') {
+                window.__leaveCount += 1;
+                return new Promise((res) => { window.__resolveLeave = res; });
+              }
+              return Promise.resolve(null);
+            },
+          },
+        };
+      });
+
+      await go(run.page, '/');
+      await run.page.waitForSelector('#me', { timeout: 5000 });
+      await run.page.locator('#me').click();
+      await run.page.waitForSelector('.popover.menu:not([hidden]) .pop-item', { timeout: 5000 });
+      await run.page.locator('.popover.menu:not([hidden]) .pop-item', { hasText: 'Leave this node' }).click();
+      await run.page.waitForFunction(() => window.__leaveCount === 1 && document.getElementById('me').getAttribute('aria-busy') === 'true', null, { timeout: 5000 });
+      await run.page.locator('#me').click({ force: true });
+      assert.equal(await run.page.locator('.popover.menu:not([hidden])').count(), 0, 'profile menu does not reopen while leaving');
+      assert.equal(await run.page.evaluate(() => window.__leaveCount), 1, 'profile menu fires node_leave once');
+      await run.page.evaluate(() => window.__resolveLeave && window.__resolveLeave(null));
+      await run.page.waitForFunction(() => document.getElementById('me').getAttribute('aria-busy') !== 'true', null, { timeout: 5000 });
+
+      await go(run.page, '/settings/accounts');
+      await run.page.waitForSelector('#lsignout', { timeout: 5000 });
+      await run.page.locator('#lsignout').click();
+      await run.page.waitForSelector('dialog[open]', { timeout: 8000 });
+      const dlgLeave = run.page.locator('dialog[open] button', { hasText: 'Leave this node' });
+      await dlgLeave.click();
+      await run.page.waitForFunction(() => window.__leaveCount === 1, null, { timeout: 5000 });
+      assert.equal(await dlgLeave.getAttribute('aria-busy'), 'true', 'Log out dialog Leave this node shows busy state');
+      await dlgLeave.click({ force: true });
+      assert.equal(await run.page.evaluate(() => window.__leaveCount), 1, 'Log out dialog fires node_leave once');
+      await run.page.evaluate(() => window.__resolveLeave && window.__resolveLeave(null));
+      await run.page.waitForSelector('dialog[open]', { state: 'detached', timeout: 5000 });
+      assert.deepEqual(run.state.errors, []);
+      await run.context.close();
     }
 
     console.log('ui-connect-leave: all passed');

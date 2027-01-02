@@ -54,14 +54,16 @@ whose node it is.
 
 To disconnect at any time, choose **Leave this node** in the profile menu, in **Settings › This
 device**, or when the node is out of reach; on Android you can also choose **Use on this phone**.
-Leaving tries to sign out that device on the node without signing you out of your homeserver, and
-still leaves cleanly if the node is off or unreachable (in which case the connect page warns that
-the device may still be signed in on the node and lets you try again, or the node's owner can
-remove it in **Settings › People**). When you signed in with Pubky Ring or used phone mode, your
-saved session stays ready on the connect page (**Connect to my node** or **Use on this phone**)
-without asking Pubky Ring again. Each person's phone data folder stays separate on the device,
-though on a shared device **Use on this phone** reopens the last left account without asking Pubky
-Ring again.
+Leaving tries to sign out that device on the node without signing you out of your homeserver. If the
+node is off or unreachable, or if the node answered with `ended: false` because you connected using
+the node's own API token, leaving still clears the app and opens the connect page with a note:
+either warning that the device may still be signed in on the node and letting you try again (until
+confirmed or dismissed), or noting that the node's own API token still works and must be replaced on
+the node. When your account already has a kept phone session on this device (from using phone mode),
+**Connect to my node** and **Use on this phone** stay ready on the connect page without asking Pubky
+Ring again; an ordinary Pubky Ring node sign-in without a prior phone session ends its Step 1 session
+after connecting. Each person's phone data folder stays separate on the device, though on a shared
+device **Use on this phone** reopens the last left account without asking Pubky Ring again.
 
 The app remembers the node. If the node's address changes (a new IP from the router), the app
 finds it again on the network by itself.

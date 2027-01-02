@@ -1828,9 +1828,7 @@ async fn create_with_resolved(
     original: Option<String>,
     source_order: Option<Vec<String>>,
 ) -> Result<Response, ApiError> {
-    let source_order = source_order
-        .map(|o| crate::play_from::checked_order(&o))
-        .transpose()?;
+    let source_order = source_order.as_deref().and_then(crate::play_from::known_order);
     change(s, key, None, |lib, _| {
         let mut items = resolved_items.clone();
         items.extend(identified_tracks(lib, &track_ids)?);

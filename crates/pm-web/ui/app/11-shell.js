@@ -22,6 +22,7 @@
   // no token has nothing to log out of.
   $('#me').onclick = async () => {
     if (phoneMode()) { setView('settings'); return; } // (no node account here: this phone's Settings)
+    if (leavingNode) return;
     const me = state.me || {};
     const keys = [me.key, isListener() ? me.owner : null].filter(Boolean);
     const profs = keys.length ? await loadProfiles(keys) : [];
@@ -42,7 +43,7 @@
       ...(unlinked ? [{ label: 'Link a Pubky identity', icon: 'zone', run: () => setView('settings', 'accounts') }] : []),
       ...(window.PM_USAGE && PM_USAGE.on() ? [{ label: 'Usage insights on', icon: 'eye', run: () => setView('settings', { tab: 'accounts', adv: true, jump: 'privacy' }) }] : []),
       { label: 'Settings', icon: 'settings', run: () => setView('settings') },
-      ...(canLeave ? [{ label: 'Leave this node', icon: 'logout', run: () => tauriInvoke()('node_leave', { usePhone: false }).catch((e) => toast(String((e && e.message) || e || 'Couldn’t leave'), 'error')) }] : []),
+      ...(canLeave ? [{ label: 'Leave this node', icon: 'logout', disabled: !!leavingNode, run: () => leaveNode(null, false) }] : []),
       ...(state.token ? [{ label: 'Log out', icon: 'logout', run: logOut }] : []),
     ], { all: true });
   };

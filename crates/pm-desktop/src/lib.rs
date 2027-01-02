@@ -44,7 +44,7 @@ mod update_flow;
 ))]
 mod youtube_py;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use settings::Settings;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -141,26 +141,181 @@ struct AppState {
     /// Account left via phone mode or leaving a node in this app run, so the connect page can
     /// reuse its kept phone session or return to phone mode without a second Ring start.
     left_phone: Mutex<Option<String>>,
-    /// Device sign-out that failed when leaving a node, so the connect page warns and offers retry.
-    pending_revoke: Mutex<Option<PendingRevoke>>,
+    /// Device sign-outs that were not confirmed when leaving a node, persisted atomically (0600)
+    /// before sending `DELETE /v1/me/token` so the connect page warns and offers retry across restarts.
+    pending_revoke: PendingRevokes,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct PendingRevoke {
     settings: Settings,
     node: String,
+    #[serde(default)]
+    api_token_kept: bool,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 struct LeaveNotice {
     node: String,
+    #[serde(default)]
+    api_token: bool,
+}
+
+impl From<&PendingRevoke> for LeaveNotice {
+    fn from(p: &PendingRevoke) -> Self {
+        Self {
+            node: p.node.clone(),
+            api_token: p.api_token_kept,
+        }
+    }
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
 struct RetryLeaveOutcome {
     ok: bool,
+    #[serde(default)]
+    api_token: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next: Option<LeaveNotice>,
+}
+
+struct PendingRevokes {
+    path: Option<PathBuf>,
+    items: Mutex<Vec<PendingRevoke>>,
+}
+
+impl PendingRevokes {
+    fn open(path: PathBuf) -> Self {
+        let items = load_pending_revokes(&path);
+        Self {
+            path: Some(path),
+            items: Mutex::new(items),
+        }
+    }
+
+    #[cfg(test)]
+    fn in_memory() -> Self {
+        Self {
+            path: None,
+            items: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn save_locked(&self, items: &[PendingRevoke]) {
+        let Some(ref path) = self.path else { return };
+        save_pending_revokes(path, items);
+    }
+
+    fn begin(&self, settings: Settings, node: String) {
+        if settings.token.is_empty() {
+            return;
+        }
+        let mut guard = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+        guard.retain(|p| !(p.settings.node_url == settings.node_url && p.settings.token == settings.token));
+        guard.push(PendingRevoke {
+            settings,
+            node,
+            api_token_kept: false,
+        });
+        if guard.len() > 16 {
+            let excess = guard.len() - 16;
+            guard.drain(..excess);
+        }
+        self.save_locked(&guard);
+    }
+
+    fn finish(&self, node_url: &str, token: &str, outcome: &node::RevokeOutcome) {
+        let mut guard = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+        match outcome {
+            node::RevokeOutcome::Confirmed => {
+                let before = guard.len();
+                guard.retain(|p| !(p.settings.node_url == node_url && p.settings.token == token));
+                if guard.len() != before {
+                    self.save_locked(&guard);
+                }
+            }
+            node::RevokeOutcome::ApiTokenKept => {
+                guard.retain(|p| !(p.settings.node_url == node_url && p.api_token_kept));
+                if let Some(p) = guard
+                    .iter_mut()
+                    .find(|p| p.settings.node_url == node_url && p.settings.token == token)
+                {
+                    p.api_token_kept = true;
+                    // No retry for the node's own API token, so drop the secret from disk once known.
+                    p.settings.token.clear();
+                    self.save_locked(&guard);
+                }
+            }
+            node::RevokeOutcome::Failed(_) => {}
+        }
+    }
+
+    fn dismiss_first(&self) -> Option<LeaveNotice> {
+        let mut guard = self.items.lock().unwrap_or_else(PoisonError::into_inner);
+        if !guard.is_empty() {
+            guard.remove(0);
+            self.save_locked(&guard);
+        }
+        guard.first().map(LeaveNotice::from)
+    }
+
+    fn first_notice(&self) -> Option<LeaveNotice> {
+        self.items
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .first()
+            .map(LeaveNotice::from)
+    }
+
+    fn first_pending(&self) -> Option<PendingRevoke> {
+        self.items
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .first()
+            .cloned()
+    }
+
+    fn has_pending(&self) -> bool {
+        !self
+            .items
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+}
+
+fn load_pending_revokes(path: &std::path::Path) -> Vec<PendingRevoke> {
+    match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice::<Vec<PendingRevoke>>(&bytes)
+            .or_else(|_| serde_json::from_slice::<PendingRevoke>(&bytes).map(|p| vec![p]))
+            .unwrap_or_else(|e| {
+                tracing::warn!(?path, "cannot parse pending sign-outs: {e}");
+                Vec::new()
+            }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            tracing::warn!(?path, "cannot read pending sign-outs: {e}");
+            Vec::new()
+        }
+    }
+}
+
+fn save_pending_revokes(path: &std::path::Path, items: &[PendingRevoke]) {
+    if items.is_empty() {
+        if let Err(e) = std::fs::remove_file(path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(?path, "cannot remove pending sign-outs file: {e}");
+            }
+        }
+        return;
+    }
+    if let Ok(bytes) = serde_json::to_vec_pretty(items) {
+        if let Err(e) = settings::write_atomic_0600(path, &bytes) {
+            tracing::warn!(?path, "cannot write pending sign-outs file: {e}");
+        }
+    }
 }
 
 /// The node away from home.
@@ -284,11 +439,6 @@ impl AppState {
             .clone()
     }
 
-    fn note_left_origins(&self, old: Option<&Settings>, extra_origin: Option<&str>) {
-        self.token_sync
-            .record_leave(&collect_left_origins(old, extra_origin));
-    }
-
     fn set_left_phone(&self, pubky: Option<String>) {
         *self.left_phone.lock().unwrap_or_else(PoisonError::into_inner) = pubky.filter(|p| !p.is_empty());
     }
@@ -312,24 +462,6 @@ impl AppState {
         self.settings.lock().ok()?.clone()
     }
 
-    /// Save `s` and make it the current settings, both under the settings lock: a registration's
-    /// [`AppState::store_if_node`] can't write its file between this save and this set.
-    fn store(&self, s: Option<Settings>) {
-        store_in(&self.settings, &self.path, s.clone());
-        self.token_sync.note(s.as_ref());
-    }
-
-    /// Save `s` and mark the webview window when settings changed from startup without an immediate
-    /// navigation (such as [`forget`]) so its init script drops the startup token next time.
-    fn store_and_mark(&self, app: &AppHandle, s: Option<Settings>) {
-        self.store(s);
-        if let Some(js) = self.token_sync.mark_script() {
-            if let Some(w) = app.get_webview_window(MAIN) {
-                let _ = w.eval(js);
-            }
-        }
-    }
-
     /// Store `s` only while the current settings still name `node_url` and its person: the check and the store
     /// under one lock, so a registration that finishes after the app connected to another node
     /// never writes that node's settings over the new one's. Whether it was stored.
@@ -338,7 +470,7 @@ impl AppState {
     }
 }
 
-/// [`AppState::store`] on the settings cell itself (also for tests).
+/// Save `s` and make it the current settings under the settings lock (also for tests).
 fn store_in(cell: &Mutex<Option<Settings>>, path: &std::path::Path, s: Option<Settings>) {
     let mut cur = cell.lock().unwrap_or_else(PoisonError::into_inner);
     if let Err(e) = settings::save(path, s.as_ref()) {
@@ -998,21 +1130,24 @@ fn player_service(node_name: &str, direct: bool, native_player: bool) -> (String
     }
 }
 
-/// Connected: remember the node, show it and register the player.
-fn connected(app: &AppHandle, state: &AppState, mut s: Settings, info: &node::Info) -> Result<(), String> {
-    take_moved(state);
-    // Connected some other way (by address) while a sign-in waits: its late approval must not take
-    // the app to another node
-    ring_wait::cancel();
-    RETURNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    clear_pending_sign_in(state);
+/// Save `s` and update the device-verified kept phone account on connect (`connected()`).
+/// Never drops any pending sign-out from an earlier node.
+fn store_connected_settings(
+    settings_cell: &Mutex<Option<Settings>>,
+    settings_path: &std::path::Path,
+    token_sync: &TokenSync,
+    left_phone_cell: &Mutex<Option<String>>,
+    config_dir: Option<&std::path::Path>,
+    mut s: Settings,
+    info: &node::Info,
+) -> Settings {
     if !info.id.is_empty() {
         s.node_id = info.id.clone();
     }
     if !info.name.is_empty() {
         s.node_name = info.name.clone();
     }
-    if let Some(old) = state.current() {
+    if let Some(old) = settings_cell.lock().ok().and_then(|g| g.clone()) {
         // (the local port of the same node and person, for the next time away from home)
         if s.tunnel_port().is_none() && Shown::of(&old) == Shown::of(&s) {
             s.tunnel_at = old.tunnel_at.clone();
@@ -1021,9 +1156,36 @@ fn connected(app: &AppHandle, state: &AppState, mut s: Settings, info: &node::In
             s.player_address = old.player_address;
         }
     }
-    state.store(Some(s.clone()));
-    set_pending_revoke(&state.pending_revoke, None);
-    state.store_left_phone(app, kept_account_for_settings(&s));
+    store_in(settings_cell, settings_path, Some(s.clone()));
+    token_sync.note(Some(&s));
+    let kept = kept_account_for_settings(&s);
+    if let Some(dir) = config_dir {
+        if let Err(e) = phone::store_left_in(dir, kept.as_deref()) {
+            tracing::warn!("could not save kept account: {e}");
+        }
+    }
+    *left_phone_cell.lock().unwrap_or_else(PoisonError::into_inner) = kept;
+    s
+}
+
+/// Connected: remember the node, show it and register the player.
+fn connected(app: &AppHandle, state: &AppState, s: Settings, info: &node::Info) -> Result<(), String> {
+    take_moved(state);
+    // Connected some other way (by address) while a sign-in waits: its late approval must not take
+    // the app to another node
+    ring_wait::cancel();
+    RETURNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    clear_pending_sign_in(state);
+    let config_dir = app.path().app_config_dir().ok();
+    let s = store_connected_settings(
+        &state.settings,
+        &state.path,
+        &state.token_sync,
+        &state.left_phone,
+        config_dir.as_deref(),
+        s,
+        info,
+    );
     // The node's page may use the app's own player (its origin: the node's, or the tunnel's)
     #[cfg(any(desktop, target_os = "android"))]
     native::allow_page(app, &s.origin().unwrap_or_default(), native::Page::Node);
@@ -1615,6 +1777,7 @@ enum SignInOutcome {
     PhoneNotice {
         notice: String,
     },
+    LeaveNotice,
     NoNodeDesktop,
     NodeUnreachable {
         node_name: String,
@@ -1833,10 +1996,25 @@ async fn node_record(
     })
 }
 
+fn into_phone_mode_decision(
+    pubky: String,
+    left_phone_cell: &Mutex<Option<String>>,
+    config_dir: Option<&std::path::Path>,
+    pending_revoke: &PendingRevokes,
+) -> Option<SignInOutcome> {
+    if let Some(dir) = config_dir {
+        if let Err(e) = phone::store_left_in(dir, Some(&pubky)) {
+            tracing::warn!("could not save kept account: {e}");
+        }
+    }
+    *left_phone_cell.lock().unwrap_or_else(PoisonError::into_inner) = Some(pubky);
+    pending_revoke.has_pending().then_some(SignInOutcome::LeaveNotice)
+}
+
 /// Phone mode with the approved session, which is phone mode's own from then on: also when it
-/// doesn't open now (the next start opens it), so it isn't ended then. `no_node`: the person has
-/// none, so one saved before (it refused this device) is forgotten; it would come first at the next
-/// start.
+/// doesn't open now (a pending sign-out from a left node sends the person to the connect page, or
+/// the next start opens phone mode), so it isn't ended then. `no_node`: the person has none, so
+/// one saved before (it refused this device) is forgotten; it would come first at the next start.
 async fn into_phone_mode(
     app: &AppHandle,
     state: &AppState,
@@ -1844,27 +2022,26 @@ async fn into_phone_mode(
     no_node: bool,
 ) -> Result<SignInOutcome, String> {
     let pubky = session.hs.public_key().z32();
-    let saved = if !session.owned && phone::has_session(app, &pubky) {
-        if no_node {
-            clear_active_node(app, state, state.local_origin_string().as_deref(), false).await;
+    let use_existing = !session.owned && phone::has_session(app, &pubky);
+    if !use_existing {
+        if let Err(e) = phone::keep_session_only(app, &session.hs).await {
+            end_node_session(Some(session));
+            return Err(e);
         }
-        return Ok(match phone::open_account(app, state, &pubky).await? {
-            Some(notice) => SignInOutcome::PhoneNotice { notice },
-            None => SignInOutcome::Connected,
-        });
-    } else {
-        match phone::keep_session(app, &session.hs).await {
-            Ok(saved) => saved,
-            Err(e) => {
-                end_node_session(Some(session));
-                return Err(e);
-            }
-        }
-    };
+    }
     if no_node {
         clear_active_node(app, state, state.local_origin_string().as_deref(), false).await;
     }
-    Ok(match phone::open_kept(app, state, &saved).await? {
+    let config_dir = app.path().app_config_dir().ok();
+    if let Some(leave_notice) = into_phone_mode_decision(
+        pubky.clone(),
+        &state.left_phone,
+        config_dir.as_deref(),
+        &state.pending_revoke,
+    ) {
+        return Ok(leave_notice);
+    }
+    Ok(match phone::open_account(app, state, &pubky).await? {
         Some(notice) => SignInOutcome::PhoneNotice { notice },
         None => SignInOutcome::Connected,
     })
@@ -2463,51 +2640,28 @@ fn node_label(s: &Settings) -> String {
     }
 }
 
-fn set_pending_revoke(slot: &Mutex<Option<PendingRevoke>>, next: Option<PendingRevoke>) {
-    *slot.lock().unwrap_or_else(PoisonError::into_inner) = next;
-}
-
-fn leave_notice_from(slot: &Mutex<Option<PendingRevoke>>) -> Option<LeaveNotice> {
-    slot.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .map(|p| LeaveNotice { node: p.node.clone() })
-}
-
 async fn finish_leave_revoke<F, Fut>(
-    slot: &Mutex<Option<PendingRevoke>>,
-    old: Option<Settings>,
+    pending: &PendingRevokes,
+    old_s: Settings,
     tunnel_via: Option<std::net::SocketAddr>,
     close_tunnel: F,
 ) where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    let Some(old_s) = old else {
-        set_pending_revoke(slot, None);
-        close_tunnel().await;
-        return;
-    };
-    let label = node_label(&old_s);
-    let mut retry_s = old_s.clone();
-    retry_s.via.clear();
-    let res = revoke_then_close_tunnel(Some(old_s), tunnel_via, close_tunnel).await;
-    set_pending_revoke(
-        slot,
-        res.err().map(|_| PendingRevoke {
-            settings: retry_s,
-            node: label,
-        }),
-    );
+    let url = old_s.node_url.clone();
+    let tok = old_s.token.clone();
+    let outcome = revoke_then_close_tunnel(Some(old_s), tunnel_via, close_tunnel).await;
+    pending.finish(&url, &tok, &outcome);
 }
 
-async fn retry_revoke_settings(mut s: Settings) -> Result<(), String> {
+async fn retry_revoke_settings(mut s: Settings) -> node::RevokeOutcome {
     s.via.clear();
     if s.token.is_empty() {
-        return Ok(());
+        return node::RevokeOutcome::Confirmed;
     }
     let direct = node::revoke_token_best_effort(s.clone()).await;
-    if direct.is_ok() || s.iroh.is_empty() {
+    if direct.is_confirmed() || matches!(direct, node::RevokeOutcome::ApiTokenKept) || s.iroh.is_empty() {
         return direct;
     }
     if let Ok(Ok(tunnel)) = tokio::time::timeout(std::time::Duration::from_secs(5), dial(&s.iroh)).await {
@@ -2521,12 +2675,12 @@ async fn retry_revoke_settings(mut s: Settings) -> Result<(), String> {
 
 /// Revoke `old`'s device token when reachable (over `tunnel_via` directly if a tunnel is active,
 /// since `Remote::take_for_leave` shuts every held local door before revoking) and then run
-/// `close_tunnel`. Returns `Ok(())` when nothing needed revoking or the node answered 2xx / 401.
+/// `close_tunnel`.
 async fn revoke_then_close_tunnel<F, Fut>(
     old: Option<Settings>,
     tunnel_via: Option<std::net::SocketAddr>,
     close_tunnel: F,
-) -> Result<(), String>
+) -> node::RevokeOutcome
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = ()>,
@@ -2539,7 +2693,7 @@ where
         }
         node::revoke_token_best_effort(old_s).await
     } else {
-        Ok(())
+        node::RevokeOutcome::Confirmed
     };
     close_tunnel().await;
     res
@@ -2581,10 +2735,53 @@ async fn resume_phone(
     phone::open_account(&app, &state, &pubky).await
 }
 
+#[allow(clippy::too_many_arguments)]
+async fn clear_active_node_core<F, Fut>(
+    settings_cell: &Mutex<Option<Settings>>,
+    settings_path: &std::path::Path,
+    token_sync: &TokenSync,
+    left_phone_cell: &Mutex<Option<String>>,
+    config_dir: Option<&std::path::Path>,
+    pending_revoke: &PendingRevokes,
+    extra_origin: Option<&str>,
+    tunnel_via: Option<std::net::SocketAddr>,
+    close_tunnel: F,
+) -> Option<String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let old = settings_cell.lock().ok().and_then(|g| g.clone());
+    if let Some(ref old_s) = old {
+        let mut retry_s = old_s.clone();
+        retry_s.via.clear();
+        // Write the pending sign-out to disk (mode 0600, atomic) BEFORE deleting `node.json` or
+        // sending the revoke request so an app kill during the wait never loses it.
+        pending_revoke.begin(retry_s, node_label(old_s));
+    }
+    token_sync.record_leave(&collect_left_origins(old.as_ref(), extra_origin));
+    store_in(settings_cell, settings_path, None);
+    token_sync.note(None);
+    let acct = old.as_ref().and_then(kept_account_for_settings);
+    if let Some(old_s) = old {
+        if let Some(dir) = config_dir {
+            if let Err(e) = phone::store_left_in(dir, acct.as_deref()) {
+                tracing::warn!("could not save kept account: {e}");
+            }
+        }
+        *left_phone_cell.lock().unwrap_or_else(PoisonError::into_inner) = acct.clone();
+        finish_leave_revoke(pending_revoke, old_s, tunnel_via, close_tunnel).await;
+    } else {
+        close_tunnel().await;
+    }
+    acct
+}
+
 /// Shared teardown when leaving or replacing the active node (`node_leave`, `forget`, and
 /// `into_phone_mode(..., no_node: true)`): cancels waits, stops offline page/player state,
-/// records left origins, clears `node.json` & tunnel doors, and spawns best-effort token
-/// revocation before closing any tunnel. Returns the left account pubky if any.
+/// writes a pending sign-out before clearing `node.json` & tunnel doors, waits briefly to revoke the
+/// device token (removing the pending sign-out only when confirmed), and closes any tunnel. Returns
+/// the device-verified kept account pubky if any.
 async fn clear_active_node(
     app: &AppHandle,
     state: &AppState,
@@ -2602,9 +2799,6 @@ async fn clear_active_node(
     }
     #[cfg(any(desktop, target_os = "android"))]
     native::leave_page(native::Page::Node);
-    let old = state.current();
-    state.note_left_origins(old.as_ref(), extra_origin);
-    state.store_and_mark(app, None);
     state.set_local_origin(None);
     let tunnel = state.remote.lock().await.take_for_leave();
     let tunnel_via = tunnel.as_ref().map(|t| t.local_addr());
@@ -2617,19 +2811,26 @@ async fn clear_active_node(
     }
     #[cfg(not(target_os = "android"))]
     let _ = stop_service;
-    let acct = old.as_ref().and_then(kept_account_for_settings);
-    if old.is_some() {
-        state.store_left_phone(app, acct.clone());
-        finish_leave_revoke(&state.pending_revoke, old, tunnel_via, move || async move {
+    let config_dir = app.path().app_config_dir().ok();
+    let acct = clear_active_node_core(
+        &state.settings,
+        &state.path,
+        &state.token_sync,
+        &state.left_phone,
+        config_dir.as_deref(),
+        &state.pending_revoke,
+        extra_origin,
+        tunnel_via,
+        move || async move {
             if let Some(tunnel) = tunnel {
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(2), tunnel.close()).await;
             }
-        })
-        .await;
-    } else {
-        set_pending_revoke(&state.pending_revoke, None);
-        if let Some(tunnel) = tunnel {
-            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), tunnel.close()).await;
+        },
+    )
+    .await;
+    if let Some(js) = state.token_sync.mark_script() {
+        if let Some(w) = app.get_webview_window(MAIN) {
+            let _ = w.eval(js);
         }
     }
     acct
@@ -2638,14 +2839,71 @@ async fn clear_active_node(
 #[tauri::command]
 fn leave_notice(webview: tauri::Webview, state: State<'_, AppState>) -> Result<Option<LeaveNotice>, String> {
     app_page_only(&webview)?;
-    Ok(leave_notice_from(&state.pending_revoke))
+    Ok(state.pending_revoke.first_notice())
 }
 
 #[tauri::command]
-fn dismiss_leave_notice(webview: tauri::Webview, state: State<'_, AppState>) -> Result<(), String> {
+fn dismiss_leave_notice(
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+) -> Result<Option<LeaveNotice>, String> {
     app_page_only(&webview)?;
-    set_pending_revoke(&state.pending_revoke, None);
-    Ok(())
+    Ok(state.pending_revoke.dismiss_first())
+}
+
+async fn retry_leave_sign_out_in(pending_revokes: &PendingRevokes) -> RetryLeaveOutcome {
+    let Some(pending) = pending_revokes.first_pending() else {
+        return RetryLeaveOutcome {
+            ok: true,
+            api_token: false,
+            message: None,
+            next: None,
+        };
+    };
+    if pending.api_token_kept {
+        return RetryLeaveOutcome {
+            ok: false,
+            api_token: true,
+            message: Some("This node’s own API token still works and has to be replaced on the node.".into()),
+            next: None,
+        };
+    }
+    match retry_revoke_settings(pending.settings.clone()).await {
+        node::RevokeOutcome::Confirmed => {
+            pending_revokes.finish(
+                &pending.settings.node_url,
+                &pending.settings.token,
+                &node::RevokeOutcome::Confirmed,
+            );
+            RetryLeaveOutcome {
+                ok: true,
+                api_token: false,
+                message: None,
+                next: pending_revokes.first_notice(),
+            }
+        }
+        node::RevokeOutcome::ApiTokenKept => {
+            pending_revokes.finish(
+                &pending.settings.node_url,
+                &pending.settings.token,
+                &node::RevokeOutcome::ApiTokenKept,
+            );
+            RetryLeaveOutcome {
+                ok: false,
+                api_token: true,
+                message: Some(
+                    "This node’s own API token still works and has to be replaced on the node.".into(),
+                ),
+                next: None,
+            }
+        }
+        node::RevokeOutcome::Failed(why) => RetryLeaveOutcome {
+            ok: false,
+            api_token: false,
+            message: Some(why),
+            next: None,
+        },
+    }
 }
 
 #[tauri::command]
@@ -2654,44 +2912,78 @@ async fn retry_leave_sign_out(
     state: State<'_, AppState>,
 ) -> Result<RetryLeaveOutcome, String> {
     app_page_only(&webview)?;
-    let Some(pending) = state
-        .pending_revoke
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
-    else {
-        return Ok(RetryLeaveOutcome {
-            ok: true,
-            message: None,
-        });
-    };
-    match retry_revoke_settings(pending.settings.clone()).await {
-        Ok(()) => {
-            let mut guard = state
-                .pending_revoke
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if guard.as_ref().is_some_and(|p| {
-                p.settings.node_url == pending.settings.node_url && p.settings.token == pending.settings.token
-            }) {
-                *guard = None;
-            }
-            Ok(RetryLeaveOutcome {
-                ok: true,
-                message: None,
-            })
-        }
-        Err(why) => Ok(RetryLeaveOutcome {
-            ok: false,
-            message: Some(why),
-        }),
-    }
+    Ok(retry_leave_sign_out_in(&state.pending_revoke).await)
 }
 
-/// Leave the current node cleanly, even when it cannot be reached: clears local node settings
-/// immediately, revokes its bearer token in the background when reachable (over the active tunnel
-/// before closing it), and either returns to phone mode (if requested and available) or opens the
-/// connect page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LeaveTarget {
+    OpenPhone(String),
+    ConnectPage,
+}
+
+fn decide_leave_target(
+    use_phone: bool,
+    phone_available: bool,
+    acct: Option<&str>,
+    has_phone_session: impl FnOnce(&str) -> bool,
+    pending_revoke: &PendingRevokes,
+) -> LeaveTarget {
+    if use_phone && phone_available && !pending_revoke.has_pending() {
+        if let Some(a) = acct {
+            if has_phone_session(a) {
+                return LeaveTarget::OpenPhone(a.to_string());
+            }
+        }
+    }
+    LeaveTarget::ConnectPage
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+async fn leave_node_core<F, Fut, S>(
+    settings_cell: &Mutex<Option<Settings>>,
+    settings_path: &std::path::Path,
+    token_sync: &TokenSync,
+    left_phone_cell: &Mutex<Option<String>>,
+    config_dir: Option<&std::path::Path>,
+    pending_revoke: &PendingRevokes,
+    extra_origin: Option<&str>,
+    tunnel_via: Option<std::net::SocketAddr>,
+    close_tunnel: F,
+    use_phone: bool,
+    phone_available: bool,
+    has_phone_session: S,
+) -> LeaveTarget
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+    S: FnOnce(&str) -> bool,
+{
+    let acct = clear_active_node_core(
+        settings_cell,
+        settings_path,
+        token_sync,
+        left_phone_cell,
+        config_dir,
+        pending_revoke,
+        extra_origin,
+        tunnel_via,
+        close_tunnel,
+    )
+    .await;
+    decide_leave_target(
+        use_phone,
+        phone_available,
+        acct.as_deref(),
+        has_phone_session,
+        pending_revoke,
+    )
+}
+
+/// Leave the current node cleanly, even when it cannot be reached: writes a pending sign-out
+/// first, clears local node settings, waits briefly to revoke its bearer token when reachable (over
+/// the active tunnel before closing it), and either returns to phone mode (only when requested,
+/// available, and sign-out is confirmed) or opens the connect page with the note.
 #[tauri::command]
 async fn node_leave(
     app: AppHandle,
@@ -2720,26 +3012,28 @@ async fn node_leave(
     } else {
         String::new()
     };
-    if use_phone.unwrap_or(false) && phone::AVAILABLE {
-        if let Some(ref a) = acct {
-            if phone::has_session(&app, a) {
-                if !wipe_js.is_empty() {
-                    let _ = webview.eval(&wipe_js);
-                }
-                return match phone::open_account(&app, &state, a).await {
-                    Ok(None) => Ok(None),
-                    Ok(Some(_)) => {
-                        // Sign-ins set aside require `#aside` on `connect.html`, whose `openPhone()` shows it.
-                        navigate_window(&app, &state, connect_page())?;
-                        Ok(None)
-                    }
-                    Err(e) => {
-                        let _ = navigate_window(&app, &state, connect_page());
-                        Err(e)
-                    }
-                };
-            }
+    if let LeaveTarget::OpenPhone(a) = decide_leave_target(
+        use_phone.unwrap_or(false),
+        phone::AVAILABLE,
+        acct.as_deref(),
+        |a| phone::has_session(&app, a),
+        &state.pending_revoke,
+    ) {
+        if !wipe_js.is_empty() {
+            let _ = webview.eval(&wipe_js);
         }
+        return match phone::open_account(&app, &state, &a).await {
+            Ok(None) => Ok(None),
+            Ok(Some(_)) => {
+                // Sign-ins set aside require `#aside` on `connect.html`, whose `openPhone()` shows it.
+                navigate_window(&app, &state, connect_page())?;
+                Ok(None)
+            }
+            Err(e) => {
+                let _ = navigate_window(&app, &state, connect_page());
+                Err(e)
+            }
+        };
     }
     navigate_window_after(&app, &state, connect_page(), &wipe_js)?;
     Ok(None)
@@ -2884,6 +3178,7 @@ pub fn run() {
                 let h = app.handle().clone();
                 o.on_change(move || offline::push_state(&h));
             }
+            let pending_revoke = PendingRevokes::open(path.with_file_name("pending-revoke.json"));
             app.manage(AppState {
                 settings: shared.clone(),
                 path,
@@ -2901,7 +3196,7 @@ pub fn run() {
                         .ok()
                         .and_then(|d| phone::load_left_in(&d)),
                 ),
-                pending_revoke: Mutex::new(None),
+                pending_revoke,
             });
 
             let handle = app.handle().clone();
@@ -4407,13 +4702,16 @@ mod tests {
             token: "pml_unreachable_tok".into(),
             ..Default::default()
         };
-        tokio::time::timeout(
+        let outcome = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             node::revoke_token_best_effort(s),
         )
         .await
-        .expect("leaving an unreachable node completes promptly")
-        .expect_err("unreachable node must report failure so the connect page tells the person");
+        .expect("leaving an unreachable node completes promptly");
+        assert!(
+            matches!(outcome, node::RevokeOutcome::Failed(_)),
+            "unreachable node must report failure so the connect page tells the person: {outcome:?}"
+        );
     }
 
     #[tokio::test]
@@ -4481,13 +4779,16 @@ mod tests {
         assert_eq!(started.id, "old-1");
         assert_eq!(started.owner, OLGA);
 
-        tokio::time::timeout(
+        let outcome = tokio::time::timeout(
             std::time::Duration::from_secs(5),
             node::revoke_token_best_effort(s),
         )
         .await
-        .expect("404 on /v1/me/token still finishes cleanly")
-        .expect_err("non-2xx/401 status reports failure");
+        .expect("404 on /v1/me/token still finishes cleanly");
+        assert!(
+            matches!(outcome, node::RevokeOutcome::Failed(_)),
+            "non-2xx/401 status reports failure: {outcome:?}"
+        );
         assert_eq!(revokes.load(Ordering::SeqCst), 1);
     }
 
@@ -4558,13 +4859,49 @@ mod tests {
             "node's unverified `who` must never become kept phone account"
         );
 
-        // Existing kept phone account (from C's phone mode) is cleared when connecting unverified,
-        // so neither `resume_phone` nor `node_leave(usePhone)` can open C's phone mode.
+        // Existing kept phone account (from C's phone mode) is cleared when `connected()` runs
+        // for an unverified connect, so neither `resume_phone` nor `node_leave(usePhone)` can
+        // open C's phone mode.
         let cfg_dir = std::env::temp_dir().join(format!("pm-desktop-m1-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&cfg_dir);
         phone::store_left_in(&cfg_dir, Some(VICTIM)).unwrap();
         assert_eq!(phone::load_left_in(&cfg_dir).as_deref(), Some(VICTIM));
-        phone::store_left_in(&cfg_dir, kept_account_for_settings(&done).as_deref()).unwrap();
+
+        let settings_cell = Mutex::new(None);
+        let node_path = cfg_dir.join("node.json");
+        let sync = TokenSync::with_id(None, Vec::new(), "boot-m1");
+        let left_phone = Mutex::new(Some(VICTIM.into()));
+        let pending = PendingRevokes::in_memory();
+
+        let _saved_unverified = store_connected_settings(
+            &settings_cell,
+            &node_path,
+            &sync,
+            &left_phone,
+            Some(&cfg_dir),
+            done.clone(),
+            &node::Info {
+                name: "Olga box".into(),
+                id: "node-1".into(),
+            },
+        );
+        assert_eq!(phone::load_left_in(&cfg_dir), None);
+        assert_eq!(left_phone.lock().unwrap().as_deref(), None);
+
+        // `clear_active_node` on that unverified node also returns None and keeps left_phone None.
+        let left_acct = clear_active_node_core(
+            &settings_cell,
+            &node_path,
+            &sync,
+            &left_phone,
+            Some(&cfg_dir),
+            &pending,
+            None,
+            None,
+            || async {},
+        )
+        .await;
+        assert_eq!(left_acct, None);
         assert_eq!(
             phone::load_left_in(&cfg_dir),
             None,
@@ -4572,7 +4909,6 @@ mod tests {
         );
 
         // Legacy `node.json` without `verified_account` also yields None.
-        let node_path = cfg_dir.join("node.json");
         std::fs::write(
             &node_path,
             format!(r#"{{"node_url":"http://b:2","token":"x","owner":"{VICTIM}"}}"#),
@@ -4592,7 +4928,7 @@ mod tests {
             "node naming a different key than Step 1 verified account must be rejected: {mismatch:?}"
         );
 
-        // 3. Step 1 verified key A matching node answer keeps A.
+        // 3. Step 1 verified key A matching node answer keeps A through connected() and clear_active_node.
         let mut ok_verified = Settings::new(&node_of(OLGA, ANNA, "listener"), "");
         ok_verified.owner = OLGA.into();
         ok_verified.account = ANNA.into();
@@ -4603,7 +4939,33 @@ mod tests {
         else {
             panic!("expected SignedIn");
         };
-        assert_eq!(kept_account_for_settings(&ok_done).as_deref(), Some(ANNA));
+        store_connected_settings(
+            &settings_cell,
+            &node_path,
+            &sync,
+            &left_phone,
+            Some(&cfg_dir),
+            ok_done,
+            &node::Info {
+                name: "Olga box".into(),
+                id: "node-1".into(),
+            },
+        );
+        assert_eq!(phone::load_left_in(&cfg_dir).as_deref(), Some(ANNA));
+        let kept_after_leave = clear_active_node_core(
+            &settings_cell,
+            &node_path,
+            &sync,
+            &left_phone,
+            Some(&cfg_dir),
+            &pending,
+            None,
+            None,
+            || async {},
+        )
+        .await;
+        assert_eq!(kept_after_leave.as_deref(), Some(ANNA));
+        assert_eq!(phone::load_left_in(&cfg_dir).as_deref(), Some(ANNA));
 
         let _ = std::fs::remove_dir_all(&cfg_dir);
     }
@@ -4622,14 +4984,17 @@ mod tests {
                 let mut buf = [0u8; 2048];
                 let _ = c.read(&mut buf);
                 let code = status_srv.load(Ordering::SeqCst);
-                let line = match code {
-                    200 => "200 OK",
-                    401 => "401 Unauthorized",
-                    _ => "500 Internal Server Error",
+                let (line, body) = match code {
+                    200 => ("200 OK", r#"{"signed_out":true,"ended":true}"#),
+                    401 => ("401 Unauthorized", "{}"),
+                    _ => ("500 Internal Server Error", "{}"),
                 };
                 let _ = c.write_all(
-                    format!("HTTP/1.1 {line}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}")
-                        .as_bytes(),
+                    format!(
+                        "HTTP/1.1 {line}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
                 );
             }
         });
@@ -4638,28 +5003,609 @@ mod tests {
         s.node_name = "Living room".into();
 
         // 500 -> finish_leave_revoke completes promptly and records leave notice for connect page.
-        let slot = Mutex::new(None);
-        finish_leave_revoke(&slot, Some(s.clone()), None, || async {}).await;
+        let pending = PendingRevokes::in_memory();
+        pending.begin(s.clone(), "Living room".into());
+        finish_leave_revoke(&pending, s.clone(), None, || async {}).await;
         assert_eq!(
-            leave_notice_from(&slot),
+            pending.first_notice(),
             Some(LeaveNotice {
-                node: "Living room".into()
+                node: "Living room".into(),
+                api_token: false,
             })
         );
 
         // Retry while still 500 -> stays recorded.
-        let pending = slot.lock().unwrap().clone().unwrap();
-        assert!(retry_revoke_settings(pending.settings.clone()).await.is_err());
+        let failed = retry_leave_sign_out_in(&pending).await;
+        assert!(!failed.ok);
+        assert!(pending.has_pending());
 
-        // Node comes back (200) -> retry succeeds, 401 also counts as signed out.
+        // Node comes back (200 {"signed_out":true,"ended":true}) -> retry succeeds and clears notice;
+        // 401 also counts as confirmed.
         status_code.store(200, Ordering::SeqCst);
-        assert!(retry_revoke_settings(pending.settings.clone()).await.is_ok());
-        status_code.store(401, Ordering::SeqCst);
-        assert!(node::revoke_token_best_effort(s.clone()).await.is_ok());
+        let ok = retry_leave_sign_out_in(&pending).await;
+        assert!(ok.ok);
+        assert!(!pending.has_pending());
 
-        // Empty token needs no revoke and clears any stale notice.
-        finish_leave_revoke(&slot, Some(Settings::new(&url, "")), None, || async {}).await;
-        assert_eq!(leave_notice_from(&slot), None);
+        status_code.store(401, Ordering::SeqCst);
+        assert!(node::revoke_token_best_effort(s.clone()).await.is_confirmed());
+
+        // Leaving a tokenless node (empty token) does not clear an existing pending notice.
+        status_code.store(500, Ordering::SeqCst);
+        pending.begin(s.clone(), "Living room".into());
+        finish_leave_revoke(&pending, s, None, || async {}).await;
+        assert!(pending.has_pending());
+        finish_leave_revoke(&pending, Settings::new(&url, ""), None, || async {}).await;
+        assert!(pending.has_pending());
+    }
+
+    #[tokio::test]
+    async fn pending_revoke_written_0600_before_request_and_restored_after_crash_during_wait() {
+        use std::io::{Read, Write};
+
+        let dir = std::env::temp_dir().join(format!("pm-desktop-pending-wait-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let node_path = dir.join("node.json");
+        let pending_path = dir.join("pending-revoke.json");
+
+        // Server accepts DELETE /v1/me/token and holds the socket open without replying (app killed mid-wait).
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
+        let srv = std::thread::spawn(move || {
+            if let Ok((mut c, _)) = l.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = c.read(&mut buf);
+                let _ = seen_tx.send(());
+                let _ = hold_rx.recv();
+            }
+        });
+
+        let mut s = Settings::new(&url, "pml_mid_wait_tok");
+        s.node_name = "Studio".into();
+        s.iroh = "iroh-key-studio".into();
+        settings::save(&node_path, Some(&s)).unwrap();
+
+        let settings_cell = Mutex::new(Some(s));
+        let sync = TokenSync::with_id(None, Vec::new(), "boot-wait");
+        let left_phone = Mutex::new(None);
+        let pending = Arc::new(PendingRevokes::open(pending_path.clone()));
+        let pending_task = pending.clone();
+        let node_path_task = node_path.clone();
+        let dir_task = dir.clone();
+
+        let handle = tokio::spawn(async move {
+            clear_active_node_core(
+                &settings_cell,
+                &node_path_task,
+                &sync,
+                &left_phone,
+                Some(&dir_task),
+                &pending_task,
+                None,
+                None,
+                || async {},
+            )
+            .await;
+        });
+
+        // Wait until the server has received DELETE /v1/me/token, while response is still pending.
+        tokio::time::timeout(std::time::Duration::from_secs(3), seen_rx)
+            .await
+            .expect("DELETE /v1/me/token reaches server")
+            .unwrap();
+
+        // While the request is still in flight: node.json is gone and pending-revoke.json is already on disk with mode 0600.
+        assert!(!node_path.exists());
+        assert!(pending_path.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&pending_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(
+                mode, 0o600,
+                "pending sign-out file must be mode 0600, got {mode:o}"
+            );
+        }
+        let raw = std::fs::read_to_string(&pending_path).unwrap();
+        assert!(raw.contains("Studio") && raw.contains(&url) && raw.contains("pml_mid_wait_tok"));
+
+        // Simulate app killed during the wait.
+        handle.abort();
+        let _ = hold_tx.send(());
+        let _ = srv.join();
+
+        // Restart: restored from disk at startup and shown on connect page.
+        let restored = PendingRevokes::open(pending_path.clone());
+        assert_eq!(
+            restored.first_notice(),
+            Some(LeaveNotice {
+                node: "Studio".into(),
+                api_token: false,
+            })
+        );
+        let saved = restored.first_pending().expect("pending revoke restored");
+        assert_eq!(saved.settings.node_url, url);
+        assert_eq!(saved.settings.token, "pml_mid_wait_tok");
+        assert_eq!(saved.settings.iroh, "iroh-key-studio");
+
+        // Node comes back and confirms -> retry deletes the file.
+        let l2 = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url2 = format!("http://{}", l2.local_addr().unwrap());
+        std::thread::spawn(move || {
+            if let Ok((mut c, _)) = l2.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = c.read(&mut buf);
+                let body = r#"{"signed_out":true,"ended":true}"#;
+                let _ = c.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        {
+            let mut g = restored.items.lock().unwrap();
+            g[0].settings.node_url = url2;
+        }
+        let retried = retry_leave_sign_out_in(&restored).await;
+        assert!(retried.ok);
+        assert!(!pending_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn pending_revoke_survives_restart_after_failure_until_confirmed_or_dismissed() {
+        let dir = std::env::temp_dir().join(format!("pm-desktop-pending-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let node_path = dir.join("node.json");
+        let pending_path = dir.join("pending-revoke.json");
+
+        let closed = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", l.local_addr().unwrap())
+        };
+        let mut s = Settings::new(&closed, "pml_restart_tok");
+        s.node_name = "Kitchen".into();
+        settings::save(&node_path, Some(&s)).unwrap();
+
+        let settings_cell = Mutex::new(Some(s));
+        let sync = TokenSync::with_id(None, Vec::new(), "boot-fail");
+        let left_phone = Mutex::new(None);
+        let pending = PendingRevokes::open(pending_path.clone());
+
+        clear_active_node_core(
+            &settings_cell,
+            &node_path,
+            &sync,
+            &left_phone,
+            Some(&dir),
+            &pending,
+            None,
+            None,
+            || async {},
+        )
+        .await;
+        assert!(pending_path.exists());
+
+        // Restart: restored notice and settings.
+        let restarted = PendingRevokes::open(pending_path.clone());
+        assert_eq!(
+            restarted.first_notice(),
+            Some(LeaveNotice {
+                node: "Kitchen".into(),
+                api_token: false,
+            })
+        );
+        let fail_retry = retry_leave_sign_out_in(&restarted).await;
+        assert!(!fail_retry.ok);
+        assert!(pending_path.exists());
+
+        // Dismiss removes the file on disk.
+        assert_eq!(restarted.dismiss_first(), None);
+        assert!(!pending_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn node_leave_with_use_phone_opens_connect_with_note_and_kept_when_node_unreachable() {
+        use std::io::{Read, Write};
+        const ANN: &str = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        let dir = std::env::temp_dir().join(format!("pm-desktop-use-phone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let node_path = dir.join("node.json");
+        let pending_path = dir.join("pending-revoke.json");
+
+        // 1. Unreachable node with use_phone=true -> must NOT open phone mode; opens connect page
+        //    with pending sign-out note and kept account for "Use on this phone".
+        let closed = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", l.local_addr().unwrap())
+        };
+        let mut s = Settings::new(&closed, "pml_phone_leave_tok");
+        s.node_name = "Living room".into();
+        s.account = ANN.into();
+        s.verified_account = ANN.into();
+        settings::save(&node_path, Some(&s)).unwrap();
+
+        let settings_cell = Mutex::new(Some(s));
+        let sync = TokenSync::with_id(None, Vec::new(), "boot-up");
+        let left_phone = Mutex::new(None);
+        let pending = PendingRevokes::open(pending_path.clone());
+
+        let target = leave_node_core(
+            &settings_cell,
+            &node_path,
+            &sync,
+            &left_phone,
+            Some(&dir),
+            &pending,
+            None,
+            None,
+            || async {},
+            true,
+            true,
+            |a| a == ANN,
+        )
+        .await;
+        assert_eq!(target, LeaveTarget::ConnectPage);
+        assert_eq!(
+            pending.first_notice(),
+            Some(LeaveNotice {
+                node: "Living room".into(),
+                api_token: false,
+            })
+        );
+        assert_eq!(phone::load_left_in(&dir).as_deref(), Some(ANN));
+        assert!(!node_path.exists());
+
+        // Clear the pending sign-out after user resolves/dismisses it, then verify confirmed
+        // sign-out with use_phone=true DOES open phone mode.
+        pending.dismiss_first();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let ok_url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            if let Ok((mut c, _)) = l.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = c.read(&mut buf);
+                let body = r#"{"signed_out":true,"ended":true}"#;
+                let _ = c.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        let mut s_ok = Settings::new(&ok_url, "pml_phone_leave_ok");
+        s_ok.node_name = "Living room".into();
+        s_ok.account = ANN.into();
+        s_ok.verified_account = ANN.into();
+        *settings_cell.lock().unwrap() = Some(s_ok);
+        let ok_target = leave_node_core(
+            &settings_cell,
+            &node_path,
+            &sync,
+            &left_phone,
+            Some(&dir),
+            &pending,
+            None,
+            None,
+            || async {},
+            true,
+            true,
+            |a| a == ANN,
+        )
+        .await;
+        assert_eq!(ok_target, LeaveTarget::OpenPhone(ANN.into()));
+        assert!(!pending.has_pending());
+        assert!(!pending_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn into_phone_mode_returns_leave_notice_when_pending_sign_out_remains() {
+        const ANN: &str = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        let dir = std::env::temp_dir().join(format!("pm-desktop-into-phone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let node_path = dir.join("node.json");
+        let pending_path = dir.join("pending-revoke.json");
+
+        let closed = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", l.local_addr().unwrap())
+        };
+        let mut s = Settings::new(&closed, "pml_old_node_tok");
+        s.node_name = "Den".into();
+        settings::save(&node_path, Some(&s)).unwrap();
+
+        let settings_cell = Mutex::new(Some(s));
+        let sync = TokenSync::with_id(None, Vec::new(), "boot-ipm");
+        let left_phone = Mutex::new(None);
+        let pending = PendingRevokes::open(pending_path.clone());
+
+        clear_active_node_core(
+            &settings_cell,
+            &node_path,
+            &sync,
+            &left_phone,
+            Some(&dir),
+            &pending,
+            None,
+            None,
+            || async {},
+        )
+        .await;
+
+        let outcome = into_phone_mode_decision(ANN.into(), &left_phone, Some(&dir), &pending);
+        assert_eq!(outcome, Some(SignInOutcome::LeaveNotice));
+        assert_eq!(phone::load_left_in(&dir).as_deref(), Some(ANN));
+        assert!(pending_path.exists());
+        assert!(!dir.join("phone.json").exists());
+
+        pending.dismiss_first();
+        assert_eq!(
+            into_phone_mode_decision(ANN.into(), &left_phone, Some(&dir), &pending),
+            None
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn revoke_treats_ended_false_as_api_token_kept_without_retry() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = std::env::temp_dir().join(format!("pm-desktop-api-tok-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let node_path = dir.join("node.json");
+        let pending_path = dir.join("pending-revoke.json");
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let _ = c.read(&mut buf);
+                hits_srv.fetch_add(1, Ordering::SeqCst);
+                let body = r#"{"signed_out":true,"ended":false}"#;
+                let _ = c.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+
+        let mut s = Settings::new(&url, "node-api-secret-token");
+        s.node_name = "Living room".into();
+        settings::save(&node_path, Some(&s)).unwrap();
+
+        assert_eq!(
+            node::revoke_token_best_effort(s.clone()).await,
+            node::RevokeOutcome::ApiTokenKept
+        );
+
+        let settings_cell = Mutex::new(Some(s));
+        let sync = TokenSync::with_id(None, Vec::new(), "boot-api");
+        let left_phone = Mutex::new(None);
+        let pending = PendingRevokes::open(pending_path.clone());
+
+        clear_active_node_core(
+            &settings_cell,
+            &node_path,
+            &sync,
+            &left_phone,
+            Some(&dir),
+            &pending,
+            None,
+            None,
+            || async {},
+        )
+        .await;
+
+        assert_eq!(
+            pending.first_notice(),
+            Some(LeaveNotice {
+                node: "Living room".into(),
+                api_token: true,
+            })
+        );
+        assert!(pending_path.exists());
+
+        // Survives restart as non-retryable API token notice; retry makes zero network requests.
+        let restarted = PendingRevokes::open(pending_path.clone());
+        let hits_before = hits.load(Ordering::SeqCst);
+        let retry = retry_leave_sign_out_in(&restarted).await;
+        assert!(!retry.ok && retry.api_token);
+        assert!(retry.message.unwrap_or_default().contains("API token"));
+        assert_eq!(hits.load(Ordering::SeqCst), hits_before);
+
+        assert_eq!(restarted.dismiss_first(), None);
+        assert!(!pending_path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn revoke_accepts_older_node_signed_out_without_ended_and_rejects_empty_or_oversized_200() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicU8, Ordering};
+
+        let mode = Arc::new(AtomicU8::new(0));
+        let mode_srv = mode.clone();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let _ = c.read(&mut buf);
+                let body = match mode_srv.load(Ordering::SeqCst) {
+                    0 => r#"{"signed_out":true}"#.to_string(),
+                    1 => "{}".to_string(),
+                    _ => format!(
+                        r#"{{"signed_out":true,"pad":"{}"}}"#,
+                        "x".repeat(node::SMALL_MAX + 64)
+                    ),
+                };
+                let _ = c.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+
+        let s = Settings::new(&url, "pml_old_node");
+        assert_eq!(
+            node::revoke_token_best_effort(s.clone()).await,
+            node::RevokeOutcome::Confirmed
+        );
+        mode.store(1, Ordering::SeqCst);
+        assert!(matches!(
+            node::revoke_token_best_effort(s.clone()).await,
+            node::RevokeOutcome::Failed(_)
+        ));
+        mode.store(2, Ordering::SeqCst);
+        assert!(matches!(
+            node::revoke_token_best_effort(s).await,
+            node::RevokeOutcome::Failed(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn connecting_to_second_node_preserves_first_nodes_pending_sign_out() {
+        use std::io::{Read, Write};
+        const ANN: &str = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        let dir = std::env::temp_dir().join(format!("pm-desktop-two-nodes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let node_path = dir.join("node.json");
+        let pending_path = dir.join("pending-revoke.json");
+
+        // 1. Leave Node A (unreachable) -> pending sign-out for A is persisted.
+        let closed_a = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", l.local_addr().unwrap())
+        };
+        let mut node_a = Settings::new(&closed_a, "pml_node_a");
+        node_a.node_name = "Node A".into();
+        node_a.account = ANN.into();
+        node_a.verified_account = ANN.into();
+        settings::save(&node_path, Some(&node_a)).unwrap();
+
+        let settings_cell = Mutex::new(Some(node_a));
+        let sync = TokenSync::with_id(None, Vec::new(), "boot-2n");
+        let left_phone = Mutex::new(None);
+        let pending = PendingRevokes::open(pending_path.clone());
+
+        clear_active_node_core(
+            &settings_cell,
+            &node_path,
+            &sync,
+            &left_phone,
+            Some(&dir),
+            &pending,
+            None,
+            None,
+            || async {},
+        )
+        .await;
+        assert_eq!(
+            pending.first_notice(),
+            Some(LeaveNotice {
+                node: "Node A".into(),
+                api_token: false,
+            })
+        );
+
+        // 2. Connect to Node B via `store_connected_settings` (`connected()`): Node A's pending
+        //    sign-out must stay intact on disk and in state.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url_b = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            if let Ok((mut c, _)) = l.accept() {
+                let mut buf = [0u8; 2048];
+                let _ = c.read(&mut buf);
+                let body = r#"{"signed_out":true,"ended":true}"#;
+                let _ = c.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        let mut node_b = Settings::new(&url_b, "pml_node_b");
+        node_b.account = ANN.into();
+        node_b.verified_account = ANN.into();
+        store_connected_settings(
+            &settings_cell,
+            &node_path,
+            &sync,
+            &left_phone,
+            Some(&dir),
+            node_b,
+            &node::Info {
+                name: "Node B".into(),
+                id: "node-b".into(),
+            },
+        );
+        assert_eq!(
+            pending.first_notice(),
+            Some(LeaveNotice {
+                node: "Node A".into(),
+                api_token: false,
+            })
+        );
+        assert!(pending_path.exists());
+
+        // 3. Leave Node B cleanly (even with use_phone=true): Node A's pending sign-out is still
+        //    kept and leaving ends on the connect page with Node A's note.
+        let target = leave_node_core(
+            &settings_cell,
+            &node_path,
+            &sync,
+            &left_phone,
+            Some(&dir),
+            &pending,
+            None,
+            None,
+            || async {},
+            true,
+            true,
+            |_| true,
+        )
+        .await;
+        assert_eq!(target, LeaveTarget::ConnectPage);
+        assert_eq!(
+            pending.first_notice(),
+            Some(LeaveNotice {
+                node: "Node A".into(),
+                api_token: false,
+            })
+        );
+        assert!(pending_path.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -4684,7 +5630,14 @@ mod tests {
                 if req.starts_with("DELETE /v1/me/token ") && !closed_srv.load(Ordering::SeqCst) {
                     rwo_srv.fetch_add(1, Ordering::SeqCst);
                 }
-                let _ = c.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}");
+                let body = r#"{"signed_out":true,"ended":true}"#;
+                let _ = c.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
             }
         });
 
@@ -4694,11 +5647,11 @@ mod tests {
             ..Default::default()
         };
         let closed_cb = closed.clone();
-        revoke_then_close_tunnel(Some(s), None, move || async move {
+        let outcome = revoke_then_close_tunnel(Some(s), None, move || async move {
             closed_cb.store(true, Ordering::SeqCst);
         })
-        .await
-        .unwrap();
+        .await;
+        assert!(outcome.is_confirmed(), "{outcome:?}");
         assert!(closed.load(Ordering::SeqCst));
         assert_eq!(revoked_while_open.load(Ordering::SeqCst), 1);
 
@@ -4731,11 +5684,10 @@ mod tests {
                 .is_err(),
             "LocalDoor must shut immediately so the webview cannot reuse it"
         );
-        revoke_then_close_tunnel(Some(remote_s), Some(tunnel_addr), move || async move {
+        let _ = revoke_then_close_tunnel(Some(remote_s), Some(tunnel_addr), move || async move {
             taken.close().await;
         })
-        .await
-        .unwrap();
+        .await;
         let saw_delete = std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_millis(500)).ok())
             .any(|req| req.starts_with("DELETE /v1/me/token "));
         assert!(
