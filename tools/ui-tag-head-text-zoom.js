@@ -29,7 +29,7 @@ const setZoom = (page, k) => page.evaluate((k) => {
 }, k);
 const ZOOMS = [1, 1.15, 1.3, 1.5, 2];
 // The largest text zoom at which the row is one, with the test fonts (evidence after-audit.log)
-const ONE_ROW_UP_TO = { 320: 1.15, 360: 1.5, 412: 1.5 };
+const ONE_ROW_UP_TO = { 320: 1.3, 360: 1.5, 412: 1.5 };
 
 const tracks = Array.from({ length: 6 }, (_, i) => ({ ...fx.track, id: i + 1, title: i ? `Song ${i + 1}` : fx.track.title, canonical: `https://example.com/song/${i + 1}` }));
 const taggedSong = (t) => ({ kind: 'track', title: t.title, artist: 'Fixture Artist', uri: t.canonical, page: t.canonical, in_library: { id: t.id }, plays_from: { service: 'library' } });
