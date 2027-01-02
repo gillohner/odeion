@@ -4430,3 +4430,108 @@ async fn ahead_409_does_not_block_fresh_playback_ask_on_tidal() {
         "fresh open must reach TIDAL instead of hitting cached ahead 409"
     );
 }
+
+/// Same as `ahead_409_does_not_block_fresh_playback_ask_on_tidal`, for the official HLS fallback.
+#[tokio::test]
+async fn ahead_409_does_not_block_fresh_playback_ask_on_tidal_official_hls() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    let busy = Arc::new(AtomicBool::new(true));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (busy_c, hits_c, b_c, b2) = (busy.clone(), hits.clone(), base.clone(), base.clone());
+    let mock = Router::new()
+        .route(
+            "/trackManifests/{id}",
+            get(move || {
+                let b2 = b2.clone();
+                async move {
+                    Json(serde_json::json!({
+                        "data": {
+                            "attributes": {
+                                "uri": format!("{b2}/p.m3u8"),
+                                "trackPresentation": "PREVIEW",
+                                "formats": ["AACLC"]
+                            }
+                        }
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/p.m3u8",
+            get(move || {
+                let (busy, hits, base) = (busy_c.clone(), hits_c.clone(), b_c.clone());
+                async move {
+                    hits.fetch_add(1, SeqCst);
+                    if busy.load(SeqCst) {
+                        (
+                            StatusCode::FORBIDDEN,
+                            "Playback was paused because you are currently on another device.",
+                        )
+                            .into_response()
+                    } else {
+                        format!("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n{base}/p.ts\n#EXT-X-ENDLIST\n")
+                            .into_response()
+                    }
+                }
+            }),
+        )
+        .route("/p.ts", get(|| async { vec![0u8; 64] }));
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    point_tidal_at(&s, &base, false);
+    {
+        let mut ep = s.tidal.write().unwrap();
+        ep.api_base = base.clone();
+        ep.creds = tidal::TidalCredentials {
+            client_id: "cid".into(),
+            client_secret: "sec".into(),
+            scopes: String::new(),
+        };
+    }
+    s.library
+        .lock()
+        .unwrap()
+        .set_setting(
+            "tidal.user",
+            &serde_json::json!({"access_token": "official", "expires_at": 4_000_000_000i64, "user_id": "42"})
+                .to_string(),
+        )
+        .unwrap();
+    let app = router(s.clone());
+    let (st, r, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/tidal/stream/996",
+        None,
+        &[
+            ("x-pm-ahead", "1"),
+            ("x-pm-player", "app-tidal-hls"),
+            ("x-pm-seq", "42"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{r}");
+    assert_eq!(hits.load(SeqCst), 1);
+
+    busy.store(false, SeqCst);
+    let (st, _, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/tidal/stream/996",
+        None,
+        &[("x-pm-player", "app-tidal-hls"), ("x-pm-seq", "42")],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hits.load(SeqCst),
+        2,
+        "fresh open must reach official HLS instead of hitting cached ahead 409"
+    );
+}

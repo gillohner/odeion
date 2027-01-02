@@ -3257,7 +3257,9 @@ async fn stream_with_query(
             let (bytes, mime) = crate::growing::whole(fetch, rx).await.map_err(|m| {
                 if pm_sources::readahead::is_elsewhere_text(&m) {
                     let msg = "TIDAL is playing on another device with this account";
-                    record_stream_refusal(&key, player.as_deref(), seq, msg);
+                    if !ahead {
+                        record_stream_refusal(&key, player.as_deref(), seq, msg);
+                    }
                     ApiError::new(StatusCode::CONFLICT, msg)
                 } else {
                     upstream(m)

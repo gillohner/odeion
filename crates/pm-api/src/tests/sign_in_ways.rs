@@ -2163,11 +2163,12 @@ async fn two_people_may_use_same_tidal_account_and_pasted_claims_stay_unconfirme
     };
     assert!(play().await.unwrap().is_err(), "not played unconfirmed");
     let renewable = tidal_unofficial::Session {
-        refresh_token: Some("r".into()),
+        refresh_token: Some("r-ben".into()),
         client: tidal_unofficial::ClientKind::Pkce,
         ..kept.clone()
     };
     tidal_unofficial::update(&s, &ben_who, |st| st.session = Some(renewable));
+    assert_eq!(bens().and_then(|s| s.refresh_token).as_deref(), Some("r-ben"));
     assert!(
         play().await.unwrap().is_err(),
         "renewal without uid stays unconfirmed"
