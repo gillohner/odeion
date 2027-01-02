@@ -334,6 +334,74 @@ const VIEWPORTS = [
       check(!state.errors.length, `${tag} tag norm: zero page errors`);
       await context.close();
     }
+
+    // 4. Smart collection editor: blank Year rule doesn't preview/save; Save validates missing tag/rule/seed & network tags before POST
+    for (const [w, opts, at] of [
+      [1280, { mobile: false, touch: false }, '1280'],
+      [360, { mobile: true, touch: true }, '360'],
+      [412, { mobile: true, touch: true }, '412'],
+    ]) {
+      let previews = 0;
+      let saves = 0;
+      const { context, page, state } = await fx.create(browser, w, {
+        ...opts,
+        tracks: [fx.track],
+        fixtures: { '/me': BASE_ME, '/playlists': { body: [] }, '/smart': { body: [] } },
+      });
+      if (w < 600) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+      await page.route('**/v1/smart/preview', (r) => {
+        previews++;
+        return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ matched: 1, tracks: [fx.track], items: [{ uri: fx.SONG, title: fx.track.title, track: fx.track }] }) });
+      });
+      await page.route('**/v1/smart', (r) => {
+        if (r.request().method() === 'POST') {
+          saves++;
+          return r.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'unexpected post' }) });
+        }
+        return r.fallback();
+      });
+      await fx.go(page, '/playlists');
+      await until(page, () => !!document.querySelector('#smartnew'));
+      await page.click('#smartnew');
+      await until(page, () => !!document.querySelector('#smname'));
+
+      await page.fill('#smname', 'Empty check');
+      await page.click('#smsave');
+      const noCrit = await until(page, () => /A smart collection needs at least one tag, rule, or seed/.test(document.querySelector('#toast')?.textContent || ''));
+      const noCritFocus = await page.evaluate(() => document.activeElement?.id || '');
+      check(noCrit && saves === 0 && noCritFocus === 'smtagq',
+        `${at} smart-edit validation (no criteria): refuses without POST, shows collection message, focuses #smtagq (${JSON.stringify({ noCrit, saves, noCritFocus })})`);
+
+      // Open More rules, switch rule to Year with blank From/To: no preview runs and Save focuses the blank rule field
+      await page.click('#smmore > summary');
+      await page.click('#smadd');
+      await until(page, () => !!document.querySelector('[data-smrule="0"] [data-k="field"]'));
+      await page.selectOption('[data-smrule="0"] [data-k="field"]', 'year');
+      await sleep(450);
+      const blankYearMsg = await page.evaluate(() => document.querySelector('#smprev')?.textContent?.trim() || '');
+      check(previews === 0 && /Add a tag, rule, or seed/.test(blankYearMsg),
+        `${at} smart-edit blank Year rule: does not fire preview (${JSON.stringify({ previews, blankYearMsg })})`);
+
+      await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+      await page.click('#smsave');
+      const blankRuleToast = await until(page, () => /A smart collection needs at least one tag, rule, or seed/.test(document.querySelector('#toast')?.textContent || ''));
+      const blankRuleFocus = await page.evaluate(() => document.activeElement?.getAttribute('data-k') || document.activeElement?.id || '');
+      check(blankRuleToast && saves === 0 && blankRuleFocus === 'value',
+        `${at} smart-edit validation (blank Year rule): refuses without POST and focuses blank rule field (${JSON.stringify({ blankRuleToast, saves, blankRuleFocus })})`);
+
+      // Filled Year rule with network reach and no tags: refuses without POST and focuses #smtagq
+      await page.fill('[data-smrule="0"] [data-k="value"]', '2020');
+      await page.click('[data-smreach="following"]');
+      await page.evaluate(() => { const t = document.querySelector('#toast'); if (t) t.textContent = ''; });
+      await page.click('#smsave');
+      const netTagToast = await until(page, () => /Tags from the network need at least one tag/.test(document.querySelector('#toast')?.textContent || ''));
+      const netTagFocus = await page.evaluate(() => document.activeElement?.id || '');
+      check(netTagToast && saves === 0 && netTagFocus === 'smtagq',
+        `${at} smart-edit validation (network reach without tags): refuses without POST and focuses #smtagq (${JSON.stringify({ netTagToast, saves, netTagFocus })})`);
+
+      check(!state.errors.length, `${at} smart-edit validation: zero page errors`);
+      await context.close();
+    }
   } finally {
     await browser.close();
   }

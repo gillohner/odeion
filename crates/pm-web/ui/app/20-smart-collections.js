@@ -752,7 +752,10 @@
           rules: readRules(),
         };
       };
-      const filled = () => cur.rules.filter((r) => !(typeof r.value === 'string' && !r.value.trim()));
+      const filled = () => cur.rules.filter((r) => {
+        if (r.field === 'year') return r.value != null || r.to != null;
+        return !(typeof r.value === 'string' && !r.value.trim());
+      });
       const body = () => ({
         name: cur.name,
         reach: cur.reach || 'me',
@@ -1018,6 +1021,22 @@
         sync();
         if (!cur.name.trim()) { toast('Give it a name', 'error'); $('#smname').focus(); return; }
         if (overTags()) { $('#smtagq').focus(); return; }
+        if (cur.reach !== 'me' && !(cur.tags || []).length) {
+          toast(cur.reach === 'suggested' ? 'Suggested tags need at least one tag' : 'Tags from the network need at least one tag', 'error');
+          $('#smtagq', main)?.focus();
+          return;
+        }
+        if (!(cur.tags || []).length && !filled().length && !(cur.seeds || []).length && !(cur.pinned || []).length) {
+          toast('A smart collection needs at least one tag, rule, or seed', 'error');
+          const blankRule = $('#smmore', main)?.open && $$('[data-smrule]', main).map((row) => {
+            const v = $('[data-k="value"]', row);
+            const to = $('[data-k="to"]', row);
+            if (!v) return null;
+            return !String(v.value || '').trim() && (!to || !String(to.value || '').trim()) ? v : null;
+          }).find(Boolean);
+          (blankRule || $('#smtagq', main))?.focus();
+          return;
+        }
         const liveBtn = $('#smsave');
         const had = document.activeElement === liveBtn;
         const wa = had ? watchAct(true, '#smsave') : null;
