@@ -137,14 +137,18 @@ const makeTracks = () => [
         return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ to, updated, added: 1, removed: updated }) });
       });
       let failInitTags = true;
+      let smartTagQueries = [];
       await page.route('**/v1/tags**', async (r) => {
         const u = new URL(r.request().url());
         if (u.pathname !== '/v1/tags') return r.fallback();
         const m = r.request().method();
         if (m === 'GET' && (u.searchParams.get('include_pending') === '1' || !u.search)) {
           tagsAsked++;
+          smartTagQueries.push(u.search);
           if (tagsGate) await tagsGate;
-          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ homeserver: { connected: true, lost: false, stale: tagsStale, pending: 0 }, tags: userTags }) });
+          const incPending = u.searchParams.get('include_pending') === '1';
+          const list = incPending ? userTags : userTags.filter((t) => !t.pending);
+          return r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ homeserver: { connected: true, lost: false, stale: tagsStale, pending: 0 }, tags: list }) });
         }
         if (m === 'GET') {
           if (failInitTags && u.searchParams.get('track_id')) return r.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'homeserver unreachable' }) });
@@ -547,7 +551,9 @@ const makeTracks = () => [
         { id: 'q3', uri: fx.SONG, label: 'chill', created_at: 3, synced_at: 3 },
         { id: 'q4', uri: fx.SONG, label: 'ambient', created_at: 4, synced_at: 4 },
         { id: 'q5', uri: fx.SONG, label: 'progressiveelectroni', created_at: 5, synced_at: 5 },
+        { id: 'q-pend', uri: 'track:99', label: 'warehouse', created_at: 6, pending: true },
       ];
+      smartTagQueries.length = 0;
       await fx.go(page, '/smart/s2');
       await page.waitForSelector('#smedit');
       await page.click('#smedit');
@@ -555,7 +561,7 @@ const makeTracks = () => [
       const smHint = await page.evaluate(() => document.querySelector('#smtagq')?.getAttribute('enterkeyhint'));
       check(smHint === 'done', `${cfg.tag}: #smtagq has enterkeyhint="done" (${smHint})`);
 
-      // One-tap quick-pick tags from GET /tags in #smtagmine (no typing needed)
+      // One-tap quick-pick tags from GET /tags?include_pending=1 in #smtagmine (including pending tags on unmatched songs)
       await page.waitForSelector('#smtagmine [data-smtagquick]', { timeout: 5000 });
       const quickInit = await page.evaluate(() => {
         const btns = [...document.querySelectorAll('#smtagmine [data-smtagquick]')];
@@ -566,10 +572,11 @@ const makeTracks = () => [
         };
       });
       check(
-        quickInit.labels.join(',') === 'dub,chill,progressiveelectroni'
+        smartTagQueries.includes('?include_pending=1')
+        && quickInit.labels.join(',') === 'dub,chill,progressiveelectroni,warehouse'
         && quickInit.hitCount === 0
         && (!cfg.mobile || quickInit.heights.every((h) => h >= 44)),
-        `${cfg.tag}: #smtagmine shows unused own tags sorted by frequency with >= 44px phone targets (${JSON.stringify(quickInit)})`,
+        `${cfg.tag}: #smtagmine requests /tags?include_pending=1 and shows unused + pending own tags sorted by frequency with >= 44px phone targets (${JSON.stringify({ smartTagQueries, ...quickInit })})`,
       );
 
       // Typing hides #smtagmine; clearing restores it
@@ -578,7 +585,7 @@ const makeTracks = () => [
       await page.fill('#smtagq', '');
       await page.waitForSelector('#smtagmine [data-smtagquick]', { timeout: 5000 });
       const restoredOnClear = await page.evaluate(() => document.querySelectorAll('#smtagmine [data-smtagquick]').length);
-      check(hiddenWhileTyping === 0 && restoredOnClear === 3, `${cfg.tag}: #smtagmine hides while typing and reappears when cleared (${hiddenWhileTyping} -> ${restoredOnClear})`);
+      check(hiddenWhileTyping === 0 && restoredOnClear === 4, `${cfg.tag}: #smtagmine hides while typing and reappears when cleared (${hiddenWhileTyping} -> ${restoredOnClear})`);
 
       // Tapping/activating #smtagmine chip adds tag in 1 tap, keeps remaining chips, and preserves phone touch vs keyboard focus
       if (cfg.mobile) {
@@ -595,7 +602,7 @@ const makeTracks = () => [
       }));
       check(
         afterQuickPick.tags.includes('dub')
-        && afterQuickPick.remaining.join(',') === 'chill,progressiveelectroni'
+        && afterQuickPick.remaining.join(',') === 'chill,progressiveelectroni,warehouse'
         && (cfg.mobile ? afterQuickPick.activeAttr === 'Remove dub' : afterQuickPick.activeAttr === 'chill'),
         `${cfg.tag}: one-tap quick tag adds tag, updates remaining chips, and focuses ${cfg.mobile ? 'Remove chip (no keyboard popup)' : 'next quick chip'} (${JSON.stringify(afterQuickPick)})`,
       );

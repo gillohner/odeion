@@ -1548,15 +1548,21 @@ pub(crate) async fn tag_suggestions(
     }
     let mut mine: Vec<(String, usize)> = Vec::new();
     let labels: Vec<String> = match crate::accounts::Who::of(&c) {
-        crate::accounts::Who::Owner => s
-            .library
-            .lock()
-            .expect("library poisoned")
-            .list_tags(None)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|t| t.label)
-            .collect(),
+        crate::accounts::Who::Owner => {
+            let lib = s.library.lock().expect("library poisoned");
+            let rows = lib.list_tags(None).unwrap_or_default();
+            let mut seen_pub: std::collections::HashSet<(String, String)> =
+                std::collections::HashSet::with_capacity(rows.len());
+            let mut out: Vec<String> = Vec::with_capacity(rows.len());
+            for t in rows {
+                seen_pub.insert((t.uri.to_ascii_lowercase(), t.label.clone()));
+                out.push(t.label);
+            }
+            for (_, label, _) in crate::tags::live_pending_entries(&lib, &seen_pub) {
+                out.push(label);
+            }
+            out
+        }
         crate::accounts::Who::Listener(key) | crate::accounts::Who::ListenerOnNode(key) => {
             crate::personal_tags::all_tags(&s, &key)
                 .await

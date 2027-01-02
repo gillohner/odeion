@@ -616,7 +616,7 @@
     let myTags = [];
     let paintQuickTags = () => {};
     if (canTag()) {
-      api('GET', '/tags').then((res) => {
+      api('GET', '/tags?include_pending=1').then((res) => {
         if (nav !== navGen || state.view !== 'smart-edit' || state.viewArg !== sid) return;
         const counts = new Map();
         for (const item of (res && res.tags) || []) {

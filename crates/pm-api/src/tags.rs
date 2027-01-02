@@ -47,6 +47,35 @@ pub(crate) fn all_pending(lib: &Library) -> Pending {
     pending(lib)
 }
 
+/// Pending `(track_id, label, created_at)` entries whose track still exists in `lib` and isn't
+/// already present under its `publishable_uri()` in `seen_pub` (deduplicated per track).
+pub(crate) fn live_pending_entries(
+    lib: &Library,
+    seen_pub: &HashSet<(String, String)>,
+) -> Vec<(i64, String, i64)> {
+    let mut out = Vec::new();
+    for (tid, list) in pending(lib) {
+        let Ok(Some(track)) = lib.get_track(pm_model::TrackId(tid)) else {
+            continue;
+        };
+        let pub_url = track.publishable_uri().map(|u| u.to_url().to_ascii_lowercase());
+        let mut track_seen = HashSet::new();
+        for (label, created_at) in list {
+            if !track_seen.insert(label.clone()) {
+                continue;
+            }
+            if pub_url
+                .as_ref()
+                .is_some_and(|u| seen_pub.contains(&(u.clone(), label.clone())))
+            {
+                continue;
+            }
+            out.push((tid, label, created_at));
+        }
+    }
+    out
+}
+
 pub(crate) fn pending_for_track(lib: &Library, track_id: i64) -> Vec<String> {
     pending(lib)
         .get(&track_id)
@@ -338,17 +367,19 @@ pub(crate) async fn list(
     if !has_target {
         let mut tags = rows_for(&lib, owner.as_deref(), None)?;
         if r.include_pending.unwrap_or(false) {
-            for (tid, list) in pending(&lib) {
-                for (label, created_at) in list {
-                    tags.push(TagEntry {
-                        uri: format!("track:{tid}"),
-                        label,
-                        created_at,
-                        synced: false,
-                        pending: true,
-                        stays: false,
-                    });
-                }
+            let seen_pub: HashSet<(String, String)> = tags
+                .iter()
+                .map(|t| (t.uri.to_ascii_lowercase(), t.label.clone()))
+                .collect();
+            for (tid, label, created_at) in live_pending_entries(&lib, &seen_pub) {
+                tags.push(TagEntry {
+                    uri: format!("track:{tid}"),
+                    label,
+                    created_at,
+                    synced: false,
+                    pending: true,
+                    stays: false,
+                });
             }
         }
         return Ok(Json(Tags {
