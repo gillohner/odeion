@@ -945,21 +945,40 @@ async fn extras(s: &Arc<NodeState>, pg: &mut ItemPage) -> Option<InCollections> 
     if let Ok(Some(p)) = concerts {
         pg.concerts = to_items(p.items);
     }
-    let mut collections = collections.ok().flatten()?;
-    // The names, from the authors' homeservers, in a budget of their own: the list is already in
-    // hand, so a slow stranger's homeserver costs its name, not the row
-    // (each name in its own time, so one slow homeserver doesn't cost the others' names)
-    let names = futures_util::future::join_all(
-        collections
-            .items
-            .iter()
-            .map(|c| tokio::time::timeout(budget, crate::shared::collection_name(s, &c.author, &c.id))),
-    )
-    .await;
-    for (c, name) in collections.items.iter_mut().zip(names) {
-        c.name = name.ok().flatten();
-    }
-    Some(collections)
+    let mut collections = collections.ok().flatten();
+    // Resolve missing creators on related shared collections concurrently with
+    // `collection_name` lookups so neither waits on the other and a slow Nexus
+    // lookup never drops `pg.related` or skips resolution when `collections` is `None`.
+    let resolve_related = async {
+        if pg.related.is_empty() {
+            return;
+        }
+        crate::discover::resolve_playlist_authors(
+            s,
+            pg.related.iter_mut().map(|it| (None, it)).collect(),
+            Some(budget),
+        )
+        .await;
+    };
+    let resolve_col_names = async {
+        let Some(cols) = collections.as_mut() else {
+            return;
+        };
+        // The names, from the authors' homeservers, in a budget of their own: the list is already in
+        // hand, so a slow stranger's homeserver costs its name, not the row
+        // (each name in its own time, so one slow homeserver doesn't cost the others' names)
+        let names = futures_util::future::join_all(
+            cols.items
+                .iter()
+                .map(|c| tokio::time::timeout(budget, crate::shared::collection_name(s, &c.author, &c.id))),
+        )
+        .await;
+        for (c, name) in cols.items.iter_mut().zip(names) {
+            c.name = name.ok().flatten();
+        }
+    };
+    tokio::join!(resolve_related, resolve_col_names);
+    collections
 }
 
 /// The "In collections" row from a Pinakes page: the lines that are public post links, the

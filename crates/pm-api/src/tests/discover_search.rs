@@ -10312,3 +10312,126 @@ async fn tag_page_runs_name_placeholders_once_for_unresolved_rows() {
         "each of the 2 unresolved placeholders must be looked up once, not twice"
     );
 }
+
+#[tokio::test]
+async fn item_extras_resolves_shared_collection_authors_in_related() {
+    let song_url = "https://tidal.com/track/534050211";
+    let col_uri =
+        "pubky://o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy/pub/social/v1/posts/0035WKVKQDHSM";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let named = Arc::new(std::sync::Mutex::new(Vec::<serde_json::Value>::new()));
+    let named2 = named.clone();
+    let mock = Router::new()
+        .route(
+            "/v1/info",
+            get(|| async {
+                Json(serde_json::json!({
+                    "version": "test",
+                    "api_shape": 2,
+                    "limits": {"lookup": 500, "related": 12}
+                }))
+            }),
+        )
+        .route(
+            "/v1/resources/by-uri",
+            get(move || async move {
+                Json(serde_json::json!({
+                    "id": "track-card-1",
+                    "uri": song_url,
+                    "status": "ok",
+                    "type": "MusicRecording",
+                    "type_path": ["Thing", "CreativeWork", "MusicRecording"],
+                    "name": "Example Track",
+                    "artist": "Example Artist",
+                    "site": "TIDAL",
+                    "also_on": [],
+                    "collections": 0,
+                    "open_in": [],
+                    "credits": []
+                }))
+            }),
+        )
+        .route(
+            "/v1/search",
+            get(
+                move |axum::extract::Query(q): axum::extract::Query<
+                    std::collections::HashMap<String, String>,
+                >| async move {
+                    assert_eq!(
+                        q.get("related").map(String::as_str),
+                        Some("track-card-1"),
+                        "{q:?}"
+                    );
+                    Json(serde_json::json!({
+                        "items": [{
+                            "id": "col-card-1",
+                            "uri": col_uri,
+                            "status": "ok",
+                            "type": "MusicPlaylist",
+                            "type_path": ["Thing", "CreativeWork", "MusicPlaylist"],
+                            "name": "Late Night Dub",
+                            "image": "https://example.org/dub.jpg",
+                            "site": "Pubky",
+                            "also_on": [],
+                            "collections": 1,
+                            "open_in": [],
+                            "credits": []
+                        }],
+                        "cursor": null,
+                        "total": 1
+                    }))
+                },
+            ),
+        )
+        .route(
+            "/nexus/v0/stream/users/by_ids",
+            post(move |Json(b): Json<serde_json::Value>| {
+                named2.lock().unwrap().push(b.clone());
+                async move {
+                    let ids: Vec<String> = serde_json::from_value(b["user_ids"].clone()).unwrap_or_default();
+                    let list: Vec<_> = ids
+                        .into_iter()
+                        .filter(|id| id == "o1gg96ewuojmopcjbz8895478wdtxtzzber7aezq6ror5a91j7dy")
+                        .map(|id| {
+                            serde_json::json!({
+                                "details": {"id": id, "name": "Ada", "links": []},
+                                "relationship": {"following": false, "followed_by": false}
+                            })
+                        })
+                        .collect();
+                    Json(list)
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let pubky = pm_pubky::config::PmPubkyConfig {
+        pinakes_base: format!("http://127.0.0.1:{port}"),
+        nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+        user_agent_contact: "test@example.org".into(),
+        ..Default::default()
+    };
+    let s = state_with(dir.path(), None, pubky).await;
+    s.set_contact("test@example.org").unwrap();
+    s.set_test_owner(Some("ugjx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo"));
+    let app = router(s);
+    let id = discover::page_id(song_url);
+    let (st, v) = call(&app, "GET", &format!("/v1/item/song/{id}/extras"), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let rel = v["related"].as_array().unwrap();
+    assert_eq!(rel.len(), 1, "{v}");
+    assert_eq!(rel[0]["kind"], "playlist", "{}", rel[0]);
+    assert_eq!(rel[0]["title"], "Late Night Dub", "{}", rel[0]);
+    assert_eq!(
+        rel[0]["artist"], "Ada",
+        "shared collection in related must resolve its creator via Nexus: {}",
+        rel[0]
+    );
+    let named = named.lock().unwrap();
+    assert!(!named.is_empty(), "Nexus was asked for the creator's name");
+    assert!(
+        named.iter().all(|b| b.get("viewer_id").is_none()),
+        "the owner's key went to Nexus: {named:?}"
+    );
+}
