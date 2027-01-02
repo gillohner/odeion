@@ -2422,3 +2422,485 @@ async fn owned_isrc_track_with_conflicting_pinakes_card_still_plays_from_library
     );
     assert_eq!(plan["track_ids"], serde_json::json!([owned_id]), "{plan}");
 }
+
+#[tokio::test]
+async fn isrc_page_and_play_drop_conflicting_tidal_link_with_and_without_own_file() {
+    const I_NOFILE: &str = "USCNF0000001";
+    const I_OWN: &str = "USCNF0000002";
+    const R1: &str = "11111111-1111-4111-8111-700000000001";
+    const R2_WRONG: &str = "22222222-2222-4222-8222-700000000002";
+
+    let mock = Router::new()
+        .route(
+            "/v1/search",
+            get(|| async {
+                Json(serde_json::json!({"items": [], "cursor": null, "reach_truncated": false}))
+            }),
+        )
+        .route("/tracks", get(|| async { Json(serde_json::json!({"data": []})) }))
+        .route(
+            "/v1/resources/by-uri",
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                let uri = q["uri"].as_str();
+                let tidal_id = if uri == format!("https://musicbrainz.org/isrc/{I_NOFILE}") {
+                    Some("999001")
+                } else if uri == format!("https://musicbrainz.org/isrc/{I_OWN}") {
+                    Some("999002")
+                } else {
+                    None
+                };
+                if let Some(tid) = tidal_id {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": format!("card-{tid}"),
+                            "uri": uri,
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Wrong Recording",
+                            "site": "MusicBrainz",
+                            "facts": {"mbid": R2_WRONG},
+                            "also_on": [{"uri": format!("https://tidal.com/track/{tid}"), "site": "TIDAL"}]
+                        })),
+                    );
+                }
+                (StatusCode::NOT_FOUND, Json(serde_json::json!({})))
+            }),
+        )
+        .fallback(|| async { (StatusCode::NOT_FOUND, Json(serde_json::json!({}))) });
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _, _) = two_people_node(dir.path(), &base).await;
+    s.set_contact("test@example.org").unwrap();
+    s.set_pinakes_base(&base).unwrap();
+    for isrc in [I_NOFILE, I_OWN] {
+        crate::tidal::cache_put(&s, &format!("deezer.version.isrc.{isrc}"), &[]);
+    }
+    let isrc_own = pm_model::Isrc::parse(I_OWN).unwrap();
+    let owned_id = {
+        let lib = s.library.lock().unwrap();
+        // Prefer TIDAL over library so any leaked TIDAL link would win Play.
+        lib.set_setting("me.prefs", r#"{"play_order":["tidal","library"]}"#)
+            .unwrap();
+        song_identity::save_isrc_recordings(&lib, I_NOFILE, &[R1.into()]);
+        song_identity::save_isrc_recordings(&lib, I_OWN, &[R1.into()]);
+        song_identity::keep_song_links(
+            &lib,
+            &format!("https://musicbrainz.org/recording/{R2_WRONG}"),
+            "pinakes",
+            vec![song_identity::SongLink {
+                url: "https://tidal.com/track/999099".into(),
+                site: "TIDAL".into(),
+                maybe: false,
+                from: "pinakes".into(),
+            }],
+        );
+        let mut t = untagged_track(dir.path().join("owned.flac"), "Owned Song", "Artist");
+        t.isrc = Some(isrc_own.clone());
+        t.canonical = Some((
+            pm_model::MusicUri::Isrc { isrc: isrc_own },
+            pm_model::Confidence::TaggedIsrc,
+        ));
+        lib.upsert_track(&t).unwrap().0
+    };
+
+    let app = router(s.clone());
+    // 1. Without an own file: conflicting TIDAL link is absent on song page, discover/item, and Play.
+    let nofile_uri = format!("https://musicbrainz.org/isrc/{I_NOFILE}");
+    let (st, pg, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/isrc-{I_NOFILE}"),
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg}");
+    assert!(
+        !sources(&pg).iter().any(|(svc, _)| svc == "tidal"),
+        "conflicting TIDAL link must be absent on song page without own file: {pg}"
+    );
+    assert!(pg["plays_from"].is_null(), "{pg}");
+    assert_eq!(pg["song_uri"], nofile_uri, "{pg}");
+
+    let (st, item, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/discover/item?uri={nofile_uri}"),
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{item}");
+    assert!(
+        !item["item"]["also_on"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["source"] == "tidal"),
+        "conflicting TIDAL link must be absent on discover/item without own file: {item}"
+    );
+    assert!(item["item"]["plays_from"].is_null(), "{item}");
+
+    let (st, plan, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/discover/play?uri={nofile_uri}"),
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{plan}");
+    assert!(
+        plan["plays_from"].is_null(),
+        "Play must not choose conflicting TIDAL link without own file: {plan}"
+    );
+    assert!(plan["items"].as_array().is_none_or(|a| a.is_empty()), "{plan}");
+
+    // 2. With an own file (and TIDAL ranked above library): conflicting TIDAL link is absent, Play picks library.
+    let own_uri = format!("https://musicbrainz.org/isrc/{I_OWN}");
+    let (st, pg_own, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/isrc-{I_OWN}"),
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_own}");
+    assert!(
+        !sources(&pg_own).iter().any(|(svc, _)| svc == "tidal"),
+        "conflicting TIDAL link must be absent on song page with own file: {pg_own}"
+    );
+    assert_eq!(pg_own["plays_from"]["service"], "library", "{pg_own}");
+
+    let (st, item_own, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/discover/item?uri={own_uri}"),
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{item_own}");
+    assert!(
+        !item_own["item"]["also_on"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v["source"] == "tidal"),
+        "conflicting TIDAL link must be absent on discover/item with own file: {item_own}"
+    );
+    assert_eq!(item_own["item"]["plays_from"]["service"], "library", "{item_own}");
+
+    let (st, plan_own, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/discover/play?uri={own_uri}"),
+        Some("s3cret"),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{plan_own}");
+    assert_eq!(
+        plan_own["plays_from"]["service"], "library",
+        "Play must choose library over conflicting TIDAL link: {plan_own}"
+    );
+    assert_eq!(plan_own["track_ids"], serde_json::json!([owned_id]), "{plan_own}");
+    assert!(
+        plan_own["items"].as_array().is_none_or(|a| a.is_empty()),
+        "{plan_own}"
+    );
+}
+
+#[tokio::test]
+async fn detail_item_gates_ambiguous_and_keeps_fitting_or_undecided_links() {
+    const I_MULTI_CARD: &str = "USMLT0000001";
+    const I_MULTI_MB: &str = "USMLT0000002";
+    const I_FIT: &str = "USFIT0000001";
+    const I_UNDECIDED: &str = "USUND0000001";
+    const R1: &str = "11111111-1111-4111-8111-800000000001";
+    const R2: &str = "22222222-2222-4222-8222-800000000002";
+
+    let mock = Router::new()
+        .route(
+            "/v1/search",
+            get(|| async {
+                Json(serde_json::json!({"items": [], "cursor": null, "reach_truncated": false}))
+            }),
+        )
+        .route(
+            "/tracks",
+            get(|| async { Json(serde_json::json!({"data": []})) }),
+        )
+        .route(
+            "/v1/resources/by-uri",
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                let uri = q["uri"].as_str();
+                if uri == format!("https://musicbrainz.org/isrc/{I_MULTI_CARD}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "c-multi-card",
+                            "uri": uri,
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Multi Card",
+                            "site": "MusicBrainz",
+                            "facts": {"mbid": R1},
+                            "also_on": [
+                                {"uri": format!("https://musicbrainz.org/recording/{R2}"), "site": "MusicBrainz"},
+                                {"uri": "https://tidal.com/track/999003", "site": "TIDAL"}
+                            ]
+                        })),
+                    );
+                }
+                if uri == format!("https://musicbrainz.org/isrc/{I_MULTI_MB}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "c-multi-mb",
+                            "uri": uri,
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Multi MB",
+                            "site": "MusicBrainz",
+                            "facts": {"mbid": R1},
+                            "also_on": [{"uri": "https://tidal.com/track/999004", "site": "TIDAL"}]
+                        })),
+                    );
+                }
+                if uri == "https://open.spotify.com/track/11111111111111ambig999" {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "c-ambig-sp",
+                            "uri": uri,
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Ambig Spotify",
+                            "site": "Spotify",
+                            "facts": {"mbid": R1},
+                            "also_on": [
+                                {"uri": format!("https://musicbrainz.org/recording/{R2}"), "site": "MusicBrainz"},
+                                {"uri": "https://tidal.com/track/999005", "site": "TIDAL"}
+                            ]
+                        })),
+                    );
+                }
+                if uri == format!("https://musicbrainz.org/isrc/{I_FIT}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "c-fit",
+                            "uri": uri,
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Fitting Song",
+                            "site": "MusicBrainz",
+                            "facts": {"mbid": R1},
+                            "also_on": [{"uri": "https://tidal.com/track/999006", "site": "TIDAL"}]
+                        })),
+                    );
+                }
+                if uri == format!("https://musicbrainz.org/isrc/{I_UNDECIDED}") {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "c-undecided",
+                            "uri": uri,
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Undecided ISRC",
+                            "site": "MusicBrainz",
+                            "also_on": [{"uri": "https://tidal.com/track/999007", "site": "TIDAL"}]
+                        })),
+                    );
+                }
+                if uri == "https://open.spotify.com/track/11111111111111plain999" {
+                    return (
+                        StatusCode::OK,
+                        Json(serde_json::json!({
+                            "id": "c-plain-sp",
+                            "uri": uri,
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Plain Spotify",
+                            "site": "Spotify",
+                            "also_on": [{"uri": "https://tidal.com/track/999008", "site": "TIDAL"}]
+                        })),
+                    );
+                }
+                (StatusCode::NOT_FOUND, Json(serde_json::json!({})))
+            }),
+        )
+        .fallback(|| async { (StatusCode::NOT_FOUND, Json(serde_json::json!({}))) });
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _, _) = two_people_node(dir.path(), &base).await;
+    s.set_contact("test@example.org").unwrap();
+    s.set_pinakes_base(&base).unwrap();
+    for isrc in [I_MULTI_CARD, I_MULTI_MB, I_FIT, I_UNDECIDED] {
+        crate::tidal::cache_put(&s, &format!("deezer.version.isrc.{isrc}"), &[]);
+    }
+    {
+        let lib = s.library.lock().unwrap();
+        song_identity::save_isrc_recordings(&lib, I_MULTI_MB, &[R1.into(), R2.into()]);
+        song_identity::save_isrc_recordings(&lib, I_FIT, &[R1.into()]);
+    }
+
+    let app = router(s.clone());
+    // 1. Ambiguous ISRC card (declares several recordings), multi-MB ISRC card, and ambiguous non-ISRC card drop links.
+    for (page_id, uri, label) in [
+        (
+            format!("isrc-{I_MULTI_CARD}"),
+            format!("https://musicbrainz.org/isrc/{I_MULTI_CARD}"),
+            "ISRC card with several recordings",
+        ),
+        (
+            format!("isrc-{I_MULTI_MB}"),
+            format!("https://musicbrainz.org/isrc/{I_MULTI_MB}"),
+            "ISRC mapped to several recordings in MusicBrainz",
+        ),
+        (
+            "spotify-11111111111111ambig999".to_string(),
+            "https://open.spotify.com/track/11111111111111ambig999".to_string(),
+            "non-ISRC card with several recordings",
+        ),
+    ] {
+        let (st, pg, _) = send_as(
+            &app,
+            "GET",
+            &format!("/v1/item/song/{page_id}"),
+            Some("s3cret"),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{label}: {pg}");
+        assert!(
+            !sources(&pg).iter().any(|(svc, _)| svc == "tidal"),
+            "{label} must give no TIDAL link on song page: {pg}"
+        );
+
+        let (st, item, _) = send_as(
+            &app,
+            "GET",
+            &format!("/v1/discover/item?uri={uri}"),
+            Some("s3cret"),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{label}: {item}");
+        assert!(
+            item["item"]["also_on"].as_array().unwrap().is_empty(),
+            "{label} must give no also_on links on discover/item: {item}"
+        );
+
+        let (st, plan, _) = send_as(
+            &app,
+            "GET",
+            &format!("/v1/discover/play?uri={uri}"),
+            Some("s3cret"),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{label}: {plan}");
+        assert!(
+            plan["plays_from"].is_null(),
+            "{label} must not choose a TIDAL link on Play: {plan}"
+        );
+    }
+
+    // 2. Fitting ISRC card, undecided ISRC card (MB not known yet), and non-ISRC card with no recording keep their links.
+    for (page_id, uri, tidal_id, label) in [
+        (
+            format!("isrc-{I_FIT}"),
+            format!("https://musicbrainz.org/isrc/{I_FIT}"),
+            "999006",
+            "fitting ISRC card",
+        ),
+        (
+            format!("isrc-{I_UNDECIDED}"),
+            format!("https://musicbrainz.org/isrc/{I_UNDECIDED}"),
+            "999007",
+            "ISRC card without MusicBrainz mapping",
+        ),
+        (
+            "spotify-11111111111111plain999".to_string(),
+            "https://open.spotify.com/track/11111111111111plain999".to_string(),
+            "999008",
+            "non-ISRC card without recording",
+        ),
+    ] {
+        let (st, pg, _) = send_as(
+            &app,
+            "GET",
+            &format!("/v1/item/song/{page_id}"),
+            Some("s3cret"),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{label}: {pg}");
+        assert!(
+            sources(&pg).contains(&("tidal".into(), false)),
+            "{label} must keep TIDAL link on song page: {pg}"
+        );
+
+        let (st, item, _) = send_as(
+            &app,
+            "GET",
+            &format!("/v1/discover/item?uri={uri}"),
+            Some("s3cret"),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{label}: {item}");
+        assert!(
+            item["item"]["also_on"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v["source"] == "tidal"),
+            "{label} must keep TIDAL link on discover/item: {item}"
+        );
+
+        let (st, plan, _) = send_as(
+            &app,
+            "GET",
+            &format!("/v1/discover/play?uri={uri}"),
+            Some("s3cret"),
+            &[],
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{label}: {plan}");
+        assert_eq!(
+            plan["plays_from"]["service"], "tidal",
+            "{label} must keep TIDAL on Play: {plan}"
+        );
+        assert_eq!(
+            plan["items"][0]["uri"],
+            format!("tidal:track:{tidal_id}"),
+            "{label}: {plan}"
+        );
+    }
+}
