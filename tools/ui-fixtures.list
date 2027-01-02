@@ -449,6 +449,7 @@ ui-collection-menu-queue.js collection-menu-queue-shots
 ui-tags-like-app.js tags-like-app-shots
 ui-phone-radio-sources.js phone-radio-sources-shots
 ui-phone-np-tags-redraw-wrap.js phone-np-tags-redraw-wrap-shots
+ui-podcasts.js podcasts-shots
 ui-listener-home.js listener-home-shots
 ui-phone-webview-layers.js phone-webview-layers-shots
 ui-bookmarks-and-home-routes.js bookmarks-home-routes-shots
@@ -488,6 +489,7 @@ ui-shared-smart-hero-size.js shared-smart-hero-size-shots
 ui-tag-at-once.js tag-at-once-shots
 ui-tag-head-text-zoom.js tag-head-text-zoom-shots
 ui-search-recent.js search-recent-shots
+ui-playing-elsewhere.js playing-elsewhere-shots
 ui-one-page.js one-page-shots
 ui-connect-leave.js connect-leave-shots
 ui-collection-local-select.js collection-local-select-shots

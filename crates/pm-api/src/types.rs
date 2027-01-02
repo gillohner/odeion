@@ -1828,6 +1828,15 @@ pub struct ItemPage {
     /// Pinakes suggested tags (`labels` and `genre` facts), ordered song -> album -> artist.
     #[serde(default)]
     pub suggested_tags: Vec<pm_library::suggested_tags::SuggestedTag>,
+    /// Resolved podcast RSS feed URL when the item represents a podcast show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_url: Option<String>,
+    /// Subscribed podcast feed id when subscribed by the caller.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_id: Option<String>,
+    /// Whether the caller is subscribed when the item represents a podcast show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subscribed: Option<bool>,
 }
 
 /// One song on an item page (an album's tracks, an artist's top songs).

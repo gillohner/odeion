@@ -214,12 +214,11 @@ fn client(s: &NodeState) -> Result<Client, String> {
         .ok_or_else(|| "Set a TIDAL device client id and secret first (Settings › Music services)".into())
 }
 
-/// A sign-in of someone other than the owner, before it is stored: whose account it is must be
-/// known, and it must be nobody else's on this node ([`Who::account_free`]). `asked` says the
-/// account in `sess` is TIDAL's own answer. A pasted sign-in's is not: TIDAL is asked, and only
-/// when it does not answer (a sign-in that has run out and is renewed at its first play) the
-/// account is the one the sign-in names itself; the renewal then holds it to TIDAL's answer
-/// ([`renewed_for`]). The owner's sign-ins pass as they are.
+/// Checks a pasted TIDAL sign-in for a listener before it is stored: asks TIDAL for the account
+/// (and rejects an empty paste when neither TIDAL nor the text names any account). When TIDAL does
+/// not answer on an imported sign-in, `sess.unconfirmed` stays true so it cannot masquerade as
+/// confirmed or play until renewal gets a verified account from TIDAL. Two people on the node may
+/// use the same TIDAL account independently.
 pub(crate) async fn held_to_its_person(
     s: &NodeState,
     who: &Who,
@@ -246,53 +245,18 @@ pub(crate) async fn held_to_its_person(
         .as_deref()
         .and_then(crate::accounts::account_id)
         .or_else(|| token_account(&sess.access_token));
-    let Some(account) = sess.user_id.as_deref() else {
-        return Err(if asked {
-            crate::accounts::account_unknown("TIDAL")
-        } else {
-            ApiError::bad_request(
-                "This sign-in doesn't say whose TIDAL account it is, and TIDAL didn't either (it may have run out). Use Sign in with TIDAL instead.",
-            )
-        });
-    };
-    who.account_free(&s.library.lock().expect("library poisoned"), STATE_KEY, account)?;
-    Ok(sess)
-}
-
-/// Ends every unconfirmed pasted sign-in (`Session::unconfirmed`) of someone other than `me` that
-/// claims `account`: a sign-in TIDAL vouched for holds it now. Its health line says why. Written
-/// directly, not through `Who::put` (nothing is added that needs checking).
-pub(crate) fn end_claims_on(lib: &pm_library::Library, me: &Who, account: &str) -> Result<(), ApiError> {
-    let listed = crate::people::listed_keys(lib)?;
-    let holders = std::iter::once(Who::Owner).chain(listed.into_iter().map(Who::Listener));
-    for who in holders.filter(|w| w.own() != me.own()) {
-        let mut st = load(lib, &who);
-        let claims = st.session.as_ref().is_some_and(|c| {
-            c.unconfirmed
-                && c.user_id
-                    .as_deref()
-                    .and_then(crate::accounts::account_id)
-                    .as_deref()
-                    == Some(account)
-        });
-        if !claims {
-            continue;
-        }
-        st.session = None;
-        st.health = Some(Health {
-            ok: false,
-            detail: "This TIDAL account was signed in on this node by someone else, with TIDAL's own \
-                     confirmation. Sign in with your own account."
-                .into(),
-            at: now(),
-            lossy: false,
-        });
-        let Some(key) = who.setting(STATE_KEY) else {
-            continue;
-        };
-        lib.set_setting(&key, &serde_json::to_string(&st).expect("state serializes"))?;
+    if !asked && sess.user_id.is_none() {
+        return Err(ApiError::bad_request(
+            "This sign-in doesn't say whose TIDAL account it is, and TIDAL didn't either (it may have run out). Use Sign in with TIDAL instead.",
+        ));
     }
-    Ok(())
+    if asked && sess.user_id.is_none() {
+        return Err(ApiError::new(
+            StatusCode::BAD_GATEWAY,
+            "TIDAL did not say whose account this is, so nothing was kept. Try again.",
+        ));
+    }
+    Ok(sess)
 }
 
 /// The account a TIDAL token names itself (its `uid` claim).
@@ -304,15 +268,9 @@ fn token_account(access_token: &str) -> Option<String> {
     }
 }
 
-/// The account a renewal's answer names, when it is another one than the session was kept
-/// under (a pasted sign-in whose renewal belongs to a different account): for someone other
-/// than the owner it must be nobody else's on this node, as at sign-in. `Err` is why not.
-pub(crate) fn renewed_for(
-    lib: &pm_library::Library,
-    who: &Who,
-    answer: &Value,
-    kept: &Session,
-) -> Result<Option<String>, (StatusCode, String)> {
+/// The account a renewal's answer names, when it confirms an unconfirmed paste or replaces a
+/// previous id.
+pub(crate) fn renewed_for(answer: &Value, kept: &Session) -> Option<String> {
     // (TIDAL writes the id as a number; text is read too, and both the same way)
     let id = |v: &Value| match v {
         Value::Number(n) => crate::accounts::account_id(&n.to_string()),
@@ -325,15 +283,8 @@ pub(crate) fn renewed_for(
         .or_else(|| answer["access_token"].as_str().and_then(token_account));
     let was = kept.user_id.as_deref().and_then(crate::accounts::account_id);
     match named {
-        // (one only the paste vouched for is checked now, the same account or not)
-        Some(account) if kept.unconfirmed || was.as_deref() != Some(account.as_str()) => {
-            if !who.is_owner() {
-                who.account_free(lib, STATE_KEY, &account)
-                    .map_err(|e| (e.status, e.message))?;
-            }
-            Ok(Some(account))
-        }
-        _ => Ok(None),
+        Some(account) if kept.unconfirmed || was.as_deref() != Some(account.as_str()) => Some(account),
+        _ => None,
     }
 }
 
@@ -552,8 +503,8 @@ async fn wait_for_approval(s: &Arc<NodeState>, who: &Who, c: Client, p: Pending)
             Approval::Approved(Some(sess)) => sess,
         };
         let sess = fill_session(s, sess).await;
-        // Someone else's account on this node, or one TIDAL did not name, is not kept
-        // for a person (accounts.rs): the code is given up, and the page says why
+        // A sign-in TIDAL did not name is not kept for a listener: the code is given up, and the
+        // page says why
         let sess = match held_to_its_person(s, who, sess, true).await {
             Ok(sess) => sess,
             Err(e) => {
@@ -699,7 +650,7 @@ pub(crate) async fn finish_browser(
     let code = code_from_paste(&b.text).map_err(ApiError::bad_request)?;
     let sess = exchange_browser_code(&s.http_client(), &auth_base(&s), &c, &p, &code).await?;
     let sess = fill_session(&s, sess).await;
-    // Someone else's account on this node, or one TIDAL did not name, is not kept for a person
+    // A sign-in TIDAL did not name is not kept for a listener
     let sess = held_to_its_person(&s, &who, sess, true).await?;
     // Only while this attempt is still the one on its way (signed out, restarted or removed
     // (People) while TIDAL was asked: not kept)
@@ -742,7 +693,7 @@ pub(crate) async fn logout(
         st.login = None;
         st.browser = None;
     });
-    crate::service_library::clear_saved_tracks_for(&who, "tidal");
+    crate::service_library::clear_saved_tracks_for(&s, &who, "tidal");
     Ok(Json(view(&s, &who)))
 }
 
@@ -875,34 +826,9 @@ fn token_blocking(
     let (mut fresh, v) = pm_sources::tidal::full::renew_answer(client, ep, &sess, None)?;
     if let Ok(lib) = library.lock() {
         let mut st = load(&lib, who);
-        // The renewal names another account than the sign-in was kept under: held to the same
-        // rule as a sign-in (accounts.rs). Someone else's is not kept: the sign-in ends here
-        match renewed_for(&lib, who, &v, &sess) {
-            Ok(Some(account)) => {
-                fresh.user_id = Some(account);
-                fresh.unconfirmed = false;
-            }
-            Ok(None) => {}
-            // (a store that can't be read now ends nothing: the renewal fails and is tried again)
-            // (as a failed renewal: full tracks stay on, the next play tries again)
-            Err((status, why)) if status != StatusCode::CONFLICT => return Err(FullError::Track(why)),
-            Err((_, why)) => {
-                if st
-                    .session
-                    .as_ref()
-                    .is_some_and(|c| c.access_token == sess.access_token)
-                {
-                    st.session = None;
-                    st.health = Some(Health {
-                        ok: false,
-                        detail: why.clone(),
-                        at: now(),
-                        lossy: false,
-                    });
-                    save(&lib, who, &st);
-                }
-                return Err(FullError::Mode(why));
-            }
+        if let Some(account) = renewed_for(&v, &sess) {
+            fresh.user_id = Some(account);
+            fresh.unconfirmed = false;
         }
         // Only over the session this renewal started from (the vault may have changed it
         // meanwhile); otherwise the session there now is the one to use

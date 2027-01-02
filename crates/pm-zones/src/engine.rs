@@ -655,6 +655,10 @@ impl Engine {
                     }
                     return;
                 }
+                Err(e) if e.stops_playback() => {
+                    self.fail_at(item.id, index, e.stop_reason());
+                    return;
+                }
                 Err(e) => {
                     last_reason = Some(e.to_string());
                     self.emit(ZoneEvent::Skipped {
@@ -970,6 +974,10 @@ impl Engine {
         // (its stream is being opened again: once it is there)
         let reopening = c.reopening.as_mut().map(|r| r.sought = Some(ms)).is_some();
         if let Some(e) = (!reopening).then(|| c.source.seek_ms(ms).err()).flatten() {
+            if e.stops_playback() {
+                self.fail(e.stop_reason());
+                return;
+            }
             // A stream that cannot seek keeps playing from where it is; the caller hears why.
             tracing::info!(zone = %self.id, "seek not possible: {e}");
             // (paused, the pause stays where it is: Play takes the source there. Doing it here would
@@ -1021,7 +1029,10 @@ impl Engine {
         let Some(before) = c.seek_from.take() else {
             return false;
         };
-        if matches!(e, SourceError::Seek(_)) {
+        if e.stops_playback() || matches!(e, SourceError::Seek(_)) {
+            if e.stops_playback() {
+                return false;
+            }
             let before = c.source.place_ms().unwrap_or(before);
             tracing::info!(zone = %self.id, "seek not possible: {e}; going on from {before} ms");
             self.back_to(before, e);
@@ -1080,6 +1091,14 @@ impl Engine {
                     self.seek(ms);
                 }
             }
+            Err(e) if e.stops_playback() => {
+                tracing::warn!(
+                    zone = %self.id,
+                    "reopening after a failed seek stopped: {}",
+                    e.stop_reason()
+                );
+                self.fail(e.stop_reason());
+            }
             other => {
                 let open = other.map_or_else(|e| e.to_string(), |_| "another format now".into());
                 tracing::warn!(zone = %self.id, "reopening after a failed seek: {open}");
@@ -1088,8 +1107,14 @@ impl Engine {
         }
     }
 
-    /// The track can't be read any further: it ends here.
+    /// The track can't be read any further: it ends here (or stops without skipping when another
+    /// device took playback).
     fn read_failed(&mut self, e: &SourceError) {
+        if e.stops_playback() {
+            tracing::warn!(zone = %self.id, "playback stopped: {}", e.stop_reason());
+            self.fail(e.stop_reason());
+            return;
+        }
         tracing::warn!(zone = %self.id, "decode error, ending track: {e}");
         self.emit(ZoneEvent::Error {
             message: format!("decode: {e}"),
@@ -1158,6 +1183,17 @@ impl Engine {
         self.dirty = true;
         self.emit(ZoneEvent::Error { message: msg });
         self.stop();
+    }
+
+    /// Move the queue to `item_id` (falling back to `index`) before failing so a later Play opens
+    /// that item instead of the previous one.
+    fn fail_at(&mut self, item_id: u64, index: usize, msg: String) {
+        {
+            let mut q = self.queue.lock().expect("queue poisoned");
+            let at = q.position_of(item_id).unwrap_or(index);
+            q.set_current(Some(at));
+        }
+        self.fail(msg);
     }
 
     /// Give up the item opened ahead: one still opening is parked ([`Engine::parked`]).
@@ -1402,12 +1438,38 @@ impl Engine {
         }
         let start_frame = self.sink.as_ref().map(|s| s.frames_written()).unwrap_or(0);
         // Where the item is now: the queue may have changed order while it opened
-        let index = {
+        let mut source = source;
+        let (index, resume_ms) = {
             let mut q = self.queue.lock().expect("queue poisoned");
             let index = q.position_of(item.id).unwrap_or(index);
             q.set_current(Some(index));
-            index
+            (index, q.consume_resume(item.id))
         };
+        let mut base_ms = 0;
+        let mut seek_from = None;
+        let mut gave_audio = false;
+        if let Some(ms) = resume_ms.filter(|&m| m > 5_000) {
+            let known = |d: &u64| *d > 0;
+            let length = source.duration_ms().filter(known);
+            let ms = match length.or(item.duration_ms.filter(known)) {
+                Some(d) => ms.min(d),
+                None => ms,
+            };
+            if let Err(e) = source.seek_ms(ms) {
+                if e.stops_playback() {
+                    self.fail_at(item.id, index, e.stop_reason());
+                    return false;
+                }
+                tracing::info!(zone = %self.id, "resume seek not possible: {e}");
+                self.emit(ZoneEvent::Error {
+                    message: format!("{CANNOT_SEEK} ({e})"),
+                });
+            } else {
+                base_ms = ms;
+                gave_audio = true;
+                seek_from = Some(0);
+            }
+        }
         self.emit(ZoneEvent::TrackStarted {
             item: item.clone(),
             index,
@@ -1416,21 +1478,24 @@ impl Engine {
             signal_path: proc.signal_path().clone(),
             gapless,
         });
+        if base_ms > 0 {
+            self.emit(ZoneEvent::Seeked { position_ms: base_ms });
+        }
         let format = stream_info_of(source.as_ref(), &item);
         self.current = Some(Current {
             index,
             item,
             source,
             proc,
-            base_ms: 0,
+            base_ms,
             start_frame,
             paused_at_ms: None,
             stream_title: None,
             fading: false,
             format,
-            seek_from: None,
+            seek_from,
             unfinished: false,
-            gave_audio: false,
+            gave_audio,
             reopening: None,
         });
         self.drop_prefetch();
@@ -1539,7 +1604,7 @@ impl Engine {
             if p.ahead
                 && p.tries < PREFETCH_TRIES
                 && p.settle(Duration::ZERO)
-                && matches!(p.result, Prefetch::Done(Err(_)))
+                && matches!(p.result, Prefetch::Done(Err(ref e)) if !e.stops_playback())
             {
                 let at = *p.failed_at.get_or_insert_with(Instant::now);
                 if at.elapsed() >= PREFETCH_RETRY && self.parked_running() == 0 {
@@ -1655,7 +1720,8 @@ impl Engine {
                 return;
             };
             // An open ahead that failed is tried once more now: it may have failed only waiting
-            // for the track before it, which has let its stream go
+            // for the track before it, which has let its stream go (or another device may have
+            // stopped since the ahead-of-time ask)
             if was_ahead && opened.is_err() {
                 let again = self.spawn_open(index, item.clone(), false);
                 match self.await_open(again) {
@@ -1679,6 +1745,10 @@ impl Engine {
                             q.set_current(Some(at));
                         }
                     }
+                    return;
+                }
+                Err(e) if e.stops_playback() => {
+                    self.fail_at(item.id, index, e.stop_reason());
                     return;
                 }
                 Err(e) => {
@@ -1793,7 +1863,8 @@ impl Engine {
 
     /// Whether the fade into the next track starts with this block of the current one (which
     /// it then is): crossfade on, the track's last seconds reached, the next track open in the
-    /// same format, and not the next song of the same album (albums stay gapless).
+    /// same format, not the next song of the same album (albums stay gapless), and without a
+    /// saved resume position.
     fn start_crossfade(&mut self, out: &AudioBlock) -> bool {
         let xf = self.crossfade_ms();
         let Some(cur) = self.current.as_ref() else {
@@ -1831,11 +1902,12 @@ impl Engine {
             return false;
         }
         let same_album = matches!((&cur.item.album, &self.prefetch), (Some(a), Some(p)) if p.item.album.as_ref() == Some(a));
+        let has_resume = self.prefetch.as_ref().is_some_and(|p| p.item.resume_ms.is_some());
         let ready = self.prefetch.as_mut().is_some_and(|p| {
             p.settle(Duration::ZERO)
                 && matches!(&p.result, Prefetch::Done(Ok((_, proc))) if proc.output_format() == fmt)
         });
-        if same_album || !ready {
+        if same_album || has_resume || !ready {
             return false;
         }
         let Some(Prefetched {

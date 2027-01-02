@@ -204,6 +204,17 @@ pub(crate) fn card_item_with_order(
         };
         return item_with_order(acc, order, lib, &d);
     }
+    let kind = kind_of(c);
+    let feed_url = if kind == "podcast" && !turned_off(acc, crate::podcasts::SOURCE_ID) {
+        let also: Vec<(&str, bool)> = c
+            .also_on
+            .iter()
+            .map(|a| (a.uri.as_str(), a.derived.unwrap_or(false)))
+            .collect();
+        pm_sources::podcasts::feed_url_from_card(&c.uri, &also)
+    } else {
+        None
+    };
     DiscoverItem {
         versions: 0,
         uri: c.uri.clone(),
@@ -214,7 +225,7 @@ pub(crate) fn card_item_with_order(
         image: c.image.clone(),
         taggers: None,
         in_library: None,
-        kind: kind_of(c),
+        kind,
         site: c.site.clone().or_else(|| site_of(&c.uri)),
         pinakes_id: Some(c.id.clone()),
         group_size: c.group.as_ref().map(|g| g.size),
@@ -224,6 +235,7 @@ pub(crate) fn card_item_with_order(
         page: Some(c.uri.clone()),
         plays_from: None,
         connect: Vec::new(),
+        feed_url,
         ..Default::default()
     }
 }
@@ -500,8 +512,8 @@ pub(crate) struct ServiceAccess {
     off: u8,
 }
 
-const OFF_IDS: [&str; 7] = [
-    "tidal", "qobuz", "spotify", "jamendo", "deezer", "archive", "audius",
+const OFF_IDS: [&str; 8] = [
+    "tidal", "qobuz", "spotify", "jamendo", "deezer", "archive", "audius", "podcasts",
 ];
 
 /// Whether `service` is switched off on Sources.
@@ -998,6 +1010,8 @@ pub(crate) async fn play_plan(
                         limit: None,
                         by: None,
                         reason: None,
+                        ep_id: None,
+                        resume_ms: None,
                     }];
                 }
             }
@@ -2606,6 +2620,8 @@ async fn expand_link(
             limit: None,
             by: None,
             reason: None,
+            ep_id: None,
+            resume_ms: None,
         }]);
     }
     if l.kind == "artist" {
@@ -2644,6 +2660,8 @@ async fn expand_link(
                     limit: None,
                     by: None,
                     reason: None,
+                    ep_id: None,
+                    resume_ms: None,
                 })
                 .collect());
         }
@@ -2662,6 +2680,8 @@ async fn expand_link(
                     limit: None,
                     by: None,
                     reason: None,
+                    ep_id: None,
+                    resume_ms: None,
                 })
             })
             .collect());
@@ -2687,6 +2707,8 @@ async fn expand_link(
             limit: None,
             by: None,
             reason: None,
+            ep_id: None,
+            resume_ms: None,
         })
         .collect())
 }
@@ -2904,7 +2926,10 @@ pub(crate) fn detail_links_fit(lib: &Library, r: &pm_pubky::pinakes::ResourceDet
 
 /// The item of a full card: library matches by MBID, ISRC and UPC, every
 /// link of the group, and where it plays from.
-fn detail_item(s: &NodeState, r: &pm_pubky::pinakes::ResourceDetail) -> (DiscoverItem, Option<i64>) {
+pub(crate) fn detail_item(
+    s: &NodeState,
+    r: &pm_pubky::pinakes::ResourceDetail,
+) -> (DiscoverItem, Option<i64>) {
     let facts = r.facts();
     let acc = service_access(s);
     let lib = s.library.lock().expect("library poisoned");
@@ -2944,6 +2969,16 @@ fn detail_item(s: &NodeState, r: &pm_pubky::pinakes::ResourceDetail) -> (Discove
     } else {
         Vec::new()
     };
+    let feed_url = if kind == "podcast" && !turned_off(&acc, crate::podcasts::SOURCE_ID) {
+        let also: Vec<(&str, bool)> = r
+            .also_on()
+            .iter()
+            .map(|a| (a.uri.as_str(), a.derived.unwrap_or(false)))
+            .collect();
+        pm_sources::podcasts::feed_url_from_card(&r.card.uri, &also)
+    } else {
+        None
+    };
     let mut item = DiscoverItem {
         versions: 0,
         uri: music.map(|m| m.to_url()).unwrap_or_else(|| r.card.uri.clone()),
@@ -2963,6 +2998,7 @@ fn detail_item(s: &NodeState, r: &pm_pubky::pinakes::ResourceDetail) -> (Discove
         page: Some(r.card.uri.clone()),
         plays_from: None,
         connect: Vec::new(),
+        feed_url,
         ..Default::default()
     };
     drop(lib);

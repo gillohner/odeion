@@ -146,12 +146,24 @@ pub fn open_segments(
 ) -> Result<crate::segmented::Segments, String> {
     let mut url = url.to_string();
     for _ in 0..2 {
-        let resp = client
-            .get(&url)
-            .send()
-            .map_err(|e| e.without_url().to_string())?
-            .error_for_status()
-            .map_err(|e| e.without_url().to_string())?;
+        use std::io::Read;
+        let resp = client.get(&url).send().map_err(|e| e.without_url().to_string())?;
+        let status = resp.status();
+        if !status.is_success() {
+            let mut body = String::new();
+            let _ = resp.take(8192).read_to_string(&mut body);
+            if crate::readahead::is_elsewhere_http_status(status.as_u16())
+                && crate::readahead::is_elsewhere_text(&body)
+            {
+                return Err(body.trim().to_string());
+            }
+            let kind = if status.is_client_error() {
+                "client error"
+            } else {
+                "server error"
+            };
+            return Err(format!("HLS playlist HTTP {kind} ({status})"));
+        }
         let text = crate::capped::text_blocking(resp, PLAYLIST_MAX)?;
         match parse(&url, &text)? {
             Playlist::Master(mut variants) => {
@@ -239,5 +251,39 @@ mod tests {
         let s = m.into_segments();
         assert_eq!(s.starts_ms.as_ref().unwrap()[..2], [0, 2500]);
         assert_eq!(s.end_ms, Some(u64::MAX));
+    }
+
+    #[test]
+    fn open_segments_treats_429_and_502_elsewhere_text_as_ordinary_http_errors() {
+        use std::io::{Read, Write};
+        static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+        let client = CLIENT.get_or_init(reqwest::blocking::Client::new);
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for (status, msg) in [
+                ("429 Too Many Requests", "Playing on another device"),
+                ("502 Bad Gateway", "Playing on another device"),
+            ] {
+                let (mut sock, _) = l.accept().unwrap();
+                let mut req = [0u8; 512];
+                let _ = sock.read(&mut req);
+                let _ = write!(
+                    sock,
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{msg}",
+                    msg.len()
+                );
+            }
+        });
+        let err_429 = open_segments(client, &format!("http://{addr}/p.m3u8")).unwrap_err();
+        assert!(
+            err_429.starts_with("HLS playlist HTTP client error (429"),
+            "{err_429}"
+        );
+        let err_502 = open_segments(client, &format!("http://{addr}/p.m3u8")).unwrap_err();
+        assert!(
+            err_502.starts_with("HLS playlist HTTP server error (502"),
+            "{err_502}"
+        );
     }
 }

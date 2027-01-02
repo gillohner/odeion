@@ -409,6 +409,9 @@ pub struct DiscoverItem {
     /// `true` when the service refused with HTTP 429 (rate-limited).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rate_limited: bool,
+    /// Resolved RSS feed URL when `kind == "podcast"` and a feed link is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feed_url: Option<String>,
 }
 
 fn is_zero(n: &u32) -> bool {

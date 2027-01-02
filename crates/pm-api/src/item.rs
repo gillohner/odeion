@@ -1251,6 +1251,7 @@ async fn library_song(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPage
         related: Vec::new(),
         concerts: Vec::new(),
         suggested_tags: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -1394,6 +1395,7 @@ async fn library_album(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPag
         related: Vec::new(),
         concerts: Vec::new(),
         suggested_tags: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -1558,6 +1560,7 @@ async fn library_artist(s: &Arc<NodeState>, n: i64, lang: &str) -> Result<ItemPa
         related: Vec::new(),
         concerts: Vec::new(),
         suggested_tags: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -1684,6 +1687,32 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
         });
     }
     let c = ext.contents;
+    let (pod_plays_from, pod_feed_url, pod_feed_id, pod_subscribed) = match it
+        .feed_url
+        .as_deref()
+        .filter(|_| s.source_enabled(crate::podcasts::SOURCE_ID))
+    {
+        Some(feed_url) => {
+            let sid = crate::podcasts::show_id(feed_url);
+            let who = crate::accounts::asking().own();
+            let sub_list = crate::podcasts::feeds_of(s, &who);
+            let sub = sub_list.iter().find(|f| f.url == feed_url || f.id == sid);
+            (
+                Some(PlaysFrom {
+                    service: crate::podcasts::SOURCE_ID.into(),
+                    kind: "podcast".into(),
+                    id: sid,
+                    label: "Podcasts".into(),
+                    url: Some(feed_url.to_string()),
+                    mode: "full".into(),
+                }),
+                Some(feed_url.to_string()),
+                sub.map(|f| f.id.clone()),
+                Some(sub.is_some()),
+            )
+        }
+        None => (None, None, None, None),
+    };
     let song_self = (kind == "song").then(|| ItemTrack {
         title: it.title.clone().unwrap_or_default(),
         artist: it.artist.clone(),
@@ -1728,7 +1757,9 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
         plays_from: if c.unavailable.is_some() {
             None
         } else {
-            c.plays_from.clone().or_else(|| it.plays_from.clone())
+            pod_plays_from
+                .or_else(|| c.plays_from.clone())
+                .or_else(|| it.plays_from.clone())
         },
         connect: if c.connect.is_empty() {
             it.connect.clone()
@@ -1771,6 +1802,9 @@ async fn external(s: &Arc<NodeState>, kind: &str, id: &str, url: &str, refresh: 
         related: Vec::new(),
         concerts: Vec::new(),
         suggested_tags: Vec::new(),
+        feed_url: pod_feed_url,
+        feed_id: pod_feed_id,
+        subscribed: pod_subscribed,
     }
 }
 

@@ -2888,10 +2888,15 @@ async fn podcast_progress_changes_at_once_are_all_kept() {
         tasks.push(tokio::spawn(async move {
             podcasts::set_progress(
                 State(s),
+                axum::Extension(crate::accounts::Caller {
+                    role: crate::accounts::Role::Owner,
+                    key: None,
+                }),
                 Path(format!("ep{i}")),
                 Json(podcasts::SetProgress {
                     position_ms: Some(1000 + i),
                     played: None,
+                    ..Default::default()
                 }),
             )
             .await

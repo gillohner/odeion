@@ -125,6 +125,8 @@ pub enum View {
     Person,
     Playlist,
     Playlists,
+    Podcast,
+    Podcasts,
     Queue,
     Radio,
     /// An artist's releases, one section at a time.

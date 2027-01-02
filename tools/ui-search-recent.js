@@ -300,11 +300,62 @@ async function others(browser) {
   } finally { await context.close(); }
 }
 
+// A feed-only Pubky podcast result (whose sources lack "podcasts") is remembered and reopens /podcast/...
+async function podcasts(browser) {
+  const feedUrl = 'https://podcast.example/pubky.xml';
+  const feedId = 'feed:' + Buffer.from(feedUrl).toString('base64url');
+  const podHit = {
+    kind: 'podcast',
+    id: feedId,
+    title: 'Pubky Cast',
+    subtitle: 'Mina Reid',
+    sources: ['pubky'],
+    feed_url: feedUrl,
+    keys: [],
+  };
+  const { context, page, state } = await fx.create(browser, 1280, {
+    searchHits: [podHit],
+    fixtures: node(ANNA, {
+      '/sources': { body: [{ id: 'library', name: 'Your library', enabled: true, healthy: true, features: ['search', 'play'], status: 'ready' }, { id: 'podcasts', name: 'Podcasts', enabled: true, healthy: true, features: ['search', 'play'], status: 'ready' }] },
+      '/podcasts/subscriptions': { body: { subscriptions: [] } },
+      '/podcasts/new': { body: { episodes: [] } },
+      [`/podcasts/shows/${encodeURIComponent(feedId)}`]: {
+        body: {
+          source: 'Podcasts',
+          id: feedId,
+          title: 'Pubky Cast',
+          creator: 'Mina Reid',
+          url: feedUrl,
+          feed_id: null,
+          feed_url: feedUrl,
+          subscribed: false,
+          description: 'Independent feed on Pubky',
+          tracks: [],
+        },
+      },
+    }),
+  });
+  try {
+    await empty(page);
+    await type(page, 'pubky');
+    await press(page, '#sresults [data-sother="podcast:0"]', 'Pubky podcast search result');
+    const wantPath = `/podcast/${encodeURIComponent(feedId)}`;
+    check(await until(async () => (await where(page)) === wantPath), `Pubky podcast opens in-app (${await where(page)})`);
+    await empty(page);
+    await reads(page, ['Pubky Cast|Podcast'], 'Pubky podcast without "podcasts" source is kept in Recent');
+    const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('pm.searches.owner') || '[]')[0] || null);
+    check(saved && saved.v === 'podcast' && saved.a && saved.a.id === feedId && saved.a.feed === feedUrl, `Pubky podcast Recent stores podcast route (${JSON.stringify(saved)})`);
+    await press(page, `${PAGE} [data-recent="0"]`, 'Pubky podcast in Recent');
+    check(await until(async () => (await where(page)) === wantPath && page.evaluate(() => /Pubky Cast/.test(document.querySelector('#main h1')?.textContent || ''))), `Pubky podcast Recent reopens Show page (${await where(page)})`);
+    check(!state.errors.length, `Pubky podcast Recent: no page errors (${state.errors.join('; ')})`);
+  } finally { await context.close(); }
+}
+
 (async () => {
   const browser = await chromium.launch();
   try {
     for (const w of [412, 1280]) { await keeps(browser, w); await under(browser, w); await person(browser, w); }
-    await secrets(browser); await tabs(browser); await others(browser);
+    await secrets(browser); await tabs(browser); await others(browser); await podcasts(browser);
   } finally { await browser.close(); }
   console.log(`${ok} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

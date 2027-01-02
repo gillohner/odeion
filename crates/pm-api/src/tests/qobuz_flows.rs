@@ -3414,3 +3414,315 @@ async fn a_qobuz_song_with_an_empty_card_has_its_name_and_its_musicbrainz_song()
     zones(&zone);
     assert_eq!(page("402", &ben_tok).await["title"], "Only in the queue");
 }
+
+/// Two people on a node may sign in with the same Qobuz account, keep separate sessions (signing
+/// out or removing one leaves the other's intact), and still serialize downloads one song at a time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_people_sharing_qobuz_account_keep_separate_sessions_and_one_download_at_a_time() {
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let flac = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../pm-audio/tests/fixtures/60_mono_audio.flac"
+    ))
+    .unwrap();
+    let active = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let b1 = base.clone();
+    let (a1, p1, f1) = (active.clone(), peak.clone(), flac.clone());
+    let mock = Router::new()
+        .route(
+            "/track/getFileUrl",
+            get(move |q: axum::extract::Query<std::collections::HashMap<String, String>>| {
+                let b1 = b1.clone();
+                async move {
+                    let id = q.get("track_id").map(String::as_str).unwrap_or("1");
+                    Json(serde_json::json!({"url": format!("{b1}/file/{id}"), "format_id": 6, "mime_type": "audio/flac"}))
+                }
+            }),
+        )
+        .route(
+            "/file/{id}",
+            get(move || {
+                let (a1, p1, f1) = (a1.clone(), p1.clone(), f1.clone());
+                async move {
+                    let n = a1.fetch_add(1, SeqCst) + 1;
+                    p1.fetch_max(n, SeqCst);
+                    let body = futures_util::stream::unfold(0usize, move |step| {
+                        let (a1, f1) = (a1.clone(), f1.clone());
+                        async move {
+                            if step == 4 {
+                                a1.fetch_sub(1, SeqCst);
+                                return None;
+                            }
+                            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+                            let chunk = if step == 0 { f1 } else { vec![0u8; 4096] };
+                            Some((Ok::<_, std::io::Error>(chunk), step + 1))
+                        }
+                    });
+                    axum::body::Body::from_stream(body)
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, _ben) = two_people_node(dir.path(), "http://127.0.0.1:9").await;
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            qobuz::APP_KEY,
+            &serde_json::json!({"id": "100000000", "secret": "s3cret"}).to_string(),
+        )
+        .unwrap();
+        let anna_who = accounts::Who::Listener(anna.to_string());
+        for who in [accounts::Who::Owner, anna_who.clone()] {
+            who.put(
+                &lib,
+                qobuz::STATE_KEY,
+                Some(
+                    &serde_json::json!({
+                        "enabled": true,
+                        "quality": "cd",
+                        "session": {"token": format!("tok-{}", who.tag()), "user_id": "42", "hires": false}
+                    })
+                    .to_string(),
+                ),
+            )
+            .unwrap();
+        }
+    }
+    let app = router(s.clone());
+    let anna_tok = accounts::mint(&s, anna).unwrap();
+    let (r1, r2) = tokio::join!(
+        send_as(
+            &app,
+            "GET",
+            "/v1/sources/qobuz/stream/101",
+            Some("s3cret"),
+            &[],
+            None
+        ),
+        send_as(
+            &app,
+            "GET",
+            "/v1/sources/qobuz/stream/102",
+            Some(&anna_tok),
+            &[("x-pm-ahead", "1")],
+            None
+        ),
+    );
+    assert_eq!(r1.0, StatusCode::OK);
+    assert_eq!(r2.0, StatusCode::OK);
+    assert_eq!(
+        peak.load(SeqCst),
+        1,
+        "two people on the same Qobuz account never download simultaneously"
+    );
+
+    // Signing Anna out (and removing her) leaves the owner's same-account Qobuz session intact
+    let (st, _, _) = send_as(
+        &app,
+        "DELETE",
+        "/v1/sources/qobuz/unofficial/login",
+        Some(&anna_tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(qobuz::ready(&s, &accounts::Who::Owner).is_ok());
+    accounts::forget_person(&s, anna).await.unwrap();
+    assert!(qobuz::ready(&s, &accounts::Who::Owner).is_ok());
+}
+
+/// When Qobuz refuses playback because the account plays elsewhere, zones and browsers get the
+/// plain-words error without signing the person out, turning the mode off, or retrying.
+#[tokio::test]
+async fn qobuz_playing_on_another_device_stops_without_signing_out_or_retrying() {
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let h2 = hits.clone();
+    let mock = Router::new().route(
+        "/track/getFileUrl",
+        get(move || {
+            let h2 = h2.clone();
+            async move {
+                h2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                (
+                    StatusCode::UNAUTHORIZED,
+                    Json(serde_json::json!({
+                        "status": "error",
+                        "code": 401,
+                        "message": "Your Qobuz account is already playing on another device."
+                    })),
+                )
+            }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            qobuz::APP_KEY,
+            &serde_json::json!({"id": "100000000", "secret": "s3cret"}).to_string(),
+        )
+        .unwrap();
+        accounts::Who::Owner
+            .put(
+                &lib,
+                qobuz::STATE_KEY,
+                Some(
+                    &serde_json::json!({
+                        "enabled": true,
+                        "quality": "cd",
+                        "session": {"token": "q-tok", "user_id": "42", "hires": false}
+                    })
+                    .to_string(),
+                ),
+            )
+            .unwrap();
+    }
+    let app = router(s.clone());
+    let (st, r) = call(&app, "GET", "/v1/sources/qobuz/stream/5966783", None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{r}");
+    assert_eq!(r["error"], "Qobuz is playing on another device with this account");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let s2 = s.clone();
+    let err = tokio::task::spawn_blocking(move || {
+        crate::qobuz::open_track_blocking(&s2.library, "5966783", &accounts::Who::Owner)
+            .err()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(
+        matches!(
+            &err,
+            pm_zones::SourceError::Stopped { reason, .. }
+                if reason == "Qobuz is playing on another device with this account"
+        ),
+        "expected SourceError::Stopped, got {err:?}"
+    );
+    // Session and enabled state stay intact (never logged out by 401 playing elsewhere)
+    let st = qobuz::load(&s.library.lock().unwrap(), &accounts::Who::Owner);
+    assert!(
+        st.enabled && st.session.is_some(),
+        "must stay signed in and enabled"
+    );
+}
+
+/// An ahead-of-time (`x-pm-ahead: 1`) 409 refusal must not populate or read the short-lived
+/// refusal cache, so a fresh non-ahead open seconds later still reaches Qobuz.
+#[tokio::test]
+async fn ahead_409_does_not_block_fresh_playback_ask_on_qobuz() {
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    let flac = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../pm-audio/tests/fixtures/60_mono_audio.flac"
+    ))
+    .unwrap();
+    let busy = Arc::new(AtomicBool::new(true));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (busy_c, hits_c, b_c) = (busy.clone(), hits.clone(), base.clone());
+    let mock = Router::new()
+        .route(
+            "/track/getFileUrl",
+            get(move || {
+                let (busy, hits, base) = (busy_c.clone(), hits_c.clone(), b_c.clone());
+                async move {
+                    hits.fetch_add(1, SeqCst);
+                    if busy.load(SeqCst) {
+                        (
+                            StatusCode::UNAUTHORIZED,
+                            Json(serde_json::json!({
+                                "status": "error",
+                                "code": 401,
+                                "message": "Your Qobuz account is already playing on another device."
+                            })),
+                        )
+                    } else {
+                        (
+                            StatusCode::OK,
+                            Json(serde_json::json!({"url": format!("{base}/file.flac"), "format_id": 6, "mime_type": "audio/flac"})),
+                        )
+                    }
+                }
+            }),
+        )
+        .route("/file.flac", get(move || { let f = flac.clone(); async move { f } }));
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = state(dir.path(), None).await;
+    {
+        let lib = s.library.lock().unwrap();
+        lib.set_setting(
+            qobuz::APP_KEY,
+            &serde_json::json!({"id": "100000000", "secret": "s3cret"}).to_string(),
+        )
+        .unwrap();
+        accounts::Who::Owner
+            .put(
+                &lib,
+                qobuz::STATE_KEY,
+                Some(
+                    &serde_json::json!({
+                        "enabled": true,
+                        "quality": "cd",
+                        "session": {"token": "q-tok", "user_id": "42", "hires": false}
+                    })
+                    .to_string(),
+                ),
+            )
+            .unwrap();
+    }
+    let app = router(s.clone());
+    let (st, r, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/qobuz/stream/5966784",
+        None,
+        &[
+            ("x-pm-ahead", "1"),
+            ("x-pm-player", "app-qobuz"),
+            ("x-pm-seq", "42"),
+        ],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{r}");
+    assert_eq!(hits.load(SeqCst), 1);
+
+    // Other device stopped; fresh open (without x-pm-ahead) with same player/seq must ask Qobuz again.
+    busy.store(false, SeqCst);
+    let (st, _, _) = send_as(
+        &app,
+        "GET",
+        "/v1/sources/qobuz/stream/5966784",
+        None,
+        &[("x-pm-player", "app-qobuz"), ("x-pm-seq", "42")],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        hits.load(SeqCst),
+        2,
+        "fresh open must reach Qobuz instead of hitting cached ahead 409"
+    );
+}

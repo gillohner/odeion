@@ -161,10 +161,11 @@ use types::*;
 
 // ---- errors ----
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ApiError {
     pub status: StatusCode,
     pub message: String,
+    pub retry_after: Option<u64>,
 }
 
 impl ApiError {
@@ -172,6 +173,7 @@ impl ApiError {
         Self {
             status,
             message: message.into(),
+            retry_after: None,
         }
     }
     pub(crate) fn not_found(what: impl Into<String>) -> Self {
@@ -179,6 +181,13 @@ impl ApiError {
     }
     pub(crate) fn bad_request(what: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, what)
+    }
+    pub(crate) fn too_many_requests(what: impl Into<String>, retry_after_secs: u64) -> Self {
+        Self {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            message: what.into(),
+            retry_after: Some(retry_after_secs),
+        }
     }
 }
 
@@ -202,7 +211,13 @@ impl From<pm_zones::SinkError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (self.status, Json(ErrorBody { error: self.message })).into_response()
+        let mut resp = (self.status, Json(ErrorBody { error: self.message })).into_response();
+        if let Some(secs) = self.retry_after {
+            if let Ok(v) = axum::http::HeaderValue::from_str(&secs.to_string()) {
+                resp.headers_mut().insert(axum::http::header::RETRY_AFTER, v);
+            }
+        }
+        resp
     }
 }
 
@@ -798,6 +813,7 @@ fn v1_routes() -> access::Routes {
             "/podcasts/subscriptions/{id}",
             get(podcasts::subscription).delete(podcasts::unsubscribe),
         )
+        .route("/podcasts/shows/{id}", get(podcasts::show))
         .route("/podcasts/new", get(podcasts::newest))
         .route("/podcasts/refresh", post(podcasts::refresh_route))
         .route(
@@ -2159,6 +2175,7 @@ async fn enqueue(
     }
     song_identity::name_queue_items(&s.library.lock().expect("library poisoned"), &mut items);
     if body.replace {
+        crate::podcasts::record_zone_position(&s, &zone);
         zone.stop();
         zone.clear();
     }
@@ -2214,6 +2231,7 @@ fn schedule_clear_undo_eviction(s: &Arc<NodeState>) {
 
 async fn clear_queue(State(s): State<Arc<NodeState>>, Path(id): Path<String>) -> Result<Response, ApiError> {
     let zone = zone_of(&s, &id)?;
+    crate::podcasts::record_zone_position(&s, &zone);
     let cleared = zone.clear_saving();
     let count = cleared.as_ref().map_or(0, |c| c.snapshot.items.len());
     let has_saved = {
@@ -2354,6 +2372,9 @@ async fn transport(
     Json(body): Json<TransportAction>,
 ) -> ApiResult<ZoneState> {
     let zone = zone_of(&s, &id)?;
+    if !matches!(body, TransportAction::Play { index: None }) {
+        crate::podcasts::record_zone_position(&s, &zone);
+    }
     match body {
         TransportAction::Play { index: Some(i) } => zone.play_index(i),
         TransportAction::Play { index: None } => zone.play(),
@@ -2672,6 +2693,10 @@ async fn load(
             it.limit = None;
         }
     }
+    if let Some(it) = body.index.and_then(|i| body.items.get_mut(i)) {
+        it.resume_ms = None;
+    }
+    crate::podcasts::record_zone_position(&s, &to);
     Ok(Json(
         load_zone(
             &to,
@@ -4942,11 +4967,19 @@ mod tests {
         let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen2 = seen.clone();
+        let issued = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let mock = Router::new()
             .route(
                 "/v1/oauth2/token",
-                post(move || async move {
-                    Json(serde_json::json!({"access_token": token, "refresh_token": "r", "expires_in": 3600, "user_id": 77}))
+                post({
+                    let issued = issued.clone();
+                    move || {
+                        let issued = issued.clone();
+                        async move {
+                            let n = issued.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                            Json(serde_json::json!({"access_token": token, "refresh_token": format!("r-{n}"), "expires_in": 3600, "user_id": 77}))
+                        }
+                    }
                 }),
             )
             .route(
@@ -5369,6 +5402,9 @@ mod tests {
                     Ok(None) => Ok(None),
                     Err(crate::tidal_unofficial::FullError::Mode(e)) => Err(format!("mode: {e}")),
                     Err(crate::tidal_unofficial::FullError::Track(e)) => Err(format!("track: {e}")),
+                    Err(crate::tidal_unofficial::FullError::PlayingElsewhere(e)) => {
+                        Err(format!("elsewhere: {e}"))
+                    }
                 }
             })
         })
