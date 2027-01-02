@@ -1240,10 +1240,13 @@
   // gives each release (the node's `release_type`; never guessed from a title or a track count).
   // A compilation, or a release the service doesn't type, is Other. Each section is newest first
   // (the node's order), shows its first 12 and has View all: a paged grid with its own path.
-  const REL_SECTIONS = [['albums', 'Albums', 'albums'], ['eps', 'EPs & singles', 'eps-singles'], ['other', 'Other releases', 'other']];
+  const REL_SECTIONS = [['mine', 'In your library', 'library'], ['albums', 'Albums', 'albums'], ['eps', 'EPs & singles', 'eps-singles'], ['other', 'Other releases', 'other']];
   const REL_PREVIEW = 12; const REL_PAGE = 48;
   const relKey = (a) => (a.compilation || !a.release_type ? 'other' : a.release_type === 'album' ? 'albums' : a.release_type === 'ep' || a.release_type === 'single' ? 'eps' : 'other');
-  const relGroups = (albums) => { const g = { albums: [], eps: [], other: [] }; for (const a of albums || []) g[relKey(a)].push(a); return g; };
+  // (your library's come first, in a section of their own, on a page that also lists what the services
+  // have beyond them: files say no type, so they would end up last)
+  const relMine = (a) => /^lib-/.test(String(a.id || ''));
+  const relGroups = (albums) => { const g = { mine: [], albums: [], eps: [], other: [] }; const both = (albums || []).some(relMine) && !(albums || []).every(relMine); for (const a of albums || []) g[both && relMine(a) ? 'mine' : relKey(a)].push(a); return g; };
   // With nothing typed (a library artist: files carry no release type) the one section is "Releases"
   const relTitle = (key, g) => (key === 'other' && !g.albums.length && !g.eps.length ? 'Releases' : (REL_SECTIONS.find(([k]) => k === key) || [, 'Releases'])[1]);
   // A tile says what the service says besides its section: EP or Single, Compilation, and MusicBrainz's other secondary types (Live, Remix…)

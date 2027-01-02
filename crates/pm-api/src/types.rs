@@ -1732,8 +1732,13 @@ pub struct ItemPage {
     /// is one of them: the library file, the TIDAL track…).
     #[serde(default)]
     pub also_on: Vec<Version>,
-    /// The generic id the page was opened with (`isrc-…`, `mb-…`) when it shows the best
-    /// instance by the play-from order.
+    /// An artist's or album's sources that this one page stands for, the library first, each with
+    /// its own link and (an album) its quality; empty when it has one source. The ids of all of
+    /// them open this page (`one_page`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub joined: Vec<Version>,
+    /// The id the page was opened with when that isn't its own: a generic id (`isrc-…`, `mb-…`)
+    /// that shows the best instance by the play-from order, or another of the `joined` sources.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_as: Option<String>,
     /// Why Play uses another source than the page's own ("Deezer doesn't offer it in this

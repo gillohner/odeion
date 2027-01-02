@@ -2022,6 +2022,7 @@ pub(crate) async fn musicbrainz_contents(
                             "https://coverartarchive.org/release-group/{id}/front-250"
                         )),
                         page,
+                        upc: None,
                         release: crate::releases::musicbrainz(x),
                     });
                 }
@@ -2263,6 +2264,76 @@ fn in_flight() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
     F.get_or_init(Default::default)
 }
 
+fn album_tracks_from_source(item: &crate::types::SourceItem, url: &str) -> Vec<ItemTrack> {
+    let album_id = Some(page_id(url));
+    item.tracks
+        .iter()
+        .map(|t| ItemTrack {
+            no: t.track_no,
+            title: t.title.clone(),
+            artist: t.artist.clone().or_else(|| item.creator.clone()),
+            duration_ms: t.duration_ms,
+            uri: Some(t.url.clone()),
+            track_id: None,
+            page: page_of_queue_uri(&t.url),
+            image: t.image.clone().or_else(|| item.image.clone()),
+            id: page_of_queue_uri(&t.url).map(|p| page_id(&p)),
+            album: Some(item.title.clone()),
+            album_id: album_id.clone(),
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// Load an album's tracks straight from `service` (`tidal` or `qobuz`), never falling back to a
+/// library link on Pinakes or another service's previews.
+pub(crate) async fn load_album_from(
+    s: &NodeState,
+    service: &str,
+    id: &str,
+    url: &str,
+    budget: std::time::Duration,
+) -> Result<(Vec<ItemTrack>, PlaysFrom), ApiError> {
+    use crate::streaming::StreamingService;
+    if !s.source_enabled(service) {
+        return Err(ApiError::new(
+            axum::http::StatusCode::PRECONDITION_FAILED,
+            format!("{} is off", service_name(service)),
+        ));
+    }
+    let (svc_static, svc): (&'static str, Box<dyn StreamingService>) = match service {
+        "tidal" => ("tidal", Box::new(crate::tidal::Tidal)),
+        "qobuz" => ("qobuz", Box::new(crate::qobuz::Qobuz)),
+        _ => return Err(ApiError::bad_request(format!("unknown album source {service}"))),
+    };
+    let l = ServiceLink {
+        service: svc_static,
+        kind: "album",
+        id: id.to_string(),
+        url: url.to_string(),
+        tagged: false,
+        own: false,
+    };
+    let item = match tokio::time::timeout(budget, svc.item(s, &format!("album:{id}"))).await {
+        Ok(Ok(it)) => it,
+        Ok(Err(e)) => return Err(e),
+        Err(_) => {
+            return Err(ApiError::new(
+                axum::http::StatusCode::GATEWAY_TIMEOUT,
+                format!("timed out reading album from {}", service_name(service)),
+            ))
+        }
+    };
+    let tracks = album_tracks_from_source(&item, url);
+    if tracks.is_empty() {
+        return Err(ApiError::not_found(format!(
+            "no tracks returned for album on {}",
+            service_name(service)
+        )));
+    }
+    Ok((tracks, plays_from_link(&l, Access::Full)))
+}
+
 /// How long a page waits for a service's tracks and albums before answering without them.
 pub(crate) const CONTENTS_BUDGET: std::time::Duration = std::time::Duration::from_millis(2500);
 
@@ -2314,9 +2385,19 @@ async fn fetch_contents(
     }
     // Otherwise the service it plays from; when that one lists nothing (Spotify
     // refusing the app, a region gap), the page's own link, then Deezer's previews.
-    let mut candidates: Vec<ServiceLink> = res.link.clone().into_iter().collect();
-    if let Some(own) = it.page.as_deref().and_then(|p| service_link(p, false)) {
-        candidates.push(own);
+    // For a full-access service's artist page, read its own catalogue first (the play-order
+    // link on a Pinakes card with `also_on` can name another service whose discography differs).
+    let own = it.page.as_deref().and_then(|p| service_link(p, false));
+    let mut candidates: Vec<ServiceLink> = Vec::new();
+    if let Some(l) = own
+        .as_ref()
+        .filter(|l| l.kind == "artist" && access(acc, l.service) == Access::Full)
+    {
+        candidates.push(l.clone());
+    }
+    candidates.extend(res.link.clone());
+    if let Some(l) = own {
+        candidates.push(l);
     }
     candidates.extend(
         it.also_on
@@ -2385,24 +2466,7 @@ async fn fetch_contents(
                         }
                         Err(_) => {}
                         Ok(item) => {
-                            out.tracks = item
-                                .tracks
-                                .iter()
-                                .map(|t| ItemTrack {
-                                    no: t.track_no,
-                                    title: t.title.clone(),
-                                    artist: t.artist.clone().or_else(|| item.creator.clone()),
-                                    duration_ms: t.duration_ms,
-                                    uri: Some(t.url.clone()),
-                                    track_id: None,
-                                    page: page_of_queue_uri(&t.url),
-                                    image: t.image.clone().or_else(|| item.image.clone()),
-                                    id: page_of_queue_uri(&t.url).map(|p| page_id(&p)),
-                                    album: Some(item.title.clone()),
-                                    album_id: Some(page_id(&l.url)),
-                                    ..Default::default()
-                                })
-                                .collect();
+                            out.tracks = album_tracks_from_source(&item, &l.url);
                         }
                     },
                     "artist" => {
@@ -2428,6 +2492,7 @@ async fn fetch_contents(
                                         year: r.hit.year,
                                         image: r.hit.image.clone(),
                                         page: r.hit.url.clone(),
+                                        upc: r.hit.upc.clone(),
                                         release: r.release.clone(),
                                     })
                                     .collect();

@@ -12,8 +12,9 @@
 //! event about one of them goes out as `{"seq":n,"type":"hidden"}`, so `seq` has no gaps.
 //!
 //! Controllers may also send `{"type":"ping","id":n}`; the node answers
-//! `{"type":"pong","id":n}` at once (no `seq`), which gives the round-trip
-//! time. A controller that pings is dropped after [`IDLE_TIMEOUT`] without
+//! `{"type":"pong","id":n,"at":ms}` at once (no `seq`), which gives the round-trip time and
+//! the node's steady monotonic clock (`pm_zones::monotonic_ms`). A controller that pings is
+//! dropped after [`IDLE_TIMEOUT`] without
 //! a message, so a half-open socket (a laptop that went to sleep) does not
 //! linger. The node also sends a WebSocket ping every [`SERVER_PING`].
 
@@ -325,7 +326,11 @@ async fn event_stream(socket: WebSocket, s: Arc<NodeState>, c: Caller, token: Op
                     Some(Ok(Message::Text(t))) => match serde_json::from_str::<ClientMsg>(&t) {
                         Ok(ClientMsg::Ping { id }) => {
                             pings = true;
-                            let pong = serde_json::json!({"type": "pong", "id": id});
+                            let pong = serde_json::json!({
+                                "type": "pong",
+                                "id": id,
+                                "at": pm_zones::monotonic_ms(),
+                            });
                             if send_json(&mut tx, &pong).await.is_err() {
                                 break;
                             }
