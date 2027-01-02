@@ -152,6 +152,76 @@ const words = (page, sel) => page.locator(sel).allTextContents().then((l) => l.m
       check(!state.errors.length, `${w}: no page errors (${state.errors.join('; ')})`);
       await context.close();
     }
+
+    // Try again ([data-songsretry] in phone mode and #irelretry) resets aboutTries after hitting the 24-poll cap
+    const phoneInfo = { name: 'This phone', mode: 'phone', capabilities: ['search', 'items', 'sources', 'bookmarks', 'listens', 'songs', 'add-songs', 'service-library', 'home', 'service-downloads'], library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 } };
+    for (const [btnSel, wRetry, retryFixtures, failField] of [
+      ['[data-songsretry]', 412, { ...fixtures, '/info': { body: phoneInfo } }, { songs_failed: true }],
+      ['#irelretry', 1280, fixtures, { catalogue: { source: 'tidal', error: '502 Bad Gateway', complete: false } }],
+    ]) {
+      const { context, page, state } = await fx.create(browser, wRetry, { mobile: wRetry < 600, tracks, fixtures: retryFixtures });
+      await page.clock.install();
+      let step = 0;
+      let refreshed = false;
+      let postRefreshPolls = 0;
+      const artistRetryBase = {
+        ...base, kind: 'artist', id: 'tidal-899', title: 'Pending Artist', source: 'TIDAL', source_id: 'tidal', section: 'artists',
+        target: { uri: 'https://tidal.com/artist/899' },
+        plays_from: from('tidal', 'artist', '899'),
+        about_pending: true,
+      };
+      await context.route((u) => u.pathname === '/v1/item/artist/tidal-899', (r) => {
+        const q = new URL(r.request().url()).searchParams;
+        if (q.has('refresh')) {
+          refreshed = true;
+          return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...artistRetryBase, ...failField, about_pending: true }) });
+        }
+        if (refreshed) {
+          postRefreshPolls += 1;
+          return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...artistRetryBase, ...failField, about_pending: false, about_text: { text: 'Refreshed artist bio', lang: 'en', source: 'Wikipedia', url: 'https://en.wikipedia.org/wiki/Pending_Artist' } }) });
+        }
+        step += 1;
+        const rev = Math.floor(step / 13);
+        return r.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...artistRetryBase, ...failField, also_on: rev ? [v('qobuz', `qobuz-${rev}`, 'Qobuz', `https://open.qobuz.com/artist/${rev}`)] : [] }) });
+      });
+      await fx.go(page, '/artist/tidal-899');
+      let ready = false;
+      for (let i = 0; i < 150 && !ready; i++) {
+        await page.clock.fastForward(50);
+        ready = await page.evaluate((sel) => !!document.querySelector(sel), btnSel);
+        if (!ready) await new Promise((r) => setTimeout(r, 40));
+      }
+      check(ready, `aboutTries ${btnSel}: initial artist page rendered`);
+      while (step < 27) {
+        const before = step;
+        await page.clock.fastForward(3100);
+        for (let j = 0; j < 200 && step === before; j++) await new Promise((r) => setTimeout(r, 20));
+        if (step === 13 || step === 26) {
+          const redrawTarget = step + 1;
+          for (let j = 0; j < 200 && step < redrawTarget; j++) await new Promise((r) => setTimeout(r, 20));
+        }
+        await page.clock.fastForward(10);
+      }
+      const beforeRetry = step;
+      await page.clock.fastForward(4000);
+      await new Promise((r) => setTimeout(r, 40));
+      check(step === beforeRetry && beforeRetry === 27, `aboutTries ${btnSel}: polling stopped at 24 (${beforeRetry} -> ${step})`);
+      await page.evaluate((sel) => document.querySelector(sel)?.click(), btnSel);
+      for (let i = 0; i < 100 && !refreshed; i++) {
+        await page.clock.fastForward(50);
+        if (!refreshed) await new Promise((r) => setTimeout(r, 40));
+      }
+      await page.clock.fastForward(3500);
+      let blurb = '';
+      for (let i = 0; i < 50 && !blurb; i++) {
+        await page.clock.fastForward(50);
+        blurb = await page.evaluate(() => document.querySelector('#iblurb')?.textContent || '');
+        if (!blurb) await new Promise((r) => setTimeout(r, 40));
+      }
+      check(refreshed && postRefreshPolls >= 1 && /Refreshed artist bio/.test(blurb), `aboutTries ${btnSel}: Try again resets aboutTries and resumes about_pending poll (refreshed=${refreshed}, polls=${postRefreshPolls}, blurb=${JSON.stringify(blurb)})`);
+      check(!state.errors.length, `aboutTries ${btnSel}: no page errors (${state.errors.join('; ')})`);
+      await context.close();
+    }
   } finally { await browser.close(); }
   console.log(`${passed} ok, ${failed} failed`);
   process.exit(failed ? 1 : 0);

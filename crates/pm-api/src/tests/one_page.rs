@@ -1092,6 +1092,25 @@ async fn cold_album_keeps_about_pending_while_artist_is_pending() {
         pg2["about_pending"], true,
         "must stay about_pending while Qobuz artist crawl is still in flight: {pg2}"
     );
+    // A service id and a MusicBrainz release-group id that canonicalize to the library page must
+    // also keep `about_pending: true` after replacing the response with `lib-{lib}` (whose own
+    // About cache is already settled).
+    for alias in ["tidal-55".to_string(), format!("mb-{OPERA}")] {
+        let (_, pg_alias) = call(&app, "GET", &format!("/v1/item/album/{alias}"), None).await;
+        assert_eq!(
+            pg_alias["id"],
+            format!("lib-{lib}"),
+            "{alias} must canonicalize to lib-{lib}: {pg_alias}"
+        );
+        assert_eq!(
+            pg_alias["opened_as"], alias,
+            "{alias} must record opened_as: {pg_alias}"
+        );
+        assert_eq!(
+            pg_alias["about_pending"], true,
+            "{alias} canonicalized to library must keep about_pending while Qobuz crawl is in flight: {pg_alias}"
+        );
+    }
     open.send(true).unwrap();
     let settled = whole(&app, &format!("/v1/item/album/lib-{lib}")).await;
     assert_eq!(

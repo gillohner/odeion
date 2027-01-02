@@ -302,7 +302,7 @@
           if ($('#isongs')) { bindSongRows($('#isongs'), songs, { plays_from: pf, fallback }); enableSelect($('#isongs'), songs, { plays_from: pf, fallback }); }
           if (kind === 'artist') {
             bindRelSections($('#ialbums'), pg, id); bindRelRetry();
-            const sr = $('[data-songsretry]', main); if (sr) sr.onclick = () => retryPage(() => { state.viewArg.tries = 0; state.viewArg.refresh = 1; render(); return latestDraw(navGen); }, () => $('[data-songsretry]', main) || $('#iplay', main), sr);
+            const sr = $('[data-songsretry]', main); if (sr) sr.onclick = () => retryPage(() => { state.viewArg.tries = 0; state.viewArg.aboutTries = 0; state.viewArg.refresh = 1; render(); return latestDraw(navGen); }, () => $('[data-songsretry]', main) || $('#iplay', main), sr);
           }
           else if (kind === 'song' && pg.albums.length) bindItemTiles($('#ialbums'), pg.albums, 'album');
           // Related items and concerts come after the page (each outside call has a time budget)

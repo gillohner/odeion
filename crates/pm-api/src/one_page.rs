@@ -1226,6 +1226,7 @@ async fn join_album(
         pg.image = pg.image.take().or(old.image);
         pg.title = pg.title.take().or(old.title);
         pg.versions.extend(old.versions);
+        pg.about_pending |= old.about_pending;
         if a.lib.is_none() {
             pg.artist = old.artist.or(pg.artist.take());
             if let Some(t) = target {
