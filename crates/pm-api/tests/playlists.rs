@@ -2647,6 +2647,17 @@ async fn restore_items_keeps_order_pins_local_tracks_and_reports_missing_library
     assert_eq!(st404, StatusCode::NOT_FOUND);
 }
 
+async fn wait_for_scan_done(s: &NodeState) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
+    while s.is_scanning() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "library scan did not finish within 30s"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test]
 async fn batch_remove_local_checks_index_and_track_id_under_lock() {
     let dir = tempfile::tempdir().unwrap();
@@ -2688,12 +2699,7 @@ async fn batch_remove_local_checks_index_and_track_id_under_lock() {
     let app = router(s.clone());
     let (st, _) = call(&app, "POST", "/v1/library/scan", Some(serde_json::json!({}))).await;
     assert_eq!(st, StatusCode::OK);
-    for _ in 0..500 {
-        if !s.is_scanning() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    wait_for_scan_done(&s).await;
     let (_, found) = call(&app, "GET", "/v1/library/tracks?limit=10", None).await;
     let tracks = found["tracks"].as_array().unwrap();
     let tid = |title: &str| -> i64 {
@@ -2724,6 +2730,7 @@ async fn batch_remove_local_checks_index_and_track_id_under_lock() {
     .await;
     assert_eq!(st, StatusCode::OK, "{made}");
     let id1 = made["summary"]["id"].as_str().unwrap().to_string();
+    let hash1 = made["local_list_hash"].as_str().unwrap().to_string();
 
     assert_eq!(
         call(&app, "DELETE", &format!("/v1/playlists/{id1}/local/0"), None)
@@ -2737,7 +2744,7 @@ async fn batch_remove_local_checks_index_and_track_id_under_lock() {
         "POST",
         &format!("/v1/playlists/{id1}/local/remove"),
         Some(serde_json::json!({
-            "list_hash": test_local_list_hash(&[a_id, b_id, c_id, d_id, e_id]),
+            "list_hash": hash1,
             "items": [
                 { "index": 3, "track_id": d_id },
                 { "index": 1, "track_id": b_id }
@@ -2756,7 +2763,7 @@ async fn batch_remove_local_checks_index_and_track_id_under_lock() {
     assert_eq!(remaining_ids, vec![b_id, c_id, d_id, e_id]);
 
     // Tail addition on another device while indices 0..1 are unchanged still triggers 409 via list_hash.
-    let stale_before_append = test_local_list_hash(&[b_id, c_id, d_id, e_id]);
+    let stale_before_append = after_conflict["local_list_hash"].as_str().unwrap().to_string();
     assert_eq!(
         call(
             &app,
@@ -2788,12 +2795,14 @@ async fn batch_remove_local_checks_index_and_track_id_under_lock() {
         .collect();
     assert_eq!(after_tail_ids, vec![b_id, c_id, d_id, e_id, a_id]);
 
+    let after_tail_hash = after_tail["local_list_hash"].as_str().unwrap().to_string();
+
     // 2. Empty items, missing list_hash, duplicate index, missing collection validation.
     let (st_empty, _) = call(
         &app,
         "POST",
         &format!("/v1/playlists/{id1}/local/remove"),
-        Some(serde_json::json!({ "list_hash": test_local_list_hash(&after_tail_ids), "items": [] })),
+        Some(serde_json::json!({ "list_hash": after_tail_hash, "items": [] })),
     )
     .await;
     assert_eq!(st_empty, StatusCode::BAD_REQUEST);
@@ -2814,7 +2823,7 @@ async fn batch_remove_local_checks_index_and_track_id_under_lock() {
         "POST",
         &format!("/v1/playlists/{id1}/local/remove"),
         Some(serde_json::json!({
-            "list_hash": test_local_list_hash(&after_tail_ids),
+            "list_hash": after_tail_hash,
             "items": [
                 { "index": 0, "track_id": b_id },
                 { "index": 0, "track_id": b_id }
@@ -2829,7 +2838,7 @@ async fn batch_remove_local_checks_index_and_track_id_under_lock() {
         "POST",
         "/v1/playlists/0000000000000/local/remove",
         Some(serde_json::json!({
-            "list_hash": test_local_list_hash(&[b_id]),
+            "list_hash": "af63af4c8601a015",
             "items": [{ "index": 0, "track_id": b_id }]
         })),
     )
@@ -2850,9 +2859,10 @@ async fn batch_remove_local_checks_index_and_track_id_under_lock() {
     .await;
     assert_eq!(st, StatusCode::OK, "{made2}");
     let id2 = made2["summary"]["id"].as_str().unwrap().to_string();
+    let hash2 = made2["local_list_hash"].as_str().unwrap().to_string();
 
     let batch_body = serde_json::json!({
-        "list_hash": test_local_list_hash(&[b_id, b_id, e_id]),
+        "list_hash": hash2,
         "items": [
             { "index": 1, "track_id": b_id },
             { "index": 2, "track_id": e_id }
@@ -2903,12 +2913,13 @@ async fn batch_remove_local_checks_index_and_track_id_under_lock() {
     assert_eq!(after_retry_ids, vec![b_id]);
 
     // Same indices with the updated list_hash still fail 409 when index 1 is out of range.
+    let hash2_after_retry = after_retry["local_list_hash"].as_str().unwrap().to_string();
     let (st_stale, _) = call(
         &app,
         "POST",
         &format!("/v1/playlists/{id2}/local/remove"),
         Some(serde_json::json!({
-            "list_hash": test_local_list_hash(&[b_id]),
+            "list_hash": hash2_after_retry,
             "items": [{ "index": 1, "track_id": b_id }]
         })),
     )
@@ -2943,13 +2954,15 @@ async fn batch_remove_local_checks_index_and_track_id_under_lock() {
         .collect();
     assert_eq!(restored_ids, vec![b_id, b_id, e_id]);
 
+    let hash2_restored = undo_res["local_list_hash"].as_str().unwrap().to_string();
+
     // 4. Out-of-range index -> 409 Conflict; deleted collection -> 404 Not Found.
     let (st_oob, _) = call(
         &app,
         "POST",
         &format!("/v1/playlists/{id2}/local/remove"),
         Some(serde_json::json!({
-            "list_hash": test_local_list_hash(&[b_id, b_id, e_id]),
+            "list_hash": hash2_restored,
             "items": [{ "index": 99, "track_id": b_id }]
         })),
     )
@@ -2964,7 +2977,7 @@ async fn batch_remove_local_checks_index_and_track_id_under_lock() {
         "POST",
         &format!("/v1/collections/{id2}/local/remove"),
         Some(serde_json::json!({
-            "list_hash": test_local_list_hash(&[b_id, b_id, e_id]),
+            "list_hash": hash2_restored,
             "items": [
                 { "index": 1, "track_id": b_id },
                 { "index": 2, "track_id": e_id }
@@ -2988,8 +3001,9 @@ async fn batch_remove_local_checks_index_and_track_id_under_lock() {
     .await;
     assert_eq!(st, StatusCode::OK, "{made3}");
     let id3 = made3["summary"]["id"].as_str().unwrap().to_string();
+    let hash3 = made3["local_list_hash"].as_str().unwrap().to_string();
     let conc_body = serde_json::json!({
-        "list_hash": test_local_list_hash(&[b_id, b_id]),
+        "list_hash": hash3,
         "items": [{ "index": 0, "track_id": b_id }]
     });
     let conc_path = format!("/v1/playlists/{id3}/local/remove");
@@ -3012,21 +3026,6 @@ async fn batch_remove_local_checks_index_and_track_id_under_lock() {
         .map(|t| t["id"].as_i64().unwrap())
         .collect();
     assert_eq!(conc_left, vec![b_id]);
-}
-
-fn test_local_list_hash(ids: &[i64]) -> String {
-    let mut h: u64 = 0xcbf29ce484222325;
-    for (i, id) in ids.iter().enumerate() {
-        if i > 0 {
-            h ^= b',' as u64;
-            h = h.wrapping_mul(0x100000001b3);
-        }
-        for b in id.to_string().as_bytes() {
-            h ^= *b as u64;
-            h = h.wrapping_mul(0x100000001b3);
-        }
-    }
-    format!("{h:016x}")
 }
 
 #[tokio::test]
@@ -3064,14 +3063,10 @@ async fn batch_remove_local_rejects_stale_list_hash_across_restart() {
 
     let (st, _) = call(&app1, "POST", "/v1/library/scan", Some(serde_json::json!({}))).await;
     assert_eq!(st, StatusCode::OK);
-    for _ in 0..500 {
-        if !s1.is_scanning() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    wait_for_scan_done(&s1).await;
     let (_, found) = call(&app1, "GET", "/v1/library/tracks?limit=10", None).await;
     let a_id = found["tracks"][0]["id"].as_i64().unwrap();
+    assert_eq!(a_id, 1);
 
     // Collection starts with [A, A]
     let (st_made, made) = call(
@@ -3086,9 +3081,10 @@ async fn batch_remove_local_rejects_stale_list_hash_across_restart() {
     .await;
     assert_eq!(st_made, StatusCode::OK, "{made}");
     let id = made["summary"]["id"].as_str().unwrap().to_string();
+    assert_eq!(made["local_list_hash"], "457630181827eb73");
 
     let req_body = serde_json::json!({
-        "list_hash": test_local_list_hash(&[a_id, a_id]),
+        "list_hash": "457630181827eb73",
         "items": [{ "index": 0, "track_id": a_id }],
     });
     let path = format!("/v1/playlists/{id}/local/remove");
@@ -3166,20 +3162,63 @@ async fn batch_remove_local_ignores_deleted_library_tracks() {
     let app = router(s.clone());
     let (st, _) = call(&app, "POST", "/v1/library/scan", Some(serde_json::json!({}))).await;
     assert_eq!(st, StatusCode::OK);
-    for _ in 0..500 {
-        if !s.is_scanning() {
-            break;
+    wait_for_scan_done(&s).await;
+    drop(app);
+    drop(s);
+
+    // Pin deterministic IDs 101, 102, 103 in SQLite so fixed FNV-1a vectors can be verified without
+    // reading GET /playlists/{id} after remove_folder.
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        for (title, new_id) in [("Local A", 101_i64), ("Local B", 102_i64), ("Local C", 103_i64)] {
+            let old_id: i64 = conn
+                .query_row("SELECT id FROM tracks WHERE title = ?1", [title], |r| r.get(0))
+                .unwrap();
+            conn.execute("UPDATE tracks SET id = ?1 WHERE id = ?2", [new_id, old_id])
+                .unwrap();
+            conn.execute(
+                "UPDATE track_artists SET track_id = ?1 WHERE track_id = ?2",
+                [new_id, old_id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE files SET track_id = ?1 WHERE track_id = ?2",
+                [new_id, old_id],
+            )
+            .unwrap();
         }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    let (_, found) = call(&app, "GET", "/v1/library/tracks?limit=10", None).await;
-    let tracks = found["tracks"].as_array().unwrap();
-    let tid = |title: &str| -> i64 {
-        tracks.iter().find(|t| t["title"] == title).unwrap()["id"]
-            .as_i64()
-            .unwrap()
-    };
-    let (a_id, b_id, c_id) = (tid("Local A"), tid("Local B"), tid("Local C"));
+
+    let outputs2 = OutputRegistry::new();
+    outputs2.register(Arc::new(NullOutput::new()));
+    let s = NodeState::new(
+        NodeSettings {
+            name: "t".into(),
+            version: "0".into(),
+            db_path: db.clone(),
+            scan_folders: vec![music_a.clone(), music_bc.clone()],
+            art_dir: dir.path().join("art"),
+            mirror_dir: dir.path().join("homeserver"),
+            pipeline: PipelineConfig::default(),
+            token: None,
+            subsonic_user: "pubky".into(),
+            pubky: Default::default(),
+            public_url: "http://127.0.0.1:7788".into(),
+            upnp: false,
+            cast: false,
+            slimproto_port: 0,
+            session_secret_path: None,
+            tidal: Default::default(),
+            spotify: Default::default(),
+            acoustid_key: String::new(),
+            jamendo: Default::default(),
+        },
+        Library::open(&db).unwrap(),
+        outputs2,
+    );
+    let app = router(s.clone());
+    let (a_id, b_id, c_id) = (101_i64, 102_i64, 103_i64);
 
     let (st_made, made) = call(
         &app,
@@ -3193,9 +3232,10 @@ async fn batch_remove_local_ignores_deleted_library_tracks() {
     .await;
     assert_eq!(st_made, StatusCode::OK, "{made}");
     let id = made["summary"]["id"].as_str().unwrap().to_string();
+    assert_eq!(made["local_list_hash"], "f71ab9e06da56594");
 
     // Stale list_hash from before music_a was removed must return 409 rather than removing Local B.
-    let stale_hash = test_local_list_hash(&[a_id, b_id, c_id]);
+    let stale_hash = "f71ab9e06da56594";
 
     // Remove folder music_a (via Library::remove_folder) so playlist.local.{id} still holds a_id
     // while live tracks are [Local B, Local C] (indices 0, 1).
@@ -3215,18 +3255,19 @@ async fn batch_remove_local_ignores_deleted_library_tracks() {
     assert_eq!(st_stale, StatusCode::CONFLICT);
 
     // Even before GET /playlists/{id} runs promote_local, batch removal filters out deleted a_id
-    // so list_hash([b_id, c_id]) and index 0 (b_id) succeed and leave only c_id.
+    // so list_hash([102, 103]) and index 0 (102) succeed and leave only 103.
     let (st_rm, rm_res) = call(
         &app,
         "POST",
         &format!("/v1/playlists/{id}/local/remove"),
         Some(serde_json::json!({
-            "list_hash": test_local_list_hash(&[b_id, c_id]),
+            "list_hash": "78cc176004895590",
             "items": [{ "index": 0, "track_id": b_id }],
         })),
     )
     .await;
     assert_eq!(st_rm, StatusCode::OK, "{rm_res}");
+    assert_eq!(rm_res["local_list_hash"], "4568ba18181c9895");
     let remaining_ids: Vec<i64> = rm_res["local_tracks"]
         .as_array()
         .unwrap()
@@ -3234,4 +3275,128 @@ async fn batch_remove_local_ignores_deleted_library_tracks() {
         .map(|t| t["id"].as_i64().unwrap())
         .collect();
     assert_eq!(remaining_ids, vec![c_id]);
+}
+
+#[tokio::test]
+async fn batch_remove_local_returns_hash_and_allows_unselected_large_track_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let music = dir.path().join("music");
+    std::fs::create_dir(&music).unwrap();
+    write_wav(&music.join("big.wav"), "Local Big", None);
+    write_wav(&music.join("small.wav"), "Local Small", None);
+    let db = dir.path().join("lib.sqlite");
+    let make_settings = || NodeSettings {
+        name: "t".into(),
+        version: "0".into(),
+        db_path: db.clone(),
+        scan_folders: vec![music.clone()],
+        art_dir: dir.path().join("art"),
+        mirror_dir: dir.path().join("homeserver"),
+        pipeline: PipelineConfig::default(),
+        token: None,
+        subsonic_user: "pubky".into(),
+        pubky: Default::default(),
+        public_url: "http://127.0.0.1:7788".into(),
+        upnp: false,
+        cast: false,
+        slimproto_port: 0,
+        session_secret_path: None,
+        tidal: Default::default(),
+        spotify: Default::default(),
+        acoustid_key: String::new(),
+        jamendo: Default::default(),
+    };
+    let outputs1 = OutputRegistry::new();
+    outputs1.register(Arc::new(NullOutput::new()));
+    let s1 = NodeState::new(make_settings(), Library::open(&db).unwrap(), outputs1);
+    let app1 = router(s1.clone());
+
+    let (st, _) = call(&app1, "POST", "/v1/library/scan", Some(serde_json::json!({}))).await;
+    assert_eq!(st, StatusCode::OK);
+    wait_for_scan_done(&s1).await;
+    drop(app1);
+    drop(s1);
+
+    let big_id: i64 = 9_007_199_254_740_993; // 2^53 + 1: JSON.parse rounds this to 9007199254740992
+    let small_id: i64 = 102;
+    {
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        for (title, new_id) in [("Local Big", big_id), ("Local Small", small_id)] {
+            let old_id: i64 = conn
+                .query_row("SELECT id FROM tracks WHERE title = ?1", [title], |r| r.get(0))
+                .unwrap();
+            conn.execute("UPDATE tracks SET id = ?1 WHERE id = ?2", [new_id, old_id])
+                .unwrap();
+            conn.execute(
+                "UPDATE track_artists SET track_id = ?1 WHERE track_id = ?2",
+                [new_id, old_id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE files SET track_id = ?1 WHERE track_id = ?2",
+                [new_id, old_id],
+            )
+            .unwrap();
+        }
+    }
+
+    let outputs2 = OutputRegistry::new();
+    outputs2.register(Arc::new(NullOutput::new()));
+    let s2 = NodeState::new(make_settings(), Library::open(&db).unwrap(), outputs2);
+    let app = router(s2);
+
+    let (st_made, made) = call(
+        &app,
+        "POST",
+        "/v1/playlists",
+        Some(serde_json::json!({
+            "name": "Large Unselected Id",
+            "track_ids": [big_id, small_id],
+        })),
+    )
+    .await;
+    assert_eq!(st_made, StatusCode::OK, "{made}");
+    let id = made["summary"]["id"].as_str().unwrap().to_string();
+
+    let (_, detail) = call(&app, "GET", &format!("/v1/playlists/{id}"), None).await;
+    let list_hash = detail["local_list_hash"]
+        .as_str()
+        .expect("PlaylistDetail includes local_list_hash")
+        .to_string();
+    assert_eq!(list_hash, "511d7f25fd93b14c");
+
+    // Recomputing the hash from JS-rounded 9007199254740992 yields 41127132d80b6467 -> 409.
+    let (st_rounded, _) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id}/local/remove"),
+        Some(serde_json::json!({
+            "list_hash": "41127132d80b6467",
+            "items": [{ "index": 1, "track_id": small_id }],
+        })),
+    )
+    .await;
+    assert_eq!(st_rounded, StatusCode::CONFLICT);
+
+    // Passing the node's opaque local_list_hash unchanged succeeds for small selected ID 102.
+    let (st_ok, rm_res) = call(
+        &app,
+        "POST",
+        &format!("/v1/playlists/{id}/local/remove"),
+        Some(serde_json::json!({
+            "list_hash": list_hash,
+            "items": [{ "index": 1, "track_id": small_id }],
+        })),
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::OK, "{rm_res}");
+    assert_eq!(rm_res["local_list_hash"], "b28c40e58db1a4f1");
+    let remaining_ids: Vec<i64> = rm_res["local_tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(remaining_ids, vec![big_id]);
 }

@@ -923,6 +923,10 @@ pub struct PlaylistDetail {
     /// only (after the items; never synced). They join the playlist once identified.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub local_tracks: Vec<Track>,
+    /// Opaque FNV-1a 64-bit hex hash of the ordered `local_tracks` ids, passed back unchanged
+    /// as `list_hash` to `POST /v1/playlists/{id}/local/remove`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub local_list_hash: String,
     /// Count of newly submitted entries that already matched an item in this collection.
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub already_in: usize,

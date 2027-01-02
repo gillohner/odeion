@@ -40,15 +40,26 @@ const l2 = { ...fx.track, id: 102, title: 'Local Two', canonical_uri: null, mbid
 const l3 = { ...fx.track, id: 103, title: 'Local Three', canonical_uri: null, mbid: null };
 const l4 = { ...fx.track, id: 104, title: 'Local Four', canonical_uri: null, mbid: null };
 const l5 = { ...fx.track, id: 105, title: 'Local Five', canonical_uri: null, mbid: null };
+const lBig = { ...fx.track, id: '__BIG_ID_9007199254740993__', title: 'Local Big', canonical_uri: null, mbid: null };
 const LOCAL_MAP = new Map([l1, l2, l3, l4, l5].map((t) => [t.id, t]));
+// Independent FNV-1a 64-bit test vectors (no duplicate hashing algorithm in the test).
+const LOCAL_HASHES = {
+  '': 'cbf29ce484222325',
+  '101': '4568b818181c952f',
+  '102': '4568b918181c96e2',
+  '101,102': '44d4626cca4b0d9e',
+  '101,102,103': 'f71ab9e06da56594',
+  '101,102,103,104,105': '31490b183b49fe27',
+  '102,103,104,105': 'bcd4dc33e84cc883',
+  '101,102,101': 'f71abbe06da568fa',
+  '101,101': '44d4616cca4b0beb',
+  '9007199254740993,102': '511d7f25fd93b14c',
+  '9007199254740993': 'b28c40e58db1a4f1',
+};
 const localListHash = (tracks) => {
-  const s = (tracks || []).map((t) => t.id).join(',');
-  let h = 0xcbf29ce484222325n;
-  for (let i = 0; i < s.length; i++) {
-    h ^= BigInt(s.charCodeAt(i));
-    h = BigInt.asUintN(64, h * 0x100000001b3n);
-  }
-  return h.toString(16).padStart(16, '0');
+  const key = (tracks || []).map((t) => (t.id === '__BIG_ID_9007199254740993__' ? '9007199254740993' : String(t.id))).join(',');
+  if (!(key in LOCAL_HASHES)) throw new Error(`Missing fixed FNV-1a vector for local list: ${key}`);
+  return LOCAL_HASHES[key];
 };
 
 async function openHarness(browser, width, opts = {}) {
@@ -60,6 +71,7 @@ async function openHarness(browser, width, opts = {}) {
     c_concurrent: { name: 'Concurrent Local', items: [], locals: [l1, l2, l3, l4, l5] },
     c_dups: { name: 'Duplicate Locals', items: [], locals: [l1, l2, l1] },
     c_dup_stale: { name: 'Duplicate Stale', items: [], locals: [l1, l1] },
+    c_large: { name: 'Large Unselected Id', items: [], locals: [lBig, l2] },
     c_listener: { name: 'Listener Mix', items: [{ uri: U1, added_at: 1 }], locals: [] },
     c_phone: { name: 'Phone Synced', items: [{ uri: U1, added_at: 1 }, { uri: U1, added_at: 2 }], locals: [] },
     c_target: { name: 'Target Mix', items: [], locals: [] },
@@ -113,6 +125,8 @@ async function openHarness(browser, width, opts = {}) {
       '/library/tracks/103': { body: l3 },
       '/library/tracks/104': { body: l4 },
       '/library/tracks/105': { body: l5 },
+      '/library/tracks/9007199254740992': { body: { ...lBig, id: 101 } },
+      '/library/tracks/9007199254740993': { body: { ...lBig, id: 101 } },
     },
   });
   await context.routeWebSocket(/\/v1\/events/, (w) => {
@@ -130,6 +144,7 @@ async function openHarness(browser, width, opts = {}) {
       tracks: c.items.map(() => tSync),
       entries: c.items.map((it, idx) => ({ index: idx, uri: it.uri, kind: 'track', added_at: it.added_at })),
       local_tracks: c.locals,
+      local_list_hash: localListHash(c.locals),
     };
   };
 
@@ -138,7 +153,7 @@ async function openHarness(browser, width, opts = {}) {
     const u = new URL(req.url());
     const p = u.pathname.slice(3);
     const m = req.method();
-    const json = (body, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    const json = (body, status = 200) => r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body).replaceAll('"__BIG_ID_9007199254740993__"', '9007199254740993') });
 
     if (p === '/playlists' && m === 'GET') {
       return json(Object.keys(cols).map((id) => ({ ...fx.summary, id, name: cols[id].name, items: cols[id].items.length + cols[id].locals.length })));
@@ -659,6 +674,31 @@ const localTitles = (page) => page.evaluate(() => [...document.querySelectorAll(
           return !!b && b.getClientRects().length > 0;
         });
         check(!hasLocal && hasSel && !state.errors.length, `phoneMode: renders synced #plsongs with Select and no #pllocal (hasLocal=${hasLocal}, hasSel=${hasSel})`);
+      } finally {
+        await context.close();
+      }
+    }
+
+    // 7. Unselected large track ID (> 2^53, 9007199254740993) with small selected ID (102):
+    //    JSON.parse rounds 9007199254740993 to 9007199254740992, so the page MUST echo the node's
+    //    opaque local_list_hash unchanged instead of recomputing it from rounded JS Numbers.
+    {
+      const { context, page, state, cols, reqs } = await openHarness(browser, 1280, { pubkySignedIn: true });
+      try {
+        await fx.go(page, '/playlist/c_large');
+        await until(() => localTitles(page).then((xs) => xs.length === 2), 'large-id: 2 local songs');
+        await page.click('#pllocal [data-selstart]');
+        await page.locator('#pllocal .selbox input').nth(1).check();
+        const batch0 = reqs.batchDeletes.length;
+        await page.click('.selbar [data-sel="remove"]');
+        await until(() => localTitles(page).then((xs) => JSON.stringify(xs) === JSON.stringify(['Local Big'])), 'large-id: removes selected small ID 102 and leaves unselected 9007199254740993');
+        const sent = reqs.batchDeletes[batch0]?.body;
+        check(
+          sent?.list_hash === LOCAL_HASHES['9007199254740993,102']
+            && JSON.stringify(sent?.items) === JSON.stringify([{ index: 1, track_id: 102 }]),
+          `large-id: sends opaque local_list_hash unchanged (${JSON.stringify(sent)})`,
+        );
+        check(cols.c_large.locals.length === 1 && cols.c_large.locals[0].id === '__BIG_ID_9007199254740993__' && !state.errors.length, 'large-id: unselected 9007199254740993 preserved without page errors');
       } finally {
         await context.close();
       }

@@ -398,6 +398,7 @@ pub(crate) fn detail_of(lib: &Library, id: &str, p: &Playlist, public: bool, syn
         tracks: p.items.iter().map(|it| resolve(lib, it)).collect(),
         entries: entries(lib, p),
         local_tracks: Vec::new(),
+        local_list_hash: String::new(),
         already_in: 0,
     }
 }
@@ -405,6 +406,12 @@ pub(crate) fn detail_of(lib: &Library, id: &str, p: &Playlist, public: bool, syn
 fn detail(lib: &Library, row: &MusicPostRow, p: &Playlist) -> PlaylistDetail {
     let tracks = p.items.iter().map(|it| resolve(lib, it)).collect();
     let local_tracks = local_tracks(lib, &row.id);
+    let local_list_hash = if local_tracks.is_empty() {
+        String::new()
+    } else {
+        let ids: Vec<i64> = local_tracks.iter().filter_map(|t| t.id.map(|id| id.0)).collect();
+        local_list_hash(&ids)
+    };
     let mut summary = summary(row, p);
     summary.items += local_tracks.len();
     summary.covers = covers(lib, &row.id, p);
@@ -415,6 +422,7 @@ fn detail(lib: &Library, row: &MusicPostRow, p: &Playlist) -> PlaylistDetail {
         tracks,
         entries: entries(lib, p),
         local_tracks,
+        local_list_hash,
         already_in: 0,
     }
 }
@@ -1675,6 +1683,27 @@ mod stream_item_tests {
         assert_eq!(
             qobuz.as_ref().map(|u| u.to_url()).as_deref(),
             Some("https://open.qobuz.com/track/551")
+        );
+    }
+
+    #[test]
+    fn local_list_hash_matches_fixed_fnv1a_vectors() {
+        assert_eq!(super::local_list_hash(&[]), "cbf29ce484222325");
+        assert_eq!(super::local_list_hash(&[101, 101]), "44d4616cca4b0beb");
+        assert_eq!(super::local_list_hash(&[101, 102, 101]), "f71abbe06da568fa");
+        let twenty: Vec<i64> = (1..=20).collect();
+        assert_eq!(super::local_list_hash(&twenty), "57a248516d2644d5");
+        assert_eq!(
+            super::local_list_hash(&[9_007_199_254_740_993, 102]),
+            "511d7f25fd93b14c"
+        );
+        assert_eq!(
+            super::local_list_hash(&[9_007_199_254_740_992, 102]),
+            "41127132d80b6467"
+        );
+        assert_eq!(
+            super::local_list_hash(&[9_007_199_254_740_993]),
+            "b28c40e58db1a4f1"
         );
     }
 }
