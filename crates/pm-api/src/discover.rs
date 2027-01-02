@@ -2939,7 +2939,7 @@ fn detail_item(s: &NodeState, r: &pm_pubky::pinakes::ResourceDetail) -> (Discove
                 .and_then(|t| t.album.as_ref().and_then(|a| a.id))
         });
     let kind = kind_of(&r.card);
-    let also_on = if detail_links_fit(&lib, r) {
+    let also_on = if kind != "track" || detail_links_fit(&lib, r) {
         also_on_rows(r.also_on())
     } else {
         Vec::new()
