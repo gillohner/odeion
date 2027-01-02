@@ -1650,10 +1650,9 @@ pub(crate) fn forget_tag_cache() {
 async fn geocode(s: &NodeState, city: &str) -> Result<HomeLocation, ApiError> {
     let base = s.nominatim_base.read().expect("nominatim lock").clone();
     let resp = s
-        .http_client()
+        .http_client_with_contact()
         .get(format!("{base}/search"))
         .query(&[("q", city), ("format", "jsonv2"), ("limit", "1")])
-        .header(reqwest::header::USER_AGENT, s.user_agent())
         .send()
         .await
         .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, format!("OpenStreetMap: {e}")))?;

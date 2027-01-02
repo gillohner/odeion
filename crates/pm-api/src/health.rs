@@ -22,9 +22,9 @@ fn cache() -> &'static Cache {
 }
 
 /// Any HTTP answer means the part is reachable; a timeout or a refused connection means it is not.
-async fn reachable(s: &NodeState, url: &str) -> Result<u64, String> {
+async fn reachable(http: &reqwest::Client, url: &str) -> Result<u64, String> {
     let t = Instant::now();
-    match tokio::time::timeout(PROBE, s.http_client().get(url).send()).await {
+    match tokio::time::timeout(PROBE, http.get(url).send()).await {
         Ok(Ok(_)) => Ok(t.elapsed().as_millis() as u64),
         Ok(Err(e)) => Err(if e.is_connect() {
             "cannot connect".into()
@@ -96,32 +96,36 @@ async fn probe_all(s: &Arc<NodeState>) -> Vec<HealthPart> {
                 Some(b) => Some(part(
                     "pinakes",
                     "Pinakes (Home, links, tags)",
-                    reachable(s, &format!("{b}/v1/info")).await,
+                    reachable(&s.http_client_with_contact(), &format!("{b}/v1/info")).await,
                 )),
                 None => None,
             }
         },
         async {
             match &tidal {
-                Some(b) => Some(part("tidal", "TIDAL", reachable(s, b).await)),
+                Some(b) => Some(part("tidal", "TIDAL", reachable(&s.http_client(), b).await)),
                 None => None,
             }
         },
         async {
             match &jamendo {
-                Some(b) => Some(part("jamendo", "Jamendo", reachable(s, b).await)),
+                Some(b) => Some(part("jamendo", "Jamendo", reachable(&s.http_client(), b).await)),
                 None => None,
             }
         },
         async {
             match &subsonic {
-                Some(u) => Some(part("subsonic", "Your server", reachable(s, u).await)),
+                Some(u) => Some(part(
+                    "subsonic",
+                    "Your server",
+                    reachable(&s.http_client(), u).await,
+                )),
                 None => None,
             }
         },
         async {
             match &jellyfin {
-                Some(u) => Some(part("jellyfin", "Jellyfin", reachable(s, u).await)),
+                Some(u) => Some(part("jellyfin", "Jellyfin", reachable(&s.http_client(), u).await)),
                 None => None,
             }
         },

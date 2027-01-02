@@ -54,7 +54,8 @@ pub(crate) async fn fetch_feed(s: &NodeState, url: &str) -> Result<Feed, ApiErro
 
 pub async fn search_shows(s: &NodeState, term: &str, limit: u32) -> Result<Vec<Show>, ApiError> {
     let subscribed: Vec<String> = feeds(s).into_iter().map(|f| f.url).collect();
-    Ok(pm_sources::podcasts::search_shows(
+    Ok(pm_sources::podcasts::search_shows_with_clients(
+        &s.http_client_with_contact(),
         &s.http_client(),
         &s.pinakes_base(),
         DEFAULT_ITUNES,
@@ -585,5 +586,106 @@ mod tests {
         let item = Podcasts.item_json(&s, &old_id).await.unwrap();
         assert_eq!(item["tracks"][1]["ep_id"], old_ep1);
         assert_eq!(item["tracks"][1]["position_ms"], 60_000);
+    }
+
+    #[tokio::test]
+    async fn podcast_feed_request_carries_no_contact() {
+        use std::io::{Read, Write};
+
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), Some("fixture-owner")).await;
+        s.set_contact("owner@example.org").unwrap();
+
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/feed.xml", l.local_addr().unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((mut c, _)) = l.accept() {
+                let mut req = [0u8; 4096];
+                let n = c.read(&mut req).unwrap_or(0);
+                let _ = tx.send(String::from_utf8_lossy(&req[..n]).into_owned());
+                let answer = format!("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{FEED}");
+                let _ = c.write_all(answer.as_bytes());
+            }
+        });
+
+        let feed = fetch_feed(&s, &url).await.unwrap();
+        assert_eq!(feed.title, "Test & Show");
+        let raw = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        let ua = raw
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("user-agent:"))
+            .expect("User-Agent header sent");
+        assert!(ua.to_ascii_lowercase().contains("pubky-music-node/"), "{ua}");
+        assert!(
+            !ua.contains("owner@example.org"),
+            "contact leaked to podcast host: {ua}"
+        );
+    }
+
+    #[tokio::test]
+    async fn podcast_search_sends_contact_to_pinakes_only() {
+        use std::io::{Read, Write};
+
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), Some("fixture-owner")).await;
+        s.set_contact("owner@example.org").unwrap();
+
+        let accept_once = |body: &'static str| {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", l.local_addr().unwrap());
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                if let Ok((mut c, _)) = l.accept() {
+                    let mut req = [0u8; 4096];
+                    let n = c.read(&mut req).unwrap_or(0);
+                    let _ = tx.send(String::from_utf8_lossy(&req[..n]).into_owned());
+                    let answer = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}"
+                    );
+                    let _ = c.write_all(answer.as_bytes());
+                }
+            });
+            (url, rx)
+        };
+
+        let (pinakes_url, pinakes_rx) = accept_once(r#"{"items":[]}"#);
+        let (itunes_url, itunes_rx) = accept_once(r#"{"results":[]}"#);
+
+        let shows = pm_sources::podcasts::search_shows_with_clients(
+            &s.http_client_with_contact(),
+            &s.http_client(),
+            &pinakes_url,
+            &itunes_url,
+            "ambient",
+            10,
+            &[],
+        )
+        .await
+        .unwrap();
+        assert!(shows.is_empty());
+
+        let pinakes_req = pinakes_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        let pinakes_ua = pinakes_req
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("user-agent:"))
+            .unwrap();
+        assert!(pinakes_ua.contains("owner@example.org"), "{pinakes_ua}");
+
+        let itunes_req = itunes_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        let itunes_ua = itunes_req
+            .lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("user-agent:"))
+            .unwrap();
+        assert!(
+            itunes_ua.to_ascii_lowercase().contains("pubky-music-node/"),
+            "{itunes_ua}"
+        );
+        assert!(
+            !itunes_ua.contains("owner@example.org"),
+            "contact leaked to iTunes: {itunes_ua}"
+        );
     }
 }

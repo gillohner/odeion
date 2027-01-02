@@ -56,6 +56,8 @@ on:
       - tools/android-*.py
       - tools/release/android/**
       - tools/release/android-patch.py
+      - tools/release/android-backup-check.py
+      - tools/release/android-label-check.py
       - tools/release/android-python-bundle.py
       - tools/release/updater-manifest.py
       - tools/release/aab-check.py
@@ -116,6 +118,8 @@ jobs:
           python3 -I tools/android-endpoint-test.py
           python3 -I tools/android-native-pages-test.py
           python3 -I tools/android-phone-mode.py --self-test
+          python3 -I tools/release/android-backup-check.py --self-test
+          python3 -I tools/release/android-label-check.py
       - id: pick
         env:
           EVENT: ${{ github.event_name }}
@@ -139,7 +143,7 @@ jobs:
           }
           zone=$(covers 'crates/(pm-offline|pm-app-player|pm-audio|pm-desktop|pm-discovery|pm-remote|pm-endpoint|pm-stream|pm-out-net|pm-out-local|pm-usb-audio|pm-api|pm-web|pm-zones|pm-node)/|Cargo\.(toml|lock)$|tools/android-(endpoint|ui-tour|native-pages)(-test)?\.py$|tools/fixtures/android-ui-tour/|tools/release/android-patch\.py$|tools/release/android/')
           ring=$(covers 'crates/(pm-desktop|pm-pubky)/|tools/android-ring-probe\.py$|tools/release/android-patch\.py$')
-          update=$(covers 'crates/pm-desktop/|crates/pm-web/ui/app/(06-engines|27-pages-settings)\.js$|tools/android-update-probe\.py$|tools/release/(android-patch\.py|android-python-bundle\.py|android/|updater-manifest\.py|aab-check\.py|android-sign\.sh)|\.github/workflows/release\.yml$')
+          update=$(covers 'crates/pm-desktop/|crates/pm-web/ui/app/(06-engines|27-pages-settings)\.js$|tools/android-update-probe\.py$|tools/release/(android-patch\.py|android-backup-check\.py|android-label-check\.py|android-python-bundle\.py|android/|updater-manifest\.py|aab-check\.py|android-sign\.sh)|\.github/workflows/release\.yml$')
           background=$(covers 'crates/(pm-desktop|pm-app-player|pm-audio)/|tools/release/android/|tools/release/android-patch\.py$|tools/android-background-probe\.py$|tools/android-endpoint\.py$')
           sources=$(covers 'crates/(pm-sources|pm-appdata|pm-model)/|Cargo\.(toml|lock)$')
           phone=$(covers 'crates/(pm-desktop|pm-offline|pm-sources|pm-pubky|pm-appdata|pm-library|pm-model|pm-discovery|pm-remote|pm-app-player|pm-audio|pm-web)/|tools/android-phone-mode\.py$|tools/release/(android-patch\.py|android-python-bundle\.py)|tools/release/android/')
@@ -320,6 +324,8 @@ jobs:
         run: |
           (cd crates/pm-desktop && bash "$RUNNER_TEMP/tauri.sh" --ci --apk --target x86_64 --features phone-youtube)
           bash "$RUNNER_TEMP/sign.sh" "$(bash "$RUNNER_TEMP/built.sh")" out/plain/app.apk
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          python3 -I tools/release/android-backup-check.py out/plain/app.apk "$bt/aapt2"
           # The APK's size and its largest parts, so a change that grows the app shows in the run
           {
             echo "### APK (x86_64, plain): $(stat -c %s out/plain/app.apk) bytes"
@@ -336,11 +342,15 @@ jobs:
         run: |
           (cd crates/pm-desktop && bash "$RUNNER_TEMP/tauri.sh" --ci --apk --target x86_64 --features phone-mode-fixture,phone-youtube)
           bash "$RUNNER_TEMP/sign.sh" "$(bash "$RUNNER_TEMP/built.sh")" out/phone/app.apk
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          python3 -I tools/release/android-backup-check.py out/phone/app.apk "$bt/aapt2"
       - name: the APK with the Ring transport probe (x86_64)
         if: env.RING == 'true'
         run: |
           (cd crates/pm-desktop && bash "$RUNNER_TEMP/tauri.sh" --ci --apk --target x86_64 --features ring-transport-probe,phone-youtube)
           bash "$RUNNER_TEMP/sign.sh" "$(bash "$RUNNER_TEMP/built.sh")" out/ring/app.apk
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          python3 -I tools/release/android-backup-check.py out/ring/app.apk "$bt/aapt2"
           cp "$RUNNER_TEMP"/fixture/{ca.pem,leaf.pem,leaf.key} out/ring/
       - name: N and N+1 with the fixture update feed (x86_64)
         if: env.UPDATE == 'true'
@@ -361,6 +371,8 @@ jobs:
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$bt/aapt2" dump badging "$GITHUB_WORKSPACE/out/update/old.apk" | grep -E "^package|REQUEST_INSTALL_PACKAGES"
           "$bt/aapt2" dump badging "$GITHUB_WORKSPACE/out/update/new.apk" | grep -E "^package"
+          python3 -I ../../tools/release/android-backup-check.py "$GITHUB_WORKSPACE/out/update/old.apk" "$bt/aapt2"
+          python3 -I ../../tools/release/android-backup-check.py "$GITHUB_WORKSPACE/out/update/new.apk" "$bt/aapt2"
       # As release.yml builds it: the APKs have the updater and Option B YouTube, the .aab has neither.
       - name: the .aab has neither updater nor Option B YouTube
         if: env.UPDATE == 'true'

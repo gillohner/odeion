@@ -257,8 +257,10 @@ jobs:
           python3 -I ../../tools/release/android-patch.py . --without-updater --without-youtube
           ODEION_UPDATE_CHANNEL= npx tauri android build --ci --aab \
             --target aarch64 --target armv7 --target x86_64 --config release.conf.json
-          python3 -I ../../tools/release/aab-check.py gen/android/app/build/outputs \
-            "$(find gen/android/app/build/outputs/apk -name '*universal-release*.apk' | head -1)"
+          universal_apk=$(find gen/android/app/build/outputs/apk -name '*universal-release*.apk' | head -1)
+          python3 -I ../../tools/release/aab-check.py gen/android/app/build/outputs "$universal_apk"
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          python3 -I ../../tools/release/android-backup-check.py "$universal_apk" "$bt/aapt2"
       - name: sign
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}

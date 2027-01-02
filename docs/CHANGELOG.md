@@ -6,6 +6,8 @@ Newest first. Dates are when the change landed on `main`.
 
 ### 2027-01-02
 
+- **Your contact (your Pubky profile address or typed email/website) now goes only to services that ask for one (MusicBrainz, Wikimedia, OpenStreetMap Nominatim, Pinakes, and Nexus); all other services receive only `pubky-music-node/<version>`.** Lyrics from LRCLIB now also work on a node without a contact set. Tests: `crates/pm-api/src/podcasts.rs` (`podcast_feed_request_carries_no_contact`), `crates/pm-api/src/tests/library_core.rs` (`lrclib_request_carries_no_contact`, `musicbrainz_proxy_carries_contact`).
+- **The Android app no longer copies its storage into cloud backups or phone-to-phone transfers.** On a new phone you sign in again. Checks: `tools/release/android-label-check.py`, `tools/release/android-backup-check.py`, `tools/release/aab-check.py`.
 - **Nothing changes on screen (groundwork for Listen together):** `/v1/events` `pong` answers now include `at`, the node's steady monotonic clock in milliseconds, and `pm-zones` gains a wall-clock-paced silent output (`ClockOutput`), `SilentSource`, `Zones::create_with`, and atomic `(position_ms, at_ms)` clock snapshots captured together inside `publish()`. Idle nodes and existing speakers and queues behave as before. Tests: `crates/pm-zones/src/outputs/clock.rs`, `crates/pm-zones/tests/zone.rs`, `crates/pm-api/tests/node_setup.rs`, `crates/pm-client/tests/resync.rs`.
 
 ### 2027-01-01

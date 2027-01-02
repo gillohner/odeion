@@ -53,6 +53,12 @@ if not native_libs:
     die("the .aab has no libpm_desktop_lib.so")
 if NATIVE_MARKER in native_libs:
     die("the .aab's libpm_desktop_lib.so still contains the Option B YouTube runtime")
+for attr in (b"allowBackup", b"dataExtractionRules", b"fullBackupContent"):
+    if attr not in manifest:
+        die(f"the .aab's manifest is missing {attr.decode()}")
+for xml_name in ("odeion_data_extraction_rules.xml", "odeion_backup_rules.xml"):
+    if not any(n.endswith(xml_name) for n in names):
+        die(f"the .aab is missing {xml_name}")
 
 with zipfile.ZipFile(apk) as z:
     apk_names = z.namelist()

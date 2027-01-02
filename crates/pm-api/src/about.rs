@@ -82,10 +82,27 @@ pub(crate) async fn get_json(s: &NodeState, url: &str) -> Option<Value> {
     }
 }
 
+/// A GET of JSON without personal contact (for services that do not ask for one).
+pub(crate) async fn get_json_plain(s: &NodeState, url: &str) -> Option<Value> {
+    let resp = s
+        .http_client()
+        .get(url)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    crate::capped::json(resp, crate::capped::SERVICE_JSON_MAX)
+        .await
+        .ok()
+}
+
 /// Like [`get_json`], reporting whether a failure was 404 ([`MbResponse::Missing`]) or a
 /// network / 5xx / 429 error ([`MbResponse::Unavailable`]).
 pub(crate) async fn get_json_status(s: &NodeState, url: &str) -> MbResponse {
-    let http = s.http_client();
+    let http = s.http_client_with_contact();
     let bases = s.info_bases.read().expect("info bases").clone();
     let mut turn = None;
     if url.contains("/ws/2/") {
