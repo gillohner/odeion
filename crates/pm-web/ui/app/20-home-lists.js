@@ -19,16 +19,21 @@
       ? (it.sources.find((s) => s && s.service === pf.service && (!pf.url || s.url === pf.url))
          || it.sources.find((s) => s && s.service === pf.service))
       : null;
-    const libWins = !pf ? !!it.in_library : pf.service === 'library';
-    const libId = (it.in_library && it.in_library.id != null)
-      ? it.in_library.id
+    const lib = it.in_library || null;
+    const libWins = !pf ? !!lib : pf.service === 'library';
+    const libAlbum = libWins && !it.album && !it.album_id && lib && lib.album && lib.album.title ? lib.album : null;
+    const libArtist = libWins && lib && Array.isArray(lib.artists) && lib.artists.length
+      ? lib.artists.map((a) => (typeof a === 'string' ? a : a && a.name)).filter(Boolean).join(', ')
+      : null;
+    const libId = (lib && lib.id != null)
+      ? lib.id
       : (winSrc && winSrc.track_id != null ? winSrc.track_id : null);
     const winUri = (winSrc && winSrc.stream_uri) || it.playable || it.stream_uri || null;
     return {
       title: itemName(it),
-      artist: it.artist,
-      album: it.album || (it.versions ? `${it.versions + 1} versions` : null),
-      album_id: it.album_id || null,
+      artist: it.artist || libArtist || null,
+      album: it.album || (libAlbum && libAlbum.title) || (it.versions ? `${it.versions + 1} versions` : null),
+      album_id: it.album_id || (libAlbum && libAlbum.id != null ? `lib-${libAlbum.id}` : null),
       // (a library song with no address on the web, `track:<id>`, is that library song: its page, and
       // its ⋯ asks which song it is instead of offering Wrong match?…)
       id: itemPageId(it.page || it.uri),
@@ -38,7 +43,7 @@
       ep_id: it.ep_id || null,
       resume_ms: it.position_ms || it.resume_ms || 0,
       image: it.image,
-      duration_ms: it.duration_ms || (winSrc && winSrc.duration_ms) || null,
+      duration_ms: it.duration_ms || (winSrc && winSrc.duration_ms) || (libWins && lib && lib.duration_ms) || null,
       plays: it.plays_from || null,
       sources: Array.isArray(it.sources) && it.sources.length ? it.sources : null,
       entry_uris: Array.isArray(it.entry_uris) ? it.entry_uris : [],
@@ -154,7 +159,10 @@
     const colsInto = full && colTiles ? tileGroups.findIndex(([n]) => n === 'Collections') : -1;
     const colHtml = colTiles && colsInto < 0 ? `<div class="grid hcols">${colTiles}</div>` : '';
     const peopleHtml = people.length ? `<div class="list hpeople">${people.slice(0, full ? 60 : 8).map((p) => {
-      const chips = (p.tags || []).slice(0, 3).map((l) => tagChip(l, { attrs: `data-tag-open="${esc(l)}"`, title: `#${l}` })).join('');
+      const pTags = p.tags || [];
+      const rest = Math.max(0, pTags.length - 3);
+      const chips = pTags.slice(0, 3).map((l) => tagChip(l, { attrs: `data-tag-open="${esc(l)}"`, title: `#${l}` })).join('')
+        + (rest > 0 ? `<button type="button" class="ptag ptag-more" data-persontag-more="${esc(p.id)}" aria-label="${rest} more tags for ${esc(p.name)}">+${rest}</button>` : '');
       const followLabel = `${p.following ? 'Following' : 'Follow'} ${p.name}`;
       const rowLabel = [p.name, p.reason].filter(Boolean).join(', ');
       const followBtn = !p.you && p.follow_known !== false && can('owner_music') ? `<button class="btn sm ${p.following ? '' : 'primary'}" type="button" data-hfollow="${esc(p.id)}" data-hpname="${esc(p.name)}" aria-pressed="${!!p.following}" aria-label="${esc(followLabel)}">${p.following ? `${icon('check')} Following` : `${icon('plus')} Follow`}</button>` : '';
@@ -244,8 +252,25 @@
       keyAct(b);
     });
     $$('[data-hperson]', el).forEach((b) => {
-      const open = (e) => { if (e && e.target.closest('[data-tag-open],[data-hfollow]')) return; if (e) e.stopPropagation(); setView('person', b.dataset.hperson); };
+      const open = (e) => { if (e && e.target.closest('[data-tag-open],[data-persontag-more],[data-hfollow]')) return; if (e) e.stopPropagation(); setView('person', b.dataset.hperson); };
       b.onclick = open; if (b.classList.contains('hperson-row')) keyAct(b, () => setView('person', b.dataset.hperson));
+    });
+    const openPersonTagSheet = (pid, lbl = null, anchor = null) => {
+      const person = (sec.people || []).find((x) => x.id === pid);
+      if (!person) return;
+      openTagSheet({
+        title: person.name,
+        kind: 'person',
+        groups: [{ scope: 'song', name: 'Tags they use', ref: null, own: null, pub: { state: 'ok', tags: (person.tags || []).map((l) => [l, 0]), faces: {} } }],
+        readOnlyCounts: true,
+        focusLabel: lbl,
+        returnFocus: anchor,
+      });
+    };
+    $$('[data-persontag-more]', el).forEach((b) => b.onclick = (e) => { e.stopPropagation(); openPersonTagSheet(b.dataset.persontagMore, null, b); });
+    $$('.hperson-tags', el).forEach((box) => {
+      const row = box.closest('[data-hperson]');
+      if (row) bindTagLongPress(box, (lbl, anchor) => openPersonTagSheet(row.dataset.hperson, lbl, anchor));
     });
     $$('[data-hfollow]', el).forEach((b) => b.onclick = async (e) => {
       e.stopPropagation();

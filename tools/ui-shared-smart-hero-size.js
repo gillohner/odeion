@@ -2,11 +2,13 @@
 // 48 px tall, a shared collection's Duplicate and Copy link plain 48 px icons on the right (Duplicate was an
 // outlined box beside a plain Copy link, both 44 px), a smart collection's Edit on the right. Where the row is
 // short for its words (a 320 px phone, a larger font size) the album's steps keep it one line: Copy link wrapped
-// alone onto a second line on every 320 px phone, and Edit at 130 %. Follow keeps the width of Following, so
-// tapping it doesn't move Duplicate and Copy link (it grew 19 px and at 360 px and 130 % pushed Copy link down).
-// Desktop is unchanged.
+// alone onto a second line on every 320 px phone, and Edit at 130 %. Follow keeps the width of Following at both
+// phone and desktop widths (before, tapping Follow or loading an already-followed collection on desktop shifted
+// Duplicate and Copy link 19 px right; and while spinning with its icon hidden on narrow/zoomed phones, Follow
+// or Following widened and pushed Duplicate/Copy link onto a second row, fixed by centering the spinner over
+// hidden words, including forced colours).
 // Real UI in Chromium against fixtures (no node), phones at 320, 360 and 412 px (also with the Android app's
-// pmDesktop), Android's font size as text zoom, and 1280 px.
+// pmDesktop and Android's font size as text zoom), forced colours, and desktop/tablet 600–1280 px.
 //   node tools/ui-shared-smart-hero-size.js [repo] [shots]
 const { chromium } = require(require.resolve('playwright', { paths: [process.cwd(), __dirname] }));
 const fs = require('node:fs'); const path = require('node:path');
@@ -49,6 +51,89 @@ const row = (page, play) => page.evaluate((play) => {
 }, play);
 const fmt = (r) => r.boxes.map((b) => `${b.id}:${b.w}×${b.h}@${b.l}`).join(' ');
 const byId = (r, id) => r && r.boxes.find((b) => b.id === id);
+const until = async (fn, ms = 10000) => { const t0 = Date.now(); for (;;) { const v = await fn().catch(() => null); if (v) return v; if (Date.now() - t0 > ms) return v; await new Promise((r) => setTimeout(r, 30)); } };
+const spinState = (page, id) => page.evaluate((id) => {
+  const e = document.getElementById(id);
+  if (!e) return null;
+  const cs = getComputedStyle(e);
+  return {
+    icon: !!e.querySelector('.ic')?.getClientRects().length,
+    spins: e.classList.contains('is-spinning') || e.classList.contains('starting'),
+    busy: e.getAttribute('aria-busy') === 'true',
+    fill: cs.webkitTextFillColor,
+    own: cs.forcedColorAdjust === 'none',
+    over: getComputedStyle(e, '::after').position === 'absolute',
+  };
+}, id);
+const attachBookmarks = async (page, initial = []) => {
+  let posts = [...initial];
+  let held = null;
+  let getHold = null;
+  const hold = () => { let go; const p = new Promise((r) => { go = r; }); const t = setTimeout(go, 10000); held = { p, go: () => { clearTimeout(t); go(); } }; return held; };
+  const holdGet = () => { let go; const p = new Promise((r) => { go = r; }); const t = setTimeout(go, 10000); getHold = { p, go: () => { clearTimeout(t); go(); } }; return getHold; };
+  await page.route(/\/v1\/bookmarks(\?|$)/, async (r) => {
+    const m = r.request().method();
+    const json = (body) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+    if (m === 'GET') {
+      if (getHold) { const g = getHold; getHold = null; await g.p; }
+      return json({ uris: [], posts: [...posts], tracks: [], albums: [], artists: [], other: [] });
+    }
+    if (held) { const h = held; held = null; await h.p; }
+    if (m === 'PUT') {
+      const b = r.request().postDataJSON();
+      if (b && b.uri && !posts.includes(b.uri)) posts.push(b.uri);
+      return json({ ok: true });
+    }
+    if (m === 'DELETE') {
+      const u = new URL(r.request().url()).searchParams.get('uri');
+      posts = posts.filter((x) => x !== u);
+      return json({ ok: true });
+    }
+    return r.fallback();
+  });
+  return { hold, holdGet };
+};
+const checkFollowRoundTrip = async (page, at, baseSh, bm, { forced = false, checkOverlay = true } = {}) => {
+  const f1 = byId(baseSh, 'shfollow');
+  const toggleAndCheck = async (targetPressed, what) => {
+    const wasState = await spinState(page, 'shfollow');
+    const h = bm.hold();
+    let spinSh = null;
+    let spinInfo = null;
+    try {
+      await page.click('#shfollow');
+      await page.mouse.move(1, 1);
+      const spun = await until(async () => {
+        const s = await spinState(page, 'shfollow');
+        return s && s.spins ? s : null;
+      });
+      if (spun) {
+        spinInfo = spun;
+        spinSh = await row(page, 'shplay');
+      }
+      check(!!spun, `${at}: ${what} spins while waiting`);
+    } finally { h.go(); }
+    if (spinSh && spinInfo) {
+      const sf = byId(spinSh, 'shfollow');
+      check(f1 && sf && f1.w === sf.w && f1.h === sf.h, `${at}: ${what}'s spinner keeps Follow size (${f1 && `${f1.w}×${f1.h}`} → ${sf && `${sf.w}×${sf.h}`})`);
+      check(spinSh.lines === baseSh.lines && ['shcopy', 'shlink'].every((id) => byId(baseSh, id).l === byId(spinSh, id).l && Math.round(byId(baseSh, id).top) === Math.round(byId(spinSh, id).top)), `${at}: ${what}'s spinner keeps Duplicate and Copy link in place (${fmt(baseSh)} → ${fmt(spinSh)})`);
+      if (checkOverlay && wasState && !wasState.icon) {
+        check(spinInfo.over && spinInfo.fill === 'rgba(0, 0, 0, 0)' && (!forced || spinInfo.own), `${at}: ${what}'s spinner centers over hidden words (${JSON.stringify(spinInfo)})`);
+      }
+    }
+    await page.waitForSelector(`#shfollow[aria-pressed="${targetPressed}"]:not(.is-busy)`, { timeout: 10000 });
+    await page.waitForTimeout(100);
+    const settledSh = await row(page, 'shplay');
+    const sf2 = byId(settledSh, 'shfollow');
+    check(f1 && sf2 && f1.w === sf2.w && f1.h === sf2.h, `${at}: ${what} settled keeps Follow size (${f1 && `${f1.w}×${f1.h}`} → ${sf2 && `${sf2.w}×${sf2.h}`})`);
+    check(settledSh && settledSh.lines === baseSh.lines && ['shcopy', 'shlink'].every((id) => byId(baseSh, id).l === byId(settledSh, id).l && Math.round(byId(baseSh, id).top) === Math.round(byId(settledSh, id).top)), `${at}: ${what} settled keeps Duplicate and Copy link in place (${fmt(baseSh)} → ${fmt(settledSh)})`);
+    check(settledSh && settledSh.overflow <= 0, `${at}: ${what} settled has no sideways scroll (${settledSh && settledSh.overflow})`);
+    return settledSh;
+  };
+  const followingSh = await toggleAndCheck('true', 'Follow');
+  await toggleAndCheck('false', 'Following');
+  return followingSh;
+};
 
 (async () => {
   const browser = await chromium.launch({ args: ZOOM_ARGS });
@@ -59,6 +144,7 @@ const byId = (r, id) => r && r.boxes.find((b) => b.id === id);
       const { context, page, state } = await fx.create(browser, w, { mobile: true, tracks: [fx.track, fx.track2], fixtures });
       try {
         if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
+        const bm = await attachBookmarks(page);
 
         // Shared collection: Play, Follow, Duplicate, Copy link
         await fx.go(page, SHARED); await page.waitForSelector('#main .hero .actions > #shplay');
@@ -76,14 +162,8 @@ const byId = (r, id) => r && r.boxes.find((b) => b.id === id);
         if (one) check(sh && Math.abs(byId(sh, 'shlink').right) <= 1, `${at}: Copy link ends the row on the right (${sh && byId(sh, 'shlink').right} px from the end)`);
         check(sh && sh.overflow <= 0, `${at}: nothing scrolls sideways on the shared collection (${sh && sh.overflow})`);
         if (k !== 2) await page.locator('#main .hero').screenshot({ path: path.join(SHOTS, `shared-${w}${android ? '-android' : ''}-${Math.round(k * 100)}.png`) });
-        // Tapping Follow: it says Following, and neither it nor the icons move or change size
-        await page.click('#shfollow');
-        await page.waitForSelector('#shfollow[aria-pressed="true"]', { timeout: 10000 });
-        await page.waitForTimeout(150);
-        const sh2 = await row(page, 'shplay');
-        const f1 = byId(sh, 'shfollow'); const f2 = byId(sh2, 'shfollow');
-        check(f1 && f2 && f1.w === f2.w && f1.h === f2.h, `${at}: Follow and Following are one size (${f1 && `${f1.w}×${f1.h}`} → ${f2 && `${f2.w}×${f2.h}`})`);
-        check(sh2 && sh2.lines === sh.lines && ['shcopy', 'shlink'].every((id) => byId(sh, id).l === byId(sh2, id).l && Math.round(byId(sh, id).top) === Math.round(byId(sh2, id).top)), `${at}: Duplicate and Copy link stay where they were after Follow (${fmt(sh)} → ${sh2 && fmt(sh2)})`);
+        // Tapping Follow and Following (including while spinning): neither button nor the icons move or change size
+        await checkFollowRoundTrip(page, at, sh, bm);
 
         // Smart collection: Play, Shuffle, Edit
         await fx.go(page, '/smart/sm-1'); await page.waitForSelector('#main .hero .actions > #smshuffle');
@@ -114,16 +194,64 @@ const byId = (r, id) => r && r.boxes.find((b) => b.id === id);
       } finally { await context.close(); }
     }
 
-    // Desktop keeps its compact rows
+    // Forced colours on a narrow/zoomed phone (360 at 200 %): Follow and Play spinners keep their own words unseen
     {
-      const { context, page } = await fx.create(browser, 1280, { tracks: [fx.track, fx.track2], fixtures });
+      const at = '360 at 200 % forced colours';
+      const { context, page, state } = await fx.create(browser, 360, { mobile: true, tracks: [fx.track, fx.track2], fixtures });
       try {
+        await page.emulateMedia({ forcedColors: 'active' });
+        const bm = await attachBookmarks(page);
+        await fx.go(page, SHARED); await page.waitForSelector('#shfollow.btn:not([disabled])', { timeout: 15000 });
+        await textZoom(page, 2);
+        await page.waitForTimeout(300);
+        const sh = await row(page, 'shplay');
+        await checkFollowRoundTrip(page, at, sh, bm, { forced: true });
+        await page.click('#shplay');
+        const pSpin = await until(async () => { const s = await spinState(page, 'shplay'); return s && s.spins ? s : null; });
+        check(!!pSpin && pSpin.over && pSpin.fill === 'rgba(0, 0, 0, 0)' && pSpin.own, `${at}: Play spinner keeps its word unseen in forced colours (${JSON.stringify(pSpin)})`);
+        check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
+
+    // Desktop and tablet (600–1280 px): Follow keeps Following's width so Duplicate and Copy link stay put, and row keeps compact desktop sizing
+    for (const w of [1280, 1024, 920, 768, 600]) {
+      const at = `${w}`;
+      const { context, page, state } = await fx.create(browser, w, { tracks: [fx.track, fx.track2], fixtures });
+      try {
+        const bm = await attachBookmarks(page);
         await fx.go(page, SHARED); await page.waitForSelector('#shfollow.btn:not([disabled])', { timeout: 15000 });
         const sh = await row(page, 'shplay');
-        check(sh && sh.boxes.every((b) => b.h < 44) && sh.lines === 1 && !byId(sh, 'shcopy').plain, `1280: the shared collection's row keeps its compact buttons (${sh && fmt(sh)})`);
-        await fx.go(page, '/smart/sm-1'); await page.waitForSelector('#main .hero .actions > #smshuffle');
-        const smr = await row(page, 'smplay');
-        check(smr && smr.boxes.every((b) => b.h < 44) && smr.lines === 1, `1280: the smart collection's row keeps its compact buttons (${smr && fmt(smr)})`);
+        check(sh && sh.boxes.map((b) => b.id).join(' ') === 'shplay shfollow shcopy shlink' && sh.lines === 1, `${at}: shared collection hero buttons on one row (${sh && fmt(sh)})`);
+        check(sh && sh.boxes.every((b) => b.h < 44), `${at}: shared collection's row keeps compact buttons (${sh && fmt(sh)})`);
+        if (w > 900) check(sh && !byId(sh, 'shcopy').plain, `${at}: Duplicate keeps its worded pill above 900 px (${sh && fmt(sh)})`);
+        await page.locator('#main .hero').screenshot({ path: path.join(SHOTS, `shared-${w}-follow.png`) });
+        await checkFollowRoundTrip(page, at, sh, bm, { checkOverlay: false });
+        if (w === 1280) {
+          await fx.go(page, '/smart/sm-1'); await page.waitForSelector('#main .hero .actions > #smshuffle');
+          const smr = await row(page, 'smplay');
+          check(smr && smr.boxes.every((b) => b.h < 44) && smr.lines === 1, `1280: the smart collection's row keeps its compact buttons (${smr && fmt(smr)})`);
+        }
+        check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+      } finally { await context.close(); }
+    }
+
+    // Already followed when /bookmarks answers at 1280 px: hidden placeholder matches Following width so icons don't shift on load
+    {
+      const at = '1280-pre-followed';
+      const { context, page, state } = await fx.create(browser, 1280, { tracks: [fx.track, fx.track2], fixtures });
+      try {
+        const bm = await attachBookmarks(page, [LINK]);
+        const h = bm.holdGet();
+        try {
+          await fx.go(page, SHARED);
+          await page.waitForSelector('#shcopy');
+          const beforeLoad = await row(page, 'shplay');
+          h.go();
+          await page.waitForSelector('#shfollow[aria-pressed="true"]:not([disabled])', { timeout: 10000 });
+          const afterLoad = await row(page, 'shplay');
+          check(['shcopy', 'shlink'].every((id) => byId(beforeLoad, id).l === byId(afterLoad, id).l && Math.round(byId(beforeLoad, id).top) === Math.round(byId(afterLoad, id).top)), `${at}: Duplicate and Copy link stay put when /bookmarks resolves to Following (${fmt(beforeLoad)} → ${fmt(afterLoad)})`);
+          check(!state.errors.length, `${at}: no page errors (${state.errors.join('; ')})`);
+        } finally { h.go(); }
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }

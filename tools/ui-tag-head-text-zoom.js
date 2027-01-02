@@ -71,7 +71,10 @@ const by = (h, id) => h.btns.find((b) => b.id === id) || {};
           const play = by(h, 'tagplay'); const shuf = by(h, 'tagshuffle'); const mk = by(h, 'tagmkcol');
           check(h.over <= 0, `${at}: nothing runs past the screen (${h.over} px)`);
           check(!h.btns.some((b) => b.cut), `${at}: no word is cut (${h.btns.filter((b) => b.cut).map((b) => b.id).join(', ') || 'none'})`);
-          if (k <= ONE_ROW_UP_TO[w]) check(h.rows === 1, `${at}: Play songs, Shuffle and + Collection keep one row (${h.rows})`);
+          if (k <= ONE_ROW_UP_TO[w]) {
+            check(h.rows === 1, `${at}: Play songs, Shuffle and + Collection keep one row (${h.rows})`);
+            check(Math.abs(mk.h - play.h) < 1, `${at}: + Collection is as tall as Play songs (${mk.h} / ${play.h})`);
+          }
           check(shuf.name === 'Shuffle' && mk.name === 'Make a collection', `${at}: Shuffle and Make a collection keep their names (${shuf.name}, ${mk.name})`);
           check(shuf.icon || shuf.word, `${at}: Shuffle shows its icon or its word`);
           if (!shuf.word) {

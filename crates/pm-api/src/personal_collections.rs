@@ -2486,6 +2486,7 @@ mod tests {
             (Method::GET, "/collections/x/play-from"),
             (Method::PUT, "/collections/x/order"),
             (Method::PUT, "/collections/x/items/2/source"),
+            (Method::POST, "/collections/x/local/remove"),
             (Method::DELETE, "/collections/x/local/0"),
             (Method::DELETE, "/collections"),
             (Method::GET, "/collectionsx"),

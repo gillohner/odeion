@@ -3,7 +3,10 @@
 // two sizes). Where the row is short for its words (a 320 px phone, a larger font size) the icons go to 44 px
 // as an album's do, and the row stays one line; Play keeps its icon on a 320 px phone, as before. A collection
 // of one song (no Shuffle) keeps its 48 px icons.
-// Desktop is unchanged.
+// On a computer (1280, 1024, 768 px) the buttons keep their compact size, and every hero's buttons are one height:
+// Bookmark and Play on… as its icon were 36 px beside Play and Shuffle's 38 on album, artist, song and collection pages,
+// and on a service's own album page (Sources › SoundCloud › a set).
+// A touch screen in that layout keeps its 40 px.
 // Real UI in Chromium against fixtures (no node), phones at 320, 360 and 412 px (also with the Android app's
 // pmDesktop), Android's font size as text zoom, and 1280 px.
 //   node tools/ui-collection-hero-size.js [repo] [shots]
@@ -20,7 +23,7 @@ const textZoom = (page, k) => page.addStyleTag({ content: `html { -webkit-text-s
 
 // The hero's button row: each shown button's id and size, how many lines it takes, and sideways scroll
 const row = (page, play) => page.evaluate((play) => {
-  const el = document.querySelector(`#main .hero .actions:has(> #${play})`);
+  const el = document.querySelector(`#main :is(.hero, .artist-hero) .actions:has(> #${play})`);
   if (!el) return null;
   const boxes = [...el.children].filter((e) => e.getClientRects().length).map((e) => { const r = e.getBoundingClientRect(); return { id: e.id, w: Math.round(r.width), h: Math.round(r.height), top: r.top, bottom: r.bottom }; });
   let lines = 0; let bottom = -1e9;
@@ -30,6 +33,13 @@ const row = (page, play) => page.evaluate((play) => {
 const fmt = (r) => r.boxes.map((b) => `${b.id}:${b.w}×${b.h}`).join(' ');
 // Sizes without the ids, in order: Play's and Shuffle's heights, then the three icons (Play's width follows its
 // icon: a collection's Play keeps it on a 320 px phone, where an album's drops it)
+// A service's own album page (as tools/ui-source-album-actions.js): Play, Shuffle, the Bookmark and ⋯
+const sourceAlbum = {
+  '/sources': { body: [{ id: 'soundcloud', name: 'SoundCloud', enabled: true, status: 'signed in' }] },
+  '/sources/soundcloud/likes': { body: { tracks: [], playlists: [{ id: 'abc', title: 'Journey', creator: 'Sefa' }] } },
+  '/sources/soundcloud/playlists': { body: [] },
+  '/sources/soundcloud/items/abc': { body: { title: 'Journey', creator: 'Sefa', year: 2020, url: 'https://soundcloud.com/sefa/sets/journey', image: null, tracks: ['First', 'Second'].map((title, i) => ({ url: `${fx.ORIGIN}/audio/${title.toLowerCase()}.wav`, title, track_no: i + 1, duration_ms: 200000, format: 'mp3' })) } },
+};
 const shape = (r) => r.boxes.map((b, i) => (i < 2 ? `${b.h}` : `${b.w}×${b.h}`)).join(' ');
 
 (async () => {
@@ -78,13 +88,28 @@ const shape = (r) => r.boxes.map((b, i) => (i < 2 ? `${b.h}` : `${b.w}×${b.h}`)
       } finally { await context.close(); }
     }
 
-    // Desktop keeps its compact row
-    {
-      const { context, page } = await fx.create(browser, 1280, { tracks: [fx.track, fx.track2], fixtures: fx.twoSongs });
+    // Desktop keeps its compact row, and each hero's buttons are as tall as its Play (the icon-only ones were 2 px
+    // shorter: an 18 px icon against the words' line)
+    for (const w of [1280, 1024, 768]) for (const touch of [false, true]) {
+      if (touch && w !== 768) continue;
+      const { context, page } = await fx.create(browser, w, { touch, tracks: [fx.track, fx.track2], fixtures: { ...fx.twoSongs, ...sourceAlbum } });
       try {
-        await fx.go(page, '/playlist/c1'); await page.waitForSelector('#main .hero .actions > #plshuffle');
-        const pl = await row(page, 'plplay');
-        check(pl && pl.boxes.every((b) => b.h < 44) && pl.lines === 1, `1280: the collection's row keeps its compact buttons (${pl && fmt(pl)})`);
+        const coarse = await page.evaluate(() => matchMedia('(pointer: coarse)').matches);
+        check(coarse === touch, `${w}${touch ? ' touch' : ''}: the pointer is ${touch ? 'coarse' : 'fine'} (${coarse ? 'coarse' : 'fine'})`);
+        for (const [where, play, more] of [['/album/lib-7', 'iplay', 'imore'], ['/artist/lib-11', 'iplay', 'imore'], ['/song/lib-1', 'iplay', 'imore'], ['/playlist/c1', 'plplay', 'plmore'], ['/sources/soundcloud', 'aplay', 'amenu']]) {
+          const at = `${w}${touch ? ' touch' : ''} ${where}${play === 'aplay' ? ' › a set' : ''}`;
+          await fx.go(page, where);
+          if (play === 'aplay') await page.click('[data-sitem="abc"]');
+          await page.waitForSelector(`#main :is(.hero, .artist-hero) .actions > #${play}`);
+          await page.waitForSelector(`#main :is(.hero, .artist-hero) .actions > #${more}`);
+          await page.waitForTimeout(200);
+          const r = await row(page, play);
+          const h = r && r.boxes[0].h;
+          check(r && r.lines === 1 && r.overflow <= 0, `${at}: one line, nothing scrolls sideways (${r && fmt(r)})`);
+          check(r && r.boxes.every((b) => b.h === h), `${at}: every button is as tall as Play, ${h} px (${r && fmt(r)})`);
+          check(h === (coarse ? 40 : 38), `${at}: Play is ${coarse ? 40 : 38} px, as before (${h})`);
+          if (w === 768) await page.locator('#main :is(.hero, .artist-hero)').screenshot({ path: path.join(SHOTS, `desktop-${w}${touch ? '-touch' : ''}-${where.split('/')[1]}.png`) });
+        }
       } finally { await context.close(); }
     }
   } finally { await browser.close(); }
