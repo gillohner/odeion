@@ -489,8 +489,10 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
         const subRect = firstSub && firstSub.getBoundingClientRect();
         const resumePill = [...(news?.querySelectorAll('.name button, .name .btn') || [])].some((el) => /Resume/i.test(el.textContent || ''));
         return {
-          gapFormSubs: subs && form ? Math.round(subs.getBoundingClientRect().top - form.getBoundingClientRect().bottom) : -1,
+          gapSubsForm: subs && form ? Math.round(form.getBoundingClientRect().top - subs.getBoundingClientRect().bottom) : -1,
+          gapNewForm: news && form ? Math.round(form.getBoundingClientRect().top - news.getBoundingClientRect().bottom) : -1,
           gapSubsNew: news && subs ? Math.round(news.getBoundingClientRect().top - subs.getBoundingClientRect().bottom) : -1,
+          formBottom: form ? Math.round(form.getBoundingClientRect().bottom) : -1,
           subMeta,
           newCount,
           epCount: epRows.length,
@@ -501,7 +503,8 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
           refText: ref?.textContent?.trim() || '',
         };
       });
-      assert.ok(hubCheck.gapSubsNew >= 24, `${width}px: New episodes has spacing above it like other sections (got ${hubCheck.gapSubsNew}px, form->subs=${hubCheck.gapFormSubs}px)`);
+      assert.ok(hubCheck.gapSubsNew >= 24, `${width}px: New episodes has spacing above it like other sections (got ${hubCheck.gapSubsNew}px)`);
+      assert.ok(hubCheck.gapSubsForm >= 24 && hubCheck.gapNewForm >= 24, `${width}px: Subscribe by RSS form sits below Subscribed shows and New episodes (subs->form=${hubCheck.gapSubsForm}px, new->form=${hubCheck.gapNewForm}px)`);
       assert.match(hubCheck.subMeta, /1 unplayed/, `${width}px: show says 1 unplayed`);
       assert.equal(hubCheck.newCount, '1', `${width}px: New episodes count matches 1 unplayed (got ${hubCheck.newCount})`);
       assert.equal(hubCheck.epCount, 1, `${width}px: New episodes lists only the 1 unplayed episode`);
@@ -982,6 +985,46 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
         assert.deepEqual(zf.errors, [], `${tag}: zero page errors`);
         await zctx.close();
       }
+      // 412 px mobile viewport screenshot & layout check for Library > Podcasts (RSS form below shows).
+      const p412State = {
+        showTitle: 'Analog Hours',
+        author: 'Mina Reid',
+        description: 'Weekly conversations on tape loops, modular patching, and field recording.',
+        subscribed: true,
+        ep2PosMs: 45000,
+        ep2Played: false,
+        ep1Played: true,
+        subscribeCalls: [],
+        refreshCalls: 0,
+        progressCalls: [],
+        showRequests: [],
+        zoneCalls: [],
+        zoneState: null,
+      };
+      const { context: ctx412, page: page412, state: f412 } = await fx.create(zoomed, 412, {
+        mobile: true,
+        touch: true,
+        zone: 'browser',
+      });
+      await setupPodcastRoutes(ctx412, p412State, { phone: true, listener: false });
+      await fx.go(page412, '/podcasts');
+      await until(() => page412.evaluate(() => /Analog Hours/.test(document.body.innerText) && !!document.querySelector('#podaddform') && !!document.querySelector('#podnew [data-podeprow]')), '412px: Library > Podcasts ready');
+      const r412 = await page412.evaluate(() => {
+        const subs = document.querySelector('#podsubs');
+        const news = document.querySelector('#podnew');
+        const form = document.querySelector('#podaddform');
+        return {
+          gapSubsForm: subs && form ? Math.round(form.getBoundingClientRect().top - subs.getBoundingClientRect().bottom) : -1,
+          gapNewForm: news && form ? Math.round(form.getBoundingClientRect().top - news.getBoundingClientRect().bottom) : -1,
+          over: document.documentElement.scrollWidth - window.innerWidth,
+        };
+      });
+      assert.ok(r412.gapSubsForm >= 24 && r412.gapNewForm >= 24, `412px: Subscribe by RSS form sits below shows and new episodes (subs->form=${r412.gapSubsForm}px, new->form=${r412.gapNewForm}px)`);
+      assert.ok(r412.over <= 0, `412px: no sideways scroll on /podcasts (${r412.over})`);
+      assert.deepEqual(f412.errors, [], '412px: zero page errors on /podcasts');
+      await fx.cleanCopy(page412);
+      await page412.screenshot({ path: path.join(SHOTS, 'library-podcasts-412.png') });
+      await ctx412.close();
     } finally {
       await zoomed.close();
     }

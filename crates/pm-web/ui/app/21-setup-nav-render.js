@@ -850,7 +850,7 @@
     };
     const redraw = () => (isSettings ? mountPodcastsHub(box, opts) : render());
     const formHtml = `<form class="set-group" id="podaddform"><div class="set-rows"><div class="set-row set-block"><div class="set-label"><div class="set-name">Subscribe by RSS feed</div><p class="set-help">Paste any podcast RSS or Atom feed address, or search for shows.</p></div><div class="set-body"><div class="toolbar"><input class="input" type="url" name="feed" id="podurl" placeholder="https://example.com/feed.xml" autocomplete="off" spellcheck="false" required aria-label="Podcast RSS feed address"><button class="btn primary" id="podaddbtn" type="submit">${icon('plus')} Subscribe</button>${subs.length ? '<button class="btn" id="podrefbtn" type="button">Refresh</button>' : ''}${!isSettings ? `<button class="btn" id="podfindbtn" type="button">${icon('search')} Find podcasts</button>` : ''}</div></div></div></div></form>`;
-    const subsHtml = `<section class="section" id="podsubs"><div class="section-head"><h3>Subscribed shows${subs.length ? `<span class="count">${esc(fmtCount(subs.length))}</span>` : ''}</h3></div>${subs.length ? `<div class="list">${subs.map((f) => { const n = f.episodes ?? f.episode_count ?? 0; const u = f.unplayed ?? f.unplayed_count ?? 0; return `<div class="list-row clickable" data-pod-feed="${esc(f.id)}" tabindex="0" role="button" aria-label="${esc(f.title)}">${thumb(f.title, f.image)}<div class="grow"><div class="name">${esc(f.title)}</div><div class="sub">${esc([f.author, countOf(n, 'episodes'), u ? `${u} unplayed` : ''].filter(Boolean).join(' · '))}</div></div><button type="button" class="btn ghost sm" data-podunsub="${esc(f.id)}" aria-label="Unsubscribe ${esc(f.title)}">Unsubscribe</button>${icon('chevron', 'ic right')}</div>`; }).join('')}</div>` : emptyState('radio', 'No podcasts yet', 'Paste an RSS feed address above, or search Podcasts to subscribe.')}</section>`;
+    const subsHtml = `<section class="section" id="podsubs"><div class="section-head"><h3>Subscribed shows${subs.length ? `<span class="count">${esc(fmtCount(subs.length))}</span>` : ''}</h3></div>${subs.length ? `<div class="list">${subs.map((f) => { const n = f.episodes ?? f.episode_count ?? 0; const u = f.unplayed ?? f.unplayed_count ?? 0; return `<div class="list-row clickable" data-pod-feed="${esc(f.id)}" tabindex="0" role="button" aria-label="${esc(f.title)}">${thumb(f.title, f.image)}<div class="grow"><div class="name">${esc(f.title)}</div><div class="sub">${esc([f.author, countOf(n, 'episodes'), u ? `${u} unplayed` : ''].filter(Boolean).join(' · '))}</div></div><button type="button" class="btn ghost sm" data-podunsub="${esc(f.id)}" aria-label="Unsubscribe ${esc(f.title)}">Unsubscribe</button>${icon('chevron', 'ic right')}</div>`; }).join('')}</div>` : emptyState('radio', 'No podcasts yet', 'Paste an RSS feed address below, or search Podcasts to subscribe.')}</section>`;
     const newBody = newErr
       ? failedHtml(newErr, 'podnewretry')
       : eps.length
@@ -871,7 +871,7 @@
     const newHtml = (subs.length || eps.length || newErr)
       ? `<section class="section" id="podnew"><div class="section-head"><h3>New episodes${eps.length ? `<span class="count">${esc(fmtCount(eps.length))}</span>` : ''}</h3></div>${newBody}</section>`
       : '';
-    box.innerHTML = formHtml + subsHtml + newHtml;
+    box.innerHTML = subsHtml + newHtml + formHtml;
     const addForm = $('#podaddform', box);
     const urlInput = $('#podurl', box);
     const addBtn = $('#podaddbtn', box);

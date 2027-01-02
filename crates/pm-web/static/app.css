@@ -4757,7 +4757,7 @@ html[data-shell="phone"] .ai-review-card .section-head { flex-wrap: wrap; gap: v
 .track .pod-title + .by { padding: 0; margin: 0; }
 .pod-epname { min-width: 0; overflow-wrap: anywhere; }
 .track:has(> .main-col > .pod-title) .by { white-space: normal; overflow: visible; text-overflow: clip; }
-:is(#podpage, #srcpodcasts) > .section + .section { margin-top: 28px; }
+:is(#podpage, #srcpodcasts) > .section + :is(.section, .set-group) { margin-top: 28px; }
 .pod-sub-wrap { display: contents; }
 html[data-shell="phone"] #main .artist-hero.pod-hero { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: var(--sp-1) var(--sp-4); align-items: start; container: ahero / inline-size; }
 html[data-shell="phone"] #main .artist-hero.pod-hero > .portrait { width: 112px; height: 112px; grid-column: 1; grid-row: 1; align-self: start; font-size: var(--fs-3xl); }
