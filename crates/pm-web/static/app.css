@@ -4758,6 +4758,11 @@ html[data-shell="phone"] .ai-review-card .section-head { flex-wrap: wrap; gap: v
 .pod-epname { min-width: 0; overflow-wrap: anywhere; }
 .track:has(> .main-col > .pod-title) .by { white-space: normal; overflow: visible; text-overflow: clip; }
 :is(#podpage, #srcpodcasts) > .section + :is(.section, .set-group) { margin-top: 28px; }
+html[data-shell="phone"] :is(#podpage, #srcpodcasts) #podaddform .btn { min-height: 44px; white-space: normal; max-width: 100%; height: auto; overflow-wrap: anywhere; text-align: center; }
+html[data-shell="phone"] :is(#podpage, #srcpodcasts) #podaddform .btn > .ic { flex: none; }
+html[data-shell="phone"] :is(#podpage, #srcpodcasts) #podsubs [data-podunsub] { min-height: 44px; }
+html[data-shell="phone"] :is(#podpage, #srcpodcasts) #podnew .list-row { gap: var(--sp-1h); }
+html[data-shell="phone"] :is(#podpage, #srcpodcasts) #podnew .icon-btn { width: 44px; height: 44px; flex: none; }
 .pod-sub-wrap { display: contents; }
 html[data-shell="phone"] #main .artist-hero.pod-hero { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: var(--sp-1) var(--sp-4); align-items: start; container: ahero / inline-size; }
 html[data-shell="phone"] #main .artist-hero.pod-hero > .portrait { width: 112px; height: 112px; grid-column: 1; grid-row: 1; align-self: start; font-size: var(--fs-3xl); }

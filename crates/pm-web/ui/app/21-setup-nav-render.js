@@ -826,7 +826,7 @@
         ? `<div class="notice" role="status">Podcasts are turned off${isSettings ? ' right now.' : '.'}${!isListener() && !isSettings ? ' Turn Podcasts back on in Settings › Music services.' : ''}</div>`
         : failedHtml(err, 'podretry');
       const retryBtn = $('[data-retry]', box);
-      if (retryBtn) retryBtn.onclick = (ev) => busy(retryBtn, () => mountPodcastsHub(box, opts), ev);
+      if (retryBtn) retryBtn.onclick = (ev) => busy(retryBtn, () => (alive() ? mountPodcastsHub(box, opts) : null), ev);
       return;
     }
     const subs = (subsRes.value && subsRes.value.subscriptions) || [];
@@ -848,8 +848,11 @@
         resume_ms: ep.played ? 0 : (ep.position_ms || 0),
       };
     };
-    const redraw = () => (isSettings ? mountPodcastsHub(box, opts) : render());
-    const formHtml = `<form class="set-group" id="podaddform"><div class="set-rows"><div class="set-row set-block"><div class="set-label"><div class="set-name">Subscribe by RSS feed</div><p class="set-help">Paste any podcast RSS or Atom feed address, or search for shows.</p></div><div class="set-body"><div class="toolbar"><input class="input" type="url" name="feed" id="podurl" placeholder="https://example.com/feed.xml" autocomplete="off" spellcheck="false" required aria-label="Podcast RSS feed address"><button class="btn primary" id="podaddbtn" type="submit">${icon('plus')} Subscribe</button>${subs.length ? '<button class="btn" id="podrefbtn" type="button">Refresh</button>' : ''}${!isSettings ? `<button class="btn" id="podfindbtn" type="button">${icon('search')} Find podcasts</button>` : ''}</div></div></div></div></form>`;
+    const redraw = () => mountPodcastsHub(box, opts);
+    const helpCopy = isSettings
+      ? 'Paste any podcast RSS or Atom feed address.'
+      : 'Paste any podcast RSS or Atom feed address, or search for shows.';
+    const formHtml = `<form class="set-group" id="podaddform"><div class="set-rows"><div class="set-row set-block"><div class="set-label"><div class="set-name">Subscribe by RSS feed</div><p class="set-help">${helpCopy}</p></div><div class="set-body"><div class="toolbar"><input class="input" type="url" name="feed" id="podurl" placeholder="https://example.com/feed.xml" autocomplete="off" spellcheck="false" required aria-label="Podcast RSS feed address"><button class="btn primary" id="podaddbtn" type="submit">${icon('plus')} Subscribe</button>${subs.length ? '<button class="btn" id="podrefbtn" type="button">Refresh</button>' : ''}${!isSettings ? `<button class="btn" id="podfindbtn" type="button">${icon('search')} Find podcasts</button>` : ''}</div></div></div></div></form>`;
     const subsHtml = `<section class="section" id="podsubs"><div class="section-head"><h3>Subscribed shows${subs.length ? `<span class="count">${esc(fmtCount(subs.length))}</span>` : ''}</h3></div>${subs.length ? `<div class="list">${subs.map((f) => { const n = f.episodes ?? f.episode_count ?? 0; const u = f.unplayed ?? f.unplayed_count ?? 0; return `<div class="list-row clickable" data-pod-feed="${esc(f.id)}" tabindex="0" role="button" aria-label="${esc(f.title)}">${thumb(f.title, f.image)}<div class="grow"><div class="name">${esc(f.title)}</div><div class="sub">${esc([f.author, countOf(n, 'episodes'), u ? `${u} unplayed` : ''].filter(Boolean).join(' · '))}</div></div><button type="button" class="btn ghost sm" data-podunsub="${esc(f.id)}" aria-label="Unsubscribe ${esc(f.title)}">Unsubscribe</button>${icon('chevron', 'ic right')}</div>`; }).join('')}</div>` : emptyState('radio', 'No podcasts yet', 'Paste an RSS feed address below, or search Podcasts to subscribe.')}</section>`;
     const newBody = newErr
       ? failedHtml(newErr, 'podnewretry')
@@ -871,6 +874,8 @@
     const newHtml = (subs.length || eps.length || newErr)
       ? `<section class="section" id="podnew"><div class="section-head"><h3>New episodes${eps.length ? `<span class="count">${esc(fmtCount(eps.length))}</span>` : ''}</h3></div>${newBody}</section>`
       : '';
+    const again = box.childElementCount > 0 && !$('.skeleton', box) && !!$('#podaddform, #podretry, .notice', box);
+    const place = again ? keepPlace() : null;
     box.innerHTML = subsHtml + newHtml + formHtml;
     const addForm = $('#podaddform', box);
     const urlInput = $('#podurl', box);
@@ -884,7 +889,7 @@
           const sub = await callApi('POST', '/podcasts/subscriptions', { feed });
           homeCache.clear();
           toast('Subscribed' + (sub && sub.title ? ` to ${sub.title}` : ''));
-          await redraw();
+          if (alive()) await redraw();
         }, ev);
       };
     }
@@ -894,7 +899,7 @@
         const r = await callApi('POST', '/podcasts/refresh');
         homeCache.clear();
         toast(r && typeof r.added === 'number' ? (r.added ? countOf(r.added, 'new episodes') : 'Feeds are up to date') : 'Podcasts refreshed');
-        await redraw();
+        if (alive()) await redraw();
       }, ev);
     }
     const findBtn = $('#podfindbtn', box);
@@ -906,7 +911,7 @@
       };
     }
     const newRetry = $('#podnewretry', box);
-    if (newRetry) newRetry.onclick = (ev) => busy(newRetry, () => mountPodcastsHub(box, opts), ev);
+    if (newRetry) newRetry.onclick = (ev) => busy(newRetry, () => (alive() ? mountPodcastsHub(box, opts) : null), ev);
     $$('[data-pod-feed]', box).forEach((r) => {
       const openShow = () => setView('podcast', { id: r.dataset.podFeed });
       r.onclick = (ev) => { if (!ev.target.closest('button, a')) openShow(); };
@@ -919,7 +924,7 @@
           await callApi('DELETE', `/podcasts/subscriptions/${encodeURIComponent(b.dataset.podunsub)}`);
           homeCache.clear();
           toast('Unsubscribed');
-          await redraw();
+          if (alive()) await redraw();
         }, ev);
       };
     });
@@ -947,7 +952,7 @@
           ...nextPodMeta(),
         });
         homeCache.clear();
-        if (box.isConnected) await redraw();
+        if (alive()) await redraw();
       };
       if (btn) return busy(btn, run, ev);
       try { await run(); } catch (err) { toast(err.message, 'error'); }
@@ -974,6 +979,7 @@
         ]);
       };
     });
+    if (place) place();
   };
 
   // Drawn again in place (a switch, a sign-in, a scan's end), the list on screen stays until the new one

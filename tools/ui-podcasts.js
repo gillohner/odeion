@@ -250,6 +250,12 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
   });
 
   await context.route(/\/v1\/podcasts\/refresh$/, async (route) => {
+    if (stateObj.delayNextRefresh) {
+      const gate = stateObj.delayNextRefresh;
+      stateObj.delayNextRefresh = null;
+      if (gate.onStart) gate.onStart();
+      await gate.wait;
+    }
     stateObj.refreshCalls++;
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ added: 0 }) });
   });
@@ -492,7 +498,10 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
           gapSubsForm: subs && form ? Math.round(form.getBoundingClientRect().top - subs.getBoundingClientRect().bottom) : -1,
           gapNewForm: news && form ? Math.round(form.getBoundingClientRect().top - news.getBoundingClientRect().bottom) : -1,
           gapSubsNew: news && subs ? Math.round(news.getBoundingClientRect().top - subs.getBoundingClientRect().bottom) : -1,
-          formBottom: form ? Math.round(form.getBoundingClientRect().bottom) : -1,
+          tapTargets: [...document.querySelectorAll('#podaddform .btn, #podsubs [data-podunsub], #podnew .icon-btn')].map((el) => {
+            const r = el.getBoundingClientRect();
+            return { id: el.id || el.dataset.podunsub || el.getAttribute('aria-label') || el.className, w: Math.round(r.width), h: Math.round(r.height), right: Math.round(r.right), inner: window.innerWidth };
+          }),
           subMeta,
           newCount,
           epCount: epRows.length,
@@ -512,6 +521,10 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
       assert.ok(hubCheck.hasResumeText && hubCheck.resumeVisible, `${width}px: resume time "0:45 of 2:00" visible in subtitle`);
       assert.equal(hubCheck.refUsesScan, false, `${width}px: Refresh does not use scan-frame icon`);
       assert.equal(hubCheck.refText, 'Refresh', `${width}px: Refresh button labelled Refresh`);
+      if (mobile) {
+        assert.ok(hubCheck.tapTargets.length >= 4 && hubCheck.tapTargets.every((t) => t.h >= 44 && t.w >= 44), `${width}px: all Library > Podcasts hub buttons >= 44px (${JSON.stringify(hubCheck.tapTargets)})`);
+        assert.ok(hubCheck.tapTargets.every((t) => t.right <= t.inner), `${width}px: Library > Podcasts hub buttons stay inside viewport (${JSON.stringify(hubCheck.tapTargets)})`);
+      }
       await fx.cleanCopy(page);
       await page.screenshot({ path: path.join(SHOTS, `library-podcasts-${width}.png`) });
 
@@ -1024,6 +1037,53 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
       assert.deepEqual(f412.errors, [], '412px: zero page errors on /podcasts');
       await fx.cleanCopy(page412);
       await page412.screenshot({ path: path.join(SHOTS, 'library-podcasts-412.png') });
+
+      // In-place redraw keeps focus on Refresh; stale refresh settling after leaving /podcasts stays on /library.
+      await page412.focus('#podrefbtn');
+      const refBefore = p412State.refreshCalls;
+      await page412.click('#podrefbtn');
+      await until(() => p412State.refreshCalls === refBefore + 1 && page412.evaluate(() => !!document.querySelector('#podrefbtn') && !document.querySelector('#podrefbtn')?.disabled), '412px: in-place refresh settles');
+      const focusedAfterRefresh = await page412.evaluate(() => document.activeElement?.id || '');
+      assert.equal(focusedAfterRefresh, 'podrefbtn', '412px: Refresh keeps focus on #podrefbtn across redraw');
+
+      let relRef;
+      let refStarted = false;
+      p412State.delayNextRefresh = {
+        onStart: () => { refStarted = true; },
+        wait: new Promise((r) => { relRef = r; }),
+      };
+      await page412.click('#podrefbtn');
+      await until(() => refStarted, '412px: delayed refresh in flight');
+      await fx.go(page412, '/library');
+      await until(() => page412.evaluate(() => !!document.querySelector('#libnav, .libnav')), '412px: navigated to /library');
+      relRef();
+      await page412.waitForTimeout(150);
+      const stayedOnLibrary = await page412.evaluate(() => !document.querySelector('#podpage') && !!document.querySelector('#libnav, .libnav'));
+      assert.equal(stayedOnLibrary, true, '412px: stale /podcasts refresh does not overwrite /library');
+
+      // Settings > Music services > Podcasts (#srcpodcasts) layout, copy, and form spacing.
+      await fx.go(page412, '/sources/podcasts');
+      await until(() => page412.evaluate(() => !!document.querySelector('#srcpodcasts #podaddform') && !!document.querySelector('#srcpodcasts #podsubs')), '412px: Settings > Podcasts rendered');
+      const srcCheck = await page412.evaluate(() => {
+        const subs = document.querySelector('#srcpodcasts #podsubs');
+        const news = document.querySelector('#srcpodcasts #podnew');
+        const form = document.querySelector('#srcpodcasts #podaddform');
+        const btns = [...document.querySelectorAll('#srcpodcasts #podaddform .btn, #srcpodcasts #podsubs [data-podunsub], #srcpodcasts #podnew .icon-btn')].map((el) => {
+          const r = el.getBoundingClientRect();
+          return { id: el.id || el.dataset.podunsub || el.getAttribute('aria-label'), w: Math.round(r.width), h: Math.round(r.height) };
+        });
+        return {
+          gapSubsForm: subs && form ? Math.round(form.getBoundingClientRect().top - subs.getBoundingClientRect().bottom) : -1,
+          gapNewForm: news && form ? Math.round(form.getBoundingClientRect().top - news.getBoundingClientRect().bottom) : -1,
+          hasFindBtn: !!document.querySelector('#srcpodcasts #podfindbtn'),
+          helpText: document.querySelector('#srcpodcasts #podaddform .set-help')?.textContent || '',
+          btns,
+        };
+      });
+      assert.ok(srcCheck.gapSubsForm >= 24 && srcCheck.gapNewForm >= 24, `412px: Settings > Podcasts RSS form below shows (subs->form=${srcCheck.gapSubsForm}px, new->form=${srcCheck.gapNewForm}px)`);
+      assert.equal(srcCheck.hasFindBtn, false, '412px: Settings > Podcasts omits Find podcasts button');
+      assert.equal(/search for shows/i.test(srcCheck.helpText), false, `412px: Settings helper text omits "search for shows" (${srcCheck.helpText})`);
+      assert.ok(srcCheck.btns.length >= 4 && srcCheck.btns.every((b) => b.w >= 44 && b.h >= 44), `412px: Settings > Podcasts hub buttons >= 44px (${JSON.stringify(srcCheck.btns)})`);
       await ctx412.close();
     } finally {
       await zoomed.close();
