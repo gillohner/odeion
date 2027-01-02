@@ -406,7 +406,8 @@ pub(crate) fn isrc_resource_fits(lib: &Library, isrc: &str, r: &pm_pubky::pinake
         return false;
     }
     let claim = CardRecordingClaim::from_resource(r);
-    !claim.ambiguous && sure_recording(lib, isrc).is_none_or(|sure| claim.matches(&sure))
+    !claim.ambiguous
+        && (claim.ids.is_empty() || sure_recording(lib, isrc).is_none_or(|sure| claim.matches(&sure)))
 }
 
 /// Single ISRC recording check and storage path for every Pinakes link writer (`keep_card`,
