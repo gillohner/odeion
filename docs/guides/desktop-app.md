@@ -54,10 +54,14 @@ whose node it is.
 
 To disconnect at any time, choose **Leave this node** in the profile menu, in **Settings › This
 device**, or when the node is out of reach; on Android you can also choose **Use on this phone**.
-Leaving signs out that device on the node without signing you out of your homeserver, so your saved
-session stays ready on the connect page (**Connect to my node** or **Use on this phone**) without
-asking Pubky Ring again, and even if the node is off or older. Each person's phone data stays
-separate on the device.
+Leaving tries to sign out that device on the node without signing you out of your homeserver, and
+still leaves cleanly if the node is off or unreachable (in which case the connect page warns that
+the device may still be signed in on the node and lets you try again, or the node's owner can
+remove it in **Settings › People**). When you signed in with Pubky Ring or used phone mode, your
+saved session stays ready on the connect page (**Connect to my node** or **Use on this phone**)
+without asking Pubky Ring again. Each person's phone data folder stays separate on the device,
+though on a shared device **Use on this phone** reopens the last left account without asking Pubky
+Ring again.
 
 The app remembers the node. If the node's address changes (a new IP from the router), the app
 finds it again on the network by itself.

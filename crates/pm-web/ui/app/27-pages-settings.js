@@ -82,7 +82,7 @@
           };
           const keyboardGroup = () => group('Keyboard', block('', '', '<p class="muted small">Shortcuts: <kbd>/</kbd> search · <kbd>Space</kbd> play/pause · <kbd>←</kbd> <kbd>→</kbd> previous/next · <kbd>N</kbd> now playing · <kbd>Esc</kbd> close</p>'));
           const nodeLeaveGroup = (listener) => {
-            if (!window.pmDesktop || !tauriInvoke()) return '';
+            if (!canNodeLeave()) return '';
             const why = listener ? 'Disconnect from this node. Your bookmarks, collections, tags and music services stay yours.' : 'Disconnect this device from this node. Your node and library stay untouched.';
             const usePhoneBtn = window.pmDesktop.phoneAvailable ? '<button class="btn" id="nodeusephone">Use on this phone</button> ' : '';
             return group('This node', row('Leave this node', why, `${usePhoneBtn}<button class="btn" id="nodeleave">Leave this node</button>`), 'nodedevleave');

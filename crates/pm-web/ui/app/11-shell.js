@@ -34,7 +34,7 @@
     // the node has a Pubky identity at all; unlinked, the way to link one
     const how = !state.token ? 'no token needed on this node' : /^pmo_|^pml_/.test(state.token) ? 'logged in with Pubky Ring' : 'logged in with the node’s API token';
     const unlinked = !isListener() && !me.key;
-    const inv = tauriInvoke();
+    const canLeave = canNodeLeave();
     showMenu($('#me'), [
       { title: `${name} · ${isListener() ? 'listening here' : 'this node’s owner'}` },
       ...(isListener() ? [{ label: ownerLabel ? `${nodeName} (${ownerLabel}’s node) · your music stays yours` : 'Your music stays yours', disabled: true }] : []),
@@ -42,7 +42,7 @@
       ...(unlinked ? [{ label: 'Link a Pubky identity', icon: 'zone', run: () => setView('settings', 'accounts') }] : []),
       ...(window.PM_USAGE && PM_USAGE.on() ? [{ label: 'Usage insights on', icon: 'eye', run: () => setView('settings', { tab: 'accounts', adv: true, jump: 'privacy' }) }] : []),
       { label: 'Settings', icon: 'settings', run: () => setView('settings') },
-      ...(inv ? [{ label: 'Leave this node', icon: 'logout', run: () => inv('node_leave', { usePhone: false }).catch((e) => toast(String((e && e.message) || e || 'Couldn’t leave'), 'error')) }] : []),
+      ...(canLeave ? [{ label: 'Leave this node', icon: 'logout', run: () => tauriInvoke()('node_leave', { usePhone: false }).catch((e) => toast(String((e && e.message) || e || 'Couldn’t leave'), 'error')) }] : []),
       ...(state.token ? [{ label: 'Log out', icon: 'logout', run: logOut }] : []),
     ], { all: true });
   };

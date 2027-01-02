@@ -1770,6 +1770,34 @@ pub(crate) async fn create(
         body.public,
         body.layout,
         body.original,
+        None,
+    )
+    .await
+}
+
+/// Create a listener's duplicate of a shared collection, preserving its `source_order` when set.
+pub(crate) async fn create_duplicate(
+    s: Arc<NodeState>,
+    c: Caller,
+    body: CreatePlaylist,
+    source_order: Option<Vec<String>>,
+) -> Result<Response, ApiError> {
+    let Some(key) = listener(&c) else {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "listener only"));
+    };
+    let resolved_items = playlists::resolve_uris_for_save(&s, &body.uris, &[]).await?;
+    create_with_resolved(
+        &s,
+        &key,
+        body.name,
+        body.description,
+        body.image,
+        resolved_items,
+        body.track_ids,
+        body.public,
+        body.layout,
+        body.original,
+        source_order,
     )
     .await
 }
@@ -1783,7 +1811,7 @@ pub(crate) async fn create_with_items(
     items: Vec<pm_pubky::PlaylistItem>,
     track_ids: Vec<i64>,
 ) -> Result<Response, ApiError> {
-    create_with_resolved(s, key, name, None, None, items, track_ids, None, None, None).await
+    create_with_resolved(s, key, name, None, None, items, track_ids, None, None, None, None).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1798,7 +1826,11 @@ async fn create_with_resolved(
     public: Option<bool>,
     layout: Option<String>,
     original: Option<String>,
+    source_order: Option<Vec<String>>,
 ) -> Result<Response, ApiError> {
+    let source_order = source_order
+        .map(|o| crate::play_from::checked_order(&o))
+        .transpose()?;
     change(s, key, None, |lib, _| {
         let mut items = resolved_items.clone();
         items.extend(identified_tracks(lib, &track_ids)?);
@@ -1807,6 +1839,7 @@ async fn create_with_resolved(
             Some(l) => playlists::checked_layout(l)?,
             None => None,
         };
+        p.source_order = source_order;
         p.original = match &original {
             Some(o) => Some(
                 pm_pubky::schemas::post_uri(o)

@@ -932,7 +932,7 @@ pub(crate) async fn duplicate(
         original: Some(format!("pubky://{key}/pub/social/v1/posts/{id}")),
     };
     if caller.role == crate::accounts::Role::Listener {
-        return crate::personal_collections::create(State(s), axum::Extension(caller), Json(body)).await;
+        return crate::personal_collections::create_duplicate(s, caller, body, p.source_order).await;
     }
     let Json(d) = crate::playlists::create(State(s.clone()), Json(body)).await?;
     if let Some(order) = p.source_order.clone() {
@@ -1742,12 +1742,20 @@ mod tests {
             Box::pin(async move {
                 assert_eq!(key, KEY);
                 assert_eq!(id, shared_id);
-                Ok(pm_pubky::Playlist::new(
+                let mut pl = pm_pubky::Playlist::new(
                     "Shared Picks",
                     None,
                     None,
                     vec![pm_pubky::PlaylistItem::new(&song)],
-                ))
+                );
+                pl.source_order = Some(vec![
+                    "qobuz".into(),
+                    "tidal".into(),
+                    "library".into(),
+                    "spotify".into(),
+                    "jamendo".into(),
+                ]);
+                Ok(pl)
             })
         }));
 
@@ -1768,6 +1776,11 @@ mod tests {
         let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["summary"]["name"].as_str(), Some("Shared Picks"), "{v}");
+        assert_eq!(
+            v["playlist"]["source_order"],
+            serde_json::json!(["qobuz", "tidal", "library", "spotify", "jamendo"]),
+            "listener duplicate must preserve the shared collection's source_order: {v}"
+        );
 
         let owner_resp = app
             .clone()

@@ -66,12 +66,25 @@
     $('ring').className = 'secondary';
   }
 
+  function showLeaveNote(note) {
+    const box = $('leave-note');
+    if (!box) return;
+    if (!note || !note.node) {
+      box.hidden = true;
+      return;
+    }
+    $('leave-note-msg').textContent = `This device may still be signed in on ${note.node}; its owner can remove it in Settings › People.`;
+    box.hidden = false;
+  }
+
   function connectView() {
     clearErr();
     resetRingUi();
     showOnly('connect');
     show('kept', false);
+    show('leave-note', false);
     $('ring').className = 'primary';
+    invoke('leave_notice').then(showLeaveNote).catch(() => showLeaveNote(null));
     invoke('phone_account').then(showKept).catch(() => showKept(null));
     searchLan();
   }
@@ -273,7 +286,23 @@
     const s = await invoke('saved');
     if (s) reconnect(s.node_url); else connectView();
   };
-  $('other').onclick = async () => { attempt++; asking = false; await invoke('forget'); connectView(); };
+  $('other').onclick = async () => {
+    attempt++;
+    asking = false;
+    $('other').disabled = true;
+    $('retry').disabled = true;
+    $('other').textContent = 'Leaving…';
+    try {
+      await invoke('forget');
+      connectView();
+    } catch (e) {
+      fail(e);
+    } finally {
+      $('other').disabled = false;
+      $('retry').disabled = false;
+      $('other').textContent = 'Connect to another node';
+    }
+  };
 
   function openPassport(url) {
     if (!url) return;
@@ -453,6 +482,36 @@
       } finally {
         resetRingUi();
       }
+    };
+  }
+  if ($('leave-retry')) {
+    $('leave-retry').onclick = async () => {
+      clearErr();
+      $('leave-retry').disabled = true;
+      if ($('leave-dismiss')) $('leave-dismiss').disabled = true;
+      $('leave-retry').textContent = 'Trying again…';
+      try {
+        const res = await invoke('retry_leave_sign_out');
+        if (res && res.ok) {
+          showLeaveNote(null);
+          announce('Signed out on the node.');
+        } else {
+          fail(res && res.message ? `Still couldn’t sign out: ${res.message}` : 'Still couldn’t sign out.');
+        }
+      } catch (e) {
+        fail(e);
+      } finally {
+        $('leave-retry').disabled = false;
+        if ($('leave-dismiss')) $('leave-dismiss').disabled = false;
+        $('leave-retry').textContent = 'Try signing out again';
+      }
+    };
+  }
+  if ($('leave-dismiss')) {
+    $('leave-dismiss').onclick = () => {
+      clearErr();
+      showLeaveNote(null);
+      invoke('dismiss_leave_notice').catch(() => {});
     };
   }
   if ($('back-phone')) {

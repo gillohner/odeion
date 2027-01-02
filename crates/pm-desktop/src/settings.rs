@@ -35,6 +35,13 @@ pub struct Settings {
     /// node. Only they approve its next sign-in. Empty for a node connected with a token.
     #[serde(default)]
     pub account: String,
+    /// The account verified by this device itself (Step 1 Pubky Ring or a kept phone session),
+    /// never from a node's `/v1/auth/pubky/poll` `user` claim.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub verified_account: String,
+    /// The node's display name from `/v1/info` or its homeserver record.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub node_name: String,
     /// The local port this connection's pages were last shown at through the tunnel, asked for again
     /// at the next start ([`Settings::tunnel_port`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,9 +62,17 @@ impl Settings {
             iroh: String::new(),
             owner: String::new(),
             account: String::new(),
+            verified_account: String::new(),
+            node_name: String::new(),
             tunnel_at: None,
             via: String::new(),
         }
+    }
+
+    /// The device-verified account, only when it still matches `self.account`.
+    pub fn verified(&self) -> Option<&str> {
+        (!self.verified_account.is_empty() && self.verified_account == self.account)
+            .then_some(self.verified_account.as_str())
     }
 
     /// The port to ask for again: only the one where this node was shown to this person.

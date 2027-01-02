@@ -53,6 +53,7 @@
   // app says where it is in `pmdesktop:native` events. What it can't play (a playlist stream,
   // another codec) the page plays itself (`nativerefused`).
   const tauriInvoke = () => (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) || (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) || null;
+  const canNodeLeave = () => !!(window.pmDesktop && window.pmDesktop.nodeLeave && tauriInvoke());
   // A phone-mode command to the app (Add songs, Connect to a node): busy at once, sent once (keep:
   // still busy after it went, as the app is leaving this page)
   const phoneCmd = (b, cmd, keep = false, args = {}) => {

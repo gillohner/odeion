@@ -141,6 +141,26 @@ struct AppState {
     /// Account left via phone mode or leaving a node in this app run, so the connect page can
     /// reuse its kept phone session or return to phone mode without a second Ring start.
     left_phone: Mutex<Option<String>>,
+    /// Device sign-out that failed when leaving a node, so the connect page warns and offers retry.
+    pending_revoke: Mutex<Option<PendingRevoke>>,
+}
+
+#[derive(Clone)]
+struct PendingRevoke {
+    settings: Settings,
+    node: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+struct LeaveNotice {
+    node: String,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+struct RetryLeaveOutcome {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
 }
 
 /// The node away from home.
@@ -748,7 +768,7 @@ fn init_script_with(
     #[cfg(not(any(desktop, target_os = "android")))]
     let (channel, button) = ("", false);
     format!(
-        "(function(){{var o={o},t={t},b={b},pk={pk},pp={pp},w={w},wl={wl};try{{var ho=location.hostname,pr=location.protocol,ap=pr==='tauri:'||ho==='tauri.localhost'||pr==='about:',wn=window.name||'',kp='pm.token.gen:'+b+':',sk='pm.token.gen:'+b,sg=sessionStorage.getItem(sk),{GAVE_JS},lw=wl[location.origin]||'',wipe=function(){{{WIPE_EVENT_JS};Object.keys(localStorage).forEach(function(k){{if(pk.indexOf(k)>=0||pp.some(function(x){{return k.indexOf(x)===0;}}))localStorage.removeItem(k);}});localStorage.removeItem('pm.app.gave');localStorage.removeItem('pm.app.who');if(lw)localStorage.setItem('pm.app.wiped',lw);}},whoDiff=function(curW){{var wasW=localStorage.getItem('pm.app.who')||'';if(!wasW)return false;var a=wasW.split(':'),n=curW?curW.split(':'):['','',''];if(a.length<3)return (a[0]&&!n[0]&&!!t)||(a[0]&&n[0]&&a[0]!==n[0])||(a[1]&&n[1]&&a[1]!==n[1]);return Boolean(a[0])!==Boolean(n[0])||(a[0]&&a[0]!==n[0])||(a[1]&&n[1]&&a[1]!==n[1])||(a[2]&&n[2]&&a[2]!==n[2]);}},other=function(checkWho){{var was=localStorage.getItem('pm.token'),gave=localStorage.getItem(gk);if((lw&&localStorage.getItem('pm.app.wiped')!==lw)||(checkWho&&whoDiff(w))||(was&&gave&&gh(was)!==gave))wipe();}};if(!ap){{if(wn.indexOf(kp)===0){{var gv=wn.slice(kp.length);if(sg!==gv){{other(false);localStorage.removeItem('pm.token');}}}}else if(o.indexOf(location.origin)>=0&&sg!=='0'){{other(true);localStorage.setItem('pm.token',t);localStorage.setItem(gk,gh(t));if(w)localStorage.setItem('pm.app.who',w);else localStorage.removeItem('pm.app.who');if(lw)localStorage.setItem('pm.app.wiped',lw);sessionStorage.setItem(sk,'0');}}}}}}catch(e){{}}window.pmDesktop={{version:{v},channel:{c},platform:{p}{updates}{phone}{extra}}};{EXTERNAL_LINKS_JS}}})();{bridge}",
+        "(function(){{var o={o},t={t},b={b},pk={pk},pp={pp},w={w},wl={wl};try{{var ho=location.hostname,pr=location.protocol,ap=pr==='tauri:'||ho==='tauri.localhost'||pr==='about:',wn=window.name||'',kp='pm.token.gen:'+b+':',sk='pm.token.gen:'+b,sg=sessionStorage.getItem(sk),{GAVE_JS},lw=wl[location.origin]||'',wipe=function(){{{WIPE_EVENT_JS};Object.keys(localStorage).forEach(function(k){{if(pk.indexOf(k)>=0||pp.some(function(x){{return k.indexOf(x)===0;}}))localStorage.removeItem(k);}});localStorage.removeItem('pm.app.gave');localStorage.removeItem('pm.app.who');if(lw)localStorage.setItem('pm.app.wiped',lw);}},whoDiff=function(curW){{var wasW=localStorage.getItem('pm.app.who')||'';if(!wasW)return false;var a=wasW.split(':'),n=curW?curW.split(':'):['','',''];if(a.length<3)return (a[0]&&!n[0]&&!!t)||(a[0]&&n[0]&&a[0]!==n[0])||(a[1]&&n[1]&&a[1]!==n[1]);return Boolean(a[0])!==Boolean(n[0])||(a[0]&&a[0]!==n[0])||(a[1]&&n[1]&&a[1]!==n[1])||(a[2]&&n[2]&&a[2]!==n[2]);}},other=function(checkWho){{var was=localStorage.getItem('pm.token'),gave=localStorage.getItem(gk);if((lw&&localStorage.getItem('pm.app.wiped')!==lw)||(checkWho&&whoDiff(w))||(was&&gave&&gh(was)!==gave))wipe();}};if(!ap){{if(wn.indexOf(kp)===0){{var gv=wn.slice(kp.length);if(sg!==gv){{other(false);localStorage.removeItem('pm.token');}}}}else if(o.indexOf(location.origin)>=0&&sg!=='0'){{other(true);localStorage.setItem('pm.token',t);localStorage.setItem(gk,gh(t));if(w)localStorage.setItem('pm.app.who',w);else localStorage.removeItem('pm.app.who');if(lw)localStorage.setItem('pm.app.wiped',lw);sessionStorage.setItem(sk,'0');}}}}}}catch(e){{}}window.pmDesktop={{version:{v},channel:{c},platform:{p}{updates}{phone}{node_leave}{extra}}};{EXTERNAL_LINKS_JS}}})();{bridge}",
         o = serde_json::to_string(origins).unwrap_or_default(),
         pk = serde_json::to_string(&PERSONS_KEYS).unwrap_or_default(),
         pp = serde_json::to_string(&PERSONS_PREFIXES).unwrap_or_default(),
@@ -760,6 +780,7 @@ fn init_script_with(
         c = serde_json::to_string(channel).unwrap_or_default(),
         updates = if button { ",updates:true" } else { "" },
         phone = if phone::AVAILABLE { ",phoneAvailable:true" } else { "" },
+        node_leave = ",nodeLeave:true",
         p = serde_json::to_string(std::env::consts::OS).unwrap_or_default(),
         extra = extra,
     )
@@ -988,6 +1009,9 @@ fn connected(app: &AppHandle, state: &AppState, mut s: Settings, info: &node::In
     if !info.id.is_empty() {
         s.node_id = info.id.clone();
     }
+    if !info.name.is_empty() {
+        s.node_name = info.name.clone();
+    }
     if let Some(old) = state.current() {
         // (the local port of the same node and person, for the next time away from home)
         if s.tunnel_port().is_none() && Shown::of(&old) == Shown::of(&s) {
@@ -998,7 +1022,8 @@ fn connected(app: &AppHandle, state: &AppState, mut s: Settings, info: &node::In
         }
     }
     state.store(Some(s.clone()));
-    state.store_left_phone(app, (!s.account.is_empty()).then(|| s.account.clone()));
+    set_pending_revoke(&state.pending_revoke, None);
+    state.store_left_phone(app, kept_account_for_settings(&s));
     // The node's page may use the app's own player (its origin: the node's, or the tunnel's)
     #[cfg(any(desktop, target_os = "android"))]
     native::allow_page(app, &s.origin().unwrap_or_default(), native::Page::Node);
@@ -1873,7 +1898,10 @@ async fn finish_after_session(
             drop(hs);
             let mut s = Settings::new(&record.api_url, "");
             s.iroh = record.iroh.clone();
-            s.account = session.hs.public_key().z32();
+            let pubky = session.hs.public_key().z32();
+            s.account = pubky.clone();
+            s.verified_account = pubky;
+            s.node_name = record.name.clone();
             connect_found_node(app, state, stop, Some(session), s, record.name).await
         }
     }
@@ -2097,7 +2125,10 @@ async fn find_and_connect(
     let mut s = Settings::new(&record.api_url, "");
     s.iroh = record.iroh;
     // Only they sign this device in, on their own node or on someone's who gave them music access
-    s.account = session.public_key().z32();
+    let pubky = session.public_key().z32();
+    s.account = pubky.clone();
+    s.verified_account = pubky;
+    s.node_name = record.name.clone();
     match sign_in_and_connect(app, state, stop, s.clone(), Some(&record.name)).await {
         Ok(Some(whose)) => {
             ask_whose_node(
@@ -2258,7 +2289,11 @@ async fn sign_in_at_node(
                 }
                 return Ok(AtNode::SignedIn(Settings {
                     token,
-                    account: who,
+                    account: if s.account.is_empty() {
+                        who
+                    } else {
+                        s.account.clone()
+                    },
                     owner: started.owner.clone(),
                     ..s.clone()
                 }));
@@ -2415,10 +2450,32 @@ where
     }
 }
 
-/// Revoke `old`'s device token when reachable (over `tunnel_via` directly if a tunnel is active,
-/// since `Remote::take_for_leave` shuts every held local door before revoking) and only then run
-/// `close_tunnel`.
-async fn revoke_then_close_tunnel<F, Fut>(
+fn kept_account_for_settings(s: &Settings) -> Option<String> {
+    s.verified().map(str::to_string)
+}
+
+fn node_label(s: &Settings) -> String {
+    let name = node::one_line(&s.node_name);
+    if !name.is_empty() {
+        name
+    } else {
+        s.node_url.clone()
+    }
+}
+
+fn set_pending_revoke(slot: &Mutex<Option<PendingRevoke>>, next: Option<PendingRevoke>) {
+    *slot.lock().unwrap_or_else(PoisonError::into_inner) = next;
+}
+
+fn leave_notice_from(slot: &Mutex<Option<PendingRevoke>>) -> Option<LeaveNotice> {
+    slot.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|p| LeaveNotice { node: p.node.clone() })
+}
+
+async fn finish_leave_revoke<F, Fut>(
+    slot: &Mutex<Option<PendingRevoke>>,
     old: Option<Settings>,
     tunnel_via: Option<std::net::SocketAddr>,
     close_tunnel: F,
@@ -2426,15 +2483,66 @@ async fn revoke_then_close_tunnel<F, Fut>(
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = ()>,
 {
-    if let Some(mut old_s) = old {
+    let Some(old_s) = old else {
+        set_pending_revoke(slot, None);
+        close_tunnel().await;
+        return;
+    };
+    let label = node_label(&old_s);
+    let mut retry_s = old_s.clone();
+    retry_s.via.clear();
+    let res = revoke_then_close_tunnel(Some(old_s), tunnel_via, close_tunnel).await;
+    set_pending_revoke(
+        slot,
+        res.err().map(|_| PendingRevoke {
+            settings: retry_s,
+            node: label,
+        }),
+    );
+}
+
+async fn retry_revoke_settings(mut s: Settings) -> Result<(), String> {
+    s.via.clear();
+    if s.token.is_empty() {
+        return Ok(());
+    }
+    let direct = node::revoke_token_best_effort(s.clone()).await;
+    if direct.is_ok() || s.iroh.is_empty() {
+        return direct;
+    }
+    if let Ok(Ok(tunnel)) = tokio::time::timeout(std::time::Duration::from_secs(5), dial(&s.iroh)).await {
+        s.via = format!("http://{}", tunnel.local_addr());
+        let res = node::revoke_token_best_effort(s).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), tunnel.close()).await;
+        return res;
+    }
+    direct
+}
+
+/// Revoke `old`'s device token when reachable (over `tunnel_via` directly if a tunnel is active,
+/// since `Remote::take_for_leave` shuts every held local door before revoking) and then run
+/// `close_tunnel`. Returns `Ok(())` when nothing needed revoking or the node answered 2xx / 401.
+async fn revoke_then_close_tunnel<F, Fut>(
+    old: Option<Settings>,
+    tunnel_via: Option<std::net::SocketAddr>,
+    close_tunnel: F,
+) -> Result<(), String>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = ()>,
+{
+    let res = if let Some(mut old_s) = old {
         if !old_s.via.is_empty() {
             if let Some(addr) = tunnel_via {
                 old_s.via = format!("http://{addr}");
             }
         }
-        node::revoke_token_best_effort(old_s).await;
-    }
+        node::revoke_token_best_effort(old_s).await
+    } else {
+        Ok(())
+    };
     close_tunnel().await;
+    res
 }
 
 /// Find and connect to the kept account's node using phone mode's saved homeserver session (no
@@ -2509,18 +2617,75 @@ async fn clear_active_node(
     }
     #[cfg(not(target_os = "android"))]
     let _ = stop_service;
-    let acct = old.as_ref().map(|s| s.account.clone()).filter(|a| !a.is_empty());
+    let acct = old.as_ref().and_then(kept_account_for_settings);
     if old.is_some() {
         state.store_left_phone(app, acct.clone());
-        tauri::async_runtime::spawn(revoke_then_close_tunnel(old, tunnel_via, move || async move {
+        finish_leave_revoke(&state.pending_revoke, old, tunnel_via, move || async move {
             if let Some(tunnel) = tunnel {
-                tunnel.close().await;
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(2), tunnel.close()).await;
             }
-        }));
-    } else if let Some(tunnel) = tunnel {
-        tunnel.close().await;
+        })
+        .await;
+    } else {
+        set_pending_revoke(&state.pending_revoke, None);
+        if let Some(tunnel) = tunnel {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), tunnel.close()).await;
+        }
     }
     acct
+}
+
+#[tauri::command]
+fn leave_notice(webview: tauri::Webview, state: State<'_, AppState>) -> Result<Option<LeaveNotice>, String> {
+    app_page_only(&webview)?;
+    Ok(leave_notice_from(&state.pending_revoke))
+}
+
+#[tauri::command]
+fn dismiss_leave_notice(webview: tauri::Webview, state: State<'_, AppState>) -> Result<(), String> {
+    app_page_only(&webview)?;
+    set_pending_revoke(&state.pending_revoke, None);
+    Ok(())
+}
+
+#[tauri::command]
+async fn retry_leave_sign_out(
+    webview: tauri::Webview,
+    state: State<'_, AppState>,
+) -> Result<RetryLeaveOutcome, String> {
+    app_page_only(&webview)?;
+    let Some(pending) = state
+        .pending_revoke
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+    else {
+        return Ok(RetryLeaveOutcome {
+            ok: true,
+            message: None,
+        });
+    };
+    match retry_revoke_settings(pending.settings.clone()).await {
+        Ok(()) => {
+            let mut guard = state
+                .pending_revoke
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if guard.as_ref().is_some_and(|p| {
+                p.settings.node_url == pending.settings.node_url && p.settings.token == pending.settings.token
+            }) {
+                *guard = None;
+            }
+            Ok(RetryLeaveOutcome {
+                ok: true,
+                message: None,
+            })
+        }
+        Err(why) => Ok(RetryLeaveOutcome {
+            ok: false,
+            message: Some(why),
+        }),
+    }
 }
 
 /// Leave the current node cleanly, even when it cannot be reached: clears local node settings
@@ -2644,6 +2809,9 @@ pub fn run() {
             connect_with_kept,
             resume_phone,
             node_leave,
+            leave_notice,
+            retry_leave_sign_out,
+            dismiss_leave_notice,
             ring_cancel,
             open_ring,
             forget,
@@ -2733,6 +2901,7 @@ pub fn run() {
                         .ok()
                         .and_then(|d| phone::load_left_in(&d)),
                 ),
+                pending_revoke: Mutex::new(None),
             });
 
             let handle = app.handle().clone();
@@ -3799,6 +3968,7 @@ mod tests {
             "{js}"
         );
         assert_eq!(js.contains(",updates:true"), update::button());
+        assert!(js.contains(",nodeLeave:true"), "{js}");
         assert!(
             !js.contains(&format!("version:\"{}\"", env!("CARGO_PKG_VERSION"))),
             "{js}"
@@ -4242,7 +4412,8 @@ mod tests {
             node::revoke_token_best_effort(s),
         )
         .await
-        .expect("leaving an unreachable node completes promptly");
+        .expect("leaving an unreachable node completes promptly")
+        .expect_err("unreachable node must report failure so the connect page tells the person");
     }
 
     #[tokio::test]
@@ -4315,14 +4486,23 @@ mod tests {
             node::revoke_token_best_effort(s),
         )
         .await
-        .expect("404 on older node /v1/me/token still finishes cleanly");
+        .expect("404 on /v1/me/token still finishes cleanly")
+        .expect_err("non-2xx/401 status reports failure");
         assert_eq!(revokes.load(Ordering::SeqCst), 1);
     }
 
     #[test]
     fn tauri_acl_lists_every_connect_and_leave_command() {
         let build = include_str!("../build.rs");
-        for cmd in ["phone_account", "connect_with_kept", "resume_phone", "node_leave"] {
+        for cmd in [
+            "phone_account",
+            "connect_with_kept",
+            "resume_phone",
+            "node_leave",
+            "leave_notice",
+            "retry_leave_sign_out",
+            "dismiss_leave_notice",
+        ] {
             assert!(
                 build.contains(&format!("\"{cmd}\"")),
                 "build.rs COMMANDS must list {cmd}"
@@ -4341,6 +4521,9 @@ mod tests {
             "allow-connect-with-kept",
             "allow-resume-phone",
             "allow-node-leave",
+            "allow-leave-notice",
+            "allow-retry-leave-sign-out",
+            "allow-dismiss-leave-notice",
         ] {
             assert!(
                 perms.contains(&perm),
@@ -4348,6 +4531,135 @@ mod tests {
             );
         }
         assert!(native::PAGE_COMMANDS.contains(&"node_leave"));
+    }
+
+    #[tokio::test]
+    async fn unverified_node_who_never_sets_kept_account_or_opens_phone_mode() {
+        const OLGA: &str = "o1gg96ewuojmopcjbz8895478wdtxtzzuxnfjjz8o8e77csa1ngo";
+        const ANNA: &str = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        const VICTIM: &str = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty";
+
+        let _one = ring_wait::tests::SERIAL.lock().await;
+        let stop = ring_wait::Stop::begin(std::time::Duration::from_secs(20));
+
+        // 1. Connect by address (no Step 1 verification): node claims `user = VICTIM` in /poll.
+        let mut by_addr = Settings::new(&node_of(OLGA, VICTIM, "listener"), "");
+        by_addr.owner = OLGA.into();
+        let AtNode::SignedIn(done) = sign_in_at_node(&stop, &by_addr, None, |_, _, _| {})
+            .await
+            .expect("connect by address completes")
+        else {
+            panic!("expected SignedIn after owner confirmation");
+        };
+        assert_eq!(done.account, VICTIM);
+        assert_eq!(
+            kept_account_for_settings(&done),
+            None,
+            "node's unverified `who` must never become kept phone account"
+        );
+
+        // Existing kept phone account (from C's phone mode) is cleared when connecting unverified,
+        // so neither `resume_phone` nor `node_leave(usePhone)` can open C's phone mode.
+        let cfg_dir = std::env::temp_dir().join(format!("pm-desktop-m1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cfg_dir);
+        phone::store_left_in(&cfg_dir, Some(VICTIM)).unwrap();
+        assert_eq!(phone::load_left_in(&cfg_dir).as_deref(), Some(VICTIM));
+        phone::store_left_in(&cfg_dir, kept_account_for_settings(&done).as_deref()).unwrap();
+        assert_eq!(
+            phone::load_left_in(&cfg_dir),
+            None,
+            "connect-by-address clears kept account instead of adopting node's `who`"
+        );
+
+        // Legacy `node.json` without `verified_account` also yields None.
+        let node_path = cfg_dir.join("node.json");
+        std::fs::write(
+            &node_path,
+            format!(r#"{{"node_url":"http://b:2","token":"x","owner":"{VICTIM}"}}"#),
+        )
+        .unwrap();
+        let loaded = settings::load(&node_path).unwrap();
+        assert_eq!(kept_account_for_settings(&loaded), None);
+
+        // 2. Step 1 verified key A: a node answering with different key VICTIM is rejected.
+        let mut verified = Settings::new(&node_of(OLGA, VICTIM, "listener"), "");
+        verified.owner = OLGA.into();
+        verified.account = ANNA.into();
+        verified.verified_account = ANNA.into();
+        let mismatch = sign_in_at_node(&stop, &verified, None, |_, _, _| {}).await;
+        assert!(
+            mismatch.is_err(),
+            "node naming a different key than Step 1 verified account must be rejected: {mismatch:?}"
+        );
+
+        // 3. Step 1 verified key A matching node answer keeps A.
+        let mut ok_verified = Settings::new(&node_of(OLGA, ANNA, "listener"), "");
+        ok_verified.owner = OLGA.into();
+        ok_verified.account = ANNA.into();
+        ok_verified.verified_account = ANNA.into();
+        let AtNode::SignedIn(ok_done) = sign_in_at_node(&stop, &ok_verified, None, |_, _, _| {})
+            .await
+            .expect("matching verified key succeeds")
+        else {
+            panic!("expected SignedIn");
+        };
+        assert_eq!(kept_account_for_settings(&ok_done).as_deref(), Some(ANNA));
+
+        let _ = std::fs::remove_dir_all(&cfg_dir);
+    }
+
+    #[tokio::test]
+    async fn revoke_reports_failure_and_keeps_leave_notice_without_blocking_leave() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicU16, Ordering};
+
+        let status_code = Arc::new(AtomicU16::new(500));
+        let status_srv = status_code.clone();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let _ = c.read(&mut buf);
+                let code = status_srv.load(Ordering::SeqCst);
+                let line = match code {
+                    200 => "200 OK",
+                    401 => "401 Unauthorized",
+                    _ => "500 Internal Server Error",
+                };
+                let _ = c.write_all(
+                    format!("HTTP/1.1 {line}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}")
+                        .as_bytes(),
+                );
+            }
+        });
+
+        let mut s = Settings::new(&url, "pml_leave_tok");
+        s.node_name = "Living room".into();
+
+        // 500 -> finish_leave_revoke completes promptly and records leave notice for connect page.
+        let slot = Mutex::new(None);
+        finish_leave_revoke(&slot, Some(s.clone()), None, || async {}).await;
+        assert_eq!(
+            leave_notice_from(&slot),
+            Some(LeaveNotice {
+                node: "Living room".into()
+            })
+        );
+
+        // Retry while still 500 -> stays recorded.
+        let pending = slot.lock().unwrap().clone().unwrap();
+        assert!(retry_revoke_settings(pending.settings.clone()).await.is_err());
+
+        // Node comes back (200) -> retry succeeds, 401 also counts as signed out.
+        status_code.store(200, Ordering::SeqCst);
+        assert!(retry_revoke_settings(pending.settings.clone()).await.is_ok());
+        status_code.store(401, Ordering::SeqCst);
+        assert!(node::revoke_token_best_effort(s.clone()).await.is_ok());
+
+        // Empty token needs no revoke and clears any stale notice.
+        finish_leave_revoke(&slot, Some(Settings::new(&url, "")), None, || async {}).await;
+        assert_eq!(leave_notice_from(&slot), None);
     }
 
     #[tokio::test]
@@ -4385,7 +4697,8 @@ mod tests {
         revoke_then_close_tunnel(Some(s), None, move || async move {
             closed_cb.store(true, Ordering::SeqCst);
         })
-        .await;
+        .await
+        .unwrap();
         assert!(closed.load(Ordering::SeqCst));
         assert_eq!(revoked_while_open.load(Ordering::SeqCst), 1);
 
@@ -4421,7 +4734,8 @@ mod tests {
         revoke_then_close_tunnel(Some(remote_s), Some(tunnel_addr), move || async move {
             taken.close().await;
         })
-        .await;
+        .await
+        .unwrap();
         let saw_delete = std::iter::from_fn(|| rx.recv_timeout(std::time::Duration::from_millis(500)).ok())
             .any(|req| req.starts_with("DELETE /v1/me/token "));
         assert!(

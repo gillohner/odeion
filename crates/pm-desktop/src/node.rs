@@ -401,26 +401,33 @@ pub async fn add_endpoint(s: &Settings, address: &str, key: &pm_stream::Key) -> 
         .collect())
 }
 
-/// Best-effort revocation of this device's bearer token when leaving a node; never waits long
-/// and never fails if the node is unreachable or older.
-pub async fn revoke_token_best_effort(s: Settings) {
-    if s.token.is_empty() || s.base().trim().is_empty() {
-        return;
+/// Revoke this device's bearer token when leaving a node; never waits long (`4 s` max) and
+/// treats 2xx, 401, or an empty token as signed out. Returns `Err` when the node could not be
+/// reached or refused with another status so the connect page can warn the person.
+pub async fn revoke_token_best_effort(s: Settings) -> Result<(), String> {
+    if s.token.is_empty() {
+        return Ok(());
     }
-    let Ok(client) = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(4))
-        .user_agent(concat!("pubky-music-desktop/", env!("CARGO_PKG_VERSION")))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-    else {
-        return;
-    };
-    let _ = client
+    if s.base().trim().is_empty() {
+        return Err("no node address".into());
+    }
+    let client = client().map_err(|e| e.to_string())?;
+    let req = client
         .delete(api(&s, "me/token"))
         .bearer_auth(&s.token)
-        .send()
-        .await;
+        .timeout(Duration::from_secs(4));
+    match tokio::time::timeout(Duration::from_secs(4), req.send()).await {
+        Ok(Ok(resp)) => {
+            let code = resp.status().as_u16();
+            if (200..=299).contains(&code) || code == 401 {
+                Ok(())
+            } else {
+                Err(format!("The node answered {code}"))
+            }
+        }
+        Ok(Err(e)) => Err(e.without_url().to_string()),
+        Err(_) => Err("timed out".into()),
+    }
 }
 
 /// Forget an old player address, so the zone list does not fill with ghosts.

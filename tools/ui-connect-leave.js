@@ -268,7 +268,7 @@ async function openConnect(browser, width, answers) {
 
         await run.context.addInitScript(() => {
           window.__inv = [];
-          window.pmDesktop = { version: '0.2.4', channel: 'stable', platform: 'android', nativePlayer: true, phoneAvailable: true, outputs: ['net:192.168.1.20:7790/cpal:USB'], output: 'net:192.168.1.20:7790/cpal:USB' };
+          window.pmDesktop = { version: '0.2.4', channel: 'stable', platform: 'android', nativePlayer: true, phoneAvailable: true, nodeLeave: true, outputs: ['net:192.168.1.20:7790/cpal:USB'], output: 'net:192.168.1.20:7790/cpal:USB' };
           window.__TAURI__ = {
             core: {
               invoke: (cmd, args) => {
@@ -381,7 +381,7 @@ async function openConnect(browser, width, answers) {
         });
         await run.context.addInitScript(() => {
           window.__inv = [];
-          window.pmDesktop = { version: '0.2.4', channel: 'stable', platform: 'android', phoneAvailable: true };
+          window.pmDesktop = { version: '0.2.4', channel: 'stable', platform: 'android', phoneAvailable: true, nodeLeave: true };
           window.__TAURI__ = { core: { invoke: (cmd, args) => { window.__inv.push({ cmd, args }); return Promise.resolve(null); } } };
         });
         await go(run.page, '/');
@@ -405,7 +405,7 @@ async function openConnect(browser, width, answers) {
         },
       });
       await ownerRun.context.addInitScript(() => {
-        window.pmDesktop = { version: '0.2.4', channel: 'stable', platform: 'linux' };
+        window.pmDesktop = { version: '0.2.4', channel: 'stable', platform: 'linux', nodeLeave: true };
         window.__TAURI__ = { core: { invoke: () => Promise.resolve(null) } };
       });
       await go(ownerRun.page, '/settings/device');
@@ -427,7 +427,7 @@ async function openConnect(browser, width, answers) {
         },
       });
       await phoneRun.context.addInitScript(() => {
-        window.pmDesktop = { version: '0.2.4', channel: 'stable', platform: 'android', phoneAvailable: true };
+        window.pmDesktop = { version: '0.2.4', channel: 'stable', platform: 'android', phoneAvailable: true, nodeLeave: true };
         window.__TAURI__ = { core: { invoke: () => Promise.resolve(null) } };
       });
       await go(phoneRun.page, '/settings/device');
@@ -436,6 +436,76 @@ async function openConnect(browser, width, answers) {
       await phoneRun.page.locator('#phoneleave').scrollIntoViewIfNeeded();
       await phoneRun.page.screenshot({ path: path.join(SHOTS, 'phone-device-412.png') });
       await phoneRun.context.close();
+    }
+
+    // 7. Old app without window.pmDesktop.nodeLeave hides all three "Leave this node" controls
+    {
+      const oldRun = await create(browser, 412, {
+        mobile: true,
+        touch: true,
+        token: 'pml_test_old_app_token',
+        fixtures: {
+          '/me': { body: { role: 'listener', key: ANN, can: LISTENER_CAN, zones: [], owner: OLGA, owner_name: 'Olga Marchetti' } },
+          '/info': { body: { name: 'Living room', version: '0.2.4', offline: false, library: { tracks: 0, albums: 0, artists: 0, files: 0, missing_files: 0 } } },
+          '/profiles': { body: [{ id: OLGA, name: 'Olga Marchetti' }] },
+          '/me/homeserver': { body: { connected: false } },
+          '/me/sources': { body: { policy: 'own', using: 'own', can_choose: false, sources: [] } },
+          '/outputs': { body: [] },
+        },
+      });
+      await oldRun.context.route('**/v1/me/token', async (r) => r.abort('failed'));
+      await oldRun.context.addInitScript(() => {
+        window.pmDesktop = { version: '0.2.3', channel: 'stable', platform: 'android', phoneAvailable: true };
+        window.__TAURI__ = { core: { invoke: () => Promise.reject(new Error('node_leave not found')) } };
+      });
+
+      await go(oldRun.page, '/');
+      await oldRun.page.waitForSelector('#me', { timeout: 5000 });
+      await oldRun.page.locator('#me').click();
+      await oldRun.page.waitForSelector('.popover.menu:not([hidden]) .pop-item', { timeout: 5000 });
+      const oldMeItems = await oldRun.page.locator('.popover.menu:not([hidden])').textContent();
+      assert.ok(!oldMeItems.includes('Leave this node'), `old app #me menu must hide Leave this node (${oldMeItems})`);
+      await oldRun.page.keyboard.press('Escape');
+
+      await go(oldRun.page, '/settings/device');
+      await oldRun.page.waitForSelector('.themeswitch', { timeout: 5000 });
+      assert.equal(await oldRun.page.locator('#nodedevleave, #nodeleave, #nodeusephone').count(), 0, 'old app Settings › This device must hide Leave this node and Use on this phone');
+
+      await go(oldRun.page, '/settings/accounts');
+      await oldRun.page.waitForSelector('#lsignout', { timeout: 5000 });
+      await oldRun.page.locator('#lsignout').click();
+      await oldRun.page.waitForSelector('dialog[open]', { timeout: 8000 });
+      assert.equal(await oldRun.page.locator('dialog[open] button', { hasText: 'Leave this node' }).count(), 0, 'old app unreachable Log out dialog must hide Leave this node');
+      await oldRun.context.close();
+    }
+
+    // 8. Connect screen shows leave notice when device sign-out failed, allows retry and dismiss (412 & 1280 px)
+    for (const width of [412, 1280]) {
+      const { ctx, page, errors } = await openConnect(browser, width, {
+        leave_notice: { node: 'Living room' },
+        retry_leave_sign_out: { ok: true },
+      });
+      await page.waitForSelector('#leave-note:not([hidden])', { timeout: 5000 });
+      const noteText = (await page.locator('#leave-note-msg').textContent()).trim();
+      assert.ok(
+        noteText.includes('This device may still be signed in on Living room') && noteText.includes('Settings › People'),
+        `${width}: leave notice wording (${noteText})`
+      );
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)) <= 0, `${width}: leave notice no overflow`);
+      await page.screenshot({ path: path.join(SHOTS, `leave-note-${width}.png`) });
+      await page.locator('#leave-retry').click({ timeout: 5000 });
+      await page.waitForFunction(() => window.__calls.includes('retry_leave_sign_out') && document.getElementById('leave-note').hidden, null, { timeout: 5000 });
+      assert.deepEqual(errors, []);
+      await ctx.close();
+
+      const d = await openConnect(browser, width, {
+        leave_notice: { node: 'Living room' },
+      });
+      await d.page.waitForSelector('#leave-note:not([hidden])', { timeout: 5000 });
+      await d.page.locator('#leave-dismiss').click({ timeout: 5000 });
+      await d.page.waitForFunction(() => window.__calls.includes('dismiss_leave_notice') && document.getElementById('leave-note').hidden, null, { timeout: 5000 });
+      assert.deepEqual(d.errors, []);
+      await d.ctx.close();
     }
 
     console.log('ui-connect-leave: all passed');
