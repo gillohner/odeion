@@ -248,6 +248,9 @@ fn load_pending_file(path: PathBuf) -> PendingItem {
     if pf.settings.node_url.trim().is_empty() || (!pf.api_token_kept && pf.settings.token.trim().is_empty()) {
         return PendingItem::UnreadableFile(path);
     }
+    pf.settings.node_url = settings::normalize_url(&pf.settings.node_url);
+    pf.settings.token = pf.settings.token.trim().to_string();
+    pf.settings.iroh = pf.settings.iroh.trim().to_string();
     pf.settings.via.clear();
     let node = node_label(&pf.settings);
     PendingItem::SignOut {
@@ -280,6 +283,14 @@ fn load_pending_dir(dir: &std::path::Path) -> std::io::Result<Vec<PendingItem>> 
     Ok(items)
 }
 
+fn same_pending_connection(disk: &Settings, mem: &Settings) -> bool {
+    !disk.node_url.trim().is_empty()
+        && settings::normalize_url(&disk.node_url) == settings::normalize_url(&mem.node_url)
+        && disk.token.trim() == mem.token.trim()
+        && disk.iroh.trim() == mem.iroh.trim()
+        && disk.node_name == mem.node_name
+}
+
 impl PendingSignOuts {
     fn lock_items(&self) -> std::sync::MutexGuard<'_, Vec<PendingItem>> {
         self.items.lock().unwrap_or_else(PoisonError::into_inner)
@@ -307,13 +318,24 @@ impl PendingSignOuts {
         let dest = self
             .dir
             .join(format!("{ms:013}-{}-{seq}.json", std::process::id()));
-        match std::fs::rename(node_path, &dest) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound && !node_path.exists() => {
+        match std::fs::read(node_path) {
+            Ok(bytes) => {
+                let matches = serde_json::from_slice::<Settings>(&bytes)
+                    .ok()
+                    .is_some_and(|disk| same_pending_connection(&disk, old_s));
+                if !matches {
+                    settings::save(node_path, Some(old_s)).map_err(std::io::Error::other)?;
+                }
+                std::fs::rename(node_path, &dest)?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let bytes = serde_json::to_vec_pretty(old_s).map_err(std::io::Error::other)?;
                 settings::write_atomic_0600_via(&dest, self.dir.parent().unwrap_or(&self.dir), &bytes)?;
             }
-            Err(e) => return Err(e),
+            Err(_) => {
+                settings::save(node_path, Some(old_s)).map_err(std::io::Error::other)?;
+                std::fs::rename(node_path, &dest)?;
+            }
         }
         let mut retry_s = old_s.clone();
         retry_s.via.clear();
@@ -5179,6 +5201,7 @@ mod tests {
 
     impl Drop for LeaveEnv {
         fn drop(&mut self) {
+            settings::set_fail_writes_in(&self.dir, false);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -5397,17 +5420,23 @@ mod tests {
             .unwrap();
         assert_eq!(env.count_pending(), 2);
 
-        std::fs::set_permissions(&env.pending_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-        if std::fs::write(env.pending_dir.join("probe"), b"").is_err() && env.pending.dismiss_first().is_err()
-        {
+        let probe_dir = env.dir.join("probe-ro");
+        std::fs::create_dir_all(&probe_dir).unwrap();
+        std::fs::set_permissions(&probe_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let ro_enforced = std::fs::write(probe_dir.join("probe"), b"").is_err();
+        std::fs::set_permissions(&probe_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let _ = std::fs::remove_dir_all(&probe_dir);
+        if ro_enforced {
+            std::fs::set_permissions(&env.pending_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+            assert!(env.pending.dismiss_first().is_err());
             assert_eq!(env.pending.first_notice(), notice("Node A", false, false));
             assert!(env
                 .pending
                 .finish(&path_b, &node::RevokeOutcome::Confirmed)
                 .is_err());
             assert_eq!(env.count_pending(), 2);
+            std::fs::set_permissions(&env.pending_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        std::fs::set_permissions(&env.pending_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         assert_eq!(
             env.pending.dismiss_first().unwrap(),
@@ -5562,6 +5591,10 @@ mod tests {
                 notice("Den", true, false)
             );
             let after_fail = env.restart(true);
+            assert_eq!(
+                after_fail.pending_sign_outs.first_notice(),
+                notice("Den", false, false)
+            );
             assert!(after_fail.pending_sign_outs.has_pending());
             assert!(
                 retry_leave_sign_out_in(&after_fail.pending_sign_outs)
@@ -5625,6 +5658,145 @@ mod tests {
         );
         assert_eq!(env.pending.first_notice(), notice("Node A", false, false));
         assert_eq!(env.count_pending(), 1);
+    }
+
+    fn test_toggle_node(
+        reachable: Arc<std::sync::atomic::AtomicBool>,
+        seen: Arc<std::sync::Mutex<Vec<String>>>,
+    ) -> String {
+        use std::io::{Read, Write};
+        use std::sync::atomic::Ordering;
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut c in l.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let n = c.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                seen.lock().unwrap().push(req.clone());
+                if !reachable.load(Ordering::SeqCst) {
+                    continue;
+                }
+                let (line, body) = if req.contains("pml_tok_1") {
+                    ("401 Unauthorized", "{}".to_string())
+                } else if req.contains("pml_tok_2") {
+                    ("200 OK", r#"{"signed_out":true,"ended":true}"#.to_string())
+                } else {
+                    ("500 Internal Server Error", "{}".to_string())
+                };
+                let _ = c.write_all(
+                    format!(
+                        "HTTP/1.1 {line}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn leave_errors_and_stays_connected_when_stale_node_save_still_fails_then_recovers() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let env = LeaveEnv::new("stale-save-fail");
+        let reachable = Arc::new(AtomicBool::new(false));
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let url = test_toggle_node(reachable.clone(), seen.clone());
+
+        env.connect(Settings::new(&url, "pml_tok_1"), "Living room", "node-1");
+        settings::set_fail_writes_in(&env.dir, true);
+        env.connect(Settings::new(&url, "pml_tok_2"), "Living room", "node-1");
+        assert_eq!(settings::load(&env.node_path).unwrap().token, "pml_tok_1");
+        assert_eq!(env.cell.lock().unwrap().as_ref().unwrap().token, "pml_tok_2");
+
+        // Saving still fails at leave: returns error, keeps T2 connected and T1 on disk, sends no request.
+        assert!(env.leave_with_phone(false, "").await.is_err());
+        assert_eq!(
+            env.cell.lock().unwrap().as_ref().map(|s| s.token.as_str()),
+            Some("pml_tok_2")
+        );
+        assert_eq!(settings::load(&env.node_path).unwrap().token, "pml_tok_1");
+        assert_eq!(env.count_pending(), 0);
+        assert!(seen.lock().unwrap().is_empty());
+
+        // Space is back: next press on leave saves T2, moves it to pending-signouts, and leaves cleanly.
+        settings::set_fail_writes_in(&env.dir, false);
+        assert_eq!(
+            env.leave_with_phone(false, "").await.unwrap(),
+            LeaveTarget::ConnectPage
+        );
+        assert!(env.cell.lock().unwrap().is_none());
+        assert!(!env.node_path.exists());
+        assert_eq!(env.count_pending(), 1);
+
+        let startup = env.restart(true);
+        assert_eq!(
+            startup.pending_sign_outs.first_notice(),
+            notice("Living room", false, false)
+        );
+        reachable.store(true, Ordering::SeqCst);
+        let outcome = retry_leave_sign_out_in(&startup.pending_sign_outs).await;
+        assert!(outcome.ok);
+        assert!(!startup.pending_sign_outs.has_pending());
+        let reqs = seen.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        assert!(reqs
+            .iter()
+            .all(|r| r.contains("pml_tok_2") && !r.contains("pml_tok_1")));
+    }
+
+    #[tokio::test]
+    async fn leave_saves_in_memory_token_before_moving_stale_node_file_across_restart_and_retry() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let env = LeaveEnv::new("stale-save-recover");
+        let reachable = Arc::new(AtomicBool::new(false));
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let url = test_toggle_node(reachable.clone(), seen.clone());
+
+        env.connect(Settings::new(&url, "pml_tok_1"), "Living room", "node-1");
+        settings::set_fail_writes_in(&env.dir, true);
+        env.connect(Settings::new(&url, "pml_tok_2"), "Living room", "node-1");
+        settings::set_fail_writes_in(&env.dir, false);
+
+        assert_eq!(
+            env.leave_with_phone(false, "").await.unwrap(),
+            LeaveTarget::ConnectPage
+        );
+        assert_eq!(env.count_pending(), 1);
+
+        let startup = env.restart(true);
+        assert_eq!(
+            startup.pending_sign_outs.first_notice(),
+            notice("Living room", false, false)
+        );
+        reachable.store(true, Ordering::SeqCst);
+        let outcome = retry_leave_sign_out_in(&startup.pending_sign_outs).await;
+        assert!(outcome.ok);
+        assert!(!startup.pending_sign_outs.has_pending());
+        {
+            let reqs = seen.lock().unwrap();
+            assert_eq!(reqs.len(), 2);
+            assert!(reqs
+                .iter()
+                .all(|r| r.contains("pml_tok_2") && !r.contains("pml_tok_1")));
+        }
+
+        // Corrupt/unreadable node.json on disk is also replaced atomically with the in-memory settings before moving.
+        reachable.store(false, Ordering::SeqCst);
+        env.connect(Settings::new(&url, "pml_tok_2"), "Living room", "node-1");
+        std::fs::write(&env.node_path, b"{bad").unwrap();
+        assert_eq!(
+            env.leave_with_phone(false, "").await.unwrap(),
+            LeaveTarget::ConnectPage
+        );
+        let startup2 = env.restart(true);
+        assert_eq!(
+            startup2.pending_sign_outs.first_notice(),
+            notice("Living room", false, false)
+        );
+        reachable.store(true, Ordering::SeqCst);
+        assert!(retry_leave_sign_out_in(&startup2.pending_sign_outs).await.ok);
     }
 
     #[tokio::test]

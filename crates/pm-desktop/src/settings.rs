@@ -171,8 +171,32 @@ pub(crate) fn write_atomic_0600(path: &Path, bytes: &[u8]) -> std::io::Result<()
     write_atomic_0600_via(path, path.parent().unwrap_or_else(|| Path::new(".")), bytes)
 }
 
+#[cfg(test)]
+static FAIL_WRITE_DIRS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(crate) fn set_fail_writes_in(dir: &Path, fail: bool) {
+    let mut g = FAIL_WRITE_DIRS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if fail {
+        g.insert(dir.to_path_buf());
+    } else {
+        g.remove(dir);
+    }
+}
+
 /// Write `bytes` atomically with `0o600` permissions via a unique temp file in `temp_dir` and rename.
 pub(crate) fn write_atomic_0600_via(path: &Path, temp_dir: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(test)]
+    if FAIL_WRITE_DIRS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(temp_dir)
+    {
+        return Err(std::io::Error::other("simulated disk full"));
+    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
