@@ -421,8 +421,7 @@
     // taken out or moved before it in the queue meanwhile don't matter)
     mine.src = String(audio.src || '').startsWith('blob:') ? webStreamUrl(itemUrl(it)) : audio.src;
     mine.at = at;
-    const pSeq = browserPauseSeq;
-    const stillHere = () => !mine.cancelled && state.midRetry === mine && browserPauseSeq === pSeq && state.browserQueue[state.browserIndex] === it && !(state.natOn && nat.held);
+    const stillHere = () => !mine.cancelled && state.midRetry === mine && state.browserQueue[state.browserIndex] === it && !(state.natOn && nat.held);
     if (/\/v1\/sources\/(?:tidal|qobuz)\/stream\//.test(mine.src || '')) {
       const ac = new AbortController(); const end = setTimeout(() => ac.abort(), 3000);
       mine.asking = ac;

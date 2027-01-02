@@ -656,7 +656,7 @@ impl Engine {
                     return;
                 }
                 Err(e) if e.stops_playback() => {
-                    self.fail(e.stop_reason());
+                    self.fail_at(item.id, index, e.stop_reason());
                     return;
                 }
                 Err(e) => {
@@ -1091,6 +1091,14 @@ impl Engine {
                     self.seek(ms);
                 }
             }
+            Err(e) if e.stops_playback() => {
+                tracing::warn!(
+                    zone = %self.id,
+                    "reopening after a failed seek stopped: {}",
+                    e.stop_reason()
+                );
+                self.fail(e.stop_reason());
+            }
             other => {
                 let open = other.map_or_else(|e| e.to_string(), |_| "another format now".into());
                 tracing::warn!(zone = %self.id, "reopening after a failed seek: {open}");
@@ -1175,6 +1183,17 @@ impl Engine {
         self.dirty = true;
         self.emit(ZoneEvent::Error { message: msg });
         self.stop();
+    }
+
+    /// Move the queue to `item_id` (falling back to `index`) before failing so a later Play opens
+    /// that item instead of the previous one.
+    fn fail_at(&mut self, item_id: u64, index: usize, msg: String) {
+        {
+            let mut q = self.queue.lock().expect("queue poisoned");
+            let at = q.position_of(item_id).unwrap_or(index);
+            q.set_current(Some(at));
+        }
+        self.fail(msg);
     }
 
     /// Give up the item opened ahead: one still opening is parked ([`Engine::parked`]).
@@ -1672,8 +1691,9 @@ impl Engine {
                 return;
             };
             // An open ahead that failed is tried once more now: it may have failed only waiting
-            // for the track before it, which has let its stream go
-            if was_ahead && opened.as_ref().is_err_and(|e| !e.stops_playback()) {
+            // for the track before it, which has let its stream go (or another device may have
+            // stopped since the ahead-of-time ask)
+            if was_ahead && opened.is_err() {
                 let again = self.spawn_open(index, item.clone(), false);
                 match self.await_open(again) {
                     Some(o) => opened = o,
@@ -1699,7 +1719,7 @@ impl Engine {
                     return;
                 }
                 Err(e) if e.stops_playback() => {
-                    self.fail(e.stop_reason());
+                    self.fail_at(item.id, index, e.stop_reason());
                     return;
                 }
                 Err(e) => {

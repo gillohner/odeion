@@ -249,6 +249,12 @@ impl FrameSource for UrlSource {
                 Err(why) if seeking.back => return Err(SourceError::Decode(why)),
                 // (`inner` goes on: from where it is, or to an earlier seek's place)
                 Err(why) => {
+                    if crate::engine::is_playing_elsewhere(&why) {
+                        return Err(SourceError::Stopped {
+                            uri: "the stream".into(),
+                            reason: why,
+                        });
+                    }
                     if self.lost {
                         self.go_back(self.place())?;
                     }
@@ -555,9 +561,18 @@ impl SourceFactory for UrlSources {
             .remove(&item.uri);
         match ready {
             Some(s) => Ok(s),
-            None => self.open_url(&item.uri).map_err(|reason| SourceError::Open {
-                uri: "the stream".into(),
-                reason,
+            None => self.open_url(&item.uri).map_err(|reason| {
+                if crate::engine::is_playing_elsewhere(&reason) {
+                    SourceError::Stopped {
+                        uri: "the stream".into(),
+                        reason,
+                    }
+                } else {
+                    SourceError::Open {
+                        uri: "the stream".into(),
+                        reason,
+                    }
+                }
             }),
         }
     }
@@ -603,5 +618,32 @@ mod tests {
         assert!(ext_for("", "/live/radio.m3u8").is_err());
         let html = ext_for("text/html", "/x").unwrap_err();
         assert!(html.contains("text/html instead of audio"), "{html}");
+    }
+
+    #[test]
+    fn playing_elsewhere_409_returns_source_error_stopped() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/sources/tidal/stream/1", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut b = [0u8; 1024];
+            let _ = s.read(&mut b);
+            let body = r#"{"error":"TIDAL is playing on another device with this account"}"#;
+            let hdr = format!(
+                "HTTP/1.1 409 Conflict\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(hdr.as_bytes());
+        });
+        let err = UrlSources::new()
+            .open(&QueueItem::new(&url))
+            .err()
+            .expect("409 must fail");
+        assert!(err.stops_playback(), "expected stops_playback, got {err:?}");
+        assert_eq!(
+            err.stop_reason(),
+            "TIDAL is playing on another device with this account"
+        );
     }
 }

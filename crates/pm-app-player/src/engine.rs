@@ -36,7 +36,7 @@ fn is_device_gone(message: &str) -> bool {
     message.ends_with(": paused") || message.contains("no longer where this phone plays")
 }
 
-fn is_playing_elsewhere(message: &str) -> bool {
+pub(crate) fn is_playing_elsewhere(message: &str) -> bool {
     let low = message.to_ascii_lowercase();
     low.contains("playing on another device")
 }

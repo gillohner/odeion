@@ -2928,7 +2928,7 @@ pub(crate) fn check_stream_refusal(key: &str, player: Option<&str>, seq: Option<
 }
 
 fn tidal_official_elsewhere(status: reqwest::StatusCode, v: &Value) -> bool {
-    if status.is_success() {
+    if !pm_sources::readahead::is_elsewhere_http_status(status.as_u16()) {
         return false;
     }
     let sub = v["subStatus"].as_u64();
@@ -4063,5 +4063,26 @@ mod tests {
             .await
             .unwrap_err();
         assert!(e.message.contains("503"), "{}", e.message);
+    }
+
+    #[test]
+    fn tidal_official_elsewhere_ignores_429_and_5xx() {
+        let payload = serde_json::json!({
+            "userMessage": "Concurrent request limit reached on another device",
+            "subStatus": 4010
+        });
+        assert!(!tidal_official_elsewhere(
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            &payload
+        ));
+        assert!(!tidal_official_elsewhere(
+            reqwest::StatusCode::BAD_GATEWAY,
+            &payload
+        ));
+        assert!(!tidal_official_elsewhere(
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            &payload
+        ));
+        assert!(tidal_official_elsewhere(reqwest::StatusCode::CONFLICT, &payload));
     }
 }

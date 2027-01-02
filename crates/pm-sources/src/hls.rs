@@ -152,7 +152,9 @@ pub fn open_segments(
         if !status.is_success() {
             let mut body = String::new();
             let _ = resp.take(8192).read_to_string(&mut body);
-            if crate::readahead::is_elsewhere_text(&body) {
+            if crate::readahead::is_elsewhere_http_status(status.as_u16())
+                && crate::readahead::is_elsewhere_text(&body)
+            {
                 return Err(body.trim().to_string());
             }
             let kind = if status.is_client_error() {

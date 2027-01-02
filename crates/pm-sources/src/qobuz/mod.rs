@@ -1116,7 +1116,8 @@ pub fn app_refused(status: u16, v: &Value) -> bool {
 
 /// What `track/getFileUrl` answered to `token`, judged: the stream URL, or why not.
 pub fn judge_file_url(status: u16, v: &Value, token: &str) -> Result<String, StreamError> {
-    if !(200..=299).contains(&status) && crate::readahead::is_elsewhere_text(&message(v)) {
+    if crate::readahead::is_elsewhere_http_status(status) && crate::readahead::is_elsewhere_text(&message(v))
+    {
         return Err(StreamError::PlayingElsewhere(
             "Qobuz is playing on another device with this account".into(),
         ));
@@ -2190,6 +2191,20 @@ mod tests {
             judge_file_url(403, &serde_json::json!({"message": "Format restricted"}), "tok"),
             Err(StreamError::Track(_))
         ));
+        // 429 and 5xx never classify as PlayingElsewhere even with loose words in body
+        for (status, msg) in [
+            (429, "Concurrent streaming limit reached"),
+            (502, "Simultaneous gateway error on another device"),
+            (503, "Too many streams right now"),
+        ] {
+            assert!(
+                matches!(
+                    judge_file_url(status, &serde_json::json!({"message": msg}), "tok"),
+                    Err(StreamError::Unavailable(_))
+                ),
+                "status {status} ({msg:?}) must stay Unavailable"
+            );
+        }
     }
 
     #[tokio::test]

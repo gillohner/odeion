@@ -656,7 +656,7 @@ pub fn open_stream_cancellable(
 }
 
 fn stream_http_error(err_prefix: &str, status: reqwest::StatusCode, body: &str) -> String {
-    if is_elsewhere_text(body) {
+    if is_elsewhere_http_status(status.as_u16()) && is_elsewhere_text(body) {
         return body.trim().to_string();
     }
     let kind = if status.is_client_error() {
@@ -665,6 +665,12 @@ fn stream_http_error(err_prefix: &str, status: reqwest::StatusCode, body: &str) 
         "server error"
     };
     format!("{err_prefix}: HTTP status {kind} ({status})")
+}
+
+/// True for HTTP statuses that may carry an upstream playing-elsewhere refusal (4xx other than
+/// 429 rate limits; never 5xx server or gateway errors).
+pub fn is_elsewhere_http_status(status: u16) -> bool {
+    (400..500).contains(&status) && status != 429
 }
 
 /// Whether an upstream error payload or message says the service stopped or refused playback
@@ -1977,6 +1983,34 @@ mod tests {
         assert!(
             is_elsewhere_text(&err.to_string()),
             "expected preserved playing-elsewhere text, got: {err}"
+        );
+    }
+
+    #[test]
+    fn stream_http_error_ignores_429_and_5xx_for_elsewhere_text() {
+        let rate = stream_http_error(
+            "stream",
+            reqwest::StatusCode::TOO_MANY_REQUESTS,
+            "concurrent rate limit",
+        );
+        assert!(
+            !is_elsewhere_text(&rate),
+            "429 must not pass elsewhere text: {rate}"
+        );
+        let gw = stream_http_error(
+            "stream",
+            reqwest::StatusCode::BAD_GATEWAY,
+            "simultaneous upstream error on another device",
+        );
+        assert!(!is_elsewhere_text(&gw), "502 must not pass elsewhere text: {gw}");
+        let conflict = stream_http_error(
+            "stream",
+            reqwest::StatusCode::CONFLICT,
+            "Playback paused on another device",
+        );
+        assert!(
+            is_elsewhere_text(&conflict),
+            "409 keeps elsewhere text: {conflict}"
         );
     }
 }

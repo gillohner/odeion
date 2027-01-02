@@ -504,7 +504,7 @@ pub fn playback_info(
     )
     .map_err(|e| FullError::Track(format!("playback info: {e}")))?;
     let v: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    if !(200..=299).contains(&status) {
+    if crate::readahead::is_elsewhere_http_status(status) {
         let detail = v["userMessage"]
             .as_str()
             .or(v["error"].as_str())
@@ -1548,5 +1548,60 @@ mod tests {
         let st = load(&store);
         assert!(st.enabled, "playing elsewhere must not disable full tracks");
         assert!(st.session.is_some());
+    }
+
+    #[test]
+    fn playback_info_does_not_classify_429_or_5xx_as_playing_elsewhere() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let app = axum::Router::new()
+                    .route(
+                        "/tracks/429/playbackinfopostpaywall",
+                        axum::routing::get(|| async {
+                            (
+                                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                                axum::Json(serde_json::json!({
+                                    "status": 429,
+                                    "userMessage": "Concurrent request limit reached"
+                                })),
+                            )
+                        }),
+                    )
+                    .route(
+                        "/tracks/502/playbackinfopostpaywall",
+                        axum::routing::get(|| async {
+                            (
+                                axum::http::StatusCode::BAD_GATEWAY,
+                                "<html>Simultaneous upstream failure on another device</html>",
+                            )
+                        }),
+                    );
+                let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let at = format!("http://{}", l.local_addr().unwrap());
+                tx.send(at).unwrap();
+                axum::serve(l, app).await.unwrap();
+            });
+        });
+        let base = rx.recv().unwrap();
+        let client = reqwest::blocking::Client::new();
+        let sess = Session {
+            access_token: "t".into(),
+            user_id: Some("u".into()),
+            country: "CH".into(),
+            ..Default::default()
+        };
+        for id in ["429", "502"] {
+            let r = playback_info(&client, &base, &sess, id, "LOSSLESS");
+            assert!(
+                matches!(r, Err(FullError::Track(_))),
+                "status {id} must stay FullError::Track, got {:?}",
+                r.as_ref().map(|_| "Ok")
+            );
+        }
     }
 }
