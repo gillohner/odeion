@@ -35,7 +35,8 @@ there, or from the device maker's system update, and open the app again.
 
 ## Connect to your node
 
-The app opens on a connect page. Use one of these:
+The app opens on a connect page that explains what connecting adds and what stays yours (your collections,
+bookmarks, tags and music services). Use one of these:
 
 - **Sign in with Pubky Ring:** once the node is signed in to Pubky (**Settings › Account**
   on the node), the app finds it through your Pubky account, at home or away. You approve twice: once
@@ -44,9 +45,27 @@ The app opens on a connect page. Use one of these:
   its address (for example `192.168.1.10:7788`), and press **Connect** to sign in with Pubky Ring. With
   the node's API token you need no Pubky Ring.
 
-**On someone else's node** the app says whose node it is and asks before it opens Pubky Ring. You need
+**On someone else's node** the app says whose node it is and asks before it opens Pubky Ring, noting
+that your collections, bookmarks, tags and streaming accounts stay yours. You need
 music access there: the owner gives it in **Settings › This node**. You then play their library
 on your device and in the zones they opened to you; your device doesn't become a zone of their node.
+While connected, **Settings › Account › Whose node this is** and the profile menu keep showing
+whose node it is.
+
+To disconnect at any time, choose **Leave this node** in the profile menu, in **Settings › This
+device**, or when the node is out of reach; on Android you can also choose **Use on this phone**.
+Leaving first moves `node.json` into the pending sign-outs folder and tries to sign out that device
+on the node without signing you out of your homeserver. If the move fails, nothing is left and no
+sign-out request goes out so you can try again. If the node is off or unreachable, or if the node
+answered with `ended: false` because you connected using the node's own API token, leaving still
+clears the app and opens the connect page with a note: either warning that the device may still be
+signed in on the node and letting you try again (until confirmed or dismissed), noting that the
+node's own API token still works and must be replaced on the node, or reporting an unreadable
+pending sign-out file with Dismiss. When your account already has a kept phone session on this device (from using phone mode),
+**Connect to my node** and **Use on this phone** stay ready on the connect page without asking Pubky
+Ring again; an ordinary Pubky Ring node sign-in without a prior phone session ends its Step 1 session
+after connecting. Each person's phone data folder stays separate on the device, though on a shared
+device **Use on this phone** reopens the last left account without asking Pubky Ring again.
 
 The app remembers the node. If the node's address changes (a new IP from the router), the app
 finds it again on the network by itself.

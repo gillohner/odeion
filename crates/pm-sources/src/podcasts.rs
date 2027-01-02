@@ -545,10 +545,33 @@ pub async fn search_shows(
     limit: u32,
     subscribed_urls: &[String],
 ) -> Result<Vec<Show>, SourceError> {
+    search_shows_with_clients(
+        http,
+        http,
+        pinakes_base,
+        itunes_base,
+        term,
+        limit,
+        subscribed_urls,
+    )
+    .await
+}
+
+/// Like [`search_shows`], using separate HTTP clients for Pinakes (which asks for a contact) and
+/// iTunes Search (which does not).
+pub async fn search_shows_with_clients(
+    pinakes_http: &reqwest::Client,
+    itunes_http: &reqwest::Client,
+    pinakes_base: &str,
+    itunes_base: &str,
+    term: &str,
+    limit: u32,
+    subscribed_urls: &[String],
+) -> Result<Vec<Show>, SourceError> {
     let mut shows = if !pinakes_base.trim().is_empty() {
         let pinakes = format!("{}/v1/search", pinakes_base.trim_end_matches('/'));
         match get_json(
-            http,
+            pinakes_http,
             &pinakes,
             &[
                 ("q", term.to_string()),
@@ -570,7 +593,7 @@ pub async fn search_shows(
     };
     if shows.len() < limit as usize {
         match get_json(
-            http,
+            itunes_http,
             itunes_base,
             &[
                 ("media", "podcast".into()),

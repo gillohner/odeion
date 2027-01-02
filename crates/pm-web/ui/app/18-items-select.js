@@ -797,7 +797,8 @@
     // (`from`: the song pressed, whose row decides whether the song the focus goes on to is scrolled into sight)
     let resolveHold = null;
     const done = new Promise((r) => { resolveHold = r; });
-    const hold = { id, after: Infinity, focus: plFocusOf(document.activeElement) || (tf && tf.ok() ? { box: 'plsongs', sel: '[data-selstart]', i: 0, alt: PL_MORE, after: true, tf } : null), done, resolve: resolveHold }; hold.from = hold.focus; plHolds.set(id, hold); plHoldShow();
+    const selBox = tf && tf.where === 'pllocal' ? 'pllocal' : 'plsongs';
+    const hold = { id, after: Infinity, focus: plFocusOf(document.activeElement) || (tf && tf.ok() ? { box: selBox, sel: '[data-selstart]', i: 0, alt: PL_MORE, after: true, tf } : null), done, resolve: resolveHold }; hold.from = hold.focus; plHolds.set(id, hold); plHoldShow();
     const cut = new AbortController(); const limit = setTimeout(() => { cut.signal.why = new Error(`${phoneMode() ? 'This phone' : 'The node'} didn’t answer in time; the collection updates once it does`); cut.abort(); }, PL_HOLD_MS);
     let ok = false;
     try { await run(cut.signal); ok = true; if (focus) hold.focus = focus; } catch (e) { toast(e.message, 'error'); } finally { clearTimeout(limit); }
@@ -900,7 +901,7 @@
           const mark = (ev) => { if (ev.repeat) return; if (!ev.target.closest || !ev.target.closest('dialog, .selbar')) acted = true; };
           for (const type of ['pointerdown', 'keydown']) document.addEventListener(type, mark, { capture: true, passive: true, signal: ctl.signal });
         }
-        return { ok: () => had && !acted && gen === navGen, stop: () => ctl.abort() };
+        return { where: selNow && selNow.where, ok: () => had && !acted && gen === navGen, stop: () => ctl.abort() };
       };
       const runSel = (what, ev, fn, closeOnDone = true) => {
         const tf = trackSelFocus();
@@ -1009,7 +1010,7 @@
         // than handing its ticks to the half-changed list)
         // (a failure part way ends Select: the ticks no longer point at the same songs; the list is
         // drawn again by opts.remove)
-        if (what === 'remove') { const tf = trackSelFocus(); const job = { page: selNow.page, where: selNow.where, sel, held: [section] }; selRemoving = job; section.inert = true; draw(); try { await opts.remove([...sel].sort((a, b) => b - a), tf, selNoun); } catch (er) { toast(er.message, 'error'); } finally { if (selRemoving === job) selRemoving = null; const held = !!(opts.held && opts.held()); if (!held) { tf.stop(); job.held.forEach((x) => { x.inert = false; }); } const after = !held && tf.ok() ? (opts.afterRemove || true) : false; if (selOn() && selNow.sel === sel) endSelect(false, after); else if (after && !signedOut() && !accountForgotten && lostFocus()) { if (typeof after === 'function') after(); else focusSelReturn(null, job.where, job.page); } } }
+        if (what === 'remove') { if (selRemoving && selRemoving.page === selNow.page && selRemoving.where === selNow.where) return; const tf = trackSelFocus(); const job = { page: selNow.page, where: selNow.where, sel, held: [section] }; selRemoving = job; section.inert = true; draw(); try { await opts.remove([...sel].sort((a, b) => b - a), tf, selNoun); } catch (er) { toast(er.message, 'error'); } finally { if (selRemoving === job) selRemoving = null; const held = !!(opts.held && opts.held()); if (!held) { tf.stop(); job.held.forEach((x) => { x.inert = false; }); } const after = !held && tf.ok() ? (opts.afterRemove || true) : false; if (selOn() && selNow.sel === sel) endSelect(false, after); else if (after && !signedOut() && !accountForgotten && lostFocus()) { if (typeof after === 'function') after(); else focusSelReturn(null, job.where, job.page); } } }
       });
       if ((selRemoving && selRemoving.sel === sel) || (opts.held && opts.held())) $$('button', selBar).forEach((b) => { b.disabled = true; });
       for (const job of selBusy.values()) {

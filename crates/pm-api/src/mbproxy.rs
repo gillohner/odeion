@@ -205,7 +205,7 @@ pub(crate) async fn forward(
             return come_back_later();
         };
         let r = match s
-            .http_client()
+            .http_client_with_contact()
             .get(&url)
             .header(header::ACCEPT, accept)
             .send()

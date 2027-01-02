@@ -80,7 +80,22 @@
     </section>
 
     <section id="connect" hidden>
-      <p>Sign in to start listening.</p>
+      <p id="connect-lead">Sign in to start listening. Connecting to a node adds its library and speakers; your collections, bookmarks, tags and music services stay yours, and you can leave any time.</p>
+      <div id="leave-note" class="note" role="status" hidden>
+        <p id="leave-note-msg" class="small"></p>
+        <div class="row">
+          <button id="leave-retry" class="secondary" type="button">Try signing out again</button>
+          <button id="leave-dismiss" class="link" type="button">Dismiss</button>
+        </div>
+      </div>
+      <div id="kept" class="kept" hidden>
+        <p id="kept-msg" class="small"></p>
+        <div class="row">
+          <button id="use-kept" class="primary" type="button">Connect to my node</button>
+          <button id="back-phone" class="secondary" type="button" hidden>Use on this phone</button>
+        </div>
+        <p id="kept-or" class="small muted">Or sign in another way:</p>
+      </div>
       <div class="row">
         <button id="ring" class="primary" type="button">Sign in with Pubky Ring</button>
         <button id="passport" class="secondary" type="button">Log in with Pubky Passport</button>

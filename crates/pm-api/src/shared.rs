@@ -914,36 +914,38 @@ pub(crate) async fn duplicate(
     State(s): State<Arc<NodeState>>,
     axum::Extension(caller): axum::Extension<crate::accounts::Caller>,
     Path((user, id)): Path<(String, String)>,
-) -> ApiResult<PlaylistDetail> {
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
     let (key, owner) = user_of(&user)?;
     let p = read_one(&s, &key, &owner, &id).await?;
     let link = format!("pubky://{key}/pub/social/v1/posts/{id}");
     record_known_collections(&s, &caller, std::slice::from_ref(&link)).await;
-    let Json(d) = crate::playlists::create(
-        State(s.clone()),
-        Json(CreatePlaylist {
-            name: p.name.clone(),
-            description: p.description.clone(),
-            image: None,
-            uris: p.items.iter().map(|i| i.uri.clone()).collect(),
-            track_ids: Vec::new(),
-            sources: p.items.iter().map(|i| i.source.clone()).collect(),
-            layout: p.layout.clone(),
-            public: None,
-            original: Some(format!("pubky://{key}/pub/social/v1/posts/{id}")),
-        }),
-    )
-    .await?;
-    if let Some(order) = p.source_order.clone() {
+    let body = CreatePlaylist {
+        name: p.name.clone(),
+        description: p.description.clone(),
+        image: None,
+        uris: p.items.iter().map(|i| i.uri.clone()).collect(),
+        track_ids: Vec::new(),
+        sources: p.items.iter().map(|i| i.source.clone()).collect(),
+        layout: p.layout.clone(),
+        public: None,
+        original: Some(format!("pubky://{key}/pub/social/v1/posts/{id}")),
+    };
+    let source_order = p.source_order.as_deref().and_then(crate::play_from::known_order);
+    if caller.role == crate::accounts::Role::Listener {
+        return crate::personal_collections::create_duplicate(s, caller, body, source_order).await;
+    }
+    let Json(d) = crate::playlists::create(State(s.clone()), Json(body)).await?;
+    if let Some(order) = source_order {
         let Json(d) = crate::playlists::set_order(
             State(s.clone()),
             Path(d.summary.id.clone()),
             Json(SetPlaylistOrder { order: Some(order) }),
         )
         .await?;
-        return Ok(Json(d));
+        return Ok(Json(d).into_response());
     }
-    Ok(Json(d))
+    Ok(Json(d).into_response())
 }
 
 #[cfg(test)]
@@ -1638,5 +1640,298 @@ mod tests {
             !tried4.contains_key(&skip_c2_link),
             "unchecked second bookmark must NOT get tried time: {tried4:?}"
         );
+    }
+
+    struct MemPersonal(std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>);
+    #[async_trait::async_trait]
+    impl crate::personal::PersonalHomeserver for MemPersonal {
+        fn connected(&self, _key: &str) -> bool {
+            true
+        }
+        async fn disconnect(&self, _key: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn bookmarks(
+            &self,
+            _key: &str,
+            _known: &[(String, i64)],
+        ) -> Result<Vec<(String, i64)>, crate::personal::PersonalError> {
+            Ok(Vec::new())
+        }
+        async fn put_bookmark(
+            &self,
+            _key: &str,
+            _uri: &str,
+            _created_at: i64,
+        ) -> Result<(), crate::personal::PersonalError> {
+            Ok(())
+        }
+        async fn delete_bookmark(
+            &self,
+            _key: &str,
+            _uri: &str,
+        ) -> Result<(), crate::personal::PersonalError> {
+            Ok(())
+        }
+        async fn list(
+            &self,
+            key: &str,
+            dir: &str,
+            _expected: bool,
+        ) -> Result<Vec<String>, crate::personal::PersonalError> {
+            let prefix = format!("{key}:{dir}");
+            let strip = format!("{key}:");
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .keys()
+                .filter(|k| k.starts_with(&prefix))
+                .map(|k| k.trim_start_matches(&strip).to_string())
+                .collect())
+        }
+        async fn read(
+            &self,
+            key: &str,
+            path: &str,
+        ) -> Result<Option<Vec<u8>>, crate::personal::PersonalError> {
+            Ok(self.0.lock().unwrap().get(&format!("{key}:{path}")).cloned())
+        }
+        async fn write(
+            &self,
+            key: &str,
+            path: &str,
+            body: &serde_json::Value,
+        ) -> Result<(), crate::personal::PersonalError> {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(format!("{key}:{path}"), serde_json::to_vec(body).unwrap());
+            Ok(())
+        }
+        async fn remove(&self, key: &str, path: &str) -> Result<(), crate::personal::PersonalError> {
+            self.0.lock().unwrap().remove(&format!("{key}:{path}"));
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn listener_duplicates_shared_collection_to_personal_without_touching_owner() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), Some("owner-secret")).await;
+        s.set_personal_homeserver(std::sync::Arc::new(MemPersonal(std::sync::Mutex::new(
+            Default::default(),
+        ))));
+        let ann = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        s.library
+            .lock()
+            .unwrap()
+            .set_setting(
+                "people",
+                &serde_json::json!({"people": [{"key": ann, "access": "music", "music_enabled": true, "added_at": 0}]}).to_string(),
+            )
+            .unwrap();
+        let ann_tok = crate::accounts::mint(&s, ann).unwrap();
+        let shared_id = "0035WKVKQDHSM";
+        let song = pm_model::MusicUri::parse("https://tidal.com/track/42").unwrap();
+        *s.following_read_hook.lock().unwrap() = Some(std::sync::Arc::new(move |key, id| {
+            let song = song.clone();
+            Box::pin(async move {
+                assert_eq!(key, KEY);
+                assert_eq!(id, shared_id);
+                let mut pl = pm_pubky::Playlist::new(
+                    "Shared Picks",
+                    None,
+                    None,
+                    vec![pm_pubky::PlaylistItem::new(&song)],
+                );
+                pl.source_order = Some(vec![
+                    "qobuz".into(),
+                    "tidal".into(),
+                    "library".into(),
+                    "spotify".into(),
+                    "jamendo".into(),
+                ]);
+                Ok(pl)
+            })
+        }));
+
+        let app = crate::router(s.clone());
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1/shared/{KEY}/collections/{shared_id}/duplicate"))
+                    .header("authorization", format!("Bearer {ann_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["summary"]["name"].as_str(), Some("Shared Picks"), "{v}");
+        assert_eq!(
+            v["playlist"]["source_order"],
+            serde_json::json!(["qobuz", "tidal", "library", "spotify", "jamendo"]),
+            "listener duplicate must preserve the shared collection's source_order: {v}"
+        );
+
+        let owner_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/playlists")
+                    .header("authorization", "Bearer owner-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let owner_body = axum::body::to_bytes(owner_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(owner_body.as_ref(), b"[]");
+
+        let ann_resp = app
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri("/v1/playlists")
+                    .header("authorization", format!("Bearer {ann_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let ann_body = axum::body::to_bytes(ann_resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let ann_lists: serde_json::Value = serde_json::from_slice(&ann_body).unwrap();
+        assert_eq!(ann_lists.as_array().map(Vec::len), Some(1), "{ann_lists}");
+        assert_eq!(ann_lists[0]["name"].as_str(), Some("Shared Picks"));
+    }
+
+    #[tokio::test]
+    async fn duplicate_drops_unknown_services_from_source_order_for_listener_and_owner() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let s = crate::tests::state(dir.path(), Some("owner-secret")).await;
+        s.set_personal_homeserver(std::sync::Arc::new(MemPersonal(std::sync::Mutex::new(
+            Default::default(),
+        ))));
+        let ann = "gujx6qd8ksydh1makdphd3bxu351d9b8waqka8hfg6q7hnqkxexo";
+        s.library
+            .lock()
+            .unwrap()
+            .set_setting(
+                "people",
+                &serde_json::json!({"people": [{"key": ann, "access": "music", "music_enabled": true, "added_at": 0}]}).to_string(),
+            )
+            .unwrap();
+        let ann_tok = crate::accounts::mint(&s, ann).unwrap();
+        let shared_id = "0035WKVKQDHSM";
+        let song = pm_model::MusicUri::parse("https://tidal.com/track/42").unwrap();
+        let order_to_serve = std::sync::Arc::new(std::sync::Mutex::new(vec![
+            "tidal".to_string(),
+            "future-service".to_string(),
+        ]));
+        let order_hook = order_to_serve.clone();
+        *s.following_read_hook.lock().unwrap() = Some(std::sync::Arc::new(move |_key, _id| {
+            let song = song.clone();
+            let order = order_hook.lock().unwrap().clone();
+            Box::pin(async move {
+                let mut pl = pm_pubky::Playlist::new(
+                    "Mixed Services",
+                    None,
+                    None,
+                    vec![pm_pubky::PlaylistItem::new(&song)],
+                );
+                pl.source_order = Some(order);
+                Ok(pl)
+            })
+        }));
+
+        let app = crate::router(s);
+        // Listener duplicate with ["tidal", "future-service"] -> drops unknown, keeps tidal first.
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1/shared/{KEY}/collections/{shared_id}/duplicate"))
+                    .header("authorization", format!("Bearer {ann_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let v: serde_json::Value =
+            serde_json::from_slice(&axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(v["playlist"]["source_order"][0], "tidal");
+        assert!(
+            !v["playlist"]["source_order"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x == "future-service"),
+            "{v}"
+        );
+
+        // Owner duplicate with ["tidal", "future-service"] -> drops unknown too.
+        let owner_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1/shared/{KEY}/collections/{shared_id}/duplicate"))
+                    .header("authorization", "Bearer owner-secret")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(owner_resp.status(), StatusCode::OK);
+        let ov: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(owner_resp.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ov["playlist"]["source_order"][0], "tidal");
+
+        // All-unknown source_order -> succeeds without setting a pinned source_order.
+        *order_to_serve.lock().unwrap() = vec!["future-service".to_string()];
+        let all_unknown = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1/shared/{KEY}/collections/{shared_id}/duplicate"))
+                    .header("authorization", format!("Bearer {ann_tok}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(all_unknown.status(), StatusCode::OK);
+        let av: serde_json::Value = serde_json::from_slice(
+            &axum::body::to_bytes(all_unknown.into_body(), usize::MAX)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(av["playlist"].get("source_order").is_none() || av["playlist"]["source_order"].is_null());
     }
 }

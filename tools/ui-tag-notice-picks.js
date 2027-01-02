@@ -83,7 +83,7 @@ const CASES = [
     const phoneInfo = { id: null, name: 'This phone', api: 'v1', mode: 'phone', capabilities: PHONE_CAPS, offline: false, sync_pending: 0, sync_error: null, library: { tracks: 2, albums: 1, artists: 1, files: 2, missing_files: 0 } };
     const ONCE = 'Tags are public on Pubky once you are signed in, so others can find your picks.';
     const nobody = { body: { user: null } }; const noAnswer = { status: 503, body: { error: 'no answer' } };
-    const listener = { body: { role: 'listener', key: KEY, zones: [], can: ['session', 'library', 'tags', 'bookmarks'] } };
+    const listener = { body: { role: 'listener', key: KEY, zones: [], can: ['session', 'library', 'own', 'collections', 'tags', 'bookmarks'] } };
     const SIGNIN = [
       ['node signed in', { '/me': owner, '/pubky': { body: { user: KEY } } }, PUBLIC],
       ['node not signed in', { '/me': owner, '/pubky': nobody }, ONCE],

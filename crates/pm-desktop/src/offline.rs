@@ -327,6 +327,8 @@ impl Offline {
                 *cur = None;
             }
         }
+        #[cfg(any(desktop, target_os = "android"))]
+        crate::native::leave_page(crate::native::Page::Offline);
     }
 
     /// Completed and partial song bytes for the other nodes on this device.
@@ -454,7 +456,11 @@ async fn blocking<T: Send + 'static>(
 
 /// The storage screen: what this device keeps from the node in use, the limit, the sync.
 #[tauri::command]
-pub async fn downloads_state(state: tauri::State<'_, crate::AppState>) -> Result<DownloadsState, String> {
+pub async fn downloads_state(
+    webview: tauri::Webview,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<DownloadsState, String> {
+    crate::native::check_page(&webview)?;
     let (o, node_id) = offline_of(&state)?;
     blocking(move || Ok(o.state(&node_id))).await
 }
@@ -465,6 +471,7 @@ pub async fn downloads_state(state: tauri::State<'_, crate::AppState>) -> Result
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn downloads_keep(
+    webview: tauri::Webview,
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     kind: String,
@@ -474,6 +481,7 @@ pub async fn downloads_keep(
     sub: Option<String>,
     songs: Option<u32>,
 ) -> Result<DownloadsState, String> {
+    crate::native::check_page(&webview)?;
     let (o, node_id) = offline_of(&state)?;
     let item =
         pm_offline::KeepItem::parse(&kind, &id).ok_or("Only songs, albums and playlists of your library")?;
@@ -498,9 +506,11 @@ pub async fn downloads_keep(
 
 #[tauri::command]
 pub async fn downloads_remove_all(
+    webview: tauri::Webview,
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<DownloadsState, String> {
+    crate::native::check_page(&webview)?;
     let (o, node_id) = offline_of(&state)?;
     let o2 = o.clone();
     let st = blocking(move || {
@@ -514,10 +524,12 @@ pub async fn downloads_remove_all(
 
 #[tauri::command]
 pub async fn downloads_limit(
+    webview: tauri::Webview,
     app: tauri::AppHandle,
     state: tauri::State<'_, crate::AppState>,
     bytes: Option<u64>,
 ) -> Result<DownloadsState, String> {
+    crate::native::check_page(&webview)?;
     let (o, node_id) = offline_of(&state)?;
     let o2 = o.clone();
     let st = blocking(move || {

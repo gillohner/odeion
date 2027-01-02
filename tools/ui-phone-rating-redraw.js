@@ -41,7 +41,7 @@ const LAG = 700; // Pubky's answer, late enough for a frame-by-frame look
 async function open(browser, width, { android = false } = {}) {
   const { page, context } = await fx.create(browser, width, { mobile: width < 600, fixtures });
   if (android) await context.addInitScript(() => { window.pmDesktop = { platform: 'android', version: 'fixture' }; });
-  const s = { review: null, mine: [], pub: { 7: [['dreamy', 3], ['jazz', 2], ['live', 1], ['late night', 1]], 8: [['other page', 1]] }, asked: 0, delLag: 0, lags: [], holds: [], fails: [], landed: [] };
+  const s = { review: null, mine: [], pub: { 7: [['dreamy', 3], ['jazz', 2], ['live', 1], ['late night', 1], ['downtempo', 1], ['ambient', 1]], 8: [['other page', 1]] }, asked: 0, delLag: 0, lags: [], holds: [], fails: [], landed: [] };
   const album = (u) => Number(new URL(u).searchParams.get('album_id'));
   await page.route(/\/v1\/reviews(\?.*)?$/, async (r) => {
     const m = r.request().method(); await sleep(150);
@@ -59,14 +59,14 @@ async function open(browser, width, { android = false } = {}) {
   await page.route(/\/v1\/discover\/uri(\?.*)?$/, async (r) => { const id = album(r.request().url()); s.asked++; const tags = s.pub[id] || []; const gate = s.holds.shift(); if (gate) await gate; else await sleep(s.lags.length ? s.lags.shift() : LAG); const fail = s.fails.shift(); if (fail) { s.landed.push('failed'); return r.fulfill({ status: fail, json: { error: 'upstream' } }); } s.landed.push(tags.map(([l]) => l)); return r.fulfill({ json: { tags, faces: {} } }); });
   return { page, context, s };
 }
-const settled = (page) => until(() => page.evaluate(() => !!document.querySelector('#htags .tagitem') && !document.querySelector('#htags .tag-skel') && !!document.querySelector('#stars')));
+const settled = (page) => until(() => page.evaluate(() => !!document.querySelector('#htags .ptag[data-htag-chip]') && !document.querySelector('#htags .tag-skel') && !!document.querySelector('#stars')));
 // No answer of an earlier step is still on its way: a step counts the answers that land from its start
 const quiet = (s) => until(() => s.landed.length === s.asked, 8000);
 // Every frame from now: where the stars' top is, whether a skeleton is drawn, which tags show
 const watch = (page) => page.evaluate(() => {
   window.__frames = []; const f = () => {
     const s = document.querySelector('#stars'); const n = document.querySelector('#notesbtn');
-    window.__frames.push({ h1: (document.querySelector('h1') || {}).textContent || '', star: s ? Math.round(s.getBoundingClientRect().top) : null, notes: n ? Math.round(n.getBoundingClientRect().top) : null, skel: !!document.querySelector('#htags .tag-skel'), pre: !!document.querySelector('#htags[data-pre]'), tags: [...document.querySelectorAll('#htags .tagitem')].map((t) => t.dataset.label), others: [...document.querySelectorAll('#htags .tagitem')].filter((t) => !t.querySelector('[data-htag-del]')).map((t) => t.dataset.label) });
+    window.__frames.push({ h1: (document.querySelector('h1') || {}).textContent || '', star: s ? Math.round(s.getBoundingClientRect().top) : null, notes: n ? Math.round(n.getBoundingClientRect().top) : null, skel: !!document.querySelector('#htags .tag-skel'), pre: !!document.querySelector('#htags[data-pre]'), tags: [...document.querySelectorAll('#htags .ptag[data-htag-chip]')].map((t) => t.dataset.htagChip), others: [...document.querySelectorAll('#htags .ptag[data-htag-chip]')].filter((t) => !t.classList.contains('own')).map((t) => t.dataset.htagChip) });
     if (window.__frames.length < 600) requestAnimationFrame(f);
   }; requestAnimationFrame(f);
 });
@@ -89,7 +89,7 @@ const press = async (page, v) => { const b = await page.evaluate((x) => { const 
     await press(page, 8);
     if (width === 360 && !android) { await sleep(450); await page.screenshot({ path: path.join(SHOTS, 'during-rating-redraw-360.png') }); }
     await until(() => s.review && s.review.rating === 8);
-    await until(async () => (await page.evaluate(() => [...document.querySelectorAll('#htags .tagitem')].map((t) => t.dataset.label))).includes('vinyl'), LAG + 3000);
+    await until(async () => (await page.evaluate(() => [...document.querySelectorAll('#htags .ptag[data-htag-chip]')].map((t) => t.dataset.htagChip))).includes('vinyl'), LAG + 3000);
     await sleep(200);
     const fr = await frames(page);
     const moved = fr.filter((x) => x.star != null && Math.abs(x.star - top0) > 1);
@@ -122,7 +122,7 @@ const press = async (page, v) => { const b = await page.evaluate((x) => { const 
     // (the race really happened: the second save's answer, with "fresh", landed first)
     const order = s.landed.slice(l0).map((t) => (t.includes('fresh') ? 'newer' : 'older'));
     check(order.join(',') === 'newer,older', `${at}: the older answer landed last (${order.join(', ')})`);
-    const both = await page.evaluate(() => [...document.querySelectorAll('#htags .tagitem')].map((t) => t.dataset.label));
+    const both = await page.evaluate(() => [...document.querySelectorAll('#htags .ptag[data-htag-chip]')].map((t) => t.dataset.htagChip));
     check(both.includes('fresh'), `${at}: after both answers are in, the newer one is shown (${both.join(', ')})`);
     s.lags = [1500];
     // (the tags box before the press is marked: the redraw draws a new one)
@@ -141,9 +141,9 @@ const press = async (page, v) => { const b = await page.evaluate((x) => { const 
     const redrawn = drawn.filter((x) => !x.pre).length;
     check(drawn.length > 20 && redrawn > 10 && !older, `${at}: the next redraw stands in the newer answer, not the one that landed last (${older} of ${drawn.length} frames without "fresh" or with a skeleton; ${redrawn} after the redraw)`);
     await sleep(900); await quiet(s);
-    check(await settled(page) && (await page.evaluate(() => [...document.querySelectorAll('#htags .tagitem')].map((t) => t.dataset.label))).includes('fresh'), `${at}: the tags are in after that redraw, still with "fresh"`);
+    check(await settled(page) && (await page.evaluate(() => [...document.querySelectorAll('#htags .ptag[data-htag-chip]')].map((t) => t.dataset.htagChip))).includes('fresh'), `${at}: the tags are in after that redraw, still with "fresh"`);
     // Pubky fails after a save (500): what was drawn stays, and the next redraw still stands it in
-    const tagsNow = () => page.evaluate(() => [...document.querySelectorAll('#htags .tagitem')].map((t) => t.dataset.label));
+    const tagsNow = () => page.evaluate(() => [...document.querySelectorAll('#htags .ptag[data-htag-chip]')].map((t) => t.dataset.htagChip));
     const want = await tagsNow();
     const top1 = await page.evaluate(() => Math.round(document.querySelector('#stars').getBoundingClientRect().top));
     s.fails = [500]; const a3 = s.asked; const l3 = s.landed.length;
@@ -238,7 +238,7 @@ const press = async (page, v) => { const b = await page.evaluate((x) => { const 
     await settled(page);
     const fo = (await frames(page)).filter((x) => /Other/.test(x.h1));
     const leaked = fo.filter((x) => x.tags.includes('dreamy')).length;
-    const shown = await page.evaluate(() => [...document.querySelectorAll('#htags .tagitem')].map((t) => t.dataset.label).join(','));
+    const shown = await page.evaluate(() => [...document.querySelectorAll('#htags .ptag[data-htag-chip]')].map((t) => t.dataset.htagChip).join(','));
     check(fo.length > 0 && !leaked && shown === 'other page', `${at}: another album shows only its own tags (${shown}; ${leaked} frames with this album's)`);
     // Back on the first album, now with your own tag "live": removing it doesn't draw the earlier answer
     // (which had it) again
@@ -247,7 +247,7 @@ const press = async (page, v) => { const b = await page.evaluate((x) => { const 
     await until(() => page.evaluate(() => /Journey/.test(document.querySelector('h1')?.textContent || '')));
     await settled(page); await sleep(LAG + 300); await quiet(s);
     await watch(page);
-    const del = await page.$('#htags [data-htag-del][data-label="live"]');
+    const del = await page.$('#htags .ptag[data-htag-chip="live"].own');
     check(!!del, `${at}: your tag "live" can be removed`);
     if (del) {
       // The removal takes a while to land, and a rating is saved meanwhile: that redraw's Pubky answer

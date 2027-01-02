@@ -183,12 +183,13 @@ const layoutMetrics = (page, chipSel) => page.evaluate((sel) => {
         await page.waitForSelector('#pltags [data-pltag-open]', { timeout: 10000 });
         const plTags = await page.$$eval('#pltags [data-pltag-open]', (els) => els.map((e) => ({
           open: e.dataset.pltagOpen,
-          text: e.textContent.trim(),
+          label: e.querySelector('.ptag-l')?.textContent.trim(),
+          count: e.querySelector('.ptag-n')?.textContent.trim(),
         })));
         check(
           plTags.length === 2
-            && plTags[0].open === 'ambient' && plTags[0].text === '#ambient'
-            && plTags[1].open === 'chill' && plTags[1].text === '#chill',
+            && plTags[0].open === 'ambient' && plTags[0].label === 'ambient' && plTags[0].count === '1'
+            && plTags[1].open === 'chill' && plTags[1].label === 'chill' && plTags[1].count === '1',
           `${w}: public collection #pltags deduplicates normalized labels (${JSON.stringify(plTags)})`,
         );
 
@@ -196,24 +197,27 @@ const layoutMetrics = (page, chipSel) => page.evaluate((sel) => {
         await page.waitForSelector('#shtags [data-shtag-open]', { timeout: 10000 });
         const shTags = await page.$$eval('#shtags [data-shtag-open]', (els) => els.map((e) => ({
           open: e.dataset.shtagOpen,
-          text: e.textContent.trim(),
+          label: e.querySelector('.ptag-l')?.textContent.trim(),
+          count: e.querySelector('.ptag-n')?.textContent.trim(),
         })));
         check(
           shTags.length === 2
-            && shTags[0].open === 'ambient' && shTags[0].text === '#ambient'
-            && shTags[1].open === 'chill' && shTags[1].text === '#chill',
+            && shTags[0].open === 'ambient' && shTags[0].label === 'ambient' && shTags[0].count === '1'
+            && shTags[1].open === 'chill' && shTags[1].label === 'chill' && shTags[1].count === '1',
           `${w}: shared collection #shtags deduplicates normalized labels (${JSON.stringify(shTags)})`,
         );
-        const shLayout = await layoutMetrics(page, '#shtags .chip');
+        const shLayout = await layoutMetrics(page, '#shtags .ptag');
         check(
           shLayout.over <= 0 && shLayout.chips.every((c) => c.h > 0 && c.right <= shLayout.innerW),
           `${w}: shared collection #shtags stays inside viewport (${JSON.stringify(shLayout)})`,
         );
         await page.screenshot({ path: path.join(shots, `shared-tags-${w}.png`) });
 
-        await page.locator('#shtags [data-shtag-open="ambient"]').click();
+        await page.locator('#shtags [data-shtag-open="ambient"]').dispatchEvent('contextmenu');
+        await page.waitForSelector('dialog.tagsheet[open] [data-tsheet-open="ambient"]', { timeout: 10000 });
+        await page.locator('dialog.tagsheet [data-tsheet-open="ambient"]').click();
         await page.waitForFunction(() => location.pathname === '/tag/ambient', null, { timeout: 10000 });
-        check(page.url().endsWith('/tag/ambient'), `${w}: clicking #ambient opens /tag/ambient`);
+        check(page.url().endsWith('/tag/ambient'), `${w}: opening ambient in Tag sheet goes to /tag/ambient`);
 
         check(!state.errors.length, `${w}: no page errors (${state.errors.join(' | ')})`);
       } finally {
