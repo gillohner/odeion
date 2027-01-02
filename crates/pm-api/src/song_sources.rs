@@ -167,13 +167,17 @@ async fn pinakes_isrc(
                 crate::pinakes_reader::card_by_uri_without_ingest(s, &isrc_uri).await
             };
             *active.lock().expect("active isrc") = None;
+            let effective_want = want_mbid.map(str::to_string).or_else(|| {
+                let lib = s.library.lock().expect("library poisoned");
+                crate::song_identity::sure_recording(&lib, isrc)
+            });
             match &card {
                 crate::pinakes_reader::Card::Found(r) => {
                     if pm_pubky::song_identity::card_is_multi_recording(&r.card) {
                         s.pinakes_reader.ingest_once(s, &isrc_uri, &card, epoch);
                         continue;
                     }
-                    if let Some(want) = want_mbid {
+                    if let Some(want) = effective_want.as_deref() {
                         if !crate::song_identity::resource_matches_recording(r, want) {
                             continue;
                         }
@@ -193,7 +197,8 @@ async fn pinakes_isrc(
                     }
                 }
                 crate::pinakes_reader::Card::Reading(Some(r))
-                    if want_mbid
+                    if effective_want
+                        .as_deref()
                         .is_none_or(|want| crate::song_identity::resource_matches_recording(r, want)) =>
                 {
                     s.pinakes_reader.ingest_once(s, &isrc_uri, &card, epoch);

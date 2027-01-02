@@ -503,6 +503,7 @@ pub async fn card_now(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
                 tokio::spawn(async move {
                     if st.pinakes_epoch() == start_epoch
                         && st.pinakes_reader.cached(&uri, start_epoch).is_none()
+                        && !st.pinakes_reader.recent_by_uri_error(&uri, start_epoch)
                     {
                         resolve(&st, &uri).await;
                     }
@@ -517,6 +518,12 @@ async fn resolve_raw(s: &std::sync::Arc<NodeState>, uri: &str) -> (Card, u64) {
     let start_epoch = s.pinakes_epoch();
     if crate::activity::is_search_link(uri) {
         return (Card::Unknown, start_epoch);
+    }
+    if s.pinakes_reader.recent_by_uri_error(uri, start_epoch) {
+        return (
+            s.pinakes_reader.cached(uri, start_epoch).unwrap_or(Card::Unknown),
+            start_epoch,
+        );
     }
     let key = (start_epoch, uri.to_string());
     let fut = {
@@ -591,8 +598,8 @@ pub async fn resolve(s: &std::sync::Arc<NodeState>, uri: &str) -> Card {
 
 /// Resolve links in the background (rows that are not in Pinakes yet), so
 /// the next look finds their cards. Checks cache and `by-uri` first so already-resolved links do
-/// not consume the paced resolve budget, while cold `by-uri` errors still fall back to `resolve`
-/// (caching `Unknown` for `retry_after` so failed links back off).
+/// not consume the paced resolve budget, and skips links with a live error deadline so `by-uri`
+/// errors back off without falling through to `POST /v1/resolve`.
 pub fn resolve_later(s: &std::sync::Arc<NodeState>, uris: Vec<String>) {
     if uris.is_empty() || s.discovery().is_none() {
         return;
@@ -603,11 +610,9 @@ pub fn resolve_later(s: &std::sync::Arc<NodeState>, uris: Vec<String>) {
             let u = raw_u.trim();
             let epoch = st.pinakes_epoch();
             if st.pinakes_reader.cached(u, epoch).is_none()
-                && card(&st, u).await == Card::Unknown
-                && st.pinakes_epoch() == epoch
-                && st.pinakes_reader.cached(u, epoch).is_none()
+                && !st.pinakes_reader.recent_by_uri_error(u, epoch)
             {
-                resolve(&st, u).await;
+                card(&st, u).await;
             }
         }
     });
@@ -1085,26 +1090,25 @@ mod tests {
             "502 must preserve Found and back off"
         );
 
-        // Cold `by-uri` 502 in `resolve_later` falls back to `resolve` and caches `Unknown` so
-        // duplicate URIs and immediate re-runs back off instead of repeating `by-uri`.
+        // Cold `by-uri` 502 in `resolve_later` records an error deadline and skips `POST /v1/resolve`
+        // so duplicate URIs and immediate re-runs back off instead of repeating `by-uri`.
         *s.pinakes_reader.retry_after.lock().unwrap() = Duration::from_secs(2);
         resolve_later(&s, vec![cold_fail_uri.to_string(), cold_fail_uri.to_string()]);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-        while s
+        while !s
             .pinakes_reader
-            .cached(cold_fail_uri, s.pinakes_epoch())
-            .is_none()
+            .recent_by_uri_error(cold_fail_uri, s.pinakes_epoch())
         {
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "resolve_later did not cache Unknown after cold by-uri failure"
+                "resolve_later did not record error deadline after cold by-uri failure"
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         resolve_later(&s, vec![cold_fail_uri.to_string()]);
         tokio::time::sleep(Duration::from_millis(80)).await;
         assert_eq!(cold_by_uri_calls.load(SeqCst), 1);
-        assert_eq!(cold_resolves.load(SeqCst), 1);
+        assert_eq!(cold_resolves.load(SeqCst), 0);
         *s.pinakes_reader.retry_after.lock().unwrap() = Duration::from_millis(120);
 
         // An `Ok(None)` (`404`) from `by-uri` preserves `Found` without calling `/v1/resolve`,
@@ -1275,5 +1279,98 @@ mod tests {
         assert_eq!(by_uri_calls.load(SeqCst), 2);
         assert_eq!(resolve_429_calls.load(SeqCst), 1);
         assert_eq!(resolve_503_calls.load(SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn resolve_later_skips_resolve_after_by_uri_429_and_503() {
+        let by_uri_calls = Arc::new(AtomicUsize::new(0));
+        let resolve_calls = Arc::new(AtomicUsize::new(0));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mock = Router::new()
+            .route(
+                "/v1/resources/by-uri",
+                get({
+                    let by_uri_calls = by_uri_calls.clone();
+                    move |Query(q): Query<HashMap<String, String>>| {
+                        let by_uri_calls = by_uri_calls.clone();
+                        async move {
+                            by_uri_calls.fetch_add(1, SeqCst);
+                            let uri = q.get("uri").map(String::as_str).unwrap_or("");
+                            if uri.ends_with("429") {
+                                (
+                                    StatusCode::TOO_MANY_REQUESTS,
+                                    [(header::RETRY_AFTER, "2")],
+                                    r#"{"error":"rate limited"}"#,
+                                )
+                            } else {
+                                (
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    [(header::RETRY_AFTER, "2")],
+                                    r#"{"error":"unavailable"}"#,
+                                )
+                            }
+                        }
+                    }
+                }),
+            )
+            .route(
+                "/v1/resolve",
+                post({
+                    let resolve_calls = resolve_calls.clone();
+                    move || {
+                        let resolve_calls = resolve_calls.clone();
+                        async move {
+                            resolve_calls.fetch_add(1, SeqCst);
+                            (StatusCode::OK, r#"{"id":"x","uri":"x","status":"ok"}"#)
+                        }
+                    }
+                }),
+            );
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+
+        let dir = tempfile::tempdir().unwrap();
+        let pubky = pm_pubky::config::PmPubkyConfig {
+            pinakes_base: format!("http://127.0.0.1:{port}"),
+            nexus_base: format!("http://127.0.0.1:{port}/nexus"),
+            user_agent_contact: "test@example.org".into(),
+            ..Default::default()
+        };
+        let s = crate::tests::state_with(dir.path(), None, pubky).await;
+        *s.pinakes_reader.retry_after.lock().unwrap() = Duration::from_millis(50);
+
+        let uri_429 = "https://musicbrainz.org/isrc/USRLT0000429";
+        let uri_503 = "https://musicbrainz.org/isrc/USRLT0000503";
+        resolve_later(&s, vec![uri_429.into(), uri_503.into()]);
+        let epoch = s.pinakes_epoch();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while by_uri_calls.load(SeqCst) < 2
+            || (!(s.pinakes_reader.recent_by_uri_error(uri_429, epoch)
+                && s.pinakes_reader.recent_by_uri_error(uri_503, epoch))
+                && resolve_calls.load(SeqCst) == 0)
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "resolve_later did not finish by-uri calls"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(by_uri_calls.load(SeqCst), 2);
+        assert_eq!(
+            resolve_calls.load(SeqCst),
+            0,
+            "resolve_later must not fall back to POST /v1/resolve after by-uri 429/503"
+        );
+        assert!(s.pinakes_reader.recent_by_uri_error(uri_429, epoch));
+        assert!(s.pinakes_reader.recent_by_uri_error(uri_503, epoch));
+
+        // Repeated resolve_later, direct resolve(), and card_now() must also skip during error deadline.
+        resolve_later(&s, vec![uri_429.into(), uri_503.into()]);
+        assert_eq!(resolve(&s, uri_429).await, Card::Unknown);
+        assert_eq!(card_now(&s, uri_503).await, Card::Unknown);
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert_eq!(by_uri_calls.load(SeqCst), 2);
+        assert_eq!(resolve_calls.load(SeqCst), 0);
     }
 }

@@ -1695,6 +1695,7 @@ async fn pinakes_switch_clears_isrc_mbid_declarations() {
             "uri": isrc_uri,
             "status": "ok",
             "type": "MusicRecording",
+            "mbid": R_NEW,
             "also_on": [{"uri": "https://open.spotify.com/track/newvalid", "site": "Spotify"}]
         }))
         .unwrap();
@@ -1708,4 +1709,366 @@ async fn pinakes_switch_clears_isrc_mbid_declarations() {
             "new Pinakes server's valid link must not be cleared by stale old-server declaration: {links:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn also_on_versions_isrc_recording_check_and_legacy_undeclared_rows() {
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+
+    const I_CONFLICT: &str = "USKEY0000001";
+    const R1_CONFLICT: &str = "11111111-1111-4111-8111-400000000001";
+    const R2_CONFLICT: &str = "22222222-2222-4222-8222-400000000002";
+
+    const I_RIGHT: &str = "USKEY0000002";
+    const R_RIGHT: &str = "11111111-1111-4111-8111-400000000003";
+
+    const I_UNKNOWN: &str = "USKEY0000003";
+    const R_UNKNOWN_CARD: &str = "22222222-2222-4222-8222-400000000004";
+
+    const I_LEGACY: &str = "USKEY0000004";
+    const R_LEGACY: &str = "11111111-1111-4111-8111-400000000005";
+
+    let _api_guard = qobuz::API_TEST_LOCK.lock().await;
+    let legacy_ready = Arc::new(AtomicBool::new(false));
+    let legacy_ready_srv = legacy_ready.clone();
+
+    let mock = Router::new()
+        .route(
+            "/mb/recording/{id}",
+            get(move |axum::extract::Path(id): axum::extract::Path<String>| async move {
+                let isrcs = match id.as_str() {
+                    R1_CONFLICT => vec![I_CONFLICT],
+                    R_RIGHT => vec![I_RIGHT],
+                    R_LEGACY => vec![I_LEGACY],
+                    _ => Vec::new(),
+                };
+                Json(serde_json::json!({"id": id, "title": "Song", "isrcs": isrcs}))
+            }),
+        )
+        .route(
+            "/mb/recording",
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                let isrcs_of = |r: &str| match r {
+                    R1_CONFLICT => vec![I_CONFLICT],
+                    R_RIGHT => vec![I_RIGHT],
+                    R_LEGACY => vec![I_LEGACY],
+                    _ => Vec::new(),
+                };
+                let rows: Vec<_> = [R1_CONFLICT, R_RIGHT, R_LEGACY]
+                    .into_iter()
+                    .filter(|r| q["query"].contains(r) || isrcs_of(r).iter().any(|i| q["query"].contains(i)))
+                    .map(|r| serde_json::json!({"id": r, "title": "Song", "isrcs": isrcs_of(r)}))
+                    .collect();
+                Json(serde_json::json!({"count": rows.len(), "recordings": rows}))
+            }),
+        )
+        .route(
+            "/mb/isrc/{isrc}",
+            get(move |axum::extract::Path(isrc): axum::extract::Path<String>| async move {
+                let rec = match isrc.as_str() {
+                    I_CONFLICT => Some(R1_CONFLICT),
+                    I_RIGHT => Some(R_RIGHT),
+                    I_LEGACY => Some(R_LEGACY),
+                    _ => None,
+                };
+                match rec {
+                    Some(id) => (
+                        StatusCode::OK,
+                        Json(serde_json::json!({"isrc": isrc, "recordings": [{"id": id, "title": "Song"}]})),
+                    ),
+                    None => (StatusCode::NOT_FOUND, Json(serde_json::json!({}))),
+                }
+            }),
+        )
+        .route(
+            "/v1/search",
+            get(move |Query(q): Query<HashMap<String, String>>| async move {
+                let key = q.get("key").map(String::as_str).unwrap_or("");
+                if key == format!("isrc:{I_CONFLICT}") {
+                    return Json(serde_json::json!({
+                        "items": [{
+                            "id": "key-r2",
+                            "uri": "https://open.spotify.com/track/keyr2sp",
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Wrong R2 via key",
+                            "site": "Spotify",
+                            "mbid": R2_CONFLICT,
+                            "also_on": [{"uri": "https://tidal.com/track/888002", "site": "TIDAL"}]
+                        }],
+                        "cursor": null,
+                        "reach_truncated": false
+                    }));
+                }
+                if key == format!("isrc:{I_RIGHT}") {
+                    return Json(serde_json::json!({
+                        "items": [{
+                            "id": "key-r1",
+                            "uri": "https://open.spotify.com/track/keyr1sp",
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Right R1 via key",
+                            "site": "Spotify",
+                            "mbid": R_RIGHT,
+                            "also_on": [{"uri": "https://music.apple.com/song/888003", "site": "Apple Music"}]
+                        }],
+                        "cursor": null,
+                        "reach_truncated": false
+                    }));
+                }
+                if key == format!("isrc:{I_UNKNOWN}") {
+                    return Json(serde_json::json!({
+                        "items": [{
+                            "id": "key-unk",
+                            "uri": "https://open.spotify.com/track/keyunksp",
+                            "status": "ok",
+                            "type": "MusicRecording",
+                            "name": "Unknown-page R2 via key",
+                            "site": "Spotify",
+                            "mbid": R_UNKNOWN_CARD,
+                            "also_on": [{"uri": "https://tidal.com/track/888004", "site": "TIDAL"}]
+                        }],
+                        "cursor": null,
+                        "reach_truncated": false
+                    }));
+                }
+                Json(serde_json::json!({"items": [], "cursor": null, "reach_truncated": false}))
+            }),
+        )
+        .route(
+            "/v1/resources/by-uri",
+            get(move |Query(q): Query<HashMap<String, String>>| {
+                let legacy_ready_srv = legacy_ready_srv.clone();
+                async move {
+                    let uri = q["uri"].as_str();
+                    if uri == format!("https://musicbrainz.org/isrc/{I_LEGACY}")
+                        && legacy_ready_srv.load(SeqCst)
+                    {
+                        return (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "id": "isrc-legacy-ok",
+                                "uri": uri,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Legacy Refreshed",
+                                "site": "MusicBrainz",
+                                "facts": {"mbid": R_LEGACY, "isrc": I_LEGACY},
+                                "also_on": [{"uri": "https://open.spotify.com/track/legacyfreshsp", "site": "Spotify"}]
+                            })),
+                        );
+                    }
+                    if uri == format!("https://musicbrainz.org/isrc/{I_RIGHT}") {
+                        return (
+                            StatusCode::OK,
+                            Json(serde_json::json!({
+                                "id": "isrc-right-ok",
+                                "uri": uri,
+                                "status": "ok",
+                                "type": "MusicRecording",
+                                "name": "Right Card",
+                                "site": "MusicBrainz",
+                                "facts": {"mbid": R_RIGHT, "isrc": I_RIGHT},
+                                "also_on": [
+                                    {"uri": "https://open.spotify.com/track/keyr1sp", "site": "Spotify"},
+                                    {"uri": "https://music.apple.com/song/888003", "site": "Apple Music"}
+                                ]
+                            })),
+                        );
+                    }
+                    (StatusCode::NOT_FOUND, Json(serde_json::json!({})))
+                }
+            }),
+        )
+        .fallback(|| async { (StatusCode::NOT_FOUND, Json(serde_json::json!({}))) });
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    qobuz::set_api_base(&base);
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, anna, _) = two_people_node(dir.path(), &base).await;
+    s.set_contact("test@example.org").unwrap();
+    s.set_pinakes_base(&base).unwrap();
+    *s.mb_base.write().unwrap() = format!("{base}/mb");
+    *s.pinakes_reader.retry_after.lock().unwrap() = std::time::Duration::from_millis(30);
+    for isrc in [I_CONFLICT, I_RIGHT, I_UNKNOWN, I_LEGACY] {
+        crate::tidal::cache_put(&s, &format!("deezer.version.isrc.{isrc}"), &[]);
+    }
+    let app = router(s.clone());
+    let tok = accounts::mint(&s, anna).unwrap();
+
+    // 1. Store R2 result through `also_on_versions` while I_CONFLICT has no cached MB mapping yet,
+    //    check read-back against R1_CONFLICT while R2 is still persisted in SQLite, then learn
+    //    I_CONFLICT -> R1_CONFLICT and open R1_CONFLICT's page: neither answer nor read-back holds R2.
+    let key_res =
+        crate::discover::also_on_versions(&s, &format!("isrc:{I_CONFLICT}"), "pinakes.version.test.conflict")
+            .await;
+    assert!(!key_res.is_empty(), "precondition: search returned R2 cards");
+    let bad_tidal = "https://tidal.com/track/888002";
+    let bad_spotify = "https://open.spotify.com/track/keyr2sp";
+    {
+        let lib = s.library.lock().unwrap();
+        let isrc_uri = format!("https://musicbrainz.org/isrc/{I_CONFLICT}");
+        let filtered_before_mb = song_identity::known_song_links_for(&lib, &isrc_uri, Some(R1_CONFLICT));
+        assert!(
+            !filtered_before_mb
+                .iter()
+                .any(|l| l.url == bad_tidal || l.url == bad_spotify),
+            "known_song_links_for with expected R1 must exclude R2 while row is still stored: {filtered_before_mb:?}"
+        );
+        song_identity::save_isrc_recordings(&lib, I_CONFLICT, &[R1_CONFLICT.into()]);
+    }
+
+    let (st, pg_r1, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/mb-{R1_CONFLICT}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_r1}");
+    assert!(
+        !sources(&pg_r1)
+            .iter()
+            .any(|(svc, _)| svc == "tidal" || svc == "spotify"),
+        "R1 page must exclude R2 links stored via also_on_versions: {pg_r1}"
+    );
+    assert!(pg_r1["plays_from"].is_null(), "{pg_r1}");
+    {
+        let lib = s.library.lock().unwrap();
+        let r1_uri = format!("https://musicbrainz.org/recording/{R1_CONFLICT}");
+        let isrc_uri = format!("https://musicbrainz.org/isrc/{I_CONFLICT}");
+        let r1_links = song_identity::known_song_links(&lib, &r1_uri);
+        assert!(
+            !r1_links
+                .iter()
+                .any(|l| l.url == bad_tidal || l.url == bad_spotify),
+            "read-back for R1 must exclude R2 links: {r1_links:?}"
+        );
+        let isrc_links = song_identity::known_song_links(&lib, &isrc_uri);
+        assert!(
+            !isrc_links
+                .iter()
+                .any(|l| l.url == bad_tidal || l.url == bad_spotify),
+            "read-back for ISRC (with R1 known) must exclude R2 links: {isrc_links:?}"
+        );
+    }
+    // Re-calling `also_on_versions` with the SAME cache key once I_CONFLICT -> R1_CONFLICT is known
+    // must reject the stale cached entry too.
+    let after_known =
+        crate::discover::also_on_versions(&s, &format!("isrc:{I_CONFLICT}"), "pinakes.version.test.conflict")
+            .await;
+    assert!(
+        after_known.is_empty(),
+        "also_on_versions must reject stale cached R2 once ISRC->R1 is known: {after_known:?}"
+    );
+
+    // 2. Normal case / right recording: card naming R_RIGHT shows Spotify & Apple Music on R_RIGHT's page,
+    //    and cached `also_on_versions` hit still returns them when `sure_recording` matches.
+    let right_key =
+        crate::discover::also_on_versions(&s, &format!("isrc:{I_RIGHT}"), "pinakes.version.test.right").await;
+    assert!(!right_key.is_empty(), "{right_key:?}");
+    let (st, pg_right, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/mb-{R_RIGHT}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_right}");
+    let right_svcs = sources(&pg_right);
+    assert!(
+        right_svcs.contains(&("spotify".into(), false))
+            && right_svcs.contains(&("apple-music".into(), false)),
+        "matching recording must still show Spotify & Apple Music: {pg_right}"
+    );
+    let right_cached =
+        crate::discover::also_on_versions(&s, &format!("isrc:{I_RIGHT}"), "pinakes.version.test.right").await;
+    assert!(
+        !right_cached.is_empty(),
+        "cached also_on_versions for matching R_RIGHT must still hit: {right_cached:?}"
+    );
+
+    // 3. Unknown recording page (`isrc-{I_UNKNOWN}` with no MB recording): still shows what it shows today.
+    let unk_key =
+        crate::discover::also_on_versions(&s, &format!("isrc:{I_UNKNOWN}"), "pinakes.version.test.unknown")
+            .await;
+    assert!(!unk_key.is_empty(), "{unk_key:?}");
+    let (st, pg_unk, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/isrc-{I_UNKNOWN}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_unk}");
+    assert!(
+        sources(&pg_unk).contains(&("spotify".into(), false)),
+        "page whose recording is unknown must still show ISRC links: {pg_unk}"
+    );
+
+    // 4. Legacy row stored earlier without a declared recording: not shown as sure while R_LEGACY
+    //    is known, never deleted from SQLite, and re-asked normally once Pinakes answers.
+    let legacy_isrc_uri = format!("https://musicbrainz.org/isrc/{I_LEGACY}");
+    {
+        let lib = s.library.lock().unwrap();
+        song_identity::keep_song_links(
+            &lib,
+            &legacy_isrc_uri,
+            "pinakes",
+            vec![song_identity::SongLink {
+                url: "https://open.spotify.com/track/legacyoldsp".into(),
+                site: "Spotify".into(),
+                maybe: false,
+                from: "pinakes".into(),
+            }],
+        );
+    }
+    let (st, pg_leg_before, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/mb-{R_LEGACY}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_leg_before}");
+    assert!(
+        !sources(&pg_leg_before).iter().any(|(svc, _)| svc == "spotify"),
+        "undeclared legacy row must not be shown as sure while page recording is known: {pg_leg_before}"
+    );
+    {
+        let lib = s.library.lock().unwrap();
+        let stored_raw = lib.get_setting(&format!("song.links.{legacy_isrc_uri}")).unwrap();
+        assert!(
+            stored_raw.as_deref().is_some_and(|v| v.contains("legacyoldsp")),
+            "undeclared legacy row must never be deleted: {stored_raw:?}"
+        );
+    }
+    // Once retry_after expires and Pinakes answers with a card naming R_LEGACY, normal refresh recovers it.
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    legacy_ready.store(true, SeqCst);
+    let (st, pg_leg_after, _) = send_as(
+        &app,
+        "GET",
+        &format!("/v1/item/song/mb-{R_LEGACY}"),
+        Some(&tok),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK, "{pg_leg_after}");
+    assert!(
+        sources(&pg_leg_after).contains(&("spotify".into(), false)),
+        "normal refresh after declared R_LEGACY card must recover Spotify link: {pg_leg_after}"
+    );
 }
