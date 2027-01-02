@@ -13,6 +13,8 @@ use futures_util::stream::{FuturesUnordered, StreamExt};
 use pm_zones::{Insert, QueueItem, Zone, ZoneId};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +46,8 @@ struct GateInner {
 pub(crate) struct FeedFetchGate {
     global: Arc<tokio::sync::Semaphore>,
     next_id: AtomicU64,
+    #[cfg(test)]
+    waiters: AtomicUsize,
     inner: std::sync::Mutex<GateInner>,
 }
 
@@ -52,11 +56,20 @@ impl Default for FeedFetchGate {
         Self {
             global: Arc::new(tokio::sync::Semaphore::new(MAX_GLOBAL_FEED_FETCHES)),
             next_id: AtomicU64::new(1),
+            #[cfg(test)]
+            waiters: AtomicUsize::new(0),
             inner: std::sync::Mutex::new(GateInner {
                 in_flight: HashMap::new(),
                 by_listener: HashMap::new(),
             }),
         }
+    }
+}
+
+impl FeedFetchGate {
+    #[cfg(test)]
+    pub(crate) fn waiters(&self) -> usize {
+        self.waiters.load(Ordering::SeqCst)
     }
 }
 
@@ -130,6 +143,8 @@ impl FeedFetchGate {
         };
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((_, rx)) = inner.in_flight.get(&key) {
+            #[cfg(test)]
+            self.waiters.fetch_add(1, Ordering::SeqCst);
             return Ok(FetchClaim::Wait(rx.clone()));
         }
         let permit = self.global.clone().try_acquire_owned().map_err(|_| {
@@ -1383,6 +1398,17 @@ mod tests {
         (st, headers, json)
     }
 
+    async fn wait_until<F: FnMut() -> bool>(what: &str, mut cond: F) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !cond() {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     async fn gated_feed_server(
         body: String,
     ) -> (
@@ -1588,14 +1614,16 @@ mod tests {
             let path = path0.clone();
             async move { route_call(&app, "GET", &path, &tok, None).await }
         });
-        while servers[0].1.load(std::sync::atomic::Ordering::SeqCst) < 1 {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        wait_until("coalesced waiter to join in-flight fetch", || {
+            servers[0].1.load(std::sync::atomic::Ordering::SeqCst) >= 1 && s.feed_fetch_gate.waiters() >= 1
+        })
+        .await;
         let _ = servers[0].2.send(true);
         let (r1, r2) = tokio::join!(a1, a2);
         let ((st1, v1), (st2, v2)) = (r1.unwrap(), r2.unwrap());
         assert_eq!(st1, StatusCode::OK, "{v1}");
         assert_eq!(st2, StatusCode::OK, "{v2}");
+        assert_eq!(s.feed_fetch_gate.waiters(), 1);
         assert_eq!(servers[0].1.load(std::sync::atomic::Ordering::SeqCst), 1);
 
         // Reset gate 0 and hold 2 distinct slow fetches for Listener A: the 3rd gets 429 + Retry-After.
@@ -1613,11 +1641,11 @@ mod tests {
             let path = format!("/v1/podcasts/shows/{}", show_id(&servers[1].0));
             async move { route_call(&app, "GET", &path, &tok, None).await }
         });
-        while h0.load(std::sync::atomic::Ordering::SeqCst) < 1
-            || servers[1].1.load(std::sync::atomic::Ordering::SeqCst) < 1
-        {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        wait_until("listener slow fetches active", || {
+            h0.load(std::sync::atomic::Ordering::SeqCst) >= 1
+                && servers[1].1.load(std::sync::atomic::Ordering::SeqCst) >= 1
+        })
+        .await;
 
         let (st3, hdr3, err3) = route_call_headers(
             &app,
@@ -1639,9 +1667,10 @@ mod tests {
             owner_reqs.push(tokio::spawn(async move {
                 route_call(&app, "GET", &path, "owner-tok", None).await
             }));
-            while hits.load(std::sync::atomic::Ordering::SeqCst) < 1 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
+            wait_until("owner slow fetch active", || {
+                hits.load(std::sync::atomic::Ordering::SeqCst) >= 1
+            })
+            .await;
         }
         let (st_global, hdr_global, err_global) = route_call_headers(
             &app,
@@ -1723,10 +1752,11 @@ mod tests {
         }
 
         let t0 = std::time::Instant::now();
-        let (_, ()) = tokio::join!(refresh_all_within(&s, Duration::from_millis(120)), async {
-            while slow_hits.load(std::sync::atomic::Ordering::SeqCst) < 1 {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
+        let (_, ()) = tokio::join!(refresh_all_within(&s, Duration::from_millis(500)), async {
+            wait_until("slow refresh fetch started", || {
+                slow_hits.load(std::sync::atomic::Ordering::SeqCst) >= 1
+            })
+            .await;
             // Position recording proceeds immediately while refresh waits on slow feed.
             record_positions(&s);
         });

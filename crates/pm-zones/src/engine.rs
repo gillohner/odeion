@@ -1818,7 +1818,8 @@ impl Engine {
 
     /// Whether the fade into the next track starts with this block of the current one (which
     /// it then is): crossfade on, the track's last seconds reached, the next track open in the
-    /// same format, and not the next song of the same album (albums stay gapless).
+    /// same format, not the next song of the same album (albums stay gapless), and without a
+    /// saved resume position.
     fn start_crossfade(&mut self, out: &AudioBlock) -> bool {
         let xf = self.crossfade_ms();
         let Some(cur) = self.current.as_ref() else {
@@ -1856,11 +1857,12 @@ impl Engine {
             return false;
         }
         let same_album = matches!((&cur.item.album, &self.prefetch), (Some(a), Some(p)) if p.item.album.as_ref() == Some(a));
+        let has_resume = self.prefetch.as_ref().is_some_and(|p| p.item.resume_ms.is_some());
         let ready = self.prefetch.as_mut().is_some_and(|p| {
             p.settle(Duration::ZERO)
                 && matches!(&p.result, Prefetch::Done(Ok((_, proc))) if proc.output_format() == fmt)
         });
-        if same_album || !ready {
+        if same_album || has_resume || !ready {
             return false;
         }
         let Some(Prefetched {

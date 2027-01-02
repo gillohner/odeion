@@ -803,8 +803,24 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
     await until(() => mpage.locator('#aplay').isVisible(), 'Multi-ep Show page Play button');
     await mpage.click('#aplay');
     await until(() => mpage.evaluate(() => { const a = document.querySelector('audio'); return a && !a.paused && a.readyState >= 1 && !a.seeking && a.currentTime >= 43; }) && multiState.progressCalls.some((c) => c.id === EP2_ID && c.position_ms >= 44000), 'Browser multi-ep EP2 resumed at ~45 s');
-    await mpage.evaluate(() => { const a = document.querySelector('audio'); if (a) a.currentTime = 119.8; });
-    await until(() => mpage.evaluate(() => { const a = document.querySelector('audio'); const t = document.querySelector('#np .np-title')?.textContent || ''; return a && !a.paused && a.currentTime >= 68 && a.currentTime < 85 && t.includes('Episode 1: Bias Tones'); }), 'Browser EP1 auto-resumed near 70 s after EP2 ended');
+    await mpage.evaluate(() => {
+      const a = document.querySelector('audio');
+      window.__ep1Events = [];
+      if (a) {
+        const record = (ev) => {
+          const title = document.querySelector('#np .np-title, .player .title')?.textContent || '';
+          if (title.includes('Episode 1: Bias Tones')) {
+            window.__ep1Events.push({ ev: ev.type, t: a.currentTime });
+          }
+        };
+        a.addEventListener('seeked', record);
+        a.addEventListener('playing', record);
+        a.currentTime = 119.8;
+      }
+    });
+    await until(() => mpage.evaluate(() => { const a = document.querySelector('audio'); const t = document.querySelector('#np .np-title')?.textContent || ''; return a && !a.paused && !a.seeking && (window.__ep1Events || []).length > 0 && a.currentTime >= 68 && t.includes('Episode 1: Bias Tones'); }), 'Browser EP1 auto-resumed near 70 s after EP2 ended');
+    const ep1Events = await mpage.evaluate(() => window.__ep1Events);
+    assert.ok(ep1Events.some((e) => e.t >= 68 && e.t <= 75), `Browser EP1 started near 70 s (saw ${JSON.stringify(ep1Events)})`);
     assert.equal(multiState.ep2Played, true, 'EP2 remained marked played=true after advancing to EP1');
 
     // Delayed Discover playPodcastTile overtaken by switching zone and playing another Album.
@@ -824,8 +840,7 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
     await mpage.click('#zonebtn');
     await until(() => mpage.locator('#zonepop [data-zone="z1"]').isVisible(), 'Zone menu open');
     await mpage.click('#zonepop [data-zone="z1"]');
-    releaseDelayedShow();
-    await sleep(250);
+    await fx.landed(mpage, /\/v1\/podcasts\/shows\//, releaseDelayedShow);
     assert.equal(multiState.zoneCalls.filter((c) => c.path.endsWith('/load')).length, 0, 'Late Discover podcast response did not overwrite switched zone or newer Browser track');
     assert.equal(await mpage.evaluate(() => window.pmPlayer.now().src.includes('/library/tracks/1/file')), true, 'Newer Browser track remained playing after late podcast fetch');
 
@@ -967,7 +982,12 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
         await until(() => zpage.locator('#podsub').isVisible(), `${zw}px ${Math.round(k * 100)}%: show page ready`);
         if (k > 1) {
           await zpage.addStyleTag({ content: `html { -webkit-text-size-adjust: ${Math.round(k * 100)}%; text-size-adjust: ${Math.round(k * 100)}%; }` });
-          await sleep(200);
+          await until(() => zpage.evaluate((minFont) => new Promise((resolve) => {
+            requestAnimationFrame(() => {
+              const el = document.querySelector('#aplay');
+              resolve(!!el && parseFloat(getComputedStyle(el).fontSize) > minFont);
+            });
+          }), 14 * (1 + (k - 1) / 2)), `${zw}px ${Math.round(k * 100)}%: enlarged font applied`);
         }
         const zr = await zpage.evaluate(() => {
           const allBtns = [...document.querySelectorAll('#main .artist-hero .actions button')].filter((e) => getComputedStyle(e).display !== 'none');
@@ -1054,12 +1074,11 @@ async function setupPodcastRoutes(context, stateObj, opts = {}) {
       };
       await page412.click('#podrefbtn');
       await until(() => refStarted, '412px: delayed refresh in flight');
-      await fx.go(page412, '/library');
-      await until(() => page412.evaluate(() => !!document.querySelector('#libnav, .libnav')), '412px: navigated to /library');
-      relRef();
-      await page412.waitForTimeout(150);
-      const stayedOnLibrary = await page412.evaluate(() => !document.querySelector('#podpage') && !!document.querySelector('#libnav, .libnav'));
-      assert.equal(stayedOnLibrary, true, '412px: stale /podcasts refresh does not overwrite /library');
+      await page412.locator('.libnav [data-libnav="favourites"]').click();
+      await until(() => page412.evaluate(() => location.pathname === '/favourites' && !!document.querySelector('.libnav [data-libnav="favourites"][aria-current="page"]')), '412px: navigated in-app to /favourites');
+      await fx.landed(page412, /\/v1\/podcasts\/refresh$/, relRef);
+      const stayedOnFavourites = await page412.evaluate(() => !document.querySelector('#podpage') && location.pathname === '/favourites' && !!document.querySelector('.libnav [data-libnav="favourites"][aria-current="page"]'));
+      assert.equal(stayedOnFavourites, true, '412px: stale /podcasts refresh does not overwrite /favourites');
 
       // Settings > Music services > Podcasts (#srcpodcasts) layout, copy, and form spacing.
       await fx.go(page412, '/sources/podcasts');
