@@ -33,6 +33,7 @@ function parts(staticDir = STATIC) {
 // single file's changes would be lost without a word (run tools/refactor/web-ui-split.js on it).
 const single = (staticDir) => path.join(staticDir, 'app.js');
 const hasParts = (staticDir = STATIC) => fs.existsSync(partsDir(staticDir));
+const readCache = new Map();
 function appJs(staticDir = STATIC) {
   const whole = fs.existsSync(single(staticDir));
   if (!fs.existsSync(partsDir(staticDir))) return fs.readFileSync(single(staticDir));
@@ -40,7 +41,15 @@ function appJs(staticDir = STATIC) {
   return Buffer.concat(parts(staticDir).map((p) => p.text));
 }
 const has = (staticDir, name) => (name === 'app.js' ? fs.existsSync(partsDir(staticDir)) || fs.existsSync(single(staticDir)) : fs.existsSync(path.join(staticDir, name)));
-const read = (staticDir, name) => (name === 'app.js' ? appJs(staticDir) : fs.readFileSync(path.join(staticDir, name)));
+const read = (staticDir, name) => {
+  const key = `${path.resolve(staticDir)}\0${name}`;
+  let buf = readCache.get(key);
+  if (!buf) {
+    buf = name === 'app.js' ? appJs(staticDir) : fs.readFileSync(path.join(staticDir, name));
+    readCache.set(key, buf);
+  }
+  return buf;
+};
 
 // Where a place in the joined script is: "17-menus.js:42" for a character offset of app.js
 function where(offset, staticDir = STATIC) {

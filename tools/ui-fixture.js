@@ -1,6 +1,7 @@
 // Isolated browser fixtures for UI regressions. Real candidate assets, no live node,
 // no credentials, no network egress, and no services or persistent data changed.
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 // A context closed while the app opens its next socket: Playwright's own ask for that socket (WebSocketRoute,
@@ -65,17 +66,61 @@ function itemPage(kind, id, tracks) {
  }
 }
 const json = (r, body, status=200) => r.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
+const MIME = {'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png'};
+const staticEntryCache = new Map();
+function staticResponse(p) {
+ let entry = staticEntryCache.get(p);
+ if (entry) return entry;
+ const isHtml = p === '/' || !path.extname(p);
+ const f = path.join(STATIC, isHtml ? 'index.html' : p.slice(1));
+ const base = path.basename(f);
+ if (ui.has(STATIC, base) && (fs.existsSync(f) || p === '/app.js')) {
+  entry = {
+   status: 200,
+   body: ui.read(STATIC, base),
+   contentType: MIME[path.extname(f)] || 'application/octet-stream',
+   cacheControl: isHtml ? 'no-store' : 'public, max-age=3600',
+  };
+ } else {
+  entry = { status: 404, body: Buffer.alloc(0), contentType: 'text/plain', cacheControl: 'no-store' };
+ }
+ staticEntryCache.set(p, entry);
+ return entry;
+}
+let staticProxyPromise = null;
+function getStaticProxy() {
+ if (staticProxyPromise) return staticProxyPromise;
+ staticProxyPromise = new Promise((resolve) => {
+  const server = http.createServer((req, res) => {
+   let u;
+   try { u = new URL(req.url, ORIGIN); } catch { res.writeHead(400); res.end(); return; }
+   if (u.origin !== ORIGIN || u.pathname.startsWith('/v1/')) { res.writeHead(404); res.end(); return; }
+   const entry = staticResponse(u.pathname);
+   res.writeHead(entry.status, {
+    'Content-Type': entry.contentType,
+    'Content-Length': entry.body.length,
+    'Cache-Control': entry.cacheControl,
+   });
+   res.end(req.method === 'HEAD' ? undefined : entry.body);
+  });
+  server.listen(0, '127.0.0.1', () => {
+   server.unref();
+   resolve(`http://127.0.0.1:${server.address().port}`);
+  });
+ });
+ return staticProxyPromise;
+}
 async function create(browser, width, opts={}) {
  const state = {role:'owner',token:'fixture-owner',offline:false,collections:[],favs:[],hits:[],errors:[],unhandled:[],...opts};
  // opts.mobile: a phone's viewport rules (a page wider than the screen is zoomed out to fit, as Android's WebView does)
  // opts.scale: a desktop screen's device pixels per CSS px (a 2x laptop screen: the mouse lands on half pixels)
  const isWebkit = browser.browserType && browser.browserType().name() === 'webkit';
- const context = await browser.newContext({viewport:{width,height:900},locale:'en-US',reducedMotion:'reduce',hasTouch:!!opts.touch||!!opts.mobile,...(opts.mobile?{...(isWebkit?{}:{isMobile:true}),deviceScaleFactor:2.625}:opts.scale?{deviceScaleFactor:opts.scale}:{})});
+ const proxyServer = await getStaticProxy();
+ const context = await browser.newContext({viewport:{width,height:900},locale:'en-US',reducedMotion:'reduce',proxy:{server:proxyServer},hasTouch:!!opts.touch||!!opts.mobile,...(opts.mobile?{...(isWebkit?{}:{isMobile:true}),deviceScaleFactor:2.625}:opts.scale?{deviceScaleFactor:opts.scale}:{})});
  await context.addInitScript(([realAudio,token,zone]) => {localStorage.setItem('pm.token',token);if(zone)localStorage.setItem('pm.zone',zone);if(realAudio){document.addEventListener('play',e=>{if(e.target instanceof HTMLMediaElement){e.target.muted=true;e.target.volume=0;}},true);}else{HTMLMediaElement.prototype.play=async function(){};HTMLMediaElement.prototype.pause=function(){};}},[!!state.realAudio,state.token,state.zone===undefined?'browser':state.zone]);
- await context.route('**/*', async r => {
+ await context.route((u) => (u.protocol === 'http:' || u.protocol === 'https:') && (u.origin !== ORIGIN || u.pathname.startsWith('/v1/')), async r => {
   const req=r.request(), u=new URL(req.url()), p=u.pathname;
   if(u.origin!==ORIGIN) return r.abort();
-  if(!p.startsWith('/v1/')) {const f=path.join(STATIC, p==='/'||!path.extname(p)?'index.html':p.slice(1));return ui.has(STATIC,path.basename(f))&&(fs.existsSync(f)||p==='/app.js')?r.fulfill({body:ui.read(STATIC,path.basename(f)),contentType:({'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml'})[path.extname(f)]||'application/octet-stream'}):r.fulfill({status:404,body:''});}
   const v=p.slice(3), m=req.method();state.hits.push({v,m,q:u.search,body:req.postData(),at:Date.now(),auth:req.headers().authorization||''});
   // opts.delay: ms (or (path, method) => ms) before the answer, for loading states (ui-busy.js); a promise (held())
   // holds it until the test lets it go, whatever the machine's speed

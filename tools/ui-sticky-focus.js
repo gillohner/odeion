@@ -23,9 +23,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // page can't scroll further its way: a control at the very top; or it rides in a sticky bar, the
 // compact header, the phone's library chips); a control that never gets there is measured as it
 // stands after the wait, so a real miss still fails
-const settle = async (page) => {
-  await page.waitForFunction(() => {
-    const e = document.activeElement; const m = document.getElementById('main');
+const settle = (page) => page.evaluate(() => new Promise((done) => {
+  const m = document.getElementById('main');
+  const inPort = () => {
+    const e = document.activeElement;
     if (!e || !m.contains(e) || e === m) return true;
     for (let x = e; x && x !== m; x = x.parentElement) if (/^(sticky|fixed)$/.test(getComputedStyle(x).position)) return true;
     const r = e.getBoundingClientRect(); const b = m.getBoundingClientRect(); const cs = getComputedStyle(m);
@@ -34,9 +35,29 @@ const settle = async (page) => {
     if (r.top < top - 1) return m.scrollTop <= 0;
     if (r.bottom > bottom + 1) return m.scrollTop >= m.scrollHeight - m.clientHeight - 1;
     return true;
-  }, null, { timeout: 1000, polling: 'raf' }).catch(() => {});
-  let was = null; for (let i = 0; i < 40; i++) { await sleep(40); const t = await page.evaluate(() => document.getElementById('main').scrollTop); if (t === was) return; was = t; }
-};
+  };
+  const waitStop = () => {
+    if (getComputedStyle(m).scrollBehavior !== 'smooth') {
+      const t0 = m.scrollTop;
+      requestAnimationFrame(() => {
+        if (m.scrollTop === t0) return done();
+        let was = m.scrollTop;
+        const step = () => { const t = m.scrollTop; if (t === was) return done(); was = t; requestAnimationFrame(step); };
+        requestAnimationFrame(step);
+      });
+      return;
+    }
+    let was = null; let n = 0;
+    const tick = () => { const t = m.scrollTop; if (t === was || ++n >= 40) return done(); was = t; setTimeout(tick, 40); };
+    setTimeout(tick, 40);
+  };
+  const deadline = performance.now() + 1000;
+  const waitPort = () => {
+    if (inPort() || performance.now() >= deadline) return waitStop();
+    requestAnimationFrame(waitPort);
+  };
+  waitPort();
+}));
 
 const A = [{ id: 11, name: 'Sefa' }];
 const fmt = { container: 'flac', format: { kind: 'pcm', bits: 16, rate_hz: 44100, channels: 2 } };
