@@ -124,7 +124,17 @@ async function create(browser, width, opts={}) {
  const shot=page.screenshot.bind(page);page.screenshot=(o={})=>shot({timeout:60000,...o}); // (and a picture needs the whole browser: over 15 s when it gets hardly any processor time)
  return {context,page,state};
 }
-const go = async (page,p) => {await page.goto(ORIGIN+p);};
+// Wait for a closed layer's pending popTransient() history.go(-1) before page.goto, or it can
+// abort the navigation with net::ERR_ABORTED. Poll from Node (safe with page.clock) up to ~2 s.
+const go = async (page, p) => {
+  const end = Date.now() + 2000;
+  while (!page.isClosed()) {
+    const pending = await page.evaluate(() => !!(history.state && history.state.transient) && !document.querySelector('dialog[open], .popover:not([hidden]), #nowplaying:not([hidden])')).catch(() => false);
+    if (!pending || Date.now() >= end) break;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  await page.goto(ORIGIN + p);
+};
 async function cleanCopy(page) {
  const text = await page.evaluate(() => {
   const attrs=[...document.querySelectorAll('[aria-label],[title],[placeholder]')].filter(e=>e.getClientRects().length).flatMap(e=>['aria-label','title','placeholder'].map(a=>e.getAttribute(a)||''));
