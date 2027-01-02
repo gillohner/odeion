@@ -7,7 +7,7 @@
   const canTag = () => offers('tags') && !signedOut() && !accountForgotten && !(state.me && (state.me.role === 'party_guest' || state.me.role === 'guest')) && (can('own') || can('owner_music'));
   const cleanTag = (raw) => String(raw || '').trim().replace(/^#+/, '').toLowerCase();
   const invalidateTagCaches = () => {
-    if (typeof tagLabels !== 'undefined' && tagLabels) tagLabels.mine = null;
+    if (typeof tagLabels !== 'undefined' && tagLabels) { tagLabels.mine = null; tagLabels.p = null; }
     if (typeof homeCache !== 'undefined' && homeCache && homeCache.clear) homeCache.clear();
   };
   const forgetSuggestedCaches = () => {
@@ -218,7 +218,7 @@
       <div id="tdbody">${multi ? '' : '<p class="muted small"><span class="spin"></span> Loading tags…</p>'}</div>
       <div id="tdnotice">${tagNoticeHtml(false)}</div>
       <div id="tdsugg"></div>
-      <form class="toolbar tagdlg-form" id="tdform"><input class="input" id="tdinput" placeholder="New tag…" maxlength="20" autocomplete="off" enterkeyhint="done" aria-label="Add a new tag"><button class="btn primary" type="submit" id="tdadd">${multi ? `Tag ${items.length === 1 ? itemNoun.replace(/s$/, '') : itemNoun}` : 'Add tag'}</button></form>
+      <form class="toolbar tagdlg-form" id="tdform"><input class="input" id="tdinput" list="tdsugglist" placeholder="New tag…" maxlength="20" autocomplete="off" enterkeyhint="done" aria-label="Add a new tag"><datalist id="tdsugglist"></datalist><button class="btn primary" type="submit" id="tdadd">${multi ? `Tag ${items.length === 1 ? itemNoun.replace(/s$/, '') : itemNoun}` : 'Add tag'}</button></form>
       <p class="muted small" id="tdmsg" role="status"></p>`;
     document.body.appendChild(d);
 
@@ -241,6 +241,22 @@
     let applied = null; let sugg = null; let hsState = null; let blocked = false; let partialErr = null; let dlgGen = 0; let sugGen = 0;
     const tagBuckets = new Map();
     const saving = new Map();
+    const suggLabelsOf = (s) => (s ? [
+      ...(Array.isArray(s.ranked) ? s.ranked : []),
+      ...(s.mine || []),
+      ...(s.following || []),
+      ...(s.network || []),
+      ...(s.suggested || []),
+      ...(s.genres || []),
+    ].map((x) => x && x.label).filter(Boolean) : []);
+    const fillDatalist = () => {
+      if (closed) return;
+      const dl = $('#tdsugglist', d);
+      if (!dl) return;
+      const ownLabels = (applied || []).filter((t) => !tagAdding(t)).map((t) => t.label);
+      const hereLabels = [...(applied || []).map((t) => t.label), ...suggLabelsOf(sugg)];
+      dl.innerHTML = tagDatalistHtml(hereLabels, ownLabels);
+    };
     // What a change came to: in the dialog, or as a toast once it is closed (nothing is lost unsaid)
     const say = (text, bad = false) => {
       const msg = $('#tdmsg', d);
@@ -333,8 +349,8 @@
                   applied = applied.filter((t) => t.label !== lbl);
                   if (closed) say(`Removed #${lbl}`);
                   const stillOn = document.activeElement === b || (!b.isConnected && document.activeElement?.dataset?.tdrm === lbl);
-                  paint(stillOn || !d.contains(document.activeElement) ? nextFocus : null);
                   landed();
+                  paint(stillOn || !d.contains(document.activeElement) ? nextFocus : null);
                   loadSugg();
                 } else {
                   let ok = 0; let failed = 0; let firstErr = null; const left = [];
@@ -352,8 +368,8 @@
                     applied = applied.filter((t) => t.label !== lbl);
                     if (closed) say(`Removed #${lbl}`);
                     const stillOn = document.activeElement === b || (!b.isConnected && document.activeElement?.dataset?.tdrm === lbl);
-                    paint(stillOn || !d.contains(document.activeElement) ? nextFocus : null);
                     landed();
+                    paint(stillOn || !d.contains(document.activeElement) ? nextFocus : null);
                     loadSugg();
                   } else if (ok > 0) {
                     dlgGen++;
@@ -376,6 +392,8 @@
       suggBox.innerHTML = suggHtml;
       bindTagSuggestions(suggBox, applyLabel);
       reapplyBusyJobs(d, saving);
+      fillDatalist();
+      if ((multi || applied) && !blocked && !tagLabels.mine) loadMineTagLabels().then(() => fillDatalist()).catch(() => {});
       const at = document.activeElement;
       if (had && (!at || at === document.body || !d.contains(at) || at === d)) {
         const pickSugg = (label) => label && ($(`[data-tsugg="${CSS.escape(label)}"]`, d) || tagSuggsOf(d, label)[0]);
@@ -458,9 +476,9 @@
           sugg = newTagsOnly(sugg, [label]);
           say(`Tagged #${label}`);
           const nextSugg = at < 0 ? '' : all.slice(at + 1).concat(all.slice(0, at).reverse()).find((x) => (clean ? cleanTag(x) !== label : x !== raw)) || '';
+          landed();
           paint(onIt ? nextSugg : null);
           if (!closed && (!applied || (hsState && (!hsState.connected || hsState.lost)))) loadDlg(); // (connected on the way: the note goes)
-          landed();
           return true;
         } catch (er) {
           takeOut();
@@ -575,6 +593,8 @@
     };
     loadDlg();
     loadSugg();
+    fillDatalist();
+    if (multi && !tagLabels.mine) loadMineTagLabels().then(() => fillDatalist()).catch(() => {});
   });
 
   // "Your tags" management page (/tags): counts, filter, rename, merge, remove (owner & listener).
